@@ -524,7 +524,7 @@ export async function openLogPage({
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout
     const layout = seed?.layout && Object.keys(topics ?? {}).length === 0
-      ? layoutDomains(seed.layout, { group, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
+      ? layoutDomains(seed.layout, { group, privateLog, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
     const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
     const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
     // The creator keys the page's group and each declared group it is a member of; an excluded

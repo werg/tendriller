@@ -85,6 +85,13 @@ log that the copying device can read:
   - A device that can read none of the page's releases cannot copy the app
     (`PAGE_FORK_RELEASE_UNREADABLE`). This happens when the app is sealed to a group the member
     is not in, or when the device holds no page key yet. Copy from a device that opens the page.
+  - A **public copy** (`publicRead: true`, passed to the source page's `page.branch.prepare`) is a
+    public page: its owner publishes the app as public content (`visibility: 'public'`) in
+    `tendriller.releases` of the copy's own public domain, which the loader opens like a sealed
+    release, so a signed-out visitor opens the copy. A public copy never takes a declared key
+    group's topics, releases, domains or programs, even from a member of the group (they are
+    listed as `skipped`), and its log opens the reader role (`publicAccess.openRead`) so the host
+    serves it to anyone.
 - **Private attachments and private content references** in any other topic's state remain
   refused (`PAGE_FORK_RESOURCES_UNPORTED`): make a clean copy.
 

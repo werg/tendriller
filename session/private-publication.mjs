@@ -16,6 +16,11 @@
 //   put the paths in clear on the host, and readers rebuild it from the files to check them. The
 //   loader mounts the decrypted files at `/_tendril/private/<hex>/*`.
 //
+// A public page served by the same generic Worker (a public copy of a private page,
+// session/log-forks.mjs) keeps its app the same way, unencrypted: each file is public content
+// (`visibility: 'public'`, readable by anyone from the log service) and the release record is the
+// state of `tendriller.releases` in the page's public domain. The loader opens either alike.
+//
 // The page Worker (and the agent program) serve `privatePub.*` (privateReleaseExtensions): the
 // loader lists and opens releases through them, and `tendril page publish` publishes through them.
 // Group keys never leave the session that holds them.
@@ -39,7 +44,8 @@ export const RELEASES_SOURCE = `const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const HEX = /^[0-9a-f]{64}$/;
 const validRelease = r => r && typeof r === 'object' && typeof r.entry === 'string' && /^tree:sha256-[0-9a-f]{64}$/.test(r.treeRoot)
   && Array.isArray(r.files) && r.files.length > 0 && r.files.length <= 4096
-  && r.files.every(f => f && typeof f.path === 'string' && HEX.test(f.hash) && Number.isSafeInteger(f.size) && f.content && HEX.test(f.content.id));
+  && r.files.every(f => f && typeof f.path === 'string' && HEX.test(f.hash) && Number.isSafeInteger(f.size) && f.content
+    && (HEX.test(f.content.id) || (f.content.visibility === 'public' && HEX.test(f.content.hash))));
 export default {
   reduce(state, tx, ctx) {
     if (!ctx.can('administrator')) return { ok: false, code: 'private_release_administrator' };
@@ -81,6 +87,10 @@ function typeOf(path) {
     css: 'text/css', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', txt: 'text/plain; charset=utf-8' })[ext] ?? 'application/octet-stream';
 }
 
+/** The content id a release file names: its private content's id, or its public blob's hash. */
+const contentIdOf = content => (HEX32.test(content?.id ?? '') ? content.id
+  : content?.visibility === 'public' && HEX32.test(content.hash ?? '') ? content.hash : undefined);
+
 /** The prefix of a private release's identity (`tree:sha256-<hex>`): not a content reference, as no node is stored. */
 export const PRIVATE_TREE_PREFIX = 'tree:sha256-';
 
@@ -94,8 +104,9 @@ export async function privateReleaseTreeRoot(files) {
   const { computeCasHash, encodeTreeNode } = await import('@chronolog/peer-session/kernel');
   const entries = {};
   for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-    if (!file?.content || !HEX32.test(file.content.id ?? '')) throw fail('private_release_invalid', `File ${file?.path} names no private content.`);
-    entries[file.path] = `cas:sha256-${file.content.id}`;
+    const id = contentIdOf(file?.content);
+    if (!id) throw fail('private_release_invalid', `File ${file?.path} names no content.`);
+    entries[file.path] = `cas:sha256-${id}`;
   }
   const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries });
   return `${PRIVATE_TREE_PREFIX}${computeCasHash(node.bytes, node.links)}`;
@@ -111,8 +122,22 @@ function privateDomains(app) {
     .map(spec => ({ domain: spec.domain, group: spec.label, key: spec.isDefaultDomain ? 'default' : spec.label }));
 }
 
-function domainFor(app, group = 'default') {
+/**
+ * The domains a page keeps app releases in: its private domains, or on a public page its own
+ * public domain (`public: true`, no key group), whose release anyone reads.
+ */
+function releaseDomains(app) {
   const domains = privateDomains(app);
+  if (domains.some(d => d.key === 'default')) return domains;
+  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && spec.label === 'public');
+  return own ? [...domains, { domain: own.domain, group: null, key: 'default', public: true }] : domains;
+}
+
+/** Whether this device reads a release domain's files: any device a public one, a key group's holders a private one. */
+const readsDomain = (app, target) => target.public === true || app.holdsGroup(target.group);
+
+function domainFor(app, group = 'default') {
+  const domains = releaseDomains(app);
   const found = group === 'default' ? domains.find(d => d.key === 'default')
     : domains.find(d => d.group === group || d.domain === `g-${group}`);
   if (!found) {
@@ -184,12 +209,13 @@ export async function publishPrivateRelease(app, options = {}) {
 /**
  * Seal a release copied from another page (`copy`: a domain, branch, entry, CSS, params, author
  * time and files with their bytes, from `capturePrivateReleases`) as this page's release of the
- * same domain, under this page's key group for it. Needs `bind` and the group's key.
+ * same domain, under this page's key group for it. A public copy publishes it as public content
+ * in its own public domain instead. Needs `bind` and, on a private page, the group's key.
  */
 export async function copyPrivateRelease(app, copy) {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Only the copy’s owner can seal its app.');
-  const target = privateDomains(app).find(d => d.domain === copy?.domain);
-  if (!target) throw fail('private_release_domain_missing', `This page has no private domain ${copy?.domain} for the copied app.`);
+  const target = releaseDomains(app).find(d => d.domain === copy?.domain);
+  if (!target) throw fail('private_release_domain_missing', `This page has no domain ${copy?.domain} for the copied app.`);
   return sealPrivateRelease(app, target, copy);
 }
 
@@ -198,14 +224,17 @@ async function sealPrivateRelease(app, target, { files, entry, css = [], params 
   if (!Array.isArray(files) || files.length === 0) throw fail('private_release_invalid', 'A private release needs files.');
   if (files.length > PRIVATE_RELEASE_MAX_FILES) throw fail('private_release_too_large', `A private release has at most ${PRIVATE_RELEASE_MAX_FILES} files.`);
   if (typeof entry !== 'string' || !files.some(f => f.path === entry)) throw fail('private_release_invalid', `The release's entry ${entry} is not one of its files.`);
-  if (!app.holdsGroup(target.group)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
+  if (!readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
   const out = [];
   for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     signal?.throwIfAborted?.();
     const bytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
     const type = file.type ?? typeOf(file.path);
-    const content = await app.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: type,
-      ...(target.key === 'default' ? {} : { group: target.group }), ...(signal ? { signal } : {}) });
+    // A public page's app is public content: what it serves, anyone may read
+    const content = target.public
+      ? await app.content.put(bytes, { visibility: 'public', mediaType: type, ...(signal ? { signal } : {}) })
+      : await app.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: type,
+        ...(target.key === 'default' ? {} : { group: target.group }), ...(signal ? { signal } : {}) });
     out.push({ path: file.path, hash: await sha256Hex(bytes), size: bytes.byteLength, type, content: JSON.parse(JSON.stringify(content)) });
   }
   // Readers fetch the ciphertext from the log service: it must be there before the release names it
@@ -229,8 +258,8 @@ async function sealPrivateRelease(app, target, { files, entry, css = [], params 
 /** Every private release this device can read: `{ [group]: state }` (`default` for the page's own). */
 export function readPrivateReleases(app) {
   const out = {};
-  for (const target of privateDomains(app)) {
-    if (!app.holdsGroup(target.group)) continue;
+  for (const target of releaseDomains(app)) {
+    if (!readsDomain(app, target)) continue;
     const state = app.topic(releasesTopic(target.domain));
     if (state && typeof state === 'object' && state.branches && Object.keys(state.branches).length > 0) out[target.key] = state;
   }
@@ -245,15 +274,20 @@ export const isReleasesTopic = topic => topic === 'tendriller.releases' || (type
  * branch, its record with each file's bytes (checked against its hash and the release's
  * `treeRoot`). The copy's owner seals them again under the copy's key groups (`copyPrivateRelease`);
  * the bytes travel only inside the copy's seed, sealed to the copy's device.
- * `unreadable`: the releases topics of key groups this device does not hold.
+ * `unreadable`: the releases topics of key groups this device does not hold. With `pageOnly` (a
+ * public copy) only the page's own releases come along: a declared key group's stay encrypted,
+ * even for a member, and are listed in `withheld`.
  */
-export async function capturePrivateReleases(app, { maxBytes = Infinity } = {}) {
-  const releases = [], unreadable = [];
+export async function capturePrivateReleases(app, { maxBytes = Infinity, pageOnly = false } = {}) {
+  const releases = [], unreadable = [], withheld = [];
   const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
+  const domains = privateDomains(app);
+  const pageGroup = domains.find(d => d.key === 'default')?.group;
   let bytes = 0;
-  for (const target of privateDomains(app)) {
+  for (const target of domains) {
     const topic = releasesTopic(target.domain);
     if (!bindings.has(topic)) continue;
+    if (pageOnly && target.group !== pageGroup) { withheld.push(topic); continue; }
     if (!app.holdsGroup(target.group)) { unreadable.push(topic); continue; }
     const branches = app.topic(topic)?.branches ?? {};
     for (const branch of Object.keys(branches).sort()) {
@@ -271,7 +305,7 @@ export async function capturePrivateReleases(app, { maxBytes = Infinity } = {}) 
         timestampMs: Number(record.timestampMs) || 0, files });
     }
   }
-  return { releases, unreadable, bytes };
+  return { releases, unreadable, withheld, bytes };
 }
 
 /**
@@ -284,7 +318,7 @@ function knownRelease(app, record) {
     for (const entry of Object.values(state.branches)) if (entry?.current?.treeRoot === record?.treeRoot) return entry.current;
   }
   const file = f => f && typeof f.path === 'string' && /^[0-9a-f]{64}$/u.test(f.hash ?? '') && Number.isSafeInteger(f.size) && f.size >= 0 &&
-    typeof f.type === 'string' && HEX32.test(f.content?.id ?? '');
+    typeof f.type === 'string' && contentIdOf(f.content) !== undefined;
   if (!record || typeof record.treeRoot !== 'string' || typeof record.entry !== 'string' || !Array.isArray(record.files) ||
       record.files.length === 0 || record.files.length > PRIVATE_RELEASE_MAX_FILES || !record.files.every(file) ||
       !record.files.some(f => f.path === record.entry))
@@ -333,7 +367,7 @@ async function privateReleaseReader(app, release) {
  */
 export function privateReleaseHistory(app, { group = 'default', branch = 'main' } = {}) {
   const target = domainFor(app, group);
-  if (!app.holdsGroup(target.group)) return [];
+  if (!readsDomain(app, target)) return [];
   const topic = releasesTopic(target.domain);
   const out = [];
   let revision = 0;

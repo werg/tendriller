@@ -204,17 +204,21 @@ async function dumpDatabase(app, dbRoot, rootHash, partition) {
  * policies) and each topic's binding with the program sources it names. A private page's tabs
  * run the generic shell, which knows no topics: the copy's genesis and programs come from here.
  * Program sources are public CAS content; they travel sealed in the seed all the same.
+ * A public copy (`publicCopy`) takes only the page's own domains: a declared key group's domains,
+ * topics and programs stay out of it.
  */
-async function privateLayout(app) {
+async function privateLayout(app, { publicCopy = false } = {}) {
   const defaultLabel = app.genesis.domains.find(d => d.isDefaultDomain)?.label;
-  const domains = app.genesis.domains.map(d => ({
+  const kept = app.genesis.domains.filter(d => !publicCopy || d.label === defaultLabel);
+  const keptDomains = new Set(kept.map(d => d.domain));
+  const domains = kept.map(d => ({
     domain: d.domain, isDefaultDomain: d.isDefaultDomain === true, topics: [...(d.topics ?? [])],
     ...(d.label === defaultLabel ? { page: true } : { policy: app.groupPolicy(d.label) ?? null }),
   }));
   const bindings = {}, modules = {};
   let bytes = 0;
   for (const [topic, b] of app.session.authority?.latest().registers.bindings ?? new Map()) {
-    if (isReleasesTopic(topic)) continue;
+    if (isReleasesTopic(topic) || !keptDomains.has(b.domain)) continue;
     bindings[topic] = { domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports ?? {}, builtins: b.builtins ?? {},
       ...(b.config !== undefined ? { config: b.config } : {}) };
     for (const ref of [b.module, ...Object.values(b.imports ?? {})]) {
@@ -233,12 +237,14 @@ async function privateLayout(app) {
 /**
  * The genesis domains and group policies of a copy made from `layout` (`privateLayout`): the
  * parent's domains and topics, under `group` (the copy's page key group) and a fresh key group
- * for each declared group (`newGroup()`).
+ * for each declared group (`newGroup()`). A public copy (`privateLog: false`) has the page's own
+ * domains, public, and no key groups.
  */
-export function layoutDomains(layout, { group, newGroup }) {
+export function layoutDomains(layout, { group, newGroup, privateLog = true }) {
   const domains = [], policies = [];
   for (const d of layout?.domains ?? []) {
-    const label = d.page ? group : newGroup();
+    if (!privateLog && !d.page) continue;
+    const label = !privateLog ? 'public' : d.page ? group : newGroup();
     domains.push({ domain: d.domain, label, isDefaultDomain: d.isDefaultDomain === true, topics: [...d.topics] });
     if (!d.page && d.policy) policies.push({ relation: 'group_policy', group: label, policy: d.policy });
   }
@@ -252,24 +258,29 @@ export function layoutDomains(layout, { group, newGroup }) {
  * Either way a private page's app comes along: each sealed release this device can read, opened
  * here and sealed again by the copy's owner under the copy's key groups (`releases`). A device
  * that can read none of the page's releases cannot copy its app (`PAGE_FORK_RELEASE_UNREADABLE`).
+ * A copy anyone reads (`publicCopy`, implied by `publicWrite`) publishes the app as public
+ * content, and never takes a declared key group's topics or releases, even from a member.
  */
-export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false } = {}) {
+export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
   let total = 0;
-  const { releases, unreadable } = await capturePrivateReleases(app, { maxBytes: FORK_MAX_RELEASE_BYTES });
+  const { releases, unreadable, withheld } = await capturePrivateReleases(app, { maxBytes: FORK_MAX_RELEASE_BYTES, pageOnly: publicCopy });
   if (unreadable.length > 0 && releases.length === 0) {
     throw refused('PAGE_FORK_RELEASE_UNREADABLE', 'This page’s app is sealed to keys this device does not hold, so a copy cannot carry it. Open the page here until it unlocks, or copy it from a device that opens it.');
   }
-  skipped.push(...unreadable);
+  skipped.push(...unreadable, ...withheld);
   if (starter === 'state') {
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
     const publicDomains = new Set(app.genesis.domains.filter(d => d.label === 'public').map(d => d.domain));
+    const ownGroup = app.genesis.domains.find(d => d.isDefaultDomain)?.label ?? null;
     for (const topic of [...bindings.keys()].sort()) {
       // The app's releases come along as `releases`, sealed again for the copy
       if (isReleasesTopic(topic)) continue;
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
+      // A key group's topics stay encrypted: a public copy never takes them, even from a member
+      if (publicCopy && group !== null && group !== ownGroup) { skipped.push(topic); continue; }
       const b = bindings.get(topic);
       const canCarryCas = Boolean(parentUrl) && publicDomains.has(b.domain) && group === null;
       if (canCarryCas) {
@@ -319,9 +330,12 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     skipped,
     ...(releases.length > 0 ? { releases } : {}),
     // A private page's tabs know its topics only from its sealed app: the copy's come from its log
-    ...(app.genesis.domains.some(d => d.label === 'public') ? {} : { layout: await privateLayout(app) }),
+    ...(app.genesis.domains.some(d => d.label === 'public') ? {} : { layout: await privateLayout(app, { publicCopy }) }),
     ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
-    ...(publicWrite ? { publicAccess: { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } } : {}),
+    // A public copy opens to readers (the host serves it to anyone once its log says so); one with
+    // anonymous participation also takes anyone's writes
+    ...(publicCopy || publicWrite ? { publicAccess: { openRead: true,
+      ...(publicWrite ? { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } : {}) } } : {}),
   };
 }
 
@@ -411,6 +425,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   // A copy opened by a device that knows no topics of its own (a private page's shell) binds the
   // parent's programs, from the sources the seed carries (each checked against its hash)
   const layoutBindings = bindLayout ? pending.layout?.bindings ?? {} : {};
+  const copyDomains = new Set(app.genesis.domains.map(d => d.domain));
   if (bindLayout) {
     for (const [hash, bytes] of Object.entries(pending.layout?.modules ?? {})) {
       if (await app.cas.put(bytes, [], 'public') !== hash) throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
@@ -419,7 +434,9 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {}), ...Object.keys(layoutBindings)])].sort();
   for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
-    const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutBindings[topic]?.domain;
+    // A layout topic of a domain the copy lacks (a key group's, in a public copy) stays out
+    const layoutDomain = copyDomains.has(layoutBindings[topic]?.domain) ? layoutBindings[topic].domain : undefined;
+    const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutDomain;
     const group = app.groupOfTopic(topic);
     // A topic the copy lacks, or of a key group this device is not in (an agent's copy), starts empty
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
@@ -448,7 +465,8 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     seeded.push(topic);
   }
   // The app of a private page: each release sealed again under this copy's key groups, by this
-  // device (the host stores only the new ciphertext). Each one done leaves the kept seed.
+  // device (the host stores only the new ciphertext), or on a public copy published as public
+  // content in its own public domain. Each one done leaves the kept seed.
   // A release of a domain the copy lacks, or of a key group this device is not in (an agent's
   // copy), stays behind, as such topics do
   while (Array.isArray(pending.releases) && pending.releases.length > 0) {
@@ -459,6 +477,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
   if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
+    if (pending.publicAccess.openRead && !app.openRoles.includes('reader')) await app.setOpenRoles([...app.openRoles, 'reader']);
     if (typeof app.setGuestWrites === 'function' && pending.publicAccess.guestWrites) {
       await app.setGuestWrites(pending.publicAccess.guestWrites);
     }
@@ -526,11 +545,13 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         }
         const starter = request.starter === 'follow' ? 'state' : request.starter ?? 'state';
         const publicWrite = request.publicWrite === true;
-        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : 'ro'}`;
+        // A copy anyone reads: what only a key group reads stays out of it
+        const publicCopy = publicWrite || request.publicRead === true;
+        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
             const parentUrl = configuration?.page_url ? new URL('/', configuration.page_url).href : null;
-            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}), ...(publicWrite ? { publicWrite: true } : {}) });
+            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}), ...(publicWrite ? { publicWrite: true } : {}), publicCopy });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
               parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };
