@@ -243,16 +243,19 @@ async function forkLayout(app) {
 export const layoutTopics = layout => Object.fromEntries(Object.entries(layout?.topics ?? {})
   .map(([topic, spec]) => [topic, spec.domain ? { module: null, domain: spec.domain } : { module: null }]));
 
-export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false } = {}) {
+export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
   let total = 0;
   if (starter === 'state') {
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
     const publicDomains = new Set(app.genesis.domains.filter(d => d.label === 'public').map(d => d.domain));
+    const ownGroup = app.genesis.domains.find(d => d.isDefaultDomain)?.label ?? null;
     for (const topic of [...bindings.keys()].sort()) {
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
+      // A key group's topics stay encrypted: a public copy never takes them, even from a member
+      if (publicCopy && group !== null && group !== ownGroup) { skipped.push(topic); continue; }
       // Private releases name content under this page's keys: the page's own is carried as files
       // (below); a declared group's has no group of the copy to go to
       if (RELEASES_TOPIC.test(topic)) { if (topic !== PAGE_RELEASES_TOPIC) skipped.push(topic); continue; }
@@ -524,11 +527,13 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         }
         const starter = request.starter === 'follow' ? 'state' : request.starter ?? 'state';
         const publicWrite = request.publicWrite === true;
-        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : 'ro'}`;
+        // A copy anyone reads: what only a key group reads stays out of it
+        const publicCopy = publicWrite || request.publicRead === true;
+        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
             const parentUrl = configuration?.page_url ? new URL('/', configuration.page_url).href : null;
-            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}), ...(publicWrite ? { publicWrite: true } : {}) });
+            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}), ...(publicWrite ? { publicWrite: true } : {}), publicCopy });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
               parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };
