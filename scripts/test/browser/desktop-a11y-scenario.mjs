@@ -3,7 +3,7 @@
 // terminal's log, reads the shortcut help, leaves the terminal for the taskbar, opens Files,
 // resizes and swaps the panes, minimises Files and closes the Terminal, and switches to the dark
 // theme in Settings. Focus is asserted after every step: it never lands on <body> and never gets
-// stuck. No mouse after the page loads (axe-core is not a dependency of this repo).
+// stuck. No mouse after the page loads. axe-core, zoom and forced colours follow in desktop-a11y-audit.mjs.
 // Wired into desktop-wm-e2e.test.mjs as checkA11y(owner).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
