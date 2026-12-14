@@ -357,4 +357,15 @@ test('Home unlock: the view asking Home closes as the secret opens the keys, and
   await assert.rejects(cancelled.ready, { code: 'HOME_CANCELLED' });
   assert.equal(early.popup.closed, true);
   assert.equal(early.toHome.some(m => m.type === 'done'), false);
+
+  // With the page log given, Home opens within the click, before any call to the page's Worker
+  const direct = homeLinkWindows({ unlocked: { unlocked: true } });
+  const calls = [];
+  const call = direct.session.extensions.call;
+  direct.session.extensions.call = (name, args) => { calls.push(name); return call(name, args); };
+  const now = requestHomeUnlock(direct.session, 'https://home.example/', { pageId: 'notes', logId: 'a'.repeat(64), win: direct.win });
+  assert.equal(direct.opened()?.origin, 'https://home.example', 'opened in the same task as the click');
+  assert.deepEqual(calls, []);
+  now.close();
+  await assert.rejects(now.ready, { code: 'HOME_CANCELLED' });
 });
