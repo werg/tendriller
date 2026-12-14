@@ -345,45 +345,58 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * history (`history`, an attached `watch --events`) and its view of others' writes stayed behind
  * until the next write anywhere on the log. Here the device pulls once, one lag after the latest
  * fact it holds that is not settled yet, plus `marginMs`: past the second the host keeps a pull's
- * last page (server/src/log-edge.ts). It backs off while the watermark stays behind (offline, or
- * another clock). Nothing waits on this: it only brings the settled view up to date.
+ * last page (server/src/log-edge.ts). Nothing waits on this: it only brings the settled view up to
+ * date, and an idle page makes no request.
+ *
+ * - A domain whose pull did not move its mark (a domain this device cannot decrypt keeps its
+ *   cursor; a refused or failed pull too) is left until its mark changes another way.
+ * - A watermark that moved but stays behind (another clock) is pulled again with back-off, at most
+ *   `maxRetries` times for the same fact.
+ *
  * Returns a stop function.
  */
-export function followNotaryFinality(app, { marginMs = 1_250, maxDelayMs = 60_000 } = {}) {
+export function followNotaryFinality(app, { marginMs = 1_250, maxRetries = 3 } = {}) {
   const lag = app.genesis?.watermarkLagMs;
   if (!(lag > 0) || typeof app.session?.watermarkOf !== 'function') return () => {};
   const domains = ['authority', ...app.genesis.domains.map(d => d.domain)];
   const now = () => (typeof app.session.serviceNowMs === 'function' ? app.session.serviceNowMs() : Date.now());
-  let timer = null, dueAt = Infinity, misses = 0, stopped = false, pulling = false;
-  const behind = () => {
-    let due = Infinity;
-    for (const domain of domains) {
-      const mark = app.session.watermarkOf(domain);
-      if (mark && mark.lastReceivedAtMs > mark.throughMs) due = Math.min(due, mark.lastReceivedAtMs + lag + marginMs);
-    }
-    return due;
+  const markOf = domain => app.session.watermarkOf(domain);
+  const markKey = mark => `${mark.lastReceivedAtMs}/${mark.throughMs}`;
+  // Per domain: the mark a pull left unchanged, and the retries for its latest fact
+  const stalled = new Map(), retries = new Map();
+  let timer = null, dueAt = Infinity, stopped = false, pulling = false;
+  const waiting = () => domains.filter(domain => {
+    const mark = markOf(domain);
+    return mark && mark.lastReceivedAtMs > mark.throughMs && stalled.get(domain) !== markKey(mark);
+  });
+  const dueOf = domain => {
+    const mark = markOf(domain);
+    const tries = retries.get(domain)?.atMs === mark.lastReceivedAtMs ? retries.get(domain).count : 0;
+    return tries > maxRetries ? Infinity : mark.lastReceivedAtMs + lag + marginMs * 2 ** tries;
   };
   const stop = () => { stopped = true; clearTimeout(timer); timer = null; stopChange(); stopStatus(); };
   const check = () => {
     if (stopped || pulling) return;
     if (app.status?.phase === 'closed') { stop(); return; }
-    const due = behind();
-    if (due === Infinity) { misses = 0; return; }
-    if (due >= dueAt) return;
+    const due = Math.min(Infinity, ...waiting().map(dueOf));
+    if (due === Infinity || due >= dueAt) return;
     clearTimeout(timer);
     dueAt = due;
-    // A pull that left the watermark behind waits longer each time
-    const delay = Math.max(due - now(), misses === 0 ? 0 : Math.min(maxDelayMs, marginMs * 2 ** misses));
     timer = setTimeout(() => {
-      const fired = dueAt;
       timer = null; dueAt = Infinity; pulling = true;
+      const before = new Map(waiting().map(domain => [domain, markOf(domain).throughMs]));
       void app.sync().catch(() => {}).finally(() => {
         pulling = false;
-        // A miss leaves a fact due by then unsettled; a fact received since is due later
-        misses = behind() <= fired ? misses + 1 : 0;
+        for (const [domain, throughMs] of before) {
+          const mark = markOf(domain);
+          if (!mark || mark.lastReceivedAtMs <= mark.throughMs) { retries.delete(domain); continue; }
+          if (mark.throughMs <= throughMs) { stalled.set(domain, markKey(mark)); continue; }
+          const kept = retries.get(domain);
+          retries.set(domain, { atMs: mark.lastReceivedAtMs, count: kept?.atMs === mark.lastReceivedAtMs ? kept.count + 1 : 1 });
+        }
         check();
       });
-    }, delay);
+    }, Math.max(0, due - now()));
     timer.unref?.();
   };
   const stopChange = app.onChange(check);
