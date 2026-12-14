@@ -336,6 +336,35 @@ export function windowWork(attestation, { name = shortKey } = {}) {
   return parts.length ? parts.join(' · ') : 'Nothing ran or was trusted';
 }
 
+const KIND_WORDS = Object.freeze({ file: 'file', dir: 'folder', symlink: 'link' });
+
+/**
+ * What a run read, for its provenance: `reads` is the OS run's `result.reads` (each `/mnt/…` path it
+ * looked up: `{ kind, contentRef, size, target? }`, or null for a path that was not there), and
+ * `readsOver` how many paths it read when there were too many to keep. Returns `{ summary, rows }`,
+ * rows `{ path, found, text }` sorted by path.
+ */
+export function describeReads(reads, { readsOver = null } = {}) {
+  if (!reads || typeof reads !== 'object') {
+    const summary = Number.isSafeInteger(readsOver) && readsOver > 0
+      ? `It read ${plural(readsOver, 'drive path')}, more than the OS keeps a list of.`
+      : 'This run kept no list of what it read.';
+    return Object.freeze({ summary, rows: Object.freeze([]) });
+  }
+  const rows = Object.keys(reads).sort().map(path => {
+    const e = reads[path];
+    if (e === null || typeof e !== 'object') return Object.freeze({ path, found: false, text: 'not there' });
+    const kind = KIND_WORDS[e.kind] ?? String(e.kind ?? 'entry');
+    const text = e.kind === 'symlink' && typeof e.target === 'string' ? `link to ${e.target}`
+      : e.kind === 'file' && Number.isFinite(e.size) ? `${kind}, ${formatBytes(e.size)}` : kind;
+    return Object.freeze({ path, found: true, text });
+  });
+  const found = rows.filter(r => r.found).length, missing = rows.length - found;
+  const summary = rows.length === 0 ? 'It read nothing from the drive.'
+    : `It read ${plural(found, 'path')} from the drive${missing ? ` and looked for ${missing} that ${missing === 1 ? 'was' : 'were'} not there` : ''}.`;
+  return Object.freeze({ summary, rows: Object.freeze(rows) });
+}
+
 /**
  * Build reproducibility: the build records of one recipe (same inputs), each `{ author, digest,
  * atMs }`. `mine` names this device's author. Returns `{ state, text }` with state `alone`

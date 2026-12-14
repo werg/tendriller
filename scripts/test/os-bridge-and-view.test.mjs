@@ -131,6 +131,9 @@ test('createOsBridge routes read-only runs ephemerally, commits mutations, and s
 });
 
 test('createOsBridge uses warm session.simulate() fast path for read-only commands (0 branch opens)', async () => {
+  // What a run read, as the OS keeps it (`result.reads`): the bridge passes it on as it is
+  const simReads = { '/mnt/shared': { kind: 'dir', contentRef: null, size: 0 }, '/mnt/shared/missing.h': null };
+  const keptReads = { '/mnt/shared/in.txt': { kind: 'file', contentRef: 'cas:sha256-' + '1'.repeat(64), size: 3 } };
   let branchesOpened = 0;
   let simulateCalls = 0;
   let simulated;
@@ -139,7 +142,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
     async readView() {
       return {
         async query(topic, req) {
-          if (topic === 'os/desktop') return { operationId:req.operationId, result: { stdout: 'committed\n', stderr: '', exitCode: 0, cwd: '/mnt/shared' } };
+          if (topic === 'os/desktop') return { operationId:req.operationId, result: { stdout: 'committed\n', stderr: '', exitCode: 0, cwd: '/mnt/shared', reads: keptReads } };
           return null;
         },
         release() {},
@@ -160,7 +163,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
         outcomes: [{ outcome: 'accepted' }],
         states: {
           'os/desktop': {
-            results: [{ result: { stdout: `sim:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared' } }],
+            results: [{ result: { stdout: `sim:${cmd}\n`, stderr: '', exitCode: 0, cwd: '/mnt/shared', reads: simReads } }],
             driveOutput: { commands: mutates ? [{ command: 'writeFile', path: '/shared/out.txt' }] : [] },
           },
         },
@@ -179,6 +182,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   assert.equal(ro.ok, true);
   assert.equal(ro.ephemeral, true);
   assert.equal(ro.stdout, 'sim:ls /mnt/shared\n');
+  assert.deepEqual(ro.reads, simReads, 'a preview run says what it read, a missing path as null');
   assert.equal(simulateCalls, 1);
   assert.equal(branchesOpened, 0);
   assert.equal(sharedSubmits, 0);
@@ -186,6 +190,7 @@ test('createOsBridge uses warm session.simulate() fast path for read-only comman
   const rw = await os.run('echo hi > /mnt/shared/out.txt', { mode: 'auto' });
   assert.equal(rw.ok, true);
   assert.equal(rw.ephemeral, false);
+  assert.deepEqual(rw.reads, keptReads, 'a committed run says what the kept run read');
   assert.equal(simulateCalls, 2);
   assert.equal(branchesOpened, 0);
   assert.equal(sharedSubmits, 1);

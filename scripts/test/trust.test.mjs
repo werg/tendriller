@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAgreement, buildMatch, checkProofSummary, explainCosts, formatBytes, namesText, progressText, runCheckProof, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { buildAgreement, buildMatch, checkProofSummary, describeReads, explainCosts, formatBytes, namesText, progressText, runCheckProof, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 const ADA = 'a'.repeat(64), BO = 'b'.repeat(64), CY = 'c'.repeat(64);
 const names = { [ADA]: 'Ada', [BO]: 'Bo', [CY]: 'Cy' };
@@ -203,6 +203,18 @@ test('the costs panel adds downloads and names steps by how they were known', ()
   assert.equal(windowWork(att({ executed: 3, claimed: 5, claimers: [ADA], verified: 1 }), { name }), '3 ran here · 5 trusted (Ada) · 1 checked');
   assert.equal(windowWork(att(), { name }), 'Nothing ran or was trusted');
   assert.equal(windowWork(null), 'Not counted yet');
+});
+
+test('what a run read lists each path it looked up, a missing one as not there', () => {
+  const reads = { '/mnt/shared/hello.c': { kind: 'file', contentRef: 'cas:sha256-' + '1'.repeat(64), size: 1536 }, '/mnt/shared': { kind: 'dir', contentRef: null, size: 0 },
+    '/mnt/shared/hello.h': null, '/mnt/shared/cur': { kind: 'symlink', contentRef: null, size: 0, target: 'hello.c' } };
+  const { summary, rows } = describeReads(reads);
+  assert.equal(summary, 'It read 3 paths from the drive and looked for 1 that was not there.');
+  assert.deepEqual(rows.map(r => [r.path, r.found, r.text]), [
+    ['/mnt/shared', true, 'folder'], ['/mnt/shared/cur', true, 'link to hello.c'], ['/mnt/shared/hello.c', true, 'file, 1.5 KB'], ['/mnt/shared/hello.h', false, 'not there']]);
+  assert.deepEqual(describeReads(null, { readsOver: 70 }), { summary: 'It read 70 drive paths, more than the OS keeps a list of.', rows: [] });
+  assert.equal(describeReads(undefined).summary, 'This run kept no list of what it read.');
+  assert.equal(describeReads({}).summary, 'It read nothing from the drive.');
 });
 
 test('builds of one recipe agree bit for bit, differ, or have one builder', () => {
