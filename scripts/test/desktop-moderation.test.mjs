@@ -4,7 +4,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
+import { withdrawSince } from '../../session/log-admission.mjs';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
@@ -250,6 +255,81 @@ test('a ban is an authority fact every replica applies; a guest cannot ban or ki
   await reopened.sync();
   assert.equal((await openWin(reopened, 'g3')).outcome, 'accepted');
   assert.deepEqual(Object.keys(await windows(executing)).sort(), ['g3', 'o1']);
+});
+
+// The undo scenario, given a withdrawSince (the module's, or a mutated copy of it)
+async function undoScenario(t, withdrawSince) {
+  const { owner, open } = await fixture(t);
+  const guestId = createLogIdentity();
+  const guest = await open(guestId);
+  const memberId = createLogIdentity();
+  await owner.admitMember({ principalHex: memberId.publicKeyHex, role: 'writer' });
+  const member = await open(memberId);
+  const pause = () => new Promise(resolve => setTimeout(resolve, 25));
+  const openWin = (app, id) => settle(app, update('wm', 'openWindow', { id, kind: 'gui', appName: 'fifteen', build }));
+  const saveOn = (app, id, pointId) => settle(app, update('wm', 'saveGui', { id, build, base: null, point: point(pointId) }));
+  assert.equal((await openWin(guest, 'early')).outcome, 'accepted');
+  await pause();
+  const since = Date.now();
+  await pause();
+  // The vandal's run: a window and a save on it; a member then builds on that window and keeps one of its own
+  assert.equal((await openWin(guest, 'late')).outcome, 'accepted');
+  assert.equal((await saveOn(guest, 'late', 'v1')).outcome, 'accepted');
+  await member.sync();
+  assert.equal((await openWin(member, 'own')).outcome, 'accepted');
+  const built = await settle(member, update('wm', 'saveGui', { id: 'late', build, base: 'v1', point: { ...point('m1'), parent: 'v1' } }));
+  assert.equal(built.outcome, 'accepted', built.rejectionCode);
+  await Promise.all([owner.sync(), guest.sync()]);
+
+  // Nearest refusals: a guest undoes nobody, and a subject must be a key or an account
+  await assert.rejects(withdrawSince(guest, { by: memberId.publicKeyHex, sinceMs: since }), /AUTHORITY/);
+  await assert.rejects(withdrawSince(owner, { by: 'Calm Otter 3f', sinceMs: since }), { code: 'WITHDRAW_INPUT_INVALID' }, 'a subject is a key or an account');
+
+  const undo = await withdrawSince(owner, { by: guestId.publicKeyHex, sinceMs: since });
+  assert.deepEqual([undo.withdrawn, undo.topics], [2, ['wm']], 'only the guest\'s facts since the time are withdrawn');
+  assert.deepEqual(undo.refused.map(r => [r.authorHex, r.topics]), [[memberId.publicKeyHex, ['wm']]], 'a fact built on them is listed as refused');
+  const trusting = await open(createLogIdentity(), new MemoryBytesStore(), TRUST);
+  const cold = await open();
+  for (const replica of [owner, guest, member, trusting, cold])
+    assert.deepEqual(Object.keys(await windows(replica)).sort(), ['early', 'own'], 'every replica folds the page without them');
+  // Nothing left to undo: no second authority fact
+  assert.equal((await withdrawSince(owner, { by: guestId.publicKeyHex, sinceMs: since })).withdrawn, 0, 'nothing already withdrawn is withdrawn again');
+}
+
+test('undo since a time withdraws only what a guest did after it, on every replica, and lists what others built on it; a guest cannot undo',
+  t => undoScenario(t, withdrawSince));
+
+// A copy of session/log-admission.mjs with one guard changed, importing its neighbours from where they are
+async function mutatedAdmission(t, fragment, replacement) {
+  const dir = new URL('../../session/', import.meta.url);
+  const source = readFileSync(new URL('log-admission.mjs', dir), 'utf8');
+  assert.equal(source.split(fragment).length - 1, 1, `the fragment ${fragment} matches exactly once`);
+  const copy = source.replace(fragment, replacement).replace(/from '(\.\.?\/[^']+)'/gu, (_, rel) => `from '${new URL(rel, dir).href}'`);
+  const folder = mkdtempSync(join(tmpdir(), 'moderation-mutant-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, 'log-admission.mjs');
+  writeFileSync(file, copy);
+  return (await import(pathToFileURL(file).href)).withdrawSince;
+}
+
+const UNDO_MUTATIONS = [
+  ['.filter(c => (c.authorTimeMs ?? 0) >= sinceMs && c.withdrawn !== true)', '.filter(c => c.withdrawn !== true)', 'only the guest\'s facts since the time are withdrawn'],
+  ['(account !== null ? c.credentialAccount === account : c.authorHex === subject)', '(account !== null ? c.credentialAccount === account : true)', 'only the guest\'s facts since the time are withdrawn'],
+  ['others.has(c.factId) && !accepted(c)', 'false', 'a fact built on them is listed as refused'],
+  ['(c.authorTimeMs ?? 0) >= sinceMs && c.withdrawn !== true', '(c.authorTimeMs ?? 0) >= sinceMs', 'nothing already withdrawn is withdrawn again'],
+  ['if (!WITHDRAW_SUBJECT.test(subject) || ', 'if (', 'a subject is a key or an account'],
+];
+
+test('undo since a time: every guard, mutated, fails its designated assertion', async t => {
+  for (const [fragment, replacement, designated] of UNDO_MUTATIONS) {
+    const mutant = await mutatedAdmission(t, fragment, replacement);
+    const cleanups = [];
+    const error = await undoScenario({ after: fn => cleanups.push(fn) }, mutant).then(() => null, e => e);
+    for (const fn of cleanups.reverse()) await fn();
+    assert.ok(error, `the mutation for "${designated}" survived`);
+    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
+    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
+  }
 });
 
 test('the guest name an admin sees comes from the key, never from what the guest says', async () => {
