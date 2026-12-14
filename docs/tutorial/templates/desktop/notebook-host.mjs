@@ -32,7 +32,7 @@ export function kernelRequest(request) {
       throw refusal('kernel:invalid_request', 'The notebook names no run.');
     return { op: 'trust', operationId: request.operationId };
   }
-  if (request.op === 'end-comparisons') return { op: 'end-comparisons' };
+  if (request.op === 'end-comparisons' || request.op === 'sweep-comparisons') return { op: request.op };
   if (request.op === 'end-as-of') {
     if (typeof request.cell !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(request.cell))
       throw refusal('kernel:invalid_request', 'The notebook names an invalid cell.');
@@ -67,9 +67,11 @@ export function kernelRequest(request) {
  *   who(mode)                      the display name of the person running cells here
  *   trust(mode, operationId)       { state, label } of a signed run (the Desktop's trust badge)
  *   now()                          the time, for "as of" (Date.now)
+ *   list(mode)                     every process, { [pid]: proc } (to find comparisons left running)
+ *   deviceKey(mode)                this device's signing key, as forks record it in `ownerKey`
  */
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs',
-  writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now() }) {
+  writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now(), list = null, deviceKey = null }) {
   function transport(mode, runs = null) {
     return {
       async get(pid) { return (await read(mode, pid)).proc ?? null; },
@@ -146,12 +148,32 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     if (!comparisons.has(key)) comparisons.set(key, new Map());
     return comparisons.get(key);
   };
+  // A comparison's fork runs in a window of its own; the prefix keeps its pids apart from the
+  // window's kernels however long the window id is.
+  const asOfWindow = win => `asof-${win.id}`;
+
+  /**
+   * The comparison forks a closed tab or a crash left running: processes this device forked
+   * (`parentPid` and `ownerKey`, as the process tree recorded the fork) whose pid is in this
+   * window's comparison namespace and that no comparison open in this tab owns.
+   */
+  async function leftComparisons(mode, win) {
+    if (typeof list !== 'function' || typeof deviceKey !== 'function') return [];
+    const key = await deviceKey(mode);
+    if (typeof key !== 'string' || !key) return [];
+    const prefix = kernelPid(asOfWindow(win), 'x').slice(0, -1);
+    const open = new Set(comparisonsOf(mode, win).values());
+    return Object.values((await list(mode)) ?? {}).filter(proc => record(proc) && typeof proc.pid === 'string' &&
+      typeof proc.parentPid === 'string' && proc.ownerKey === key && proc.pid.startsWith(prefix) &&
+      !['exited', 'killed'].includes(proc.status) && !open.has(proc.pid)).map(proc => proc.pid);
+  }
+
   async function endComparison(mode, win, cell) {
     const open = comparisonsOf(mode, win);
     const pid = open.get(cell);
     if (!pid) return false;
     const program = programs()?.[KERNEL_PROGRAM];
-    const ended = await createKernelSession({ transport: transport(mode), window: `${win.id}-asof`,
+    const ended = await createKernelSession({ transport: transport(mode), window: asOfWindow(win),
       descriptorRef: program?.descriptorRef ?? null, topic }).end(pid);
     open.delete(cell);
     return ended;
@@ -161,6 +183,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return async (raw, { signal = null, progress = null } = {}) => {
       const request = kernelRequest(raw);
       if (request.op === 'end-as-of') return { ended: await endComparison(mode, win, request.cell) };
+      if (request.op === 'sweep-comparisons') {
+        const pids = await leftComparisons(mode, win);
+        const session = createKernelSession({ transport: transport(mode), window: asOfWindow(win),
+          descriptorRef: programs()?.[KERNEL_PROGRAM]?.descriptorRef ?? null, topic });
+        let ended = 0;
+        for (const pid of pids) if (await session.end(pid)) ended++;
+        return { ended };
+      }
       if (request.op === 'end-comparisons') {
         const cells = [...comparisonsOf(mode, win).keys()];
         const results = await Promise.allSettled(cells.map(cell => endComparison(mode, win, cell)));
@@ -203,8 +233,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         await endComparison(mode, win, cell);
         // The fork's pid is known before it exists, so a run that fails after forking still ends it.
         const id = globalThis.crypto.randomUUID();
-        comparisonsOf(mode, win).set(cell, kernelPid(`${win.id}-asof`, id));
-        const result = await session(`${win.id}-asof`, () => id).execute({
+        comparisonsOf(mode, win).set(cell, kernelPid(asOfWindow(win), id));
+        const result = await session(asOfWindow(win), () => id).execute({
           named: { ...named, ...point }, cell, source, intent: 'restore', signal, onProgress: progress,
         }).catch(async error => {
           await endComparison(mode, win, cell).catch(() => {});

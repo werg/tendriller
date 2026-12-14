@@ -28,7 +28,7 @@ function fakeDesktop({ drive = false } = {}) {
         const at = from.stepHistory.find(entry => entry.step === args.fromStep && entry.checkpointRoot === args.fromCheckpointRoot);
         if (!at) throw Error('no such step');
         next[args.childPid] = { ...structuredClone(from), pid: args.childPid, step: at.step, checkpointRoot: at.checkpointRoot,
-          stdout: at.stdout, count: at.count, stepHistory: [], forkedFrom: args.pid };
+          stdout: at.stdout, count: at.count, stepHistory: [], parentPid: args.pid, ownerKey: desk.author };
         kept(next[args.childPid]);
       } else if (command === 'signal') {
         if (args.signal === 'SIGKILL') Object.assign(next[args.pid], { status: 'killed', waitReason: null, exitCode: 137 });
@@ -50,9 +50,11 @@ function fakeDesktop({ drive = false } = {}) {
     return next;
   }
   const desk = {
-    log, procs, clock, refuse: null,
+    log, procs, clock, refuse: null, author: 'device-a',
     deps: {
       now: () => clock.now,
+      list: async () => structuredClone(procs),
+      deviceKey: () => desk.author,
       programs: () => ({ [KERNEL_PROGRAM]: { descriptorRef: 'cas:sha256-' + 'a'.repeat(64), kind: 'program' } }),
       async read(mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: lastOpId, vfs: null } }; },
       async simulate(mode, submission) {
@@ -168,7 +170,7 @@ test('as of a time runs the cell on a fork of the kernel from then, and the pres
   const then = await run({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
   assert.equal(then.point.step, 3, 'the last state between cells at least 5 minutes old');
   assert.deepEqual(then.reply.outputs, [{ output_type: 'stream', name: 'stdout', text: 'x #3\n' }]);
-  assert.equal(then.kernel.window, 'w1-asof');
+  assert.equal(then.kernel.window, 'asof-w1');
   assert.notEqual(then.kernel.pid, kernel.pid);
   assert.deepEqual(desk.log.submitted.at(-2).updates.map(update => update.command), ['fork']);
   assert.equal(desk.log.submitted.at(-2).updates[0].input.arguments.fromStep, 3);
@@ -220,6 +222,38 @@ test('a comparison\'s kernel fork ends when it closes, when the cell is compared
   assert.deepEqual(running(), [kernel.pid], 'closing the window ends every comparison it made');
   assert.deepEqual(await run({ op: 'end-comparisons' }), { ended: 0 });
   assert.throws(() => kernelRequest({ op: 'end-as-of', cell: '../a' }), error => error.code === 'kernel:invalid_request');
+});
+
+test('opening a notebook ends the comparison forks this device left running, and nothing else', async () => {
+  const desk = fakeDesktop();
+  const before = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  let kernel = (await before({ op: 'execute', cell: 'a', source: 'x' })).kernel;
+  desk.clock.now += 10 * 60_000;
+  kernel = (await before({ op: 'execute', cell: 'b', source: 'y', named: kernel })).kernel;
+  const left = await before({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  desk.author = 'device-b';
+  const peers = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  desk.author = 'device-a';
+  // A process in the namespace that is no fork, and the window's own kernel restored by a fork.
+  desk.procs['nb-asof-w1-spawned'] = { pid: 'nb-asof-w1-spawned', status: 'waiting', ownerKey: 'device-a', stepHistory: [] };
+  const earlier = desk.procs[kernel.pid].stepHistory.find(entry => entry.step === 2);
+  const restored = (await before({ op: 'execute', cell: 'b', source: 'y', named: { ...kernel, step: 2, checkpointRoot: earlier.checkpointRoot },
+    intent: 'restore' })).kernel;
+  assert.ok(desk.procs[restored.pid].parentPid, 'the restored kernel is a fork by this device too');
+
+  // The tab reloads: a new host, with one comparison opened before the sweep reaches it.
+  const after = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const open = await after({ op: 'execute-as-of', cell: 'b', source: 'y', named: kernel, minutesAgo: 5 });
+  const signed = desk.log.submitted.length;
+  assert.deepEqual(await after({ op: 'sweep-comparisons' }), { ended: 1 });
+  assert.deepEqual(desk.log.submitted.slice(signed).map(entry => entry.updates.map(update => [update.command, update.input.arguments])),
+    [[['signal', { pid: left.kernel.pid, signal: 'SIGKILL' }]]]);
+  assert.equal(desk.procs[left.kernel.pid].status, 'killed');
+  assert.equal(desk.procs[peers.kernel.pid].status, 'waiting', "another device's comparison is its own");
+  assert.equal(desk.procs['nb-asof-w1-spawned'].status, 'waiting', 'a pid in the namespace is not enough');
+  assert.equal(desk.procs[restored.pid].status, 'waiting', "the window's kernel is not a comparison");
+  assert.equal(desk.procs[open.kernel.pid].status, 'waiting', 'an open comparison is kept');
+  assert.deepEqual(await after({ op: 'sweep-comparisons' }), { ended: 0 });
 });
 
 test('a Desktop without the kernel program says so', async () => {
