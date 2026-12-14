@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { pageStatus } from '../../session/page-session.mjs';
-import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
+import { admissionExtensions } from '../../session/log-admission.mjs';
+import { BASE, handKeys, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
 
 const add = text => ({ command: 'add', arguments: { text } });
 
@@ -90,4 +91,33 @@ test('an agent the owner left before keying it says missing-keys while its write
   await back.app.sync();
   assert.deepEqual(back.app.topic('notes').map(n => n.text), ['waits for a key']);
   for (const s of [agent, back]) await s.app.close();
+});
+
+test('waiting for keys counts only the groups a device is entitled to: an agent left out of an owner-only journal is ready, a new owner device waits until keyed', { timeout: 60_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
+  const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = (fetch, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch, ...extra });
+  const waiting = async page => (await admissionExtensions(page.app).methods['admission.state']()).waitingForKeys;
+  host.agents.add('agent:a1');
+  const owner = await open(host.fetchAs('acct:owner'));
+  const agent = await open(host.fetchAs(null), { identity: createLogIdentity(), ...host.agentRoutes('a1') });
+  await handKeys(owner);
+  await agent.app.sync();
+  const journal = agent.app.groupOfTopic('journal');
+  assert.equal(owner.app.holdsGroup(journal), true);
+  assert.ok(owner.app.session.authority.latest().registers.groups.get(journal).currentEpoch > 0, 'the owner keyed the journal');
+  assert.equal(agent.app.holdsGroup(journal), false);
+  assert.equal(await waiting(agent), false, 'the agent holds the page key; the journal is not its to wait for');
+  // A new device of the owner's account is entitled to the journal: it waits until a member keys it
+  const laptop = await open(host.fetchAs('acct:owner'));
+  assert.equal(laptop.app.holdsGroup(journal), true);
+  assert.equal(await waiting(laptop), true, 'joined, with no key yet');
+  await handKeys(owner);
+  await laptop.app.sync();
+  assert.equal(await waiting(laptop), false);
+  assert.equal(await waiting(agent), false);
+  for (const s of [owner, agent, laptop]) await s.app.close();
 });

@@ -118,12 +118,19 @@ async function keyringIdentity(app, secret) {
   try { return deriveKeyring(bytes, app.logId); } finally { bytes.fill(0); }
 }
 
-/** Whether this device lacks a key it needs to read the page: a group's current epoch, or a fact it stopped at. */
+/**
+ * Whether this device lacks a key it needs to read the page: the current epoch of a group it is
+ * entitled to, or a fact it stopped at. A group whose policy leaves this device out (an owner-only
+ * journal, `agents: false` for an agent) is never sealed to it, and one with no epoch yet has no key
+ * to wait for: neither keeps the device waiting.
+ */
 function needsKeys(app) {
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups || groups.size === 0) return false;
   if (app.status.awaitingKeys) return true;
-  for (const [group, g] of groups) if (app.session.getGroupKey(group, g.currentEpoch) === null) return true;
+  for (const [group, g] of groups) {
+    if (g.currentEpoch > 0 && app.holdsGroup(group) && app.session.getGroupKey(group, g.currentEpoch)?.epoch !== g.currentEpoch) return true;
+  }
   return false;
 }
 
