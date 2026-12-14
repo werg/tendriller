@@ -76,6 +76,8 @@ export const PAGE_HOST_SETTLEMENT = Object.freeze({ slackMs: 300_000, intervalMs
  * windows (`slackMs`, `intervalMs`, `maxFutureSkewMs`), never who signs. A page whose app brings
  * its own policy (Chronolog OS's `osSettlement`) passes `timing` as a function of the page info:
  * on an `owners` page it gets the info without the host's anchor key, so it never names the host.
+ * A test host names shorter windows of its own (`settlementWindows`, server/src/log-anchors.ts
+ * `testSettlementWindows`); a deployed host names none, and `timing` still overrides them.
  */
 export function pageSettlement(page, timing = {}) {
   if (typeof timing === 'function') {
@@ -85,7 +87,8 @@ export function pageSettlement(page, timing = {}) {
   const windows = Object.fromEntries(SETTLEMENT_TIMING.filter(k => timing?.[k] !== undefined).map(k => [k, timing[k]]));
   if (page?.finality === 'owners') return { ...DEFAULT_SETTLEMENT, ...windows };
   if (typeof page?.anchorKeyHex !== 'string') throw Object.assign(Error("This page's host named no anchoring key, so its log has no signer"), { code: 'PAGE_FINALITY_KEY_MISSING' });
-  return notaryPolicy(page.anchorKeyHex, { ...PAGE_HOST_SETTLEMENT, ...windows });
+  const host = Object.fromEntries(SETTLEMENT_TIMING.filter(k => Number.isSafeInteger(page.settlementWindows?.[k])).map(k => [k, page.settlementWindows[k]]));
+  return notaryPolicy(page.anchorKeyHex, { ...PAGE_HOST_SETTLEMENT, ...host, ...windows });
 }
 
 /** The page waits for a device that holds its log's whole history to give the host its log back. */

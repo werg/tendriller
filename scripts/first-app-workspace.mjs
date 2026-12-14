@@ -10,6 +10,7 @@ import { QUALIFICATION_SOCKET_ENV, qualificationSocketPath, connectQualification
 import { createSignalQualification, qualifyFirstAppSignals } from './first-app-signals.mjs';
 import {qualifyFirstAppMedia} from './first-app-media.mjs';
 import { qualifyFirstAppPublication } from './first-app-publication.mjs';
+import { FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 
 export const EVIDENCE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII=', 'base64');
 export async function prepareWorkspaceQualification({ app, slug, feedback, network }) {
@@ -162,7 +163,7 @@ export async function qualifyFirstAppWorkspace({ app, slug, primary, journal, pu
       const inspection = await operation.inspect();
       if (inspection.opId !== opId || inspection.authorTimestampMs !== authorTimestampMs) throw Error('Original signed intent changed');
       return inspection.finalized;
-    }, { id: offline, opId: originalOffline.opId, authorTimestampMs: originalOffline.authorTimestampMs }), { timeout: 30000 }).toBe(true);
+    }, { id: offline, opId: originalOffline.opId, authorTimestampMs: originalOffline.authorTimestampMs }), { timeout: FIRST_APP_SETTLE_WAIT_MS }).toBe(true);
     passed('native program/hub shutdown is clean, saved local work and draft survive, automatic peer convergence needs no replacement intent');
 
     if (network) {

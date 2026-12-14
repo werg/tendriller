@@ -23,6 +23,16 @@ const require = createRequire(import.meta.url);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export const DEFAULT_FIXTURE_PORT = 8790;
+/**
+ * The windows of page logs on the first-app runs' host (`startPackedHost({ pageSettlement })`). A
+ * write is final once the host's window behind it closes, so the runs that check the host settles a
+ * write wait a few windows (`FIRST_APP_SETTLE_WAIT_MS`), not the default five minutes. The window
+ * still outlasts the run's deliberately late writes (an earlier-dated note or SQL change submitted
+ * after later ones, an offline save): a write that reaches the host after its window closed is
+ * refused as late.
+ */
+export const FIRST_APP_PAGE_SETTLEMENT = Object.freeze({ slackMs: 30_000, intervalMs: 1_000 });
+export const FIRST_APP_SETTLE_WAIT_MS = 3 * FIRST_APP_PAGE_SETTLEMENT.slackMs;
 export const serviceOrigin = (port = DEFAULT_FIXTURE_PORT) => `https://service.localhost:${port}`;
 export const FIXTURE_OWNER = Object.freeze({ account: 'e2e-owner', email: 'owner@example.test', token: 'tendriller-local-e2e-session' });
 
@@ -121,7 +131,10 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   // default proxy is dependency-free and gate-inert.
   proxyScript = FIRST_APP_WEBSOCKET_PROXY_WORKER,
   // Scopes the synthetic OAuth client may hold (chaos adds applications:read/write for hosted MCP).
-  oauthScopes = ['tendrils:create', 'tendrils:list'] }) {
+  oauthScopes = ['tendrils:create', 'tendrils:list'],
+  // Windows `{ slackMs, intervalMs }` for page logs created on this host (TEST_PAGE_SETTLEMENT_JSON):
+  // a run that checks the host settles a write passes them; others keep the default.
+  pageSettlement } = {}) {
   const SERVICE = serviceOrigin(port);
   // Use the public runtime API directly: address-printing in the dev CLI needs
   // network-interface inspection that restricted execution hosts may disallow.
@@ -154,6 +167,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
         ...engineModules,
         bindings: { ...workerOptions.bindings, PUBLIC_BASE: SERVICE, PAGE_BASE_DOMAIN: 'pages.localhost',
           OAUTH_SIGNING_JWK: JSON.stringify(oauthJwk), OAUTH_CONFIG_JSON: JSON.stringify(oauthConfiguration), HOST_ATTESTATION_KEY: attestationKey,
+          ...(pageSettlement ? { TEST_PAGE_SETTLEMENT_JSON: JSON.stringify(pageSettlement) } : {}),
           ...(kit ? { SERVICE_SOURCE_COMMIT: kit.composition.core.source, SERVICE_COMPOSITION_ID: kit.composition.id } : {}) } },
     ],
   }), resourcePersistencePath: join(directory, 'host-state'), resourceTmpPath: join(directory, 'host-tmp'),

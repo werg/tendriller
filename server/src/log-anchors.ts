@@ -34,6 +34,25 @@ const ANCHOR_CLOSE_KEY = 'log_anchor_close';
 const DEFAULT_INTERVAL_MS = 60_000;
 const DEFAULT_SLACK_MS = 600_000;
 
+/** A loopback service origin: a developer's or a test run's own host, never a deployment. */
+const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|[\w.-]+\.localhost)$/u;
+
+/**
+ * The windows a test host gives the page logs created on it (`TEST_PAGE_SETTLEMENT_JSON`,
+ * `{ "slackMs": 30000, "intervalMs": 1000 }`), or null for the default (session/log-page.mjs
+ * `PAGE_HOST_SETTLEMENT`). An end-to-end run that checks that the host settles a write needs it to
+ * settle within the run; nothing in a page waits for finality. Honoured only on a loopback service
+ * origin, so a deployed host (production, staging, a preview) always gives pages the default.
+ */
+export function testSettlementWindows(env: Pick<Env, 'PUBLIC_BASE' | 'TEST_PAGE_SETTLEMENT_JSON'>): { slackMs: number; intervalMs: number } | null {
+  const raw = env.TEST_PAGE_SETTLEMENT_JSON?.trim();
+  if (!raw || !LOOPBACK_HOST.test(new URL(env.PUBLIC_BASE).hostname)) return null;
+  const { slackMs, intervalMs } = JSON.parse(raw) as { slackMs?: unknown; intervalMs?: unknown };
+  const within = (v: unknown, min: number, max: number): v is number => Number.isSafeInteger(v) && (v as number) >= min && (v as number) <= max;
+  if (!within(slackMs, 1_000, 600_000) || !within(intervalMs, 10, 60_000)) throw Error('TEST_PAGE_SETTLEMENT_JSON names slackMs (1000-600000) and intervalMs (10-60000) in ms');
+  return { slackMs, intervalMs };
+}
+
 /** The page's finality setting: what a log created on it names in its genesis. */
 export function pageFinality(t: Tendril): PageFinality {
   return t.db.get<PageFinality>(FINALITY_KEY, 'host') === 'owners' ? 'owners' : 'host';

@@ -1,6 +1,6 @@
 import { NotarySignalRoom } from './notary-signals';
 import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
-import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue } from './log-anchors';
+import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
 import { createPureR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
@@ -1037,7 +1037,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     // A team's page or Home: catch up with a roster change its Home did not take yet
     catchUpTeamRoster(tendril);
     return json({
-      logId, ...serviceKeys(tendril), accountId, role: 'agent',
+      logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent',
       // An agent appears under its handle on the page, with no prompt
       name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one
@@ -1297,6 +1297,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // The log its administrators deleted last: a device that kept it does not bring it back
       ...(logId === null && tendril.db.get<string | null>(LAST_DELETED_LOG_KEY, null) ? { deletedLogId: tendril.db.get<string>(LAST_DELETED_LOG_KEY, '') } : {}),
       ...serviceKeys(tendril),
+      ...settlementWindows(tendril),
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
@@ -1481,6 +1482,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
 function serviceKeys(tendril: Tendril): { issuerPublicKeyHex: string; anchorKeyHex: string; finality: 'owners' | 'host' } {
   const key = serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex;
   return { issuerPublicKeyHex: key, anchorKeyHex: key, finality: pageFinality(tendril) };
+}
+
+/** A test host's page-log windows (log-anchors.ts `testSettlementWindows`), which a log the page creates names. */
+function settlementWindows(tendril: Tendril): { settlementWindows?: { slackMs: number; intervalMs: number } } {
+  const windows = testSettlementWindows(tendril.env);
+  return windows ? { settlementWindows: windows } : {};
 }
 
 /** The anchor interval of the host's policy in a genesis (Chronolog's default when it names none). */

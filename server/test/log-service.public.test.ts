@@ -23,6 +23,7 @@ import {
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, signalHostWarm, sweepPageLogContent } from '../src/log-service';
+import { testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
 const notes = {
@@ -203,9 +204,24 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(before).toMatchObject({ logId: null, accountId: h.account, role: 'owner', finality: 'host' });
     expect(before.issuerPublicKeyHex).toMatch(/^[0-9a-f]+$/);
     expect(before.anchorKeyHex).toBe(before.issuerPublicKeyHex);
+    // A host that is not a test host names no windows of its own: pages take the default
+    expect(before).not.toHaveProperty('settlementWindows');
     const genesis = await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
     expect((await page(false)).logId).toBe(genesis.logId);
     expect(await page(true)).toMatchObject({ logId: genesis.logId, accountId: null, role: null, issuerPublicKeyHex: before.issuerPublicKeyHex, anchorKeyHex: before.anchorKeyHex });
+  });
+
+  it('gives page logs a test host\'s short windows only on a loopback origin: production and staging keep the default', () => {
+    const windows = JSON.stringify({ slackMs: 30_000, intervalMs: 1_000 });
+    for (const base of ['https://service.localhost:8790', 'http://127.0.0.1:8787', 'https://localhost'])
+      expect(testSettlementWindows({ PUBLIC_BASE: base, TEST_PAGE_SETTLEMENT_JSON: windows })).toEqual({ slackMs: 30_000, intervalMs: 1_000 });
+    // A deployed host ignores the setting, whatever its configuration says
+    for (const base of ['https://tendriller.dev', 'https://staging.tendriller.dev', 'https://localhost.example.com', 'https://evil.localhost.example'])
+      expect(testSettlementWindows({ PUBLIC_BASE: base, TEST_PAGE_SETTLEMENT_JSON: windows })).toBeNull();
+    expect(testSettlementWindows({ PUBLIC_BASE: 'https://service.localhost' })).toBeNull();
+    // A test host that names windows outside the bounds fails loudly instead of using the default
+    for (const bad of [{ slackMs: 0, intervalMs: 1_000 }, { slackMs: 30_000 }, { slackMs: 1.5e3, intervalMs: 5 }, { slackMs: '30000', intervalMs: 1_000 }])
+      expect(() => testSettlementWindows({ PUBLIC_BASE: 'https://service.localhost', TEST_PAGE_SETTLEMENT_JSON: JSON.stringify(bad) })).toThrow(/TEST_PAGE_SETTLEMENT_JSON/u);
   });
 
   it('pushes relayed signals to hibernating signal sockets, allows public read-only watches, and refuses outsiders on private logs or sends', async () => {
