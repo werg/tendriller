@@ -120,7 +120,7 @@ const result = await approveSqlProposal(session, { id: proposed.id });
 To compose this with an existing application, pass `programModule` and `module` to `sqlProposals`. The inventory starter wraps its own pinned command program this way, retaining RLS, named commands, and its normal read projection. The coordinator adds the approval command and conflict review surface.
 
 ### Deterministic guarantees
-Every SQLite invocation inside `TopicKernel` is 100% deterministic across browsers, Node, and Cloudflare Workers regardless of host OS or timezone:
+Every SQLite invocation inside a page log's fold is 100% deterministic across browsers, Node, and Cloudflare Workers regardless of host OS or timezone:
 - **Introspection:** **`actor()`**, **`op_id()`**, **`operation_id()`**, **`op_time()`**, **`tx_visibility()`**, **`chronolog_can(cap[, actor])`**, **`chronolog_topic(name)`**, **`chronolog_topic_last_op(name)`**, **`chronolog_op(op_id)`**, **`chronolog_author_last_op([actor])`**, and **`chronolog_topic_query(topic, input_json)`** plus read-only virtual tables `chronolog_tx` and `chronolog_topics` are bound by the host kernel. Receipt and last-operation lookups read canonical execution state committed alongside topics. `chronolog_history` is available only as a local top-level query diagnostic; reductions, assumptions and nested queries see an empty table. Store any history needed by future transitions or durable UI feeds explicitly in topic state.
 - **`datetime('now')`** and **`'localtime'`** are pinned to the operation's UTC `authorTimestampMs`.
 - **`random()` / `randomblob()`** are disabled.

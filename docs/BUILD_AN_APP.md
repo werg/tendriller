@@ -336,7 +336,7 @@ Pages that keep long-lived browser state (such as an active WebRTC video/audio c
 
 For on-device speech recognition in page code, load `const { bindDictation, transcribeAudio } = await window.tendril.loadVoice()` rather than bundling a second WASM model; it shares the tab's verified Cactus Whistle worker and captures 16 kHz PCM directly via `AudioWorklet`. See [voice & hands-free](HANDS_FREE.md).
 
-For third-party service integrations (GitHub, Google, Linear, Notion, Slack, Spotify, Strava, etc., or BYO OAuth 2.1) and GitHub/Google org or team page admission, discuss the Tier A (`agent-held`, zero-trust) vs. Tier B (`host-brokered`, wrapped `K_conn` with `personal` or `page` custody) trade-offs with the user in chat and configure the chosen tier via API or `tendril connection connect`; an administrator sets org or team page admission rules on the page's log (`org_group_role`). See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
+For third-party service integrations (GitHub, Google, Linear, Notion, Slack, Spotify, Strava, etc., or BYO OAuth 2.1) and GitHub/Google org or team page admission, discuss the Tier A (`agent-held`, zero-trust) vs. Tier B (`host-brokered`, wrapped `K_conn` with `personal` or `page` custody) trade-offs with the user in chat and configure the chosen tier via API or `tendril connection connect`; an administrator sets org or team page admission rules on the page's log (grants to `org:<group>`). See [outbound OAuth & org tie-ins](OAUTH_CONNECTIONS.md).
 
 ## 5. Give the ready page URL to the person
 

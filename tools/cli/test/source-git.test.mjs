@@ -39,8 +39,8 @@ async function ownerPort(app) {
 async function openSourceLog({ privateLog = false } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const label = privateLog ? Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('') : 'public';
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', label, isDefaultDomain: true, topics: ['notes', 'source'] }] });
+  const content = privateLog ? { group: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('') } : 'public';
+  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['notes', 'source'] }] });
   const builtins = createBuiltinRuntime();
   const openApp = async identity => {
     const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), builtins, syncIntervalMs: 0 });

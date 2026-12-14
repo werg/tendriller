@@ -9,7 +9,7 @@ import { openNativePage } from '../native-page.mjs';
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, privateReducers, paranoid = false, ownerGrant, groups: givenGroups, access = null } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
@@ -32,7 +32,6 @@ export async function initializePageData(context, { imports, topics, browserFirs
     // The owner's first browser creates a browser-first log: set these once it exists
     throw Object.assign(Error('A browser-first page takes paranoid mode, the owner grant and its access level after its first open: run `tendril page paranoid <slug> on`, `tendril page owner-grant <slug> <role>` or `tendril page access <slug> <level>` then.'), { code: 'page_setting_browser_first' });
   }
-  void privateReducers; // A private log's bindings are under its key group already
   const marker = { applicationId: context.page.applicationId, publicKey: context.signer.publicKey, creator: browserFirst ? 'browser' : 'agent' };
   const existing = await context.readPrivate('initialized.json', true);
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {

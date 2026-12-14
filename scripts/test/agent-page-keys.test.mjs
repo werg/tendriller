@@ -77,7 +77,9 @@ test('an agent the owner left before keying it says missing-keys while its write
   await agent.app.sync();
   assert.match(agent.app.status.syncError ?? '', /^MISSING_GROUP_KEY/u, 'nobody online holds the key');
   assert.equal(agent.app.status.pendingOperations, 1);
-  assert.equal(agent.app.status.awaitingKeys, false, 'Chronolog\'s read-side flag stays false: nothing it reads is sealed yet');
+  // Chronolog names the key the queued write needs (`missingKeys`), so `awaitingKeys` says it too
+  assert.equal(agent.app.status.awaitingKeys, true, 'the queued write waits for a key');
+  assert.equal(agent.app.status.missingKeys.length, 1);
   assert.equal(pageStatus(agent.app).keyState, 'missing-keys', 'the device needs a group key it does not hold');
   // A remote session (a tab, an attached terminal) sees only the status: the sync error says it too
   assert.equal(pageStatus({ isMember: () => true }, agent.app.status).keyState, 'missing-keys');

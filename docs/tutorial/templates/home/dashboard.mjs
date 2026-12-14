@@ -2651,7 +2651,7 @@ async function readDirectory() {
     const ready = active.size;
     bridgeStatusSlot.replaceChildren(badge(ready ? `${ready} ready` : 'None enrolled yet', ready ? 'ok' : 'neutral'));
   } catch {
-    // Unadmitted browsers on privateReducers: true Homes cannot query private directory yet.
+    // A browser Home has not admitted yet cannot read Home's private directory.
     rebuildMergedPages();
   }
 }

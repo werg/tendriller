@@ -277,6 +277,9 @@ export async function buildPublicArtifacts() {
   writeFileSync(interaction, readFileSync(interaction, 'utf8')
     .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
     .replace("'@chronolog/wasm-os/persistent-surface'", "'../wasm-os/src/persistent-surface.mjs'"));
+  // Operation planning data is Chronolog OS's (wasm-os/src/operation.mjs, no imports of its own)
+  const kitOperation = join(kit, 'helpers/operation.mjs');
+  writeFileSync(kitOperation, readFileSync(kitOperation, 'utf8').replace("'@chronolog/wasm-os/operation'", "'../wasm-os/src/operation.mjs'"));
   // The desktop's internet access runs the one portable gateway shipped in wasm-os/src.
   const kitHttpEgress = join(kit, 'helpers/http-egress.mjs');
   writeFileSync(kitHttpEgress, readFileSync(kitHttpEgress, 'utf8').replace("'@chronolog/wasm-os/http'", "'../wasm-os/src/http.mjs'"));

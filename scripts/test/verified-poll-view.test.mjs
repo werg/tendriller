@@ -22,7 +22,7 @@ test('the verified-poll page reads the asked question and the ballot count throu
     return res;
   };
   const opened = await openLogPage({ base: 'https://poll.test/', store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups: poll.groups,
-    privateLog: false, fetch, webSocket: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins: createBuiltinRuntime(), definition: poll.definition });
+    privateLog: false, fetch, signals: false, syncIntervalMs: 0, builtins: createBuiltinRuntime(), definition: poll.definition });
   const session = bindApplicationSession(opened.app, poll.definition);
   try {
     assert.equal(await readPoll(session), null, 'no question before anyone asks');

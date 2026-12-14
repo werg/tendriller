@@ -886,7 +886,7 @@ function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
 
 /**
  * Keep the page's org group rules (`onlog_group_rules`, read by host access and org departures)
- * equal to the log's `org_group_role` rules.
+ * equal to the log's grants to `org:<group>` on the page.
  */
 function noteOrgGroupRules(tendril: Tendril, rules: ReadonlyMap<string, string>): void {
   const next: PageGroupRule[] = [...rules].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([group, role]) => ({

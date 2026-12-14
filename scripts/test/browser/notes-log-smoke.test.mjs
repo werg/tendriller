@@ -100,7 +100,7 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
   context.on('request', request => {
     if (request.url().includes('/_tendril/log/')) signalTraffic.logCalls += 1;
     // Signals travel over the page's signal socket only: no relay or read request, ever
-    if (/\/_tendril\/log\/(?:readSignals|relaySignalFrame|pollSignals)$/u.test(new URL(request.url()).pathname)) signalTraffic.polls += 1;
+    if (/\/_tendril\/log\/relaySignalFrame$/u.test(new URL(request.url()).pathname)) signalTraffic.polls += 1;
   });
   const tab = await context.newPage();
   try {

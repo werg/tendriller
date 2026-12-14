@@ -161,12 +161,11 @@ mode keeps none of what follows.
   and each time four times later up to an hour, until every follower is current. Paranoid pages and
   pages with central access off are moved by any member device as it opens
   (`followHomeDelegation`, `followRosterDelegation`), and by an administrator's `refreshRoles`.
-- **No default join role.** A page that follows Home sets `default_join_role` to none
-  (`setDefaultJoinRole(null)`) in the same step: a signed-in device holds a role only from Home's
-  list, its account's role on the page (the owner, agents), an organization group rule, an invite or
-  its own approval. Devices that held the page's default role when following was turned on keep it
-  as the page's own grant (admitted with that role), so turning following on takes nobody's access
-  away. Turned off, the default comes back (the genesis's `writer`; Tendriller pages set no other),
+- **No `@signed-in` grant.** A page that follows Home takes its `@signed-in` grant away in the
+  same step: a signed-in device holds a role only from Home's list, its account's role on the page
+  (the owner, agents), an organization grant (`org:<group>`), an invite or its own approval. Devices
+  that held their role through the `@signed-in` grant when following was turned on keep it as their
+  own grant, so turning following on takes nobody's access away. Turned off, the grant comes back (the genesis's `writer`; Tendriller pages set no other),
   after the devices whose role Home's list took away are removed, so what Home took away stays away.
 - **What a dropped account loses.** Everything Home's list gave it, on the page's own log: with the
   next cut its devices hold no role (Chronolog: a settled join whose sources give no role is no

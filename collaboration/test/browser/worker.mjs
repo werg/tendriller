@@ -80,8 +80,8 @@ serveBrowserOwner({
             // The page's owner device; the first open creates its log
             pageInfo: async () => ({ role: 'owner', logId: kept ? new TextDecoder().decode(kept) : null, accountId: null, ...serviceKeys }),
             stateDefinition: async () => {},
-            // Signals and notices by long-poll: the fixture origin serves no signal socket
-            webSocket: false,
+            // No signals: the fixture origin serves no signal socket, so the page syncs facts only
+            signals: false,
           });
           if (!kept) await store.put(LOG_ID_KEY, new TextEncoder().encode(opened.app.logId));
           return {
