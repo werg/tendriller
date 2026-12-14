@@ -85,6 +85,20 @@ test('a gated match holds its clock only before its first input, until everyone 
   assert.equal(simulations.find(s => s.id === 'life').lobby, undefined);
 });
 
+test('an empty lobby asks for up to 3 friends to play together in real time; a started match or a reader is not asked', () => {
+  const me = { author: ADA, client: 'tab' }, empty = [null, null, null, null];
+  assert.equal(lobbyView({ seats: empty, sim: fresh, me, canWrite: true }).invite, 'Invite up to 3 friends to play together in real time');
+  assert.equal(lobbyView({ seats: [holder(ADA), null, null, null], sim: fresh, me, canWrite: true }).invite,
+    'Invite up to 3 friends to play together in real time', 'a seated player invites to every other seat');
+  assert.equal(lobbyView({ seats: [holder(ADA), holder(BOB), holder(CY), null], sim: fresh, me, canWrite: true }).invite,
+    'Invite up to 1 friend to play together in real time');
+  assert.equal(lobbyView({ seats: [holder(BOB), holder(CY), holder(DEE), null], sim: fresh, me, canWrite: true }).invite, null,
+    'the last free seat is for this visitor');
+  assert.equal(lobbyView({ seats: empty, sim: fresh, me, canWrite: false }).invite, null, 'a reader cannot play, so it invites nobody');
+  assert.equal(lobbyView({ seats: [holder(ADA), null], sim: { ...fresh, sealed: 1 }, me, canWrite: true }).invite, null, 'the match began');
+  assert.equal(lobbyView({ seats: empty, sim: fresh, me, canWrite: true, gated: false }).invite, null, 'an ungated board never waits');
+});
+
 test('seat changes read as plain notices', () => {
   const before = [holder(ADA), holder(BOB), null, holder(CY)];
   const after = [holder(ADA, 'tab', { ready: true }), null, holder(DEE), holder(BOB)];

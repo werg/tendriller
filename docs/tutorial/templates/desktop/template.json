@@ -3,7 +3,7 @@
   "name": "desktop",
   "version": "2.0.0",
   "title": "Chronolog Desktop",
-  "description": "A browser desktop with a shared terminal, Excalidraw, chess, Freedoom co-op, Game of Life, puzzles and Room Chat. Rewind a process, verify a step by running it again or fork the workspace.",
+  "description": "Up to 4 people play Freedoom, a multiplayer Doom-engine game, together in real time, peer to peer. Also a shared terminal, Excalidraw, chess, Game of Life, puzzles and Room Chat. Rewind, verify or fork any of it.",
   "icon": "🖥️",
   "choose": [
     "a workspace that people can try privately before signing in to collaborate",

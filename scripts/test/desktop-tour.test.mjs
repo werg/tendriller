@@ -47,3 +47,26 @@ test('waitForState resolves on the change that makes the test hold, and rejects 
   skip.abort(Error('skipped'));
   await assert.rejects(skipped, /skipped/u);
 });
+
+test('the Freedoom step comes right after the invite for a writer with Freedoom, and finishes on a real input', async () => {
+  const { simInputs } = await import('../../docs/tutorial/templates/desktop/games-tour.mjs');
+  let state = { canWrite: true, windows: [{ appName: 'freedoom', sim: { start: 0, sealed: 2, open: [[2, []]] } }] };
+  const subscribers = new Set();
+  const game = { has: id => ['freedoom', 'life'].includes(id), state: () => state, openScene: () => {},
+    waitFor: (test, signal) => waitForState(() => state, fn => { subscribers.add(fn); return () => subscribers.delete(fn); }, test, signal) };
+  assert.deepEqual(tourSteps(game).map(step => step.id), ['invite', 'freedoom', 'shell', 'life']);
+  assert.equal(tourSteps(game)[1].title, 'Play Doom-style co-op together, live');
+  assert.deepEqual(tourSteps({ ...game, state: () => ({ ...state, canWrite: false }) }).map(step => step.id), ['invite', 'life'],
+    'a reader cannot take a seat, so it is not asked to play');
+  assert.equal(simInputs(state.windows, 'freedoom'), 3);
+  let done = false;
+  const finished = tourSteps(game)[1].done(game, new AbortController().signal).then(() => { done = true; });
+  state = { ...state, windows: [{ appName: 'life', sim: { start: 0, sealed: 9, open: [] } }, ...state.windows] };
+  for (const fn of [...subscribers]) fn();
+  await Promise.resolve();
+  assert.equal(done, false, 'input in another game does not count');
+  state = { ...state, windows: [{ appName: 'freedoom', sim: { start: 0, sealed: 3, open: [[3, []]] } }] };
+  for (const fn of [...subscribers]) fn();
+  await finished;
+  assert.equal(done, true);
+});
