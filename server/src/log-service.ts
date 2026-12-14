@@ -1152,7 +1152,7 @@ export function logServiceHost(tendril: Tendril): LogServiceHost {
       noteOpenRoles(tendril, change.after.openRoles);
       noteOrgGroupRules(tendril, change.after.orgGroupRoles);
       // Central access: forget a removed keyring's secret, or seal keys to devices that joined without them
-      noteCentralAuthority(tendril, change.after);
+      noteCentralAuthority(tendril, change.after, change.before);
       // A Personal Home's new recovery request: its trusted contacts get a notice
       noteGuardianRequests(tendril, change.before, change.after);
     };

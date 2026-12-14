@@ -101,6 +101,8 @@ function snapshot() {
     doRequestsTotal: [...counts.doRequests.values()].reduce((a, b) => a + b, 0),
     signatures: perf['mldsa65.sign'] ?? 0,
     verifications: perf['mldsa65.verify'] ?? 0,
+    // By what was signed (Chronolog's purpose tags), and verifications its memo answered
+    signed: Object.fromEntries(Object.entries(perf).filter(([k]) => /^mldsa65\.(sign|verify|memo):[^.]*$/u.test(k)).sort()),
   };
 }
 function reset() { counts.d1 = 0; counts.d1Sql.clear(); counts.doRequests.clear(); resetPerfCounters(); }
@@ -159,12 +161,17 @@ const settle = (id: string) => inDO(id, async t => {
   await (await import('../../src/do-quotas')).flushDoUsageNow(t);
 });
 /**
- * Hold an operation's 15 s timers however long it runs on a slow machine: objects' DO-usage rows
- * (written at its end) and Home's first retry of a page whose push was lost (the durable phase's)...
+ * Hold what would split an operation's count by timing: objects' DO-usage rows (written at its end,
+ * not by their 15 s timer, nor early by size in whichever order concurrent work lands) and Home's
+ * first retry of a page whose push was lost (the durable phase's), however long it runs on a slow
+ * machine...
  */
-const holdTimers = (id: string, ms: number) => inDO(id, async () => {
-  (await import('../../src/do-quotas')).doUsageDebounce.ms = ms;
-  (await import('../../src/home-delegation')).followerRetry.ms = ms;
+const holdTimers = (id: string, hold: boolean) => inDO(id, async () => {
+  const { doUsageDebounce } = await import('../../src/do-quotas');
+  Object.assign(doUsageDebounce, hold
+    ? { ms: 3_600_000, requests: Infinity, rowsRead: Infinity, rowsWritten: Infinity }
+    : { ms: 15_000, requests: 25, rowsRead: 1000, rowsWritten: 100 });
+  (await import('../../src/home-delegation')).followerRetry.ms = hold ? 3_600_000 : 15_000;
 });
 /** ...then write the usage rows, so each object's one row counts in it. */
 const flushUsage = (ids: readonly string[]) => Promise.all(ids.map(id => inDO(id, async t => (await import('../../src/do-quotas')).flushDoUsageNow(t))));
@@ -289,7 +296,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   const failing = failPercent > 0 ? pageIds.filter((_, i) => i % Math.round(100 / failPercent) === 0) : [];
   for (const id of failing) failPushes.add(id);
   let answeredMs = 0, moved = 0;
-  await holdTimers(home.id, 3_600_000);
+  await holdTimers(home.id, true);
   const announce = await measure(async () => {
     const t0 = performance.now();
     await removeTeamMember(env, owner, slug, leaving);
@@ -303,7 +310,10 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
     // Each object's DO-usage row for this operation, written now rather than by its 15 s timer
     await flushUsage([home.id, ...pageIds]);
   });
-  await holdTimers(home.id, 15_000);
+  await holdTimers(home.id, false);
+  // The member's session withdrawals: pending only on the pages whose push was lost, until Home's retry
+  const pendingWithdrawals = async () => (await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM page_session_revocations WHERE account_id = ?').bind(leaving).first<{ n: number }>())?.n ?? 0;
+  const withdrawalsAfterAnnounce = await pendingWithdrawals();
   // Durable convergence: Home's alarm rounds (its clock moved past each retry) until no page is behind, counted
   const pushedMoved = moved;
   let rounds = 0;
@@ -313,6 +323,7 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   }
   moved = await movedNow();
   const durable = { failed: failing.length, movedByPush: pushedMoved, rounds, behind: (await behind()).length };
+  const withdrawals = { afterAnnounce: withdrawalsAfterAnnounce, afterDurable: await pendingWithdrawals() };
 
   // The scheduled sweep with nothing due: what every cron run pays
   const { retryTeamRosters } = await import('../../src/team-roster');
@@ -326,8 +337,8 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   report('roster', {
     members, pages, setupMs,
     firstCut: { ms: first.ms, d1: first.d1, signatures: first.signatures },
-    announce: { ms: announce.ms, answeredMs, d1: announce.d1, d1Top: announce.d1Top, doRequests: announce.doRequests, doRequestsTotal: announce.doRequestsTotal, signatures: announce.signatures, verifications: announce.verifications },
-    moved, durable,
+    announce: { ms: announce.ms, answeredMs, d1: announce.d1, d1Top: announce.d1Top, doRequests: announce.doRequests, doRequestsTotal: announce.doRequestsTotal, signatures: announce.signatures, verifications: announce.verifications, signed: announce.signed },
+    moved, durable, withdrawals,
     sweep: { d1: sweep.d1, doRequestsTotal: sweep.doRequestsTotal },
     logPage: { ms: open.ms, d1: open.d1, doRequests: open.doRequests },
   });

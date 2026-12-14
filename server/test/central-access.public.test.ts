@@ -13,7 +13,7 @@ import {
   type SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { deliverCentralKeys } from '../src/central-access';
+import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
 // @ts-expect-error: a plain JS session module (no declarations)
@@ -218,5 +218,27 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect((await home('deleteLog', { method: 'POST', body: '[]' })).status).toBe(404);
       expect((await home('info', { method: 'POST', body: '[]' })).status).toBe(200);
     } finally { await app.close(); }
+  });
+
+  it('delivers no keys after a change that only took imported grants away, and after any other change does', () => {
+    const grant = (role: string) => ({ role, accountId: 'x' });
+    const regs = (grants: [string, ReturnType<typeof grant>][], extra: Record<string, unknown> = {}) => ({
+      revoked: new Set<string>(), wrapKeys: new Map([['k1', 'w1']]), groups: new Map([['g', { currentEpoch: 1 }]]),
+      delegatedJoins: new Map(grants.map(([k]) => [`dev-${k}`, k])),
+      imports: new Map([['roster', { sourceLogId: 's', viewName: 'roster', exporterHex: 'e', cutTimeMs: grants.length, root: `r${grants.length}`, grants: new Map(grants) }]]),
+      ...extra,
+    });
+    const before = regs([['account:a', grant('writer')], ['account:b', grant('writer')]]);
+    // A member left the roster: nobody new needs a key
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]]))).toBe(true);
+    // ...even when one who held a group's keys left (the group is due a rotation, an owner's duty)
+    expect(onlyWithdrewImportedGrants({ ...before, staleGroups: new Set() }, regs([['account:a', grant('writer')]], { staleGroups: new Set(['g']) }))).toBe(true);
+    expect(onlyWithdrewImportedGrants({ ...before, staleGroups: new Set(['g']) }, regs([['account:a', grant('writer')]], { staleGroups: new Set() }))).toBe(false);
+    // Someone joined, or a grant changed: delivery runs
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')], ['account:b', grant('writer')], ['account:c', grant('writer')]]))).toBe(false);
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('reader')]]))).toBe(false);
+    // Anything else changed with it: delivery runs
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]], { wrapKeys: new Map([['k1', 'w1'], ['k2', 'w2']]) }))).toBe(false);
+    expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]], { groups: new Map([['g', { currentEpoch: 2 }]]) }))).toBe(false);
   });
 });

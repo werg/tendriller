@@ -12,8 +12,9 @@
 //   - guardians: a trusted contact's status with K guarded Homes and no recovery request: host requests.
 // Server side (`server/test/bench/home-scale.bench.ts` under workerd, unless --no-server):
 //   - roster: one member leaves a team of N members whose roster M pages follow: Durable Object
-//     requests, D1 statements and signature checks of the announce, the scheduled sweep, and the
-//     page owner's `log/page` answer.
+//     requests, D1 statements and signatures (by what was signed) of the announce, the member's
+//     session withdrawals (riding in Home's push: pending only where a push was lost, until Home's
+//     retry), the scheduled sweep, and the page owner's `log/page` answer.
 //   - delivery: the host's central keyring seals page keys to N members (cold, nothing missing,
 //     one newcomer): Log Service calls, lockboxes sealed, signature checks.
 //
@@ -338,8 +339,14 @@ function gate(r) {
     // Pages whose push was lost converge through Home's alarm, in counted rounds, with nobody online
     if (s.durable?.failed) check(s.durable.behind === 0 && s.durable.rounds <= 2, `roster ${s.members}x${s.pages}: ${s.durable.failed} lost pushes left ${s.durable.behind} pages behind after ${s.durable.rounds} alarm rounds (budget 2)`);
     check(!s.announce.doRequests['/home-delegation/read'], `roster ${s.members}x${s.pages}: pages called Home back ${s.announce.doRequests['/home-delegation/read']} times (the push carries the change)`);
-    check(s.announce.doRequestsTotal <= 4 + 2 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 4 + 2 per page: the advance and the session revocation)`);
-    check(s.announce.d1 <= 40 + 2 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 40 + 2 per page: the session withdrawal's read and the page's DO-usage row)`);
+    check(s.announce.doRequestsTotal <= 2 + s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 2 + 1 per page: the push, which carries the session withdrawal)`);
+    // A page signs (and its log checks) its own import fact; the roster's cut is checked once for all
+    // of them, and a change that only took people away boots no keyring to deliver keys
+    check(s.announce.signatures <= 4 + s.pages && s.announce.verifications <= 4 + s.pages, `roster ${s.members}x${s.pages}: ${s.announce.signatures} signatures, ${s.announce.verifications} checks (budget 4 + 1 per page each: the page's import fact)`);
+    // Home reads the withdrawals for every page at once, acknowledges them in one statement and
+    // writes the pages' DO usage with its own: no statement per page
+    check(s.announce.d1 <= 24, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 24, none per page)`);
+    check(s.withdrawals?.afterAnnounce === s.durable.failed && s.withdrawals?.afterDurable === 0, `roster ${s.members}x${s.pages}: ${s.withdrawals?.afterAnnounce} session withdrawals pending after the announce (${s.durable.failed} pushes lost), ${s.withdrawals?.afterDurable} after Home's retries (budget 0)`);
     check(s.announce.ms < 60_000 + s.pages * 1_000, `roster ${s.members}x${s.pages}: ${s.announce.ms} ms (budget ${60_000 + s.pages * 1_000} ms)`);
     check(s.sweep.d1 <= 2 && s.sweep.doRequestsTotal === 0, `roster ${s.members}x${s.pages}: an idle sweep made ${s.sweep.d1} D1 statements, ${s.sweep.doRequestsTotal} object requests`);
     check(s.logPage.d1 <= 8, `roster ${s.members}x${s.pages}: log/page made ${s.logPage.d1} D1 statements (budget 8)`);
