@@ -571,11 +571,25 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
  * Admit another family page's commands with their signatures (follow, merge). This page's rules
  * decide each one. With `admitAuthors` (a copy following its parent's writers) Chronolog admits an
  * author this page refuses as a writer from just before its earliest refused fact, then submits
- * those facts again. A copy follows its parent this way only within the log's backdating window.
+ * those facts again. A copy follows its parent this way only within the log's backdating window:
+ * a command this page has already refused as late comes back `{ ok: false, code: 'LATE' }`.
  */
 export async function importFamily(app, facts, { admitAuthors = false } = {}) {
   if (admitAuthors && !app.can('admit')) throw refused('PAGE_FORK_ADMIT_REQUIRED', 'Admitting the parent page\'s writers needs an administrator of this copy.');
-  return app.importFamilyFacts(facts, admitAuthors ? { admitAuthors: 'writer' } : undefined);
+  const results = await app.importFamilyFacts(facts, admitAuthors ? { admitAuthors: 'writer' } : undefined);
+  // The service takes an imported command as it takes a write, and this page's anchors then decide
+  // it by its author time. Another page offers only its final commands, which are a whole window
+  // old: once this page's host has signed past a command's window without listing it (this page
+  // wrote, or closed a window of its own, after the command was authored), the command is refused
+  // as late. It never folds here, and no later import brings it back: say so, never `ok`
+  return results.map((res, i) => {
+    if (!res.ok) return res;
+    const part = facts[i]?.parts?.[0];
+    const domain = part?.kind === 'command' ? app.session.domainOfTopic(part.topic) : undefined;
+    if (domain === undefined || app.factStatus(res.factId, domain) !== 'refused') return res;
+    if (app.session.quotaRefused(res.factId)) return { factId: res.factId, ok: false, code: 'QUOTA', reason: 'the command is past this page\'s guest limits' };
+    return { factId: res.factId, ok: false, code: 'LATE', reason: 'this page had closed the command\'s window before it arrived, so it refused the command as late' };
+  });
 }
 
 const followKey = logId => `tendriller/fork-follow/${logId}`;
