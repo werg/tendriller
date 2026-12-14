@@ -79,6 +79,12 @@ export const sites = [
     ['      if (!shown || left <= 0) { stopTimer(); return summary; }', '      if (!shown) { stopTimer(); return summary; }', 'after the grace the pill says Offline'],
     ['    quiet: () => lastDrop < graceMs,', '    quiet: () => true,', 'a long drop ends with the synced toast'],
   ]],
+  ['scripts/test/desktop-engine.test.mjs', 'an engine without exnref is caught by its module alone', 'docs/tutorial/templates/desktop/engine-support.mjs', [
+    ['    else { try { ok = validate(feature.wasm) === true; } catch { ok = false; } }', '    else ok = true;', 'only exnref is reported missing'],
+  ]],
+  ['scripts/test/desktop-engine.test.mjs', 'no WebAssembly (Lockdown Mode) and no HTTPS get their own words', 'docs/tutorial/templates/desktop/engine-support.mjs', [
+    ["  if (typeof validate !== 'function') missing.push({ id: 'webassembly', name: 'WebAssembly', why: 'every program here is WebAssembly' });", '', 'no WebAssembly is named as such'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
 const EXPECTED = 20;

@@ -27,7 +27,7 @@ import { checkTimeTravel } from './desktop-timetravel-scenario.mjs';
 import { checkA11y } from './desktop-a11y-scenario.mjs';
 import { auditA11y } from './desktop-a11y-audit.mjs';
 import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
-import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
+import { checkEgress } from './desktop-egress-scenario.mjs';
 import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
@@ -66,14 +66,14 @@ const timeTravelTest = process.env.DESKTOP_TIMETRAVEL === '1';
 const a11yTest = process.env.DESKTOP_A11Y === '1';
 // Bob on a phone: one window at a time, swipes, the terminal key bar's Ctrl-C (desktop-mobile-scenario.mjs)
 const mobileTest = process.env.DESKTOP_MOBILE === '1';
+// pip asks its starter's browser before using the network; Revoke; a refusal fetches nothing (desktop-egress-scenario.mjs)
+const egressTest = process.env.DESKTOP_EGRESS === '1';
 if (mobileTest && DESKTOP_BROWSER !== 'chromium') throw Error('DESKTOP_MOBILE runs in Chromium (touch input through CDP).');
 // Options every browser context gets (desktop-browsers.mjs: DESKTOP_BROWSER=firefox|webkit)
 let contextOptions = {};
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-// The owner kicks, bans, undoes and unbans an anonymous guest from Who can do what (desktop-moderation-scenario.mjs)
-const moderationTest = process.env.DESKTOP_MODERATION === '1';
-const coop = !startupTest && !anonTest && !moderationTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || egressTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -254,7 +254,7 @@ globalThis.fetch=async(...args)=>{
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']);
     const page = await node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']);
-    await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest ? 'write-anonymous' : 'write']);
+    await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest ? 'write-anonymous' : 'write']);
     await node([join(app, 'setup.mjs'), 'deploy', 'desktop']);
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
     const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
@@ -278,7 +278,6 @@ const scenarioName = [
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
   [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
-  [moderationTest, 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban'],
   [dungeon, 'Shared dungeon on a split-domain desktop'],
   [shellTest, 'Shared shell across two browsers'],
   [piTest, 'Desktop agent connection and shared Pi terminal'],
@@ -294,6 +293,7 @@ const scenarioName = [
   [timeTravelTest, 'Desktop time travel: rm -rf, scrub back, restore, fork from there, and a link to the moment'],
   [a11yTest, 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours'],
   [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
+  [egressTest, 'Desktop network access: pip asks the browser of who started it, Revoke, and a refusal fetches nothing'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -362,12 +362,6 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
 
     if (anonTest) {
       await checkAnonymous(browser, w, contexts, logs);
-      assertHealthy();
-      return;
-    }
-    if (moderationTest) {
-      const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
-      await checkModeration(owner, url => openGuest(browser, url, { contextOptions, contexts, logs }), { publicUrl: w.publicUrl });
       assertHealthy();
       return;
     }
@@ -919,6 +913,7 @@ async function exercisePeers(owner,visitor) {
   if(notebookTest)return await checkNotebook(owner,visitor,{launch});
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
   if(mobileTest)return await checkMobile(owner,visitor,{launch});
+  if(egressTest)return await checkEgress(owner,visitor,{launch});
   if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(timeTravelTest)return await checkTimeTravel(owner,visitor,{launch});

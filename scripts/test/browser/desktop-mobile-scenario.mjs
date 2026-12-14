@@ -1,7 +1,8 @@
 // DESKTOP_MOBILE: Bob on a phone (390x844, touch). One window fills the screen; a sideways swipe
 // on its title bar shows the next window; tapping the terminal shows the key bar above the soft
 // keyboard; its Ctrl-C key stops a running program, with the terminal keeping the focus. Nothing
-// overflows sideways and text fields are at least 16px (no zoom on focus in iOS Safari).
+// overflows sideways and text fields are at least 16px (no zoom on focus in iOS Safari). A paste
+// event puts its text in the terminal without a clipboard prompt.
 // Ada stays on a desktop. Wired into desktop-wm-e2e.test.mjs as checkMobile(owner, phone, {launch}).
 // Swipes use Chromium's touch input (CDP); the run is Chromium-only.
 import assert from 'node:assert/strict';
@@ -67,9 +68,10 @@ export async function checkMobile(owner, phone, { launch }) {
   const termBox = await shell.boundingBox();
   assert.ok(termBox.y + termBox.height <= barBox.y + 1, 'the key bar does not cover the terminal');
 
-  // A running program, stopped with the bar's Ctrl-C key. Its SIGINT handler exits with status 7:
-  // the program got SIGINT, not the Stop button's kill.
-  await phone.keyboard.type(`python3 -c 'import signal, time; signal.signal(signal.SIGINT, lambda *a: exit(7)); print("waiting", flush=True); time.sleep(600)'`);
+  // A running program, stopped with the bar's Ctrl-C key. The key sends ETX (\x03) as typed input,
+  // as a keyboard's Ctrl-C does; the job's terminal turns it into SIGINT, delivered where the
+  // program waits (here for a line). Its handler exits with status 7: SIGINT, not the Stop button's kill.
+  await phone.keyboard.type(`python3 -c 'import signal; signal.signal(signal.SIGINT, lambda *a: exit(7)); print("waiting", flush=True); input()'`);
   await phone.keyboard.press('Enter');
   await shell.locator('.cterm-screen', { hasText: 'waiting' }).waitFor({ state: 'attached', timeout: 120_000 });
   await phone.locator('.term-key[data-key="ctrl-c"]').tap();
@@ -93,4 +95,14 @@ export async function checkMobile(owner, phone, { launch }) {
   await phone.keyboard.type('l');
   await expect(phone.locator('.term-key[data-key="ctrl"]')).toHaveAttribute('aria-pressed', 'false');
   await expect(shell.locator('.cterm-screen').first()).not.toContainText('before-clear', { timeout: 10_000 });
+
+  // A paste (a phone's long-press Paste, the context menu, Cmd+V) is the browser's paste event:
+  // its text goes in as typed, with no clipboard permission prompt.
+  await phone.evaluate(() => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'echo pasted-in');
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await phone.keyboard.press('Enter');
+  await shell.locator('.cterm-screen', { hasText: /\npasted-in\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
 }

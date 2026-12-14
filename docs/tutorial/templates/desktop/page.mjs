@@ -1,3 +1,5 @@
+// First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
+import { engineSupport } from './engine-support.mjs';
 import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
@@ -110,6 +112,7 @@ mountAppearance();
 mountDesktopShell();
 requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('desktop.shell-visible')));
 const boot = async () => {
+  if (!engineSupport.ok) return; // engine-support.mjs shows what this browser lacks
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
