@@ -89,7 +89,8 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
     const reads = [];
     const previews = { list: async () => signed, read: async p => { reads.push(p.factId); return new Uint8Array(p.bytes); } };
     const body = document.createElement('div');
-    const win1 = { ...win, points: [{ ...win.points[0], id: 'p1' }] };
+    // A point names the fact that saved it; its own id is the client's
+    const win1 = { ...win, points: [{ ...win.points[0], id: 'point-1', factId: 'p1' }] };
     const view = mountObservedWindow(body, win1, { live: () => ({}), isPart: () => false, open() {}, previews, who: x => x });
     const settle = () => new Promise(r => setTimeout(r, 0));
     view.visibility(false);
@@ -111,10 +112,10 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
     await settle();
     assert.deepEqual(reads, ['p1'], 'the same point is not read again');
     signed.push({ ...signed[0], factId: 'p2', ref: 'cas:sha256-' + '2'.repeat(64) });
-    view.update({ ...win1, points: [...win1.points, { id: 'p2', author: 'ada', action: {} }] });
+    view.update({ ...win1, points: [...win1.points, { id: 'point-2', factId: 'p2', author: 'ada', action: {} }] });
     await settle();
     assert.deepEqual(reads, ['p1', 'p2'], 'a new point with a picture: one more read');
-    view.update({ ...win1, points: [...win1.points, { id: 'p3', author: 'ada', action: {} }] });
+    view.update({ ...win1, points: [...win1.points, { id: 'p2', author: 'ada', action: {} }] });
     await settle();
     assert.equal(figure.hidden, true, 'a point without a picture shows none');
     assert.deepEqual(reads, ['p1', 'p2']);

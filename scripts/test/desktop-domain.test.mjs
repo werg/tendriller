@@ -95,7 +95,7 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 // The outcome as the writer folds it, pushed to the host (no page flow waits for finality)
 const result = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
-const newFixture = async t => {
+const newFixture = async (t, options = {}) => {
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
@@ -103,7 +103,7 @@ const newFixture = async t => {
   const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
     });
     t.after(() => app.close());
     await app.sync();
@@ -501,6 +501,10 @@ test('shared GUI rejects a stale cascade and forks a retained point without chan
   assert.equal(next.windows[win.id].points[0].author,'bob');
   assert.equal(next.windows[win.id].points[0].action.verdict,'saved');
   assert.equal(next.windows[win.id].points[0].action.evidence,undefined);
+  // A point names only the fact that saved it, never one its client claims (previews.mjs)
+  const claimed = {...args,point:{...point,factId:'f'.repeat(64)}};
+  assert.equal('factId' in wm.reduce(initial,tx('bob','saveGui',claimed),ctx()).state.windows[win.id].points[0],false);
+  assert.equal(wm.reduce(initial,{...tx('bob','saveGui',claimed),factId:'a'.repeat(64)},ctx()).state.windows[win.id].points[0].factId,'a'.repeat(64));
   assert.equal(wm.reduce(next,tx('ada','saveGui',{...args,point:{...point,id:'late',file:'late',parent:'move'}}),ctx()).code,'wm:gui_stale');
   const fork = wm.reduce(next,tx('ada','openWindow',{...win,id:'gui-b',source:{id:win.id,point:'move'}}),ctx()).state;
   assert.equal(fork.windows['gui-b'].points[0].parent,'move');
@@ -1087,34 +1091,39 @@ test('command journals survive unrelated runs, reject forged output and fence st
   assert.equal(rows[0].by,facts[0].authorHex,'and the device that signed it');
 });
 
-test('a window picture rides on a save, and where Chronolog refuses it the same operation saves without it', async () => {
+test('a window picture rides on a public page\'s save to the fork family, and a peer finds it by the fact the point names', async t => {
   const { writePoint } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
-  const preview = { bytes: new Uint8Array([1, 2, 3]), mediaType: 'image/webp' };
-  const save = async (session) => writePoint({ os: { writeFiles: async () => {} }, session, id: 'turn', win: { id: 'game', build: 'b' },
-    branch: { head: 'old', entries: [] }, bytes: new Uint8Array([42]), closed: () => false, preview });
-  const sent = [];
-  const accepted = { materialized: async () => ({ outcome: 'accepted' }) };
-  // Public: the picture is signed into the wm write
-  await save({ submit: async submission => { sent.push(submission); return accepted; } });
-  assert.deepEqual(sent.map(s => [s.operationId, s.preview?.topic ?? null]), [['gui.turn', 'wm']]);
-  // Private: Chronolog refuses a preview before signing; the same operation goes on without one
-  sent.length = 0;
-  await save({ submit: async submission => {
-    sent.push(submission);
-    if (submission.preview) throw Object.assign(new Error('PREVIEW_PRIVATE_DOMAIN:app'), { code: 'PREVIEW_PRIVATE_DOMAIN' });
-    return accepted;
-  } });
-  assert.deepEqual(sent.map(s => [s.operationId, s.preview?.topic ?? null]), [['gui.turn', 'wm'], ['gui.turn', null]]);
-  // Public, as Chronolog 1d06fb8c signs a family-targeted write: it refuses the preview assertion
-  sent.length = 0;
-  await save({ submit: async submission => {
-    sent.push(submission);
-    if (submission.preview) throw Object.assign(new Error('CODEC_ASSERTION_NON_LOG_TARGET'), { code: 'CODEC_ASSERTION_NON_LOG_TARGET' });
-    return accepted;
-  } });
-  assert.deepEqual(sent.map(s => [s.operationId, s.preview?.topic ?? null]), [['gui.turn', 'wm'], ['gui.turn', null]]);
-  // Any other refusal is the save's own
-  await assert.rejects(save({ submit: async () => { throw Object.assign(new Error('GROUP_NOT_HELD:wm'), { code: 'GROUP_NOT_HELD' }); } }), /GROUP_NOT_HELD/);
+  const { previewOfWrite, sessionPreviews } = await import('../../docs/tutorial/shared/helpers/previews.mjs');
+  // A public page writes to its fork family (session/log-page.mjs)
+  const { owner, open } = await newFixture(t, { writeTarget: 'family' });
+  const win = { id: 'gui-picture', kind: 'gui', appName: 'fifteen', build: 'b'.repeat(64) };
+  assert.equal((await result(owner, update('wm', 'openWindow', win))).outcome, 'accepted');
+  const picture = new Uint8Array(900).map((_, i) => (i * 11 + 3) & 0xff);
+  const point = await writePoint({ os: { writeFiles: async () => assert.fail('one chunk rides in the save') }, session: owner, id: 'turn', win,
+    branch: { head: null, entries: [] }, bytes: new Uint8Array([42]), label: 'Move', route: '/', action: { summary: 'Move' }, closed: () => false,
+    preview: { bytes: picture, mediaType: 'image/webp' } });
+  assert.equal(point.id, 'turn');
+  await owner.sync();
+  const save = owner.session.heldFacts('os').find(f => f.parts.some(p => p.kind === 'command' && p.topic === 'wm' && p.input?.command === 'saveGui'));
+  assert.equal(save.target.kind, 'family', 'the save goes to the fork family');
+  const peer = await open();
+  const saved = (await peer.query('wm', { query: 'wm', arguments: {} })).windows[win.id].points.at(-1);
+  assert.equal(saved.id, 'turn');
+  assert.match(saved.factId, /^[0-9a-f]{64}$/u, 'the point names the fact that saved it');
+  const previews = sessionPreviews(peer);
+  const found = await previewOfWrite(previews, 'wm', saved.factId);
+  assert.ok(found, 'the peer lists the picture under that fact');
+  assert.deepEqual([found.topic, found.bytes, found.mediaType, found.authorHex], ['wm', 900, 'image/webp', owner.publicKeyHex]);
+  assert.deepEqual(new Uint8Array(await previews.read(found)), picture);
+  assert.equal(await previewOfWrite(previews, 'wm', saved.id), null, 'not under the client\'s point id');
+  // A point that claims a fact keeps the one that saved it
+  const forged = await result(owner, update('wm', 'saveGui', { id: win.id, build: win.build, base: 'turn', point: {
+    id: 'next', file: 'next', parent: 'turn', size: 1, length: 1, gzip: false, path: '/', label: 'x', factId: saved.factId,
+    digest: createHash('sha256').update('x').digest('hex'), action: { summary: 'x' } } }));
+  assert.equal(forged.outcome, 'accepted');
+  const next = (await owner.query('wm', { query: 'wm', arguments: {} })).windows[win.id].points.at(-1);
+  assert.equal(next.id, 'next');
+  assert.notEqual(next.factId, saved.factId);
 });
 
 test('split-domain GUI saves stage bytes before the conditional pointer and never retry ambiguous failures', async () => {

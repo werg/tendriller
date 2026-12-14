@@ -202,7 +202,7 @@ const BEHAVIOUR_MUTATIONS = [
       try {
         let reads = 0;
         const previews = { list: async () => [{ factId: 'p1', ref: 'cas:sha256-' + '1'.repeat(64), bytes: 10, mediaType: 'image/webp', authorHex: 'ada' }], read: async () => { reads++; return null; } };
-        m.mountObservedWindow(document.createElement('div'), { ...peerWindow, points: [{ id: 'p1' }] }, { live: () => ({}), isPart: () => false, open() {}, previews });
+        m.mountObservedWindow(document.createElement('div'), { ...peerWindow, points: [{ id: 'point-1', factId: 'p1' }] }, { live: () => ({}), isPart: () => false, open() {}, previews });
         await new Promise(r => setTimeout(r, 10));
         return reads === 0;
       } finally { delete globalThis.document; }

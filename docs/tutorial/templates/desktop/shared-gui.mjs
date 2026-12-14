@@ -30,6 +30,9 @@ export function sharedGui({
   allowOrdered=()=>false,
   loadApp = builtin,
   kernelFor = null,
+  // Sign a picture of the window into each save. Chronolog takes one on a public domain only:
+  // anyone may read a preview, so a private page's saves carry none (PREVIEW_PRIVATE_DOMAIN).
+  pictures = true,
 }) {
   const openings = new Map();
   const reconcilers = new Map();
@@ -108,7 +111,7 @@ export function sharedGui({
         let held, captured, failure, format;
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
-          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview,
+          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview: pictures ? preview : null,
           onSettled: held ? final => void marked.then(copy => settledHeld(copy, final)) : null,
         });
         // The copy names the shared save once the session folds it, until that save settles

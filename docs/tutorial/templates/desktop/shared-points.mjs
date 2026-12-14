@@ -34,7 +34,6 @@ export async function readPoint(os, build, branch, point) {
  * input) in the same operation when one chunk carries it, else right after the staged chunks.
  * Resolves to the materialized operation.
  */
-const PREVIEW_REFUSED = new Set(['PREVIEW_PRIVATE_DOMAIN', 'CODEC_ASSERTION_NON_LOG_TARGET']);
 export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false, preview = null }) {
   const updates = [];
   const entries = [];
@@ -61,18 +60,9 @@ export async function writeChunked({ os, session, operationId, file, blob, wm, c
   // A pre-admission domain mismatch means this batch was never signed.
   // Stage immutable content first on split machines, then publish the same
   // conditional pointer. Never retry a lost or ambiguous submission.
-  // A picture of the window rides on the `wm` write, signed with it, never as state (previews.mjs).
-  // Where Chronolog refuses one, before signing anything, the same operation goes on without it: a
-  // private page's writes carry none (anyone may read a preview), and a preview is an assertion,
-  // which the codec keeps off the fork-family target a public page writes to
-  // (CODEC_ASSERTION_NON_LOG_TARGET, as of Chronolog 1d06fb8c). The save matters; its picture does not.
-  let picture = preview;
-  const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(picture && { preview: { ...picture, topic: 'wm' } })})
-    .catch(error => {
-      if (!picture || !PREVIEW_REFUSED.has(error?.code)) throw error;
-      picture = null;
-      return submit(batch);
-    });
+  // A picture of the window rides on the `wm` write, signed in its batch, never as state
+  // (previews.mjs); only a public page asks for one (`sharedGui`'s `pictures`).
+  const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(preview && { preview: { ...preview, topic: 'wm' } })});
   let op;
   try { op = await submit(updates); }
   catch (error) {

@@ -67,10 +67,10 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
     caption.textContent = `Picture signed by ${who(p.authorHex)} with this step · not replayed here`;
     img.alt = `What ${who(p.authorHex)} saw: ${current.title || current.appName || 'the app'}`;
   } }) : null;
-  // The latest point's picture, once per point; listing reads nothing
+  // The latest point's picture, once per point, by the fact that saved it; listing reads nothing
   let lookedUp;
   const findPicture = () => {
-    const point = current.points?.at?.(-1)?.id ?? null;
+    const point = current.points?.at?.(-1)?.factId ?? null;
     if (!picture || point === lookedUp) return picture?.refresh();
     lookedUp = point;
     void previewOfWrite(previews, topic, point).then(found => {

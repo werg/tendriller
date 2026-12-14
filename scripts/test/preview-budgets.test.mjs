@@ -1,4 +1,5 @@
-// Previews (Chronolog lazy-replicas 2a15b1ff and later; it fails until the pin has them).
+// Previews, on a public page that writes to its fork family (Chronolog 52cdc103 and later: the
+// picture rides in a log-targeted companion fact signed in the write's batch).
 // Ada writes with a signed 12 KiB picture; Bob folds the write and lists it without fetching,
 // a hidden summary reads nothing, and a shown one reads exactly its one node.
 import assert from 'node:assert/strict';
