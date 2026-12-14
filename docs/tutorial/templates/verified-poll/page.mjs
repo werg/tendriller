@@ -16,7 +16,7 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { downloadObservation, mountObservation, verifierUrl, watchObservation } from '@tendriller/kit/helpers/verified-observations';
 import { TALLY_PROJECTION } from './domain.mjs';
-import { readBallotCount, readPoll } from './view.mjs';
+import { readPoll, readVoterCount } from './view.mjs';
 
 const SELF = 'verified-tally';
 
@@ -68,8 +68,10 @@ function renderTally() {
 
 async function refresh() {
   try { poll = await readPoll(session); } catch (error) { failed(error); }
-  // Only the ballots group's members can fold the ballots; everyone else sees the proved tally
-  ballotCount = canVote ? await readBallotCount(session).catch(() => null) : null;
+  // Only the ballots group's members can fold the ballots; everyone else sees the proved tally.
+  // A device becomes one when it is admitted and given the group's key, after the page opened.
+  ballotCount = await readVoterCount(session);
+  canVote = ballotCount !== null;
   renderTally();
 }
 
@@ -134,9 +136,8 @@ session = attachment.session;
 $('#self').textContent = `This page: ${configuration.page_url ?? location.origin} · log ${session.logId ?? ''}`;
 $('#ask-question').value = params.question ?? '';
 $('#ask-options').value = Array.isArray(params.options) ? params.options.join(', ') : String(params.options ?? 'Yes, No');
-canVote = await session.query('count', null).then(() => Boolean(session.status?.canAuthor), () => false);
 session.onChange(() => void refresh());
-session.onStatus(() => renderTally());
+session.onStatus(() => void refresh());
 await refresh();
 // Follow this page's own outbox: the proved tally it delivers to itself
 const selfPage = configuration.page_url ?? new URL('./', location.href).href;
