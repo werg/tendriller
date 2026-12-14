@@ -196,7 +196,7 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   };
 }
 
-export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, visible = true }) {
+export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, visible = true }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
   const root = document.createElement('section');
@@ -891,7 +891,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   };
   // Recordings: save this match so far, play saved ones back like a video (recording-ui.mjs)
   const recordings = recordingButtons({ os, app, current: () => current, canWrite,
-    fork: tick => fork(Math.max(tick, current.sim.start * S)),
+    fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt,
     people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });
   el('.sim-bar').append(recordings.list);

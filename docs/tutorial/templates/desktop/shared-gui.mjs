@@ -36,7 +36,7 @@ export function sharedGui({
   const authored = new Set();
   const deviceSaves = appSaves(page);
 
-  async function launch(app, tour, source, { seed = null } = {}) {
+  async function launch(app, tour, source, { seed = null, recording = null } = {}) {
     const id = 'gui-' + crypto.randomUUID();
     openings.set(id, { tour, seed });
     try {
@@ -45,8 +45,10 @@ export function sharedGui({
         id,
         appName: app.id,
         build: app.build,
-        title: app.title + (source ? ' · fork' : ''),
+        title: app.title + (source ? ' · fork' : recording ? ' · from a recording' : ''),
         ...(source && { source }),
+        // A recording's match taken over (sim-tape.mjs adoptRecording)
+        ...(recording && { recording }),
       });
       return id;
     } catch (error) {
@@ -262,6 +264,7 @@ export function sharedGui({
             canWrite,
             setSeat,
             fork,
+            adopt: recording => launch(app, null, null, { recording }),
             visible: shown,
           });
           controller = simulation;

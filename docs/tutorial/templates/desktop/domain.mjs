@@ -336,6 +336,12 @@ const implementation = {
             if (!r.ok) return r;
             origin = r.origin;
           }
+          // UX3: take over a recording whose window is closed (simulationLedger adopt, recording-ui.mjs)
+          else if (input.recording) {
+            const r = simLedger.adopt(input.appName, input.recording);
+            if (!r.ok) return r;
+            origin = r.origin;
+          }
           gui.seats = Array(slots).fill(null);
           gui.epoch = 0;
           gui.sim = simLedger.open(input.appName, origin);
