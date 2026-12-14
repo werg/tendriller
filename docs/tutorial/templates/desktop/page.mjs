@@ -20,9 +20,11 @@ import {
 } from './desktop-scenes.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
+import { offerSeat } from './seat-invites.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { guestName } from './guest-name.mjs';
+import { mountTogether } from './together.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
@@ -499,13 +501,22 @@ const boot = async () => {
     }));
   }
 
-  // Who else has a shared window open: the window group's viewers, in its titlebar
+  // Who else has a shared window open: the window group's viewers, as avatars in its titlebar
+  // (ringed for whoever has it focused), and their pointers and typing over it (together.mjs)
+  let together = null;
   function renderViewers(entry) {
     if (!entry.viewersEl) return;
     const viewers = entry.group?.isOpen ? entry.group.viewers() : [];
-    entry.viewersEl.hidden = !viewers.length;
-    entry.viewersEl.textContent = viewers.length ? `👥 ${viewers.length}` : '';
-    entry.viewersEl.title = viewers.length ? `Also here: ${viewers.map(p => p.label ?? (p.kind === 'agent' ? 'Agent' : 'Member')).join(', ')}` : '';
+    if (together && entry.group && !entry.presenceUi) {
+      entry.presenceUi = together.attachWindow({ id: entry.el.dataset.winId, kind: entry.el.dataset.winKind },
+        { body: entry.el.querySelector('.wm-body'), group: entry.group });
+    }
+    if (together) together.renderAvatars(entry.viewersEl, viewers, entry.el.dataset.winId);
+    else {
+      entry.viewersEl.hidden = !viewers.length;
+      entry.viewersEl.textContent = viewers.length ? `👥 ${viewers.length}` : '';
+      entry.viewersEl.title = viewers.length ? `Also here: ${viewers.map(p => p.label ?? (p.kind === 'agent' ? 'Agent' : 'Member')).join(', ')}` : '';
+    }
   }
 
   function showPeople() {
@@ -527,10 +538,44 @@ const boot = async () => {
       localFocusedId = moved.path;
       syncWindows();
     }
+    together?.changed();
   }
+
+  // The link that opens this desktop (the invitation to a second screen)
+  function pageLinkUrl() {
+    const url = new URL(location.href);
+    url.searchParams.delete('demo');
+    const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
+    url.hash = formatRouteHash('/', { branch, defaultPath: '/' });
+    return url.href;
+  }
+  // Run `cmd` in a shared terminal, opening one if there is none (the tour's "Run it for me")
+  async function runInSharedTerminal(cmd) {
+    const existing = allWindows().find(w => w.kind === 'terminal' && !w.isLocal);
+    const id = existing?.id ?? await openTerminal({ shared: true });
+    localFocusedId = id;
+    syncWindows();
+    (await untilMounted(id)).runCommand(cmd);
+  }
+  // Changes whenever a command finishes in a shared terminal (its journal's newest row)
+  const lastShellRun = () => (snapshot.journals ?? []).filter(s => String(s?.id).startsWith('sh:'))
+    .map(s => s.rows?.at(-1)?.operationId ?? '').join('|');
 
   function startPresence() {
     announceSelf('online', { summary: 'in workspace' });
+    together ??= mountTogether({
+      session, tabId, shortWho, people: () => people,
+      tray: document.querySelector('#topbar .sb-tray'), before: $('room-pill'),
+      pageUrl: pageLinkUrl, inviteNote,
+      // A public log is readable by its host; otherwise nothing is claimed either way
+      hostCanRead: () => configuration?.privateLog === false ? true : null,
+      tour: {
+        openScene: id => startScene(id), openApp: id => openAppById(id),
+        has: id => Boolean(resolveLauncher(id, launcherContext())),
+        runShared: runInSharedTerminal,
+        state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
+      },
+    });
     session.presence.onChange(showPeople);
     showPeople();
   }
@@ -1200,6 +1245,7 @@ const boot = async () => {
       if (!activeIds.has(id)) {
         demand.get(id)?.close();
         entry.controller.destroy?.();
+        entry.presenceUi?.destroy();
         entry.group?.close();
         entry.el.remove();
         mounted.delete(id);
@@ -1834,6 +1880,8 @@ const boot = async () => {
       else if (link.kind === 'window') {
         const win = allWindows().find(w => w.id === link.id);
         if (!win) throw Error('That shared window has been closed. Its apps are still on the desktop.');
+        // A seat invite: the window's match offers that seat; taking it is still a click
+        if (link.seat !== undefined) offerSeat(win.id, link.seat);
         focusAnyWindow(win);
       }
     } catch (error) { reportError(error); }
@@ -2088,6 +2136,7 @@ const boot = async () => {
         snapshot = snap.value;
         revision = snap.revision;
         index.record(snapshot.wm?.list);
+        together?.changed();
         if (!workspaceReady) {
           workspaceReady = true;
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))

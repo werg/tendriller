@@ -35,8 +35,11 @@ function build() {
   document.body.append(dialog);
 }
 
-/** Show the link `url` to window `title`, with `note` saying who can use it. */
-export function showInvite({ url, title, note }) {
+/**
+ * Show the link `url` to window `title`, with `note` saying who can use it. `caption` replaces the
+ * line under the QR code (the desktop's own invite opens the page, not a window).
+ */
+export function showInvite({ url, title, note, caption = 'Scan with a phone camera to open this window there.' }) {
   if (!dialog) build();
   dialog.querySelector('#invite-title').textContent = `Invite someone to ${title}`;
   dialog.querySelector('.invite-note').textContent = note;
@@ -44,12 +47,12 @@ export function showInvite({ url, title, note }) {
   dialog.querySelector('[data-invite=copy]').textContent = 'Copy link';
   const qr = dialog.querySelector('.invite-qr');
   let svg = null;
-  try { svg = globalThis.tendril?.qrSvg?.(url, { sizePx: 184, label: 'Scan to open this window on a phone' }) ?? null; } catch { svg = null; }
+  try { svg = globalThis.tendril?.qrSvg?.(url, { sizePx: 184, label: caption }) ?? null; } catch { svg = null; }
   if (svg) {
     qr.innerHTML = svg;
-    const caption = document.createElement('small');
-    caption.textContent = 'Scan with a phone camera to open this window there.';
-    qr.append(caption);
+    const small = document.createElement('small');
+    small.textContent = caption;
+    qr.append(small);
   } else qr.replaceChildren();
   qr.hidden = !svg;
   (document.fullscreenElement ?? document.body).append(dialog);
