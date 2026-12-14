@@ -67,7 +67,7 @@ test('the indicator says what the session reports, and claims nothing about read
   const people = [{ device: 'a' }, { device: 'b' }];
   assert.equal(networkSummary({ people, links: [{ peer: 'a' }, { peer: 'b' }], meshEnabled: true }).label, 'Direct to 2 people');
   const mixed = networkSummary({ people, links: [{ peer: 'a' }], meshEnabled: true });
-  assert.deepEqual([mixed.state, mixed.label, mixed.direct, mixed.relayed], ['mixed', 'Direct to 1 of 2', 1, 1]);
+  assert.deepEqual([mixed.state, mixed.label, mixed.direct, mixed.relayed], ['mixed', 'Direct to 1 of 2', 1, 1], 'only people with a link count as direct');
   assert.match(mixed.detail, /host passes changes and live cursors on/u);
   assert.equal(networkSummary({ people, meshEnabled: false }).state, 'relay');
   assert.equal(networkSummary({}).label, 'Just you');

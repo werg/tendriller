@@ -58,7 +58,14 @@ export function renderWindowAvatars(host, viewers, focused = new Set()) {
  * `joinWindowGroup(...)`. `kind` is the window kind ('terminal' shares what is typed in its command
  * line; 'tui' shares only that someone is typing). Returns `{ destroy() }`.
  */
+// This visitor's name, as its live presence shows it (the newest window that mounted presence)
+let selfLabel = null;
+export function myLabel() {
+  try { return String((typeof selfLabel === 'function' ? selfLabel() : selfLabel) ?? '').slice(0, 48) || null; } catch { return null; }
+}
+
 export function mountWindowPresence(body, { group, tabId, label, kind }) {
+  selfLabel = label;
   if (!group?.signals) return { destroy() {} };
   const stop = new AbortController();
   const layer = document.createElement('div');

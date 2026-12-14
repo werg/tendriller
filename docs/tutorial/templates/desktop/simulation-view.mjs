@@ -17,6 +17,8 @@ import { readChunks, writeChunked } from './shared-points.mjs';
 import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
+import { recordingButtons } from './recording-ui.mjs';
+import { myLabel } from './presence-ui.mjs';
 
 // A shared real-time simulation without a host: every viewer runs the engine, every seat sends
 // its own inputs to the window's group and commits them to the log a segment at a time
@@ -838,6 +840,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     btn('takeover').disabled = true;
     try { await fork(Number(range.value) * S); } catch (e) { report(e); } finally { btn('takeover').disabled = !canWrite(); }
   };
+  // Recordings: save this match so far, play saved ones back like a video (recording-ui.mjs)
+  const recordings = recordingButtons({ os, app, current: () => current, canWrite,
+    fork: tick => fork(Math.max(tick, current.sim.start * S)),
+    people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
+    savedBy: () => myLabel() ?? 'Someone' });
+  el('.sim-bar').append(recordings.list);
+  btn('takeover').after(recordings.save);
 
   // Verify: rebuild from the snapshot before the newest one (or the match's base) to the sealed
   // tick in a separate engine; every boundary must match this replica, the snapshots and the marks

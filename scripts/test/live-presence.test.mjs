@@ -14,14 +14,14 @@ test('the room keeps each viewer\'s newest state, drops late and malformed frame
   const room = createPresenceRoom({ selfTab: 'me', ttlMs: 5_000, now: () => clock });
   assert.equal(room.apply(frame(A, { tab: 't1', n: 2, label: 'Calm Otter 3f', at: [0.25, 0.5] })), true);
   // An older frame arriving late changes nothing
-  assert.equal(room.apply(frame(A, { tab: 't1', n: 1, at: [0.9, 0.9] })), false);
+  assert.equal(room.apply(frame(A, { tab: 't1', n: 1, at: [0.9, 0.9] })), false, 'an older frame arriving late changes nothing');
   // A field left out keeps its value; null clears it
   assert.equal(room.apply(frame(A, { tab: 't1', n: 3, typing: 'ls -l' })), true);
   assert.deepEqual(room.list().map(v => [v.label, v.at, v.typing]), [['Calm Otter 3f', [0.25, 0.5], 'ls -l']]);
   assert.equal(room.apply(frame(A, { tab: 't1', n: 4, at: null })), true);
   assert.equal(room.list()[0].at, null);
   // Own frames, frames without an author and malformed ones are ignored
-  assert.equal(room.apply(frame(B, { tab: 'me', n: 1, at: [0, 0] })), false);
+  assert.equal(room.apply(frame(B, { tab: 'me', n: 1, at: [0, 0] })), false, 'this tab\'s own frames are ignored');
   assert.equal(room.apply({ payload: { v: 1, tab: 'x', n: 1 } }), false);
   for (const bad of [{ tab: 'x', n: 1, at: [2, 0] }, { tab: 'x', n: -1 }, { tab: 'x y', n: 1 }, { tab: 'x', n: 1, label: 'x'.repeat(49) },
     { tab: 'x', n: 1, caret: [1.5, 0] }, { tab: 'x', n: 1, cell: 'a b' }, { tab: 'x', n: 1, typing: 'x'.repeat(161) }]) {
