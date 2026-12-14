@@ -3,7 +3,7 @@
 // a watcher saves nothing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { frameSeats, turnSeatRule } from '../../docs/tutorial/templates/desktop/turn-seats.mjs';
+import { frameSeats, turnSeatActive, turnSeatFreed, turnSeatRule } from '../../docs/tutorial/templates/desktop/turn-seats.mjs';
 
 const ada = 'a1b2'.padEnd(64, '0'), bo = 'ee00'.padEnd(64, '1'), cy = 'c4f3'.padEnd(64, '2');
 const window = seats => ({ kind: 'gui', appName: 'chess', seats, epoch: 1, points: [{ id: 'p0' }] });
@@ -42,7 +42,20 @@ test('an app hears its seats as names and whether each is its own, never a key',
   const told = frameSeats([{ author: ada, who: 'acct:ada' }, null], ada, name);
   assert.deepEqual(told, [{ held: true, mine: true, by: 'Guest a1b2' }, { held: false, mine: false, by: null }]);
   assert.ok(!JSON.stringify(told).includes('acct:'), 'no account id reaches the app');
-  assert.deepEqual(frameSeats([null, { author: bo }], ada, name), [{ held: false, mine: false, by: null }, { held: true, mine: false, by: 'Guest ee00' }]);
+  // The app learns when another holder's seat may be taken, never when its own may
+  assert.deepEqual(frameSeats([null, { author: bo, activeMs: 1000 }], ada, name),
+    [{ held: false, mine: false, by: null }, { held: true, mine: false, by: 'Guest ee00', idleAt: 601_000 }]);
+  assert.deepEqual(frameSeats([{ author: bo, activeMs: 1000 }], bo, name), [{ held: true, mine: true, by: 'Guest ee00' }]);
   assert.ok(!JSON.stringify(told).includes(ada), 'no key reaches the app');
   assert.equal(frameSeats(undefined, ada, name), null);
+});
+
+test('a seat whose holder saved nothing for ten minutes is free to take; a busy one is not', () => {
+  const w = { ...seated, seats: [{ author: ada, client: 't', activeMs: 1_000 }, { author: bo, client: 't', activeMs: 500_000 }] };
+  assert.equal(turnSeatFreed(w, 0, 1_000 + 600_000), w, 'ten minutes exactly is not yet idle');
+  assert.deepEqual(turnSeatFreed(w, 0, 1_000 + 600_001).seats, [null, w.seats[1]], 'after ten minutes White is free');
+  assert.equal(turnSeatFreed(w, 1, 1_000 + 600_001), w, 'Black saved since, so it stays held');
+  const sim = { ...w, sim: {} };
+  assert.equal(turnSeatFreed(sim, 0, 10 ** 9), sim, 'a simulation\'s seats go stale by ticks, not here');
+  assert.deepEqual(turnSeatActive(w.seats, bo, 900_000).map(s => s.activeMs), [1_000, 900_000], 'a save marks its author\'s seat active');
 });

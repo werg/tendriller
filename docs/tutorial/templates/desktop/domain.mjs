@@ -2,7 +2,7 @@ import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helper
 import { stepValidation } from './step-program.mjs';
 import { catalog } from './gui-catalog.mjs';
 import { simulations } from './simulation-catalog.mjs';
-import { turnSeatRule } from './turn-seats.mjs';
+import { turnSeatActive, turnSeatFreed, turnSeatRule } from './turn-seats.mjs';
 import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
@@ -26,6 +26,8 @@ const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,ap
 const simApps = new Set(${JSON.stringify(simulations.map(s=>s.id))});
 // Seats in a turn-based window (Chess): only a side's holder moves it (turn-seats.mjs)
 const turnSeatRule = (${turnSeatRule.toString()});
+const turnSeatFreed = (${turnSeatFreed.toString()});
+const turnSeatActive = (${turnSeatActive.toString()});
 // Shared real-time simulations: the freeze rule, tape, snapshots and forks (one definition with the runtime)
 const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromEntries(simulations.map(s=>[s.id,ledgerProfile(s)])))}, text => sha256(text));
 const WM_FORMAT = 'chronolog-wm/v4';
@@ -201,10 +203,12 @@ const implementation = {
       const w = cur.windows[input.id];
       // A guest may leave a seat of a watch-only window, never take one
       if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
-      const r = simLedger.seat(w, input, tx.author, Boolean(w) && (w.owner === who || admin));
+      // A turn-based window's seat is free to take once its holder saved nothing for ten minutes
+      const r = simLedger.seat(input.join === true ? turnSeatFreed(w, input.slot, at) : w, input, tx.author, Boolean(w) && (w.owner === who || admin));
       if (!r.ok) return r;
       // The holder's principal too, so a kick by account frees the seats of all its keys
       if (input.join === true && r.w.seats[input.slot]) r.w.seats[input.slot] = {...r.w.seats[input.slot], who};
+      if (input.join === true && !r.w.sim) r.w.seats = turnSeatActive(r.w.seats, tx.author, at);
       cur.windows[w.id] = {...r.w,updatedAtMs:at};
       return {ok:true,state:cur};
     }
@@ -297,7 +301,8 @@ const implementation = {
       action.verdict=(action.kind==='input'||action.kind==='recipe') &&
         /^[a-f0-9]{64}$/.test(action.observed) ? 'pending' : 'saved';
       const saved={...p,action,time:at,author:who};
-      cur.windows[w.id] = {...w, points:[...w.points.slice(-47), saved],updatedAtMs:at};
+      cur.windows[w.id] = {...w, points:[...w.points.slice(-47), saved],updatedAtMs:at,
+        ...(w.seats && !w.sim && {seats:turnSeatActive(w.seats, tx.author, at)})};
       return {ok:true,state:cur};
     }
 
