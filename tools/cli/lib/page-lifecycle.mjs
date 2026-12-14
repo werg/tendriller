@@ -15,6 +15,9 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 /** `tendril pages [--archived] [--search TEXT] [--state S] [--sort S] [--limit N] [--cursor C]` */
+/** How long `page restore` waits for the running agent program to re-seed a deleted host copy. */
+export const RESEED_WAIT_MS = 150_000;
+
 export async function listPages(workspace, flags = {}, { signal } = {}) {
   const state = flags.archived ? 'archived' : (flags.state ?? 'all');
   if (!STATES.includes(state)) throw fail('invalid_state', `--state must be one of ${STATES.join(', ')}`);
@@ -44,11 +47,13 @@ export async function listPages(workspace, flags = {}, { signal } = {}) {
 
 /**
  * `tendril page archive|restore|pin|unpin <slug>`. Restore needs active headroom; when the
- * host copy was deleted it waits (bounded) for the running agent program to re-seed it
- * from this workspace's local copy. `restore --start-over` (`startOver`) gives up on a lost page
+ * host copy was deleted it waits (bounded, `waitMs`) for the running agent program to re-seed it
+ * from this workspace's local copy: the agent uploads the page log's whole history and content,
+ * then re-sends the publication, which takes tens of seconds for a page of a few MB on a busy
+ * machine (the CLI gives `page restore` a build's invocation limit). `restore --start-over` (`startOver`) gives up on a lost page
  * log no device holds: the page starts over with a new log.
  */
-export async function changePageLifecycle(workspace, action, ref, { signal, waitMs = 20_000, startOver = false } = {}) {
+export async function changePageLifecycle(workspace, action, ref, { signal, waitMs = RESEED_WAIT_MS, startOver = false, now = Date.now, pause = sleep } = {}) {
   const page = await workspace.page(ref);
   const host = (await workspace.client()).page(page.id);
   if (startOver && action !== 'restore') throw fail('invalid_flag', '--start-over goes with page restore');
@@ -70,10 +75,10 @@ export async function changePageLifecycle(workspace, action, ref, { signal, wait
   if (!running) {
     return { slug: page.slug, ...restored, next: 'The host copy was deleted. Start tendril agent run in this workspace: it restores the page log from its local copy (as an administrator holding the whole history) and re-sends the current publication.' };
   }
-  const deadline = Date.now() + waitMs;
+  const deadline = now() + waitMs;
   let lifecycle = restored.lifecycle;
-  while (lifecycle === 'restoring' && Date.now() < deadline) {
-    await sleep(1000, signal);
+  while (lifecycle === 'restoring' && now() < deadline) {
+    await pause(1000, signal);
     const info = await host.info({ signal }).catch(() => null);
     lifecycle = info?.lifecycle?.lifecycle ?? lifecycle;
   }
