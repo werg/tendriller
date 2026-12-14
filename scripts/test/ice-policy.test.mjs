@@ -108,20 +108,24 @@ test('the page session serves the ICE policy to its tab and pushes each change',
 });
 
 test('a held link lasts until its last hold is released; a failed hold leaves nothing held', async () => {
-  const signals = [];
+  const signals = [], sessions = [];
   let refuse = false;
-  const app = { peers: { connect: async (peer, { signal }) => { if (refuse) throw Object.assign(Error('LOG_RTC_NOT_A_MEMBER'), { code: 'LOG_RTC_NOT_A_MEMBER' }); signals.push(signal); return {}; } } };
+  const app = { peers: { connect: async (peer, { signal, session }) => { if (refuse) throw Object.assign(Error('LOG_RTC_NOT_A_MEMBER'), { code: 'LOG_RTC_NOT_A_MEMBER' }); signals.push(signal); sessions.push(session); return {}; } } };
   const extensions = logPeerExtensions(app, { ice: createIcePolicy({ fetchIce: async () => ({ iceServers: [], expiresAtMs: Date.now() + 3_600_000 }) }) });
-  const peer = 'ab'.repeat(32);
-  await extensions.methods['peers.connect'](peer);
-  await extensions.methods['peers.connect'](peer);
-  assert.equal(signals[0], signals[1], 'one hold signal per peer');
-  extensions.methods['peers.release'](peer);
+  const peer = 'ab'.repeat(32), session = 'cd'.repeat(16);
+  await extensions.methods['peers.connect'](peer, session);
+  await extensions.methods['peers.connect'](peer, session);
+  assert.equal(signals[0], signals[1], 'one hold signal per peer session');
+  assert.deepEqual(sessions, [session, session], 'the mesh is asked for that session of the peer');
+  extensions.methods['peers.release'](peer, session);
   assert.equal(signals[0].aborted, false, 'one hold remains');
-  extensions.methods['peers.release'](peer);
+  extensions.methods['peers.release'](peer, session);
   assert.equal(signals[0].aborted, true, 'the mesh lets the link go');
   refuse = true;
-  await assert.rejects(extensions.methods['peers.connect'](peer), { code: 'LOG_RTC_NOT_A_MEMBER' });
-  await assert.rejects(extensions.methods['peers.connect']('not a key'), { code: 'LOG_RTC_PEER_INVALID' });
+  await assert.rejects(extensions.methods['peers.connect'](peer, session), { code: 'LOG_RTC_NOT_A_MEMBER' });
+  await assert.rejects(extensions.methods['peers.connect']('not a key', session), { code: 'LOG_RTC_PEER_INVALID' });
+  // A link always names a session: a hold without one is refused before the mesh is asked
+  await assert.rejects(extensions.methods['peers.connect'](peer), { code: 'LOG_RTC_SESSION_INVALID' });
+  assert.equal(sessions.length, 2);
   extensions.close();
 });
