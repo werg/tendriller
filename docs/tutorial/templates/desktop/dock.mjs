@@ -2,6 +2,9 @@ import { openWelcome, closeWelcome } from './desktop-shell.mjs';
 import { displayTitle } from './desktop-icons.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 
+/** What the full-screen button says where a page cannot go full screen (iPhone Safari). */
+export const FULLSCREEN_UNAVAILABLE = 'This browser shows only videos full screen. On an iPhone, Share → Add to Home Screen opens the Desktop without Safari\'s bars.';
+
 const $ = id => document.getElementById(id);
 
 export function closeDesktopDock() {
@@ -60,7 +63,9 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   });
   $('expand-deck').onclick = () => {
     if (document.fullscreenElement) void document.exitFullscreen?.();
-    else void document.documentElement.requestFullscreen?.().catch(reportError);
+    else if (document.fullscreenEnabled && document.documentElement.requestFullscreen) void document.documentElement.requestFullscreen().catch(reportError);
+    // iPhone Safari shows only videos full screen; a Home Screen web app opens without its bars.
+    else void import('./desktop-design.mjs').then(({ toast }) => toast(FULLSCREEN_UNAVAILABLE, { tone: 'info' }));
   };
   $('open-tour').onclick = () => {
     setTour(false);

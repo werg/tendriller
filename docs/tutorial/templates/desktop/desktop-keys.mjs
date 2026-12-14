@@ -150,6 +150,7 @@ export const DESKTOP_KEYS = Object.freeze([
   { id: 'apps', keys: ['Alt+Shift+A'], label: 'Open or close the Apps menu' },
   { id: 'help', keys: ['Alt+Shift+/'], label: 'Show keyboard shortcuts' },
   { id: 'taskbar', keys: ['Alt+Shift+T'], label: 'Move focus to the taskbar (also leaves a terminal)' },
+  { id: 'welcome', keys: ['Alt+Shift+G'], label: 'Open or close the Welcome guide' },
   { id: 'window-next', keys: ['Alt+Shift+ArrowDown'], label: 'Next window', group: 'Windows' },
   { id: 'window-previous', keys: ['Alt+Shift+ArrowUp'], label: 'Previous window', group: 'Windows' },
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ id: `window-${n}`, keys: [`Alt+${n}`], label: `Window ${n} in the taskbar`, group: 'Windows', hidden: n > 1 })),

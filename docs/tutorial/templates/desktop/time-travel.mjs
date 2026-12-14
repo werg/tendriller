@@ -524,6 +524,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
   // Restore `path` from a source (a moment, a fork) into the present, in one operation
   async function restore(source, path, onConflict = 'refuse') {
+    // A moment with a change this device never ran shows how things were just before it: say so first
+    if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === 'os')) {
+      const { closed } = openDialog({
+        title: 'Restore from before a change?',
+        body: [el(doc, 'p', {}, 'A change at this moment was never run on this device, so what you restore is how it was just before that change.')],
+        actions: [{ text: 'Restore anyway', variant: 'primary', value: 'restore' }, { text: 'Cancel', variant: 'ghost', value: 'cancel' }],
+      });
+      if (await closed !== 'restore') return;
+    }
     const { restoreFromPast, restoreOperationId } = await loadTimeline();
     try {
       // Restore writes to the present on purpose: through the session itself, not the guarded one
