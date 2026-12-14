@@ -289,8 +289,7 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   // until their owner takes a Home update. Drop the cookie (and the cookie read above) once no
   // Personal Home's published bundle predates 6b4b6f83.
   if (env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY) {
-    const resume = await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow));
-    if (resume.startsWith('enc:v1:')) fragment.set('resume', resume);
+    fragment.set('resume', await sealHostConfigSecret(env, JSON.stringify([next, Date.now() + setupLifetimeSeconds * 1000]), resumeContext(account, flow)));
   }
   destination.hash = fragment.toString();
   return redirect(destination.href, `${cookiePrefix}${flow}=${saved}; ${cookieFlags}; Max-Age=${setupLifetimeSeconds}`);

@@ -214,6 +214,46 @@ host generates and retains one in D1. Public discovery and page boot data expose
 only public records; notice signatures contain 3,309 bytes encoded as base64url.
 The contract rejects other signature schemes and mismatched public/private keys.
 
+## Re-sealing plaintext OAuth config secrets
+
+Some D1 rows may hold a secret in plaintext. A Worker that had neither `OAUTH_CONFIG_KEY` nor `HOST_ATTESTATION_KEY` stored these secrets as given:
+
+- custom-provider client secrets (`oauth_custom_providers.client_secret`);
+- webhook HMAC secrets (`outbound_connections.webhook_secret_hash` after `hmac:`).
+
+The current Worker never stores them that way. Without either key, it refuses to save such a secret (`config_key_missing`, 503). It also refuses to use a plaintext row it finds (`config_secret_unsealed`, 500). So before deploying this Worker over a database an older Worker wrote, run the one-time re-seal. It uses the Worker's own sealing code (`server/src/oauth-outbound/reseal.ts`) over the D1 HTTP API.
+
+`scripts/reseal-oauth-secrets.mjs` reads `CLOUDFLARE_API_TOKEN` (D1 edit permission) from the environment, and the account from the config's `vars.CLOUDFLARE_ACCOUNT_ID`. The key file holds the Worker's sealing key: `OAUTH_CONFIG_KEY` if `npx wrangler secret list --config server/wrangler.<env>.jsonc` shows it, otherwise `HOST_ATTESTATION_KEY`. Copy the exact value from your secret store into a new 0600 file outside the checkout. One trailing newline is ignored. Run on staging first, then production; `<env>` is `staging` or `production`:
+
+```sh
+node scripts/reseal-oauth-secrets.mjs count  --config server/wrangler.<env>.jsonc       # plaintext rows per column
+node scripts/reseal-oauth-secrets.mjs reseal --config server/wrangler.<env>.jsonc \
+  --key-file ~/private/<env>-oauth-config-key --journal ~/private/<env>-reseal-1.jsonl
+node scripts/reseal-oauth-secrets.mjs verify --config server/wrangler.<env>.jsonc       # exits 1 while any plaintext row remains
+```
+
+- **The key is checked first.** `reseal` opens a secret the Worker already sealed and stops (`SEALING_KEY_MISMATCH`) if the key is not the Worker's. When no row is sealed yet, there is nothing to check against. Then it asks for `--allow-unchecked-key`, which you pass only after confirming which secret the Worker uses.
+- **What is written.** Each row is sealed with the row's own context, opened again to confirm it reads back, and written only if it still holds the value that was read.
+- **Report.** The run prints a JSON report:
+  - `before`: plaintext rows per column at the start;
+  - `sealed`: rows this run wrote;
+  - `changed`: rows another writer changed meanwhile;
+  - `after` and `remaining`: what is still plaintext.
+
+  It exits 0 only when `remaining` is 0.
+- **Journal.** The journal names each sealed row by table and id, never a secret. Keep it until the deploy is verified.
+- **Stopped midway.** A run that stops midway (network error, interrupt) leaves every row either as it was or sealed. The deployed older Worker reads both. Run `reseal` again with a new `--journal` path; rows already sealed are skipped.
+
+Deploy the new Worker only after `verify` exits 0. A plaintext row written between `verify` and the deploy would be refused: deploy right after `verify`, and run `verify` again after the deploy.
+
+**Rollback.** To undo a re-seal before the new Worker is deployed, restore from each journal of the runs to undo, newest first:
+
+```sh
+node scripts/reseal-oauth-secrets.mjs restore --config server/wrangler.<env>.jsonc --key-file ~/private/<env>-oauth-config-key --journal ~/private/<env>-reseal-1.jsonl
+```
+
+This opens each journaled row with the same key and writes back the plaintext it held. It only touches rows still holding the sealed value. The older Worker serves both forms, so rollback is never needed for a run that stopped midway. If the new Worker is already deployed, roll the Worker back first, since it refuses restored plaintext. Delete the key file and journals once the deploy is verified.
+
 ## Host attestation key (`HOST_ATTESTATION_KEY`)
 
 `HOST_ATTESTATION_KEY` is the host's deployment-wide ML-DSA-65 signing key. It signs the organization-group departure records the host keeps (`org_departures`), and Home setup requires it. Device join attestations are not signed with it: each page's own service key (`issuerPublicKeyHex` in `GET _tendril/log/page`, derived from `NOTARY_SECRET` and the page ID) signs a short-lived join attestation (`issueJoinAttestation`) that is evidence that a signed-in account (or a granted agent) proved possession of a device key for one page. A page log names that service key as a trusted issuer in its genesis when it is created, the attestation is bound to one log id and an expiry (`expiresAtMs`) and carries the account's verified organization groups, and the log's own rules decide the role, so an attestation is never a membership grant. The host never sees epoch keys, with two exceptions: hosted MCP grants, whose wrap key the server itself generates (see [hosted MCP](MCP_AGENT_GUIDE.md)), and central access, the host's `keyring:central` key courier (on by default for non-paranoid pages, never on Paranoid pages).

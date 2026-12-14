@@ -89,7 +89,6 @@ export async function homeRecoveryBackup(t: Tendril, req: Request, account: stri
     try {
       if (await keyringPublicKey(seed, log.logId) !== active.key) throw new HttpError(409, 'recovery_code_mismatch');
       const hosted = await sealHostConfigSecret(t.env, input.seed, 'home-recovery:' + context);
-      if (!hosted.startsWith('enc:v1:')) throw new HttpError(503, 'recovery_storage_unconfigured');
       t.db.set(HOME_RECOVERY_SLOT, { ...next, hosted });
     } finally { seed.fill(0); }
     return json({ saved: true }, 200, headers);

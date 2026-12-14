@@ -135,7 +135,15 @@ export async function verifyHmacSha256(secret: string, body: ArrayBuffer, signat
   return constantTimeEqual(expected, provided);
 }
 
-const HOST_SECRET_PREFIX = 'enc:v1:';
+export const HOST_SECRET_PREFIX = 'enc:v1:';
+/** The Worker secrets a host config secret is sealed with: `OAUTH_CONFIG_KEY`, else `HOST_ATTESTATION_KEY`. */
+export type HostSecretKeys = { OAUTH_CONFIG_KEY?: string; HOST_ATTESTATION_KEY?: string };
+
+function hostKeyMaterial(env: HostSecretKeys): string {
+  const material = env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY;
+  if (!material) throw new HttpError(503, 'config_key_missing', 'OAUTH_CONFIG_KEY or HOST_ATTESTATION_KEY is required to store or read an OAuth config secret');
+  return material;
+}
 
 async function deriveHostConfigKey(
   keyMaterial: string,
@@ -160,15 +168,14 @@ async function deriveHostConfigKey(
 /**
  * Envelope-encrypt host-side OAuth config secrets (BYO provider `client_secret`, inbound HMAC webhook secret)
  * at rest in D1 using HKDF-SHA256 + AES-256-GCM derived from `OAUTH_CONFIG_KEY` (or `HOST_ATTESTATION_KEY`).
+ * Without either key there is nothing to seal with, and the secret is refused rather than stored as given.
  */
 export async function sealHostConfigSecret(
-  env: { OAUTH_CONFIG_KEY?: string; HOST_ATTESTATION_KEY?: string },
+  env: HostSecretKeys,
   plaintext: string,
   context: string,
 ): Promise<string> {
-  const material = env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY;
-  if (!material) return plaintext;
-  const key = await deriveHostConfigKey(material, context, ['encrypt']);
+  const key = await deriveHostConfigKey(hostKeyMaterial(env), context, ['encrypt']);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const aad = encoder.encode(`tendriller-oauth-config-v1:${context}`);
   const ct = new Uint8Array(await crypto.subtle.encrypt(
@@ -179,15 +186,14 @@ export async function sealHostConfigSecret(
   return `${HOST_SECRET_PREFIX}${base64url(iv)}:${base64url(ct)}`;
 }
 
-/** Decrypt a host-side OAuth config secret stored via `sealHostConfigSecret` (passes through unencrypted legacy values). */
+/** Decrypt a host-side OAuth config secret stored via `sealHostConfigSecret`. A value that is not sealed is refused. */
 export async function unsealHostConfigSecret(
-  env: { OAUTH_CONFIG_KEY?: string; HOST_ATTESTATION_KEY?: string },
+  env: HostSecretKeys,
   stored: string,
   context: string,
 ): Promise<string> {
-  if (!stored.startsWith(HOST_SECRET_PREFIX)) return stored;
-  const material = env.OAUTH_CONFIG_KEY || env.HOST_ATTESTATION_KEY;
-  if (!material) throw new HttpError(500, 'config_key_missing', 'OAUTH_CONFIG_KEY or HOST_ATTESTATION_KEY is required to read stored OAuth config secret');
+  if (!stored.startsWith(HOST_SECRET_PREFIX)) throw new HttpError(500, 'config_secret_unsealed', 'A stored OAuth config secret is not sealed; run scripts/reseal-oauth-secrets.mjs');
+  const material = hostKeyMaterial(env);
   const parts = stored.slice(HOST_SECRET_PREFIX.length).split(':');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new HttpError(500, 'config_secret_corrupt', 'Stored encrypted config secret is malformed');
