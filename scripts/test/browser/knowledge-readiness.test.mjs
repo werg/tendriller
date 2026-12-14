@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 
 // Actual Knowledge page, domain query and live view in Chromium. The owner boundary

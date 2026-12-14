@@ -11,7 +11,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { tempDir } from './helpers/temp-dir.mjs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { build } from 'esbuild';
+import { build } from '../lib/esbuild.mjs';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { packedEngineModules } from '../packed-engine-modules.mjs';

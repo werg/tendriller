@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 
 test('Home setup retries retain the recovery code and do not replace a saved method while completing setup', async t => {

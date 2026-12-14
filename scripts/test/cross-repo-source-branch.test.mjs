@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { build } from 'esbuild';
+import { build } from '../lib/esbuild.mjs';
 import { encodeGitCommitPayload } from '@chronolog/peer-session/kernel';
 import { seedStandardModules } from '@chronolog/peer-session/log-service';
 import { readPublicSourceTree, SOURCE_TOPIC, SOURCE_TREE_FORMAT, SOURCE_TREE_MEDIA_TYPE } from '../../contract/source.mjs';

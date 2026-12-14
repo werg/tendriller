@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build as esbuild } from 'esbuild';
+import { build as esbuild } from '../lib/esbuild.mjs';
 import { createLiveView } from '@chronolog/peer-session';
 import { NODE_PREVIEW_PLUGINS, renderEditableSitePages } from '../copy-editor-app/build.mjs';
 import { definition, deriveCopyState, imports, topics } from '../copy-editor-app/domain.mjs';

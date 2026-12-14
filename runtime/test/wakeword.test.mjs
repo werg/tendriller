@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { build } from "../../scripts/lib/esbuild.mjs";
 
 const compiled = await build({ entryPoints: [new URL("../src/voice/wakeword.ts", import.meta.url).pathname],
   bundle: true, format: "esm", platform: "node", write: false });

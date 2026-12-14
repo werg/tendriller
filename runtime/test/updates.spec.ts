@@ -1,5 +1,5 @@
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 import { MockServer } from './mock-server';
 
 // Exercise the live update state machine in a real DOM without rebuilding shared release assets.

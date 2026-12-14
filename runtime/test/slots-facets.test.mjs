@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 const bundle = await build({
   stdin: {

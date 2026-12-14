@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../scripts/lib/esbuild.mjs';
 
 // Exercise the real utility/voice presentation in a browser. No microphone,
 // installation or application transport is opened by this layout fixture.

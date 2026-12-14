@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { build } from 'esbuild';
+import { build } from '../lib/esbuild.mjs';
 import { mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, verifyMLDSA65, SIGNING_CONTEXT as CHRONOLOG_CONTEXT } from '@chronolog/peer-session/signing';
 import { SIGNING_CONTEXT, hexToBytes, signingPublicKey, signBytes, verifyBytes } from '../../contract/signatures.mjs';
 import { verifyBroadcastSignature } from '../../contract/broadcasts.mjs';

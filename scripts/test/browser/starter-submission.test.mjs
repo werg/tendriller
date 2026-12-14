@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { closeAppSheet, measureDetailNavigation } from '../../harness/detail-navigation.mjs';
 import { createRuntime, EXECUTORS } from '../../../test/chaos/driver.mjs';
 import { waitFor } from '../../harness/wait-for.mjs';

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 // The documented multi-control wiring runs against the starter's actual submission state: eligibility follows
 // the local signer and storage, never peers, a successful read or finality, and an uncertain operation blocks only

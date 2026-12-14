@@ -1,6 +1,6 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { build } from 'esbuild';
+import { build } from './lib/esbuild.mjs';
 
 // Programs are authored once as ordinary pure modules. This build step embeds their exact
 // compiled code in the content-addressed reducer; it never reflects live functions or closures.

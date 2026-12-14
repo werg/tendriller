@@ -1,5 +1,5 @@
 import {test,expect,type Page} from '@playwright/test';
-import {build} from 'esbuild';
+import {build} from '../../scripts/lib/esbuild.mjs';
 const compiled=await build({stdin:{contents:"export {mountUtility} from './runtime/src/utility.ts';export {createTransportBinding} from './runtime/src/transport.ts';",resolveDir:new URL('../..',import.meta.url).pathname,loader:'ts'},bundle:true,format:'iife',globalName:'Inspector',platform:'browser',write:false});
 // The page's session: its peer mesh lists the direct links (`session.peers`, pushing each change) and its owner serves the admission state.
 async function fixture(page:Page,registered=true,roster:any[]=[],admission:any=null){

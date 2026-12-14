@@ -1,5 +1,5 @@
 // Deployment gates use the same storage revision that the Durable Object checks.
-import { build } from 'esbuild';
+import { build } from './lib/esbuild.mjs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 

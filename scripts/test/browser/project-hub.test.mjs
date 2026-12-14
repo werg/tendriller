@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 // Real browser E2E suite for the flagship Project Command Center template
 // (`docs/tutorial/templates/project-hub`) in headless Chromium at desktop (1360x900 light/dark)

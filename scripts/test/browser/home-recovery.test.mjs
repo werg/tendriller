@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
 
 test('Home recovery makes account storage explicit and keeps a saved code usable on desktop and phone', async t => {

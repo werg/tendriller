@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import { chromium, expect } from '@playwright/test';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 
 const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);
 const helpers = new URL('../../shared/helpers/',desktop);
