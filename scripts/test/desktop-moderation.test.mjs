@@ -338,3 +338,52 @@ test('the guest name an admin sees comes from the key, never from what the guest
   assert.equal(guestName(key.slice(0, 4)), guestName(key.slice(0, 4).toUpperCase()));
   assert.match(guestName(key.slice(0, 4)), /^[A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2}$/);
 });
+
+test('the panel says who each visitor is and what they may do, from the page rules, not from what anyone claims', async () => {
+  const m = await import('../../docs/tutorial/templates/desktop/moderation.mjs');
+  const me = 'a1b2'.padEnd(64, '0');
+  const anyone = { who: 'anyone', topics: null };
+  const base = { publicKey: me, phase: 'waiting-admission', administrator: false, banned: [], guests: anyone, members: [], access: 'write-anonymous' };
+  const role = (admission, names = { signedIn: false }) => m.roleOf({ admission: { ...base, ...admission }, names }).role;
+  assert.equal(role({}), 'guest');
+  assert.equal(role({}, { signedIn: true, account: 'gh:1' }), 'signed-in-guest');
+  assert.equal(role({ banned: [me] }), 'banned', 'a banned key reads as banned');
+  assert.equal(role({ banned: ['account:gh:1'] }, { signedIn: true, account: 'gh:1' }), 'banned', 'a banned account reads as banned');
+  assert.equal(role({ guests: null, access: 'read' }), 'visitor');
+  assert.equal(role({ guests: { who: 'signed-in', topics: null } }), 'visitor', 'an anonymous visitor on a sign-in page only watches');
+  assert.equal(role({ phase: 'admitted', members: [{ publicKey: me, self: true, writer: true }] }), 'member');
+  assert.equal(role({ administrator: true, phase: 'admitted' }), 'admin');
+
+  const yes = (admission, what, names) => m.rightsOf({ admission: { ...base, ...admission }, names }).find(l => l.what.startsWith(what))?.yes;
+  assert.equal(yes({}, 'Type in shared terminals'), true);
+  assert.equal(yes({ guests: { who: 'anyone', topics: ['vfs', 'wm'] } }, 'Type in shared terminals'), false, 'guest topics without programs: guests watch terminals');
+  assert.equal(yes({}, 'Run a command as root'), false, 'guests never ask for root');
+  assert.equal(yes({}, 'Kick, ban'), false);
+  assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Kick, ban'), true);
+  assert.match(m.rightsOf({ admission: { ...base, guests: { ...anyone, limits: { perKey: 10, perLog: 100 } } } }).find(l => l.what === 'How much you can change').why, /Up to 10 changes a minute.*100 a minute/);
+  assert.deepEqual(m.rightsOf({ admission: { ...base, banned: [me] } }).map(l => l.yes), [true, false]);
+  const watch = m.rightsOf({ admission: base, watchOnly: ['Fifteen'] }).find(l => l.what === 'Use “Fifteen”');
+  assert.equal(watch.yes, false);
+
+  // The admin's list: guests present and banned, named by key; members and the admin itself are not listed
+  const guestKey = 'c0de'.padEnd(64, '1'), memberKey = 'beef'.padEnd(64, '2'), bannedKey = 'dead'.padEnd(64, '3');
+  const list = m.guestList({
+    people: [{ device: guestKey, label: 'Page Owner' }, { device: memberKey, label: 'Ada' }, { device: me, label: 'me' }, { device: 'not-a-key', label: 'x' }],
+    admission: { ...base, administrator: true, members: [{ publicKey: memberKey }], banned: [bannedKey] },
+    wm: { windows: { a: { id: 'a', title: 'Shell', owner: guestKey }, b: { id: 'b', owner: memberKey, seats: [{ author: guestKey }, null] } } },
+    procs: { p1: { pid: 'p1', owner: guestKey, status: 'yielded' }, p2: { pid: 'p2', owner: guestKey, status: 'exited' } },
+  });
+  assert.deepEqual(list.map(g => [g.key, g.name, g.says, g.banned, g.windows, g.seats, g.pids]), [
+    [guestKey, m.nameOfKey(guestKey), 'Page Owner', false, ['Shell'], 1, ['p1']],
+    [bannedKey, m.nameOfKey(bannedKey), null, true, [], 0, []],
+  ]);
+
+  // Terminals off: every bound topic but the program topics; on: every topic
+  const bindings = { domains: [{ topics: ['wm', 'vfs', 'procs', 'os/desktop', 'os/journals', 'mail'] }, { topics: ['db'] }] };
+  assert.deepEqual(m.guestTopics(bindings, false), ['db', 'mail', 'vfs', 'wm']);
+  assert.equal(m.guestTopics(bindings, true), null);
+  assert.deepEqual(m.kickUpdates(guestKey, ['p1']).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL', step: true } });
+  assert.equal(m.moderationRefusal('rejected: wm:guest_read_only'), 'An administrator made this window watch-only for guests.');
+  assert.equal(m.moderationRefusal('quota'), 'Too many changes this minute. Wait a moment and try again.');
+  assert.equal(m.moderationRefusal('wm:gui_stale'), null);
+});

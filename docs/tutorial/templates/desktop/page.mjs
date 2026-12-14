@@ -35,6 +35,7 @@ import { mountTogether } from './together.mjs';
 import { createTimeTravel } from './time-travel.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
+import { mountModeration } from './moderation.mjs';
 import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
@@ -2241,6 +2242,8 @@ const boot = async () => {
         revision = snap.revision;
         index.record(snapshot.wm?.list);
         together?.changed();
+          // Who can do what, and administrators' moderation (reads the page's rules only when opened)
+          mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => snapshot.procs, onChanged: () => void live.refresh() });
         if (!workspaceReady) {
           workspaceReady = true;
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
