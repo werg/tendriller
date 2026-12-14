@@ -3,7 +3,7 @@
 // for who has it focused). The live state comes from the window's group
 // (kit helpers/live-presence.mjs over helpers/window-group.mjs); the title-bar avatars come from
 // the page's presence. Nothing here is simulated: with nobody else here it draws nothing.
-import { attachLivePresence, presenceColor, presenceInitials } from '@tendriller/kit/helpers/live-presence';
+import { attachLivePresence, presenceColor, presenceInitials, readPresencePayload } from '@tendriller/kit/helpers/live-presence';
 
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -74,9 +74,14 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
   function draw(list) {
     const seen = new Set();
     const canvas = body.querySelector('canvas');
+    const target = body.querySelector('[data-presence-target]');
     const area = body.getBoundingClientRect();
+    // The app draws what only it can place (an exact cell): it gets every viewer's fields
+    const shared = list.map(v => ({ key: v.key, label: v.label, color: v.color, cell: v.cell, at: v.at, on: v.on, typing: v.typing }));
+    for (const el of body.querySelectorAll('[data-presence-target]')) el.dispatchEvent(new CustomEvent('live-presence', { detail: shared }));
     for (const viewer of list) {
-      if (!viewer.at) continue;
+      // A place the app posted is the app's to draw (it gets the viewers), not a pointer over it
+      if (!viewer.at || (viewer.on === 'app' && target)) continue;
       seen.add(viewer.key);
       let el = cursors.get(viewer.key);
       if (!el) { el = cursorEl(viewer); cursors.set(viewer.key, el); layer.append(el); }
@@ -120,6 +125,14 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
     frame ||= requestAnimationFrame(() => { frame = 0; live.set(last); });
   };
   const onLeave = () => live.set({ at: null });
+  // An app's own presence (app-frame.mjs relays a frame's; an app in the page dispatches it):
+  // `{ cell, at }`, `at` in 0..1 of the app's surface. A bad value is dropped here, as every
+  // other device would drop it.
+  body.addEventListener('app-presence', event => {
+    const { cell, at } = event.detail ?? {};
+    const fields = { ...(cell !== undefined ? { cell: cell ?? null } : {}), ...(at !== undefined ? { at: at ?? null, on: at ? 'app' : null } : {}) };
+    if (Object.keys(fields).length && readPresencePayload({ v: 1, tab: 'app', n: 0, ...fields })) live.set(fields);
+  }, { signal: stop.signal });
   body.addEventListener('pointermove', onMove, { signal: stop.signal, passive: true });
   body.addEventListener('pointerdown', onMove, { signal: stop.signal, passive: true });
   body.addEventListener('pointerleave', onLeave, { signal: stop.signal });
