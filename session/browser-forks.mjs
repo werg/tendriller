@@ -118,7 +118,8 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
           if (data.type === 'keys') {
             if (data.parentLogId !== allocated.forkHandoff.parentLogId) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
             preparing ??= session.extensions.call('page.branch.prepare', [{ requestId: request.requestId, publicKey: data.publicKey,
-              wrapKey: data.wrapKey, starter: request.starter, mode: request.mode, ...(request.publicWrite === true ? { publicWrite: true } : {}) }], { timeoutMs: 120_000 });
+              wrapKey: data.wrapKey, starter: request.starter, mode: request.mode, ...(request.publicWrite === true ? { publicWrite: true } : {}),
+              ...(request.publicRead === true ? { publicRead: true } : {}) }], { timeoutMs: 120_000 });
             let prepared;
             try { prepared = await preparing; }
             catch (error) {

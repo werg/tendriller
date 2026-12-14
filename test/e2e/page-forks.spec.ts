@@ -1,6 +1,7 @@
 // A copy of a page in the browser, on the page log: the owner's notes page seals the notes it can
 // read to the new page's Worker, which creates the copy's log with them (session/log-forks.mjs).
-// The copy goes on independently of its parent.
+// The page is private and its app a private release; listed as a public fork, the copy publishes
+// the app as public content and anyone opens it. The copy goes on independently of its parent.
 import { test, expect } from '@playwright/test';
 import { createAgentWorkspace } from './agent-workspace';
 import { claim, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpers';
@@ -47,6 +48,13 @@ test('the owner copies a notes page with its notes into a new page that goes on 
     const listed = page.locator('section').filter({ hasText: 'Public forks listed on this page' });
     await expect(listed.getByRole('link', { name: 'Field Notes copy' })).toBeVisible({ timeout: 30_000 });
     expect(await listed.getByRole('link', { name: 'Field Notes copy' }).getAttribute('href')).toBe(new URL(copy.url()).origin + '/');
+    // A public copy of this private page serves its app unencrypted: anyone opens it without signing in
+    const visitor = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+    try {
+      const anon = await visitor.newPage();
+      await anon.goto(new URL(copy.url()).origin + '/');
+      await expect(anon.locator('body')).toContainText(kept, { timeout: 90_000 });
+    } finally { await visitor.close(); }
 
     // The copy goes on by itself: its notes do not reach the parent, and the parent's do not reach it
     const onlyCopy = 'Only in the copy';
