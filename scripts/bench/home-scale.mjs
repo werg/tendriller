@@ -213,16 +213,21 @@ async function pageOpen() {
   };
   const store = new MemoryBytesStore();
   const open = () => openLogPage({ base: 'https://page.test/', store, imports, topics, fetch, signals: false, syncIntervalMs: 0, definition: { id: 'bench', version: '1', commands: {}, queries: {} } });
+  // The open returns before its housekeeping (roles, Home and roster cuts, the stated definition):
+  // `background` resolves once that is done, with the steps that failed
   const first = await open();
+  const firstFailures = (await first.background).failures;
   const following = first.app.delegations().map(d => d.alias).sort();
   await first.app.close();
   for (const k of Object.keys(requests)) delete requests[k];
   const t0 = performance.now();
   const warm = await open();
   const ms = performance.now() - t0;
+  // A warm open's host requests: those before it returns and those of its housekeeping
+  const warmFailures = (await warm.background).failures;
   await warm.app.close();
   await homeApp.close();
-  return { following, warm: { requests: { ...requests }, total: Object.values(requests).reduce((a, b) => a + b, 0), ms: Math.round(ms) } };
+  return { following, failures: [...firstFailures, ...warmFailures], warm: { requests: { ...requests }, total: Object.values(requests).reduce((a, b) => a + b, 0), ms: Math.round(ms) } };
 }
 
 async function digest(text) {
@@ -304,8 +309,12 @@ function gate(r) {
   const check = (ok, message) => { if (!ok) v.push(message); };
   const [p100, p1000] = [r.homePublish[0], r.homePublish.at(-1)];
   for (const p of r.homePublish) {
-    // One person in, one out: Home publishes the change, not its list
-    check(p.publish.bytesSent < 16_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 16,000)`);
+    // One person in, one out: Home publishes the change, not its list. Chronolog batch5 publishes a
+    // view in two signed requests (draftExportedView, then publishExportedView carrying the cut Home
+    // signs over the drafted root): three ML-DSA-65 signatures with their signer keys, 23,054 bytes on
+    // the wire (7,239 per request, 8,576 for the cut) whatever the change. The budget keeps the
+    // 8,761 bytes the single-request publish had for everything else (16,000 - 7,239).
+    check(p.publish.bytesSent < 32_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 32,000)`);
     check(p.follow.moved && p.follow.facts === 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget 1)`);
     check(p.follow.factBytes < 32_000, `home-publish N=${p.n}: the page's import fact is ${p.follow.factBytes} bytes (budget 32,000)`);
     check(p.follow.bytesRead < 48_000, `home-publish N=${p.n}: the page read ${p.follow.bytesRead} bytes of Home's view to move (budget 48,000)`);
@@ -317,6 +326,7 @@ function gate(r) {
   check(h1000.grants === h1000.n + 1, `home-roster N=${h1000.n}: ${h1000.grants} grants (every person and the owner expected)`);
   check(h1000.medianMs < 2_000, `home-roster N=${h1000.n}: ${h1000.medianMs} ms (budget 2,000 ms)`);
   check(ratio(h1000.medianMs, h100.medianMs) < 40, `home-roster: ${ratio(h1000.medianMs, h100.medianMs).toFixed(1)}x from N=${h100.n} to N=${h1000.n} (budget 40x, linear is 10x)`);
+  check(r.pageOpen.failures.length === 0, `page-open: housekeeping failed: ${JSON.stringify(r.pageOpen.failures)}`);
   check(r.pageOpen.following.join(',') === 'home,roster', `page-open: the page follows ${r.pageOpen.following.join(',') || 'nothing'}`);
   check(r.pageOpen.warm.total <= 12, `page-open: a warm open made ${r.pageOpen.warm.total} host requests (budget 12): ${JSON.stringify(r.pageOpen.warm.requests)}`);
   for (const route of ['home-seal', 'definition']) check(!r.pageOpen.warm.requests[route], `page-open: a warm open asked ${route} (the log/page answer tells whether it changed)`);

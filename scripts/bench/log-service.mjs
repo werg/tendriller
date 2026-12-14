@@ -27,8 +27,8 @@ import {
   connectLogService,
   createLog,
   createLogIdentity,
+  publishExportedView,
   rotateGroupEpoch,
-  signHostRequest,
 } from '@chronolog/peer-session/log-service';
 import { createNodeLogServiceServer } from '../../server/node-service.mjs';
 
@@ -173,20 +173,12 @@ async function benchNodeLogService() {
 
     // Exported Prolly lookup view publish + selective-disclosure inclusion proof
     const tExport0 = performance.now();
-    const published = await api.publishExportedView(
-      genesis.logId,
-      signHostRequest({
-        action: 'publish_export',
-        logId: genesis.logId,
-        body: {
-          domain: 'feed',
-          viewName: 'directory',
-          entries: Array.from({ length: 20 }, (_, idx) => [`member-${idx}`, new TextEncoder().encode(`role:${idx}`)]),
-        },
-        issuedAtMs: Date.now(),
-        signer: owner,
-      }),
-    );
+    // The creator signs the cut over the root the service drafts from the body (batch5 export request).
+    const published = await publishExportedView(api, genesis.logId, owner, {
+      domain: 'feed',
+      viewName: 'directory',
+      entries: Array.from({ length: 20 }, (_, idx) => [`member-${idx}`, new TextEncoder().encode(`role:${idx}`)]),
+    });
     const proofBundle = await api.proveExportedViewLookup(
       genesis.logId,
       'directory',
