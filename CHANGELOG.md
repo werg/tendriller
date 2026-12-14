@@ -9,6 +9,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **A public copy of a private page opens for anyone.** A copy listed as a public fork had no app
+  ("Encrypted publication needs a private page") and its host sent signed-out visitors to the
+  sign-in page. Its owner now publishes the app as public content in the copy's own public domain,
+  which the loader opens like a sealed release, and the copy's log opens the reader role. A public
+  copy never takes a declared key group's topics or releases, even from a member of the group: they
+  stay encrypted in the parent and are listed as skipped. A private copy still re-seals the app
+  under its own keys.
 - **Breaking: storage revision 22, a fresh start.** Staging and production move to fresh Durable
   Object classes (`TendrilS22`, `AdmissionS22`, `AgentHubS22`, migration `storage-22`) and fresh
   accounts databases (`tendriller-{staging,production}-s22-accounts`). No page or account carries

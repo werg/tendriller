@@ -394,6 +394,7 @@ test('pageForkRequest schema and captureForkSeed carry public CAS OS state while
   assert.deepEqual(pubSeed.publicCasRoots, [hashA, hashB]);
   assert.equal(pubSeed.publicBindings.vfs.module, hashA);
   assert.deepEqual(pubSeed.publicAccess, {
+    openRead: true,
     guestWrites: { who: 'anyone', topics: null },
     derivationDeciders: { roles: ['writer'], guests: 'anyone' },
   });
