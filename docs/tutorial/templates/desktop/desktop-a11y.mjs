@@ -143,6 +143,37 @@ function mountPaletteModal() {
  *   maximize(id) · minimize(id) · move(id, 'left'|'right') → false when there is one pane
  *   close(id) → false when not allowed · fit() · openPalette() · tab(id) → its taskbar button
  */
+// The Welcome guide sits outside the window manager. Its shortcut opens it with focus inside, and
+// however it closes (the shortcut, Escape, its own buttons), focus that would fall to <body> goes
+// back to where it was before, or to the Welcome button in the taskbar.
+let beforeWelcome = null;
+export function toggleWelcome(doc = document) {
+  const welcome = doc.getElementById('welcome'), tour = doc.getElementById('open-tour');
+  if (!welcome || !tour) return false;
+  const opening = welcome.hidden;
+  if (opening) beforeWelcome = doc.activeElement;
+  tour.click();
+  if (opening && !welcome.hidden) {
+    if (!welcome.hasAttribute('tabindex')) welcome.setAttribute('tabindex', '-1');
+    welcome.focus({ preventScroll: true });
+  }
+  return true;
+}
+export function welcomeClosed(doc = document) {
+  const welcome = doc.getElementById('welcome');
+  if (!welcome?.hidden) return;
+  const back = beforeWelcome?.isConnected && beforeWelcome !== doc.body ? beforeWelcome : doc.getElementById('open-tour');
+  beforeWelcome = null;
+  const active = doc.activeElement;
+  if (active && active !== doc.body && !welcome.contains(active)) return;
+  back?.focus?.();
+}
+function mountWelcomeFocus() {
+  const welcome = $('welcome');
+  if (!welcome || typeof MutationObserver !== 'function') return;
+  new MutationObserver(() => welcomeClosed()).observe(welcome, { attributes: true, attributeFilter: ['hidden'] });
+}
+
 export function mountDesktopA11y(wm) {
   wmRef = wm;
   const desktop = $('desktop');
@@ -151,6 +182,7 @@ export function mountDesktopA11y(wm) {
   mountTaskbarArrows();
   mountSkipLinks();
   mountPaletteModal();
+  mountWelcomeFocus();
   const withFocused = fn => () => {
     const id = wm.focusedId();
     if (!id) { announce('No window is open'); return; }
@@ -169,6 +201,7 @@ export function mountDesktopA11y(wm) {
     apps: () => $('dock-toggle')?.click(),
     help: () => { if (!document.querySelector('dialog.os-dialog[open]')) showShortcutHelp(keys); },
     taskbar: focusTaskbar,
+    welcome: () => toggleWelcome(),
     'window-next': cycle(1),
     'window-previous': cycle(-1),
     'window-left': withFocused(id => { if (wm.move(id, 'left') === false) announce('Open a second window to use both panes'); }),
