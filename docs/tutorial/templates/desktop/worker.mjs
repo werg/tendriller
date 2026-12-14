@@ -2,7 +2,7 @@ import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { SEQUENCE_VERIFIER_SHA256, casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
 import { zkVerifierLoader } from '@chronolog/wasm-os/zk-verifier';
-import sequenceVerifierUrl from '@chronolog/wasm-os-tools/sequence-verifier.wasm';
+import sequenceVerifierUrl from '@chronolog/peer-session/sequence-verifier.wasm';
 import { definition, imports, topics } from './domain.mjs';
 
 servePageWorker({
