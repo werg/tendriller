@@ -137,7 +137,7 @@ agent ↔ agent without writing to the durable journal, use `createAgentRpc` and
 ## 5. The browser conversation (`window.tendril.chat`)
 
 The runtime chat is the page's one conversation for people and agents; a page
-declares `agentPipe()` and the chat reads and writes it ([design](design/CONVERSATIONS.md)).
+declares `agentPipe()` and the chat reads and writes it (design: `docs/design/CONVERSATIONS.md` in the repository).
 It renders per-agent `@handle` badges with each agent's delivery promise
 (**Live**, **Next turn**, **When asked**), `@handle` autocomplete, `To:` targets,
 who a draft reaches, collapsible **Agent activity**, queued TTS playback and a
