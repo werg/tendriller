@@ -1404,6 +1404,12 @@
 .os-toast .os-btn { background: transparent; border-color: color-mix(in srgb, var(--os-surface) 40%, transparent); color: var(--os-surface); }
 .os-kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: var(--os-r-xs); border: 1px solid var(--os-line-strong); border-bottom-width: 2px;
   background: var(--os-surface-2); color: var(--os-ink); font: var(--os-weight-strong) var(--os-text-xs)/1.5 var(--os-font-sans); text-align: center; }
+.os-dialog:has(.os-keys) { width: min(34rem, calc(100vw - 32px)); }
+.os-keys-group { margin: var(--os-space-3) 0 var(--os-space-1); font: var(--os-weight-heavy) var(--os-text-xs) var(--os-font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--os-muted); }
+.os-keys { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--os-space-4); margin: 0; }
+.os-keys dt { color: var(--os-ink); }
+.os-keys dd { margin: 0; color: var(--os-muted); text-align: right; white-space: nowrap; }
+.os-keys-note { margin: var(--os-space-4) 0 0; color: var(--os-muted); font-size: var(--os-text-sm); }
 /* os-design:end */
   </style>
 <style>
