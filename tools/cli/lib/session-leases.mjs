@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { open as openFd } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readPrivateJson } from '@tendriller/core/ipc';
 
 const sha32 = text => createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
 
@@ -183,10 +184,18 @@ export async function readDaemonState(workspace) {
   return { ...state, alive };
 }
 
-/** Fast non-destructive probe: is the workspace's `tendril agent run` attach socket listening? */
-export function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
-  const socketPath = join(workspace.paths.owner, 'owner.sock');
-  if (!existsSync(socketPath)) return Promise.resolve(false);
+/**
+ * Fast non-destructive probe: is the workspace's `tendril agent run` attach endpoint listening?
+ * It connects where the agent program recorded it (`endpoint.json`, as an attach does): a socket
+ * path past 100 bytes lives in the runtime directory instead of `owner/owner.sock`, and a
+ * restricted container listens on loopback TCP.
+ */
+export async function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
+  const descriptor = await readPrivateJson(workspace.paths.owner, 'endpoint.json').catch(() => null);
+  const target = descriptor?.transport === 'loopback-tcp' && Number.isInteger(descriptor.port)
+    ? { host: '127.0.0.1', port: descriptor.port }
+    : typeof descriptor?.address === 'string' && existsSync(descriptor.address) ? descriptor.address : null;
+  if (!target) return false;
   return new Promise(resolve => {
     let settled = false;
     const finish = ok => {
@@ -196,7 +205,7 @@ export function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
       socket.destroy();
       resolve(ok);
     };
-    const socket = connectNet(socketPath);
+    const socket = connectNet(target);
     const timer = setTimeout(() => finish(false), timeoutMs);
     socket.once('connect', () => finish(true));
     socket.once('error', () => finish(false));
