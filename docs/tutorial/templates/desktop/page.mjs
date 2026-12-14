@@ -5,7 +5,7 @@ import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
-import { reducedMotion, sound } from './desktop-design.mjs';
+import { reducedMotion, sound, toast } from './desktop-design.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -1508,12 +1508,12 @@ const boot = async () => {
         let controller;
         if (win.kind === 'gui') {
           el.dataset.sharedApp = win.appName;
-          const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win)});
+          const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win),link:cell => copyCellLink(win, cell)});
           controller = partHere(win) ? live() : mountObservedWindow(body, win, { live, isPart: partHere, previews: signedPictures,
             open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); } });
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
-          controller = mountLocalApp(body, {...win,setFork:forkSetter(win),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
+          controller = mountLocalApp(body, {...win,setFork:forkSetter(win),link:cell => copyCellLink(win, cell),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
             if (localFocusedId !== win.id) focusAnyWindow(win);
           });
         }
@@ -1940,6 +1940,27 @@ const boot = async () => {
     url.hash = branch ? formatRouteHash('/', { branch, defaultPath: '/' }) : '';
     history.replaceState(history.state, '', url);
   }
+  // Cell links (c=): the app in a window asks for one, the Desktop copies it; opening one asks
+  // the window's app to scroll to the cell and mark it (app-frame.mjs `reveal`)
+  function copyCellLink(win, cell) {
+    const what = typeof cell === 'number' ? `cell ${cell + 1}` : `cell ${cell}`;
+    if (win.isLocal) { toast(`This window is only in this tab, so ${what} has no link yet. Share the window to link to it.`); return; }
+    void timeTravel.copyLink({ window: win.id, cell }, `${what} of ${win.title || 'this window'}`);
+  }
+  async function revealCell(id, cell) {
+    if (id === undefined) return { status: 'invalid', message: 'A link to a cell names its window too.' };
+    const win = allWindows().find(w => w.id === id);
+    if (!win) return { status: 'gone', message: 'That window has been closed, and its cells with it.' };
+    const controller = mounted.get(win.id)?.controller;
+    // A shared app window shown as a picture opens its app first, as Open does
+    if (controller?.live === false) { openedHere.add(win.id); controller.start(); focusAnyWindow(win); }
+    if (typeof controller?.reveal !== 'function') return { status: 'unsupported', message: 'This window cannot show a single cell.' };
+    const found = await Promise.race([controller.reveal(cell), new Promise(resolve => setTimeout(() => resolve(null), 20000))]);
+    if (found === true) return { status: 'ok' };
+    if (found === null) return { status: 'not-yet', message: 'The app in that window has not opened yet. The window is here.' };
+    return { status: 'gone', message: `That cell is no longer in ${win.title || 'this window'}. The rest of it is here.` };
+  }
+
   async function followLink(link) {
     clearLink();
     try {
@@ -2297,6 +2318,7 @@ const boot = async () => {
           timeTravel.attach({
             session: attachment.session, windows: allWindows, procOf,
             focusWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); return Boolean(win); },
+            openCell: (id, cell) => revealCell(id, cell),
             openFile: path => openFileInWorkspace(path), signedIn, openForks: () => $('open-forks')?.click(),
           });
           dock.updateConfiguration(configuration);

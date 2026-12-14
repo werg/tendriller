@@ -5,6 +5,9 @@ import { guiCheckpointBytes, guiCommand, guiDigest, guiRestoreReply } from '@ten
 export { builtin } from './app-assets.mjs';
 
 /** The frame's accessible name: the app, then the document's own title when it adds something. */
+/** A part of an app a link can name: a 0-based index or a short id (the bridge's own rule). */
+export const validPart = cell => (Number.isSafeInteger(cell) && cell >= 0) || (typeof cell === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(cell));
+
 export function frameTitle(appTitle, documentTitle) {
   const own = String(documentTitle ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
   return !own || own.toLowerCase() === appTitle.toLowerCase() ? appTitle
@@ -36,6 +39,9 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   let manual = false, port, sequence = 0, closed = false, currentPath = path;
   let history = null, historyText = ''; // frame-history.mjs: the last history told to the app
   let seats = null, seatsText = ''; // turn-seats.mjs frameSeats: the window's seats, told to the app
+  // A link to a part of the app (a notebook cell) asks the app to reveal it: sent once the app's
+  // document has a port, answered by `revealed` with whether the app found it (bridge.mjs)
+  let reveal = null;
   function appearance() {
     frame.style.colorScheme = theme() || 'normal';
     port?.postMessage({type:'appearance', theme:theme()});
@@ -63,12 +69,18 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     appearance();
     if (history) active.postMessage({ type: 'history', entries: history });
     if (seats) active.postMessage({ type: 'seats', seats });
+    if (reveal) active.postMessage({ type: 'reveal', cell: reveal.cell });
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
       if (data.type === 'kernel') { void answerKernel(active, data); return; }
       if (data.type === 'kernel-abort') { kernelRuns.get(data.id)?.abort(); return; }
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
+      else if (data.type === 'revealed') {
+        if (reveal && data.cell === reveal.cell) { const done = reveal; reveal = null; done.settle(data.found === true); }
+      }
+      // The app asks for a link to one of its parts; the Desktop builds and copies it
+      else if (data.type === 'link') { if (validPart(data.cell)) callbacks.link?.(data.cell); }
       else if (data.type === 'focus') callbacks.focus();
       // The app asks to take or leave a seat (Chess's White and Black); the Desktop writes setSeat
       else if (data.type === 'seat') {
@@ -132,6 +144,19 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   return {
     frame,
     get path() { return currentPath; },
+    /**
+     * Ask the app to scroll to and mark `cell` (a 0-based index or a short id): resolves whether it
+     * found it, false when the app cannot reveal parts or does not answer. A later ask replaces it.
+     */
+    reveal(cell) {
+      if (!validPart(cell)) return Promise.resolve(false);
+      reveal?.settle(false);
+      return new Promise(resolve => {
+        const timer = setTimeout(() => { if (reveal === mine) reveal = null; resolve(false); }, 15000);
+        const mine = reveal = { cell, settle: found => { clearTimeout(timer); resolve(found); } };
+        port?.postMessage({ type: 'reveal', cell });
+      });
+    },
     // Tell the app its window's seats (turn-seats.mjs frameSeats), when they changed
     seats(list) {
       const text = JSON.stringify(list);
@@ -185,6 +210,8 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     },
     destroy() {
       closed = true;
+      reveal?.settle(false);
+      reveal = null;
       // A notebook's comparisons go with its frame: their kernel forks end (notebook-host.mjs).
       if (callbacks.kernel) void Promise.resolve().then(() => callbacks.kernel({ op: 'end-comparisons' })).catch(() => {});
       observer.disconnect();
