@@ -7,6 +7,12 @@
 // hash is of the output file as the drive now holds it, read back from the drive. `pip install`
 // runs as a job; when pip built a wheel from source, the note gives the wheel's sha256 as pip
 // printed it ("Created wheel for ..."), with no time, since a job also waits for approvals.
+//
+// A compile is also a Chronolog build (`@chronolog/wasm-os/build-claims`, format
+// chronolog-build/cc/v1): with `claims`, the note looks up what others claimed for the same
+// inputs, records this device's own build (the session claims it when this device attests on a
+// public domain, and reports a claim it contradicts), and says whether the bytes match. A build
+// needs the run's whole drive read set (`result.reads`); without it nothing is claimed.
 const COMPILERS = new Set(['cc', 'gcc', 'clang', 'c++', 'g++', 'clang++']);
 const NO_OUTPUT = new Set(['-E', '-S', '-fsyntax-only', '-M', '-MM', '--version', '--help', '-###', '-v']);
 
@@ -84,10 +90,28 @@ export function buildNoteText({ ms = null, files = [], wheels = [] }) {
 }
 
 /**
- * The note for a finished terminal line, or null. `result` is the OS run's ({ accepted, exitCode });
- * `readBytes(drivePath)` reads a file the run wrote (null when it is not there).
+ * Record this device's build of `spec` (its one output has `sha256`) with `builds` (Chronolog's
+ * ProgramBuilds through the session: `key(spec)`, `find(key)`, `built(key, ref, format)`), after
+ * looking up what was claimed for it. `matches` is null when nobody's claim was taken.
  */
-export async function compileNote({ line, cwd, ms, result, readBytes }) {
+export async function claimCompile({ builds, spec, sha256 }) {
+  const key = await builds.key(spec);
+  const claimed = (await builds.find(key)) ?? null;
+  await builds.built(key, `cas:sha256-${sha256}`, spec.format);
+  return { key, sha256, claimed, matches: claimed === null ? null : claimed === sha256 };
+}
+
+const claimLine = ({ matches }) => matches === null ? null : matches
+  ? '  Same bytes as the build claimed for these inputs.'
+  : "  \x1b[33mNot the bytes claimed for these inputs: your browser recorded the difference.\x1b[0m";
+
+/**
+ * The note for a finished terminal line, or null. `result` is the OS run's ({ accepted, exitCode,
+ * reads }); `readBytes(drivePath)` reads a file the run wrote (null when it is not there). With
+ * `claims` ({ builds, image, buildSpec }: `buildSpec` is build-claims' ccBuildSpec, `image` the OS
+ * image digest), a single-output compile is also recorded as a build; `onBuild` hears about it.
+ */
+export async function compileNote({ line, cwd, ms, result, readBytes, claims = null, onBuild = null }) {
   const compiles = compilesOf(line);
   if (!compiles.length || !result?.accepted || result.exitCode !== 0) return null;
   const files = [];
@@ -96,7 +120,18 @@ export async function compileNote({ line, cwd, ms, result, readBytes }) {
     const bytes = path ? await readBytes(path).catch(() => null) : null;
     if (bytes) files.push({ path: output, sha256: hex(await crypto.subtle.digest('SHA-256', bytes)) });
   }
-  return buildNoteText({ ms, files });
+  let claim = null;
+  if (claims && compiles.length === 1 && files.length === 1 && result.reads && typeof result.reads === 'object') {
+    const argv = words(String(line).split(/&&|\|\||;/u).find(segment => compilesOf(segment).length) ?? '');
+    const spec = await claims.buildSpec({ argv, cwd, image: claims.image, reads: result.reads, output: `/mnt${drivePath(cwd, files[0].path)}` });
+    if (spec) {
+      claim = await claimCompile({ builds: claims.builds, spec, sha256: files[0].sha256 });
+      onBuild?.({ ...claim, path: files[0].path });
+    }
+  }
+  const text = buildNoteText({ ms, files });
+  const extra = claim && claimLine(claim);
+  return extra ? `${text}\n${extra}` : text;
 }
 
 /** The note for a pip job that ended, or null: the wheels it built from source. */
