@@ -6,6 +6,7 @@
 // checkpoint in the log, and any member's browser can take the next run.
 import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, sameKernelState } from '@chronolog/wasm-os/notebook-kernel';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
+import { downloadProgress } from './download-progress.mjs';
 
 export const NOTEBOOK_APP = 'notebook';
 // The machine registers the CPython kernel program under this name (wm.apps).
@@ -69,9 +70,12 @@ export function kernelRequest(request) {
  *   now()                          the time, for "as of" (Date.now)
  *   list(mode)                     every process, { [pid]: proc } (to find comparisons left running)
  *   deviceKey(mode)                this device's signing key, as forks record it in `ownerKey`
+ *   onContentProgress(mode, fn)    the session's cold-read progress ({ ref, received, total?, done }) => unsubscribe
  */
+const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: null, failed: [] });
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs',
-  writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now(), list = null, deviceKey = null }) {
+  writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now(), list = null, deviceKey = null,
+  onContentProgress = null }) {
   // The operations this tab signed: its device ran them.
   const signedHere = new Set();
   function transport(mode, runs = null) {
@@ -187,9 +191,40 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return ended;
   }
 
+  // While a cell runs, what this device downloads for it (the Python image and packages a cold
+  // kernel start reads) shows as bytes so far, out of a total only when every read declared one.
+  // It stops listening once those reads are done, or when the cell ends.
+  function watchDownloads(mode, report) {
+    if (typeof onContentProgress !== 'function' || typeof report !== 'function') return { report, stop() {} };
+    const tally = downloadProgress();
+    const reading = new Set();
+    let fetches = NO_FETCHES, download = null, off = null, stopped = false;
+    const emit = () => report({ ...fetches, ...(download && { download }) });
+    const stop = () => { if (!stopped) { stopped = true; off?.(); } };
+    off = onContentProgress(mode, ({ ref, received, total, done }) => {
+      if (stopped) return;
+      const now = tally.update(ref, received, total);
+      if (done) reading.delete(ref); else reading.add(ref);
+      download = reading.size ? { received: now.received, total: now.total, fraction: now.fraction, text: now.text } : null;
+      emit();
+      if (!reading.size) stop();
+    });
+    if (stopped) off?.();
+    return { report: value => { fetches = value; emit(); }, stop };
+  }
+
   return function kernelFor(win, mode = win.isLocal ? 'private' : 'shared') {
+    const handle = runRequest(win, mode);
     return async (raw, { signal = null, progress = null } = {}) => {
       const request = kernelRequest(raw);
+      if (request.op !== 'execute' && request.op !== 'execute-as-of') return handle(request, { signal, progress });
+      const loading = watchDownloads(mode, progress);
+      try { return await handle(request, { signal, progress: loading.report }); } finally { loading.stop(); }
+    };
+  };
+
+  function runRequest(win, mode) {
+    return async (request, { signal = null, progress = null } = {}) => {
       if (request.op === 'end-as-of') return { ended: await endComparison(mode, win, request.cell) };
       if (request.op === 'sweep-comparisons') {
         const pids = await leftComparisons(mode, win);

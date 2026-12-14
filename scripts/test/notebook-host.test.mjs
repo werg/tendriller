@@ -147,6 +147,41 @@ test('Interrupt aborts the run this device prepares: its signal reaches the prev
   desk.deps.submit = submit;
 });
 
+test('a cold kernel start shows the bytes it downloads, with no total for a package, and stops listening when the reads are done', async () => {
+  const desk = fakeDesktop();
+  const listeners = new Set();
+  const reports = [];
+  let unsubscribed = 0, afterDone = null;
+  desk.deps.onContentProgress = (mode, listener) => { listeners.add(listener); return () => { unsubscribed++; listeners.delete(listener); }; };
+  const emit = event => { for (const listener of [...listeners]) listener(event); };
+  const simulate = desk.deps.simulate;
+  desk.deps.simulate = async (mode, submission) => {
+    if (submission.updates[0].command === 'spawn') {
+      // The kernel's first step reads the Python image, a package tree: bytes, never a total.
+      emit({ ref: 'cas:sha256-' + '1'.repeat(64), received: 4_000_000, done: false });
+      emit({ ref: 'cas:sha256-' + '1'.repeat(64), received: 12_000_000, done: false });
+      emit({ ref: 'cas:sha256-' + '1'.repeat(64), received: 12_400_000, done: true });
+      afterDone = listeners.size;
+    }
+    return simulate(mode, submission);
+  };
+  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: 'x' }, { progress: value => reports.push(value) });
+  const downloads = reports.filter(value => value.download).map(value => value.download);
+  assert.deepEqual(downloads.map(d => d.received), [4_000_000, 12_000_000], 'bytes so far, as the reads report them');
+  assert.ok(downloads.every(d => d.total === null && d.fraction === null && !/ of /u.test(d.text)), 'a package has no total: no "of", no percent');
+  assert.equal(downloads.at(-1).text, "Downloading · 12 MB so far");
+  assert.equal(reports.at(-1).download, undefined, 'once the reads are done the cell shows no download');
+  assert.equal(afterDone, 0, 'it stops listening when the reads are done, before the cell ends');
+  assert.equal(unsubscribed, 1);
+  // A warm run downloads nothing and leaves no listener behind.
+  reports.length = 0;
+  await run({ op: 'execute', cell: 'b', source: 'y', named: first.kernel }, { progress: value => reports.push(value) });
+  assert.equal(reports.filter(value => value.download).length, 0);
+  assert.equal(listeners.size, 0, 'the listener ends with the cell');
+  assert.equal(unsubscribed, 2);
+});
+
 test('a run names who ran it and its signed operation, and a large plot is stored on the shared drive by sha256', async () => {
   const desk = fakeDesktop();
   const drive = new Map();
