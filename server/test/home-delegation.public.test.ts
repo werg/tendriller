@@ -87,7 +87,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const apps: LogApplicationSession[] = [];
     try {
       // Home: a log, and its list (the owner administers pages, a friend writes)
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-friend', role: 'writer' }], { viewName: 'delegation' });
       const read = (init?: RequestInit & { anonymous?: boolean }) => req(`${logBase(h)}/readExportedView`, {
@@ -102,7 +102,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // The page: its owner is told Home's log, and reaches it through its own host
       const pageInfo = (await pageSide.json('page')).body;
       expect(pageInfo.homeLogId).toBe(homeApp.logId);
-      const pageApp = await privateLog(pageSide.client, pageInfo.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
+      const pageApp = await privateLog(pageSide.client, pageInfo.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
@@ -170,7 +170,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const homeSide = as(homeHandle), pageSide = as(p, cookie);
     const apps: LogApplicationSession[] = [];
     try {
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-member', role: 'writer' }], { viewName: 'delegation' });
       // The team page's owner is told the team Home's log and reads its list through the page's host
@@ -253,7 +253,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // Home's own log and the team page follow the roster, each with the host's central keyring
       const follow = async (side: ReturnType<typeof as>, handle: Handle) => {
         const info = (await side.json('page')).body;
-        const app = await privateLog(side.client, info.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
+        const app = await privateLog(side.client, info.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
         apps.push(app);
         const offer = (await side.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
         await app.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
@@ -334,7 +334,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // The team page follows the roster, with the host's central keyring; the member holds writer
       const info = (await pageSide.json('page')).body;
       expect(info.rosterLogId).toBe(record.logId);
-      const pageApp = await privateLog(pageSide.client, info.notaryPublicKeyHex, createLogIdentity({ accountId: account }));
+      const pageApp = await privateLog(pageSide.client, info.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'key-courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
