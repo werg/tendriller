@@ -446,12 +446,13 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     callerDir,
   });
 
-  // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`, `egress`) atomically if declared.
+  // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
+  //    not OS policy: each request's owner approves it in their own tab (helpers/http-egress.mjs).
   const policy = {};
   if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
   if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;
   if (Number.isSafeInteger(spec.limits?.maxFuel) && spec.limits.maxFuel > 0) policy.maxFuel = spec.limits.maxFuel;
-  if (spec.egress && typeof spec.egress === 'object') policy.egress = spec.egress;
+  if (spec.egress !== undefined) throw new Error('DESKTOP_SANDBOX egress was removed: programs ask their owner per origin.');
   if (Object.keys(policy).length > 0) {
     const cur = await app.query(topic, { query: 'environment' }).catch(() => null);
     const same = JSON.stringify(cur?.policy ?? {}) === JSON.stringify(policy);
