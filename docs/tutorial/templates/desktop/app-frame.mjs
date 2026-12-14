@@ -34,6 +34,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   const pending = new Map();
   const kernelRuns = new Map();
   let manual = false, port, sequence = 0, closed = false, currentPath = path;
+  let history = null, historyText = ''; // frame-history.mjs: the last history told to the app
   function appearance() {
     frame.style.colorScheme = theme() || 'normal';
     port?.postMessage({type:'appearance', theme:theme()});
@@ -59,6 +60,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     callbacks.navigate();
     const active = port = event.ports[0];
     appearance();
+    if (history) active.postMessage({ type: 'history', entries: history });
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
       if (data.type === 'kernel') { void answerKernel(active, data); return; }
@@ -120,6 +122,14 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   return {
     frame,
     get path() { return currentPath; },
+    // Tell the app who signed each of its saved steps (frame-history.mjs), when that changed
+    history(entries) {
+      const text = JSON.stringify(entries);
+      if (text === historyText) return;
+      historyText = text;
+      history = entries;
+      port?.postMessage({ type: 'history', entries });
+    },
     async request(type, bytes, expected, command) {
       if (!port) throw Error('Application is not ready.');
       if (expected != null && !guiDigest(expected)) throw Error('Invalid application observation.');

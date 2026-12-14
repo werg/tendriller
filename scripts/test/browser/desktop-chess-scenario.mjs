@@ -1,7 +1,8 @@
 // DESKTOP_CHESS: two peers share one Chess window. An illegal move is refused
 // in place; of two moves on one position exactly one lands and the other is
 // kept as a recovered copy; the other browser shows an engine move as signed
-// and re-runs its search only when asked to verify it; a fork from an earlier move plays a second future, and the engine
+// and re-runs its search only when asked to verify it (the move and its analysis must match; the badge then reads
+// "checked in your browser"), names who made each move from the signed history; a fork from an earlier move plays a second future, and the engine
 // continues both. Wired into desktop-wm-e2e.test.mjs as checkChess(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
 
@@ -28,7 +29,11 @@ export async function checkChess(a, b, { launch }) {
     await expect(game(window).locator('#proof')).toHaveClass(/\bsigned\b/, { timeout: 60_000 });
     await game(window).getByRole('button', { name: 'Verify' }).click();
     await expect(game(window).locator('#proof')).toHaveClass(/\bok\b/, { timeout: 60_000 });
-    await expect(game(window).locator('#proof span')).toContainText('Verified in this browser');
+    await expect(game(window).locator('#proof .detail')).toContainText('Verified in this browser');
+    // The Desktop's badge, from this browser's own re-run: same move, same depth, score and line
+    await expect(game(window).locator('#proof')).toHaveAttribute('data-trust', 'checked');
+    await expect(game(window).locator('#proof [data-trust=checked]')).toContainText('checked in your browser');
+    await expect(game(window).locator('#verify-progress')).toContainText('Matches what');
   };
   const hold = () => b.evaluate(() => window.fixtureGuiHold());
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
@@ -73,9 +78,18 @@ export async function checkChess(a, b, { launch }) {
   await seen(original(a), '3 / 3');
   await described(original(a), 'Engine: ');
   await expect(game(original(a)).locator('#proof')).toHaveClass(/\bhere\b/);
+  await expect(game(original(a)).locator('#proof')).toHaveAttribute('data-trust', 'ran-here');
+  // The search's analysis is part of the signed move: a score for the side that moved, a depth and a line
+  await expect(game(original(a)).locator('#proof .analysis')).toContainText(/for White · depth \d+\s*Best line: \S+/);
+  await expect(game(original(a)).locator('#eval')).toBeVisible();
   const reply = (await last(original(a)).innerText()).replace(/\s*SF.*$/su, '').trim();
   await seen(original(b), '3 / 3');
   await expect(last(original(b))).toContainText(reply);
+  // Bob sees who ran the engine and who moved, from the window's signed history, and the move as signed, not checked
+  await expect(last(original(b))).toHaveAttribute('data-by', /\S/, { timeout: 30_000 });
+  await expect(game(original(b)).locator('#seats')).toContainText('White: Stockfish (run by ');
+  await expect(game(original(b)).locator('#proof')).toHaveAttribute('data-trust', 'signed');
+  await expect(game(original(b)).locator('#proof .analysis')).toHaveText(await game(original(a)).locator('#proof .analysis').innerText());
   await verified(original(b));
   // The Desktop took Ada's signed checkpoint; its own check replays the recorded input on request.
   const engineLine = verdict => original(b).locator(`.action-journal .journal-line[data-verdict="${verdict}"]`).filter({ hasText: 'Engine: ' });
