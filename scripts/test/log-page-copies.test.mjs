@@ -122,9 +122,9 @@ test('a copy of a public page follows its parent and merges back with the origin
   const again = await follow(parent, child, seed.familyPlace, { admitAuthors: true });
   assert.deepEqual(again.results.map(r => [r.ok, Boolean(r.known)]), [[true, false], [true, false]], JSON.stringify(again.results));
   assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['before the copy', 'guest, later', 'owner, later']);
-  // The imported commands are the authors' own: one fact id on both pages
-  // (folded here at once: history() lists provisional commands too, before the copy's log anchors them)
-  const ids = app => new Set(app.history({ limit: 500 }).commands.map(c => c.factId));
+  // The imported commands are the authors' own: each import carries the parent's signed command,
+  // one fact id on both pages (history() lists provisional commands too, before the copy anchors them)
+  const ids = app => new Set(app.history({ limit: 500 }).commands.map(c => c.imported?.factId ?? c.factId));
   const later = parent.app.familyFacts(seed.familyPlace).facts.map(f => f.factId);
   assert.equal(later.length, 2);
   for (const id of later) assert.ok(ids(child.app).has(id), id);
@@ -150,7 +150,7 @@ test('a copy of a public page follows its parent and merges back with the origin
   await parent.app.close();
 });
 
-test('a copy that closed a window past its parent\'s write refuses that write as late when it follows, and says so', { timeout: 180_000 }, async () => {
+test('a copy that closed a window past its parent\'s write still keeps that write when it follows, once, after reopening too', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
   const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
   const parentHost = pageHost(), childHost = pageHost();
@@ -168,15 +168,22 @@ test('a copy that closed a window past its parent\'s write refuses that write as
   const page = await forkExtensions(parent.app).methods['forks.familyFacts']({ after: familyPlace });
   assert.equal(page.facts.length, 1);
   const importing = () => forkExtensions(child.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), admitAuthors: true });
-  // The service takes it, the copy's anchors refuse it: the import says so instead of `ok`
+  // The copy takes it in as an import dated now: its closed window cannot refuse it
   const { results } = await importing();
-  assert.deepEqual(results.map(r => [r.factId, r.ok, r.code]), [[page.facts[0].factId, false, 'LATE']], JSON.stringify(results));
+  assert.deepEqual(results.map(r => [r.factId, r.ok, r.known === true]), [[page.facts[0].factId, true, false]], JSON.stringify(results));
   await child.app.sync();
-  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['copy, after']);
-  // Importing it again changes nothing, and is no `known` success either
-  assert.deepEqual((await importing()).results.map(r => [r.ok, r.code]), [[false, 'LATE']]);
-  assert.deepEqual(parent.app.topic('notes').map(n => n.text), ['parent, first']);
+  assert.deepEqual(child.app.topic('notes').map(n => n.text).sort(), ['copy, after', 'parent, first']);
+  // Importing it again is known and folds nothing twice
+  assert.deepEqual((await importing()).results.map(r => [r.ok, r.known === true]), [[true, true]]);
+  await child.app.sync();
+  assert.equal(child.app.topic('notes').length, 2);
+  // A reopened copy holds the same notes
   await child.app.close();
+  const reopened = await open(childHost, childStore);
+  await reopened.app.sync();
+  assert.deepEqual(reopened.app.topic('notes').map(n => n.text).sort(), ['copy, after', 'parent, first']);
+  await reopened.app.close();
+  assert.deepEqual(parent.app.topic('notes').map(n => n.text), ['parent, first']);
   await parent.app.close();
 });
 

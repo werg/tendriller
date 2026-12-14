@@ -46,8 +46,8 @@ export declare function seedForkLog(app: LogApplicationSession, store: unknown, 
 export declare function familyPlace(app: LogApplicationSession): FamilyPlace;
 /** The genesis `origin` of a copy made from `seed`: its parent and fork family. */
 export declare function forkOrigin(seed: ForkSeed): Promise<{ readonly parentLogId: string; readonly familyRootLogId?: string; readonly parentThroughMs: 0; readonly bootstrapDerivationHash: string; readonly forkMode: 'clean-fork' }>;
-export type FamilyImportResult = { readonly factId: string; readonly ok: true; readonly known: boolean } | { readonly factId: string; readonly ok: false; readonly code: string; readonly reason: string };
-/** Admit another family page's signed commands; `admitAuthors` first admits a refused author as a writer. A command this page refused as late (its window closed here before it arrived) is `{ ok: false, code: 'LATE' }`. */
+export type FamilyImportResult = { readonly factId: string; readonly ok: true; readonly known: boolean; readonly importId?: string } | { readonly factId: string; readonly ok: false; readonly code: string; readonly reason: string };
+/** Admit another family page's signed commands as imports dated now (never refused as late); `admitAuthors` first admits each author this page does not let write. `ok` only for a command this page keeps; a refusal carries its code (`QUOTA`, `UNAUTHORIZED`, ...). */
 export declare function importFamily(app: LogApplicationSession, facts: readonly unknown[], options?: { readonly admitAuthors?: boolean }): Promise<readonly FamilyImportResult[]>;
 export declare function keepFollowPlace(store: unknown, logId: string, familyPlace: FamilyPlace): Promise<void>;
 export interface FollowRound { readonly following: boolean; readonly reason?: string; readonly imported: number; readonly refused: number; readonly codes?: Readonly<Record<string, number>> }
