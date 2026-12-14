@@ -542,6 +542,10 @@ export function createMediaRoom({
         try { onAgentAudioRequest?.({ agentKey: info.peerId, handle: info.handle, mode: info.mode }); } catch {}
       }
     }
+    // A link that opened before its participant's session was known (a mesh neighbour, or the
+    // session the call moved to) was not the call's when it was announced: attach it now, or its
+    // media and streams never reach this device
+    for (const peer of direct?.peers() ?? []) attachIncomingPeer(peer);
     sfu?.follow([...participants.values()]);
     enterSfu();
     connectDirect();

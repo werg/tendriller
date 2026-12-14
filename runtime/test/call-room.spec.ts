@@ -168,8 +168,10 @@ test.beforeAll(async () => {
     const bobSignals = makeSignals(bobKey);
     // The page's presence (core session/presence.mjs): the others' states, with a \`call\` section while in the call
     const presenceEntries = new Map(), presenceListeners = new Set(), ownSections = new Map();
+    // Each device here runs one session (tab): its presence member names it, and its link carries the same id
+    const sessionOf = device => device.slice(0, 1).repeat(32);
     const announce = (device, state) => {
-      if (state) presenceEntries.set(device, { device, online: true, state, topics: [], links: [], issuedAtMs: Date.now(), expiresAtMs: Date.now() + 30_000 });
+      if (state) presenceEntries.set(device, { device, session: sessionOf(device), online: true, state, topics: [], links: [], issuedAtMs: Date.now(), expiresAtMs: Date.now() + 30_000 });
       else presenceEntries.delete(device);
       for (const fn of presenceListeners) fn([...presenceEntries.values()]);
     };
@@ -180,6 +182,8 @@ test.beforeAll(async () => {
       fits: () => true,
       entries: () => [...presenceEntries.values()],
       online: () => [...presenceEntries.values()],
+      // Each online session of the other devices: the call addresses the session in it
+      members: () => [...presenceEntries.values()],
       get: device => presenceEntries.get(device),
       onChange(fn) { presenceListeners.add(fn); return () => presenceListeners.delete(fn); },
     };
@@ -200,6 +204,7 @@ test.beforeAll(async () => {
 
     const bobPeerHandle = {
       peerId: bobKey,
+      peerSession: sessionOf(bobKey),
       connectionId: 'conn-1',
       transportKind: 'direct',
       media: rtcA.session.media,
@@ -209,7 +214,7 @@ test.beforeAll(async () => {
     const attachment = {
       rtc: {
         peers: () => [bobPeerHandle],
-        getPeer: id => (id === bobKey ? bobPeerHandle : undefined),
+        getPeer: (id, peerSession) => (id === bobKey && peerSession === bobPeerHandle.peerSession ? bobPeerHandle : undefined),
         onPeer(fn) { fn({ type: 'connected', peer: bobPeerHandle }); return () => {}; },
         // Bob's link is already open: holding it resolves at once
         async connect() {},
@@ -267,6 +272,16 @@ test.beforeAll(async () => {
     };
     window.bobLeaves = () => announce(bobKey, null);
     window.tileLabels = () => [...document.querySelectorAll('.tr-tile-label')].map(node => node.textContent);
+    // Bob's link was open before his presence arrived: Alice's room must still take his media from it
+    window.bobSendsCamera = async () => {
+      const media = await navigator.mediaDevices.getUserMedia({ video: true });
+      rtcB.session.media.addTrack(media.getVideoTracks()[0], media);
+    };
+    window.liveVideoFromBob = () => {
+      const tile = [...document.querySelectorAll('.tr-tile')].find(node => node.querySelector('.tr-tile-label')?.textContent === 'Anonymous \\u00b7 2222');
+      const stream = tile?.querySelector('video')?.srcObject;
+      return stream?.getVideoTracks().filter(track => track.readyState === 'live' && !track.muted).length ?? 0;
+    };
 
     window.sendWhiteboardBytes = () => {
       const ds = ui.room.dataStream('whiteboard', { ordered: false, maxRetransmits: 0 });
@@ -318,6 +333,11 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   await page.evaluate(() => (window as any).sendWhiteboardBytes());
   await page.waitForFunction(() => (window as any).bobReceivedData.length >= 1, { timeout: 10_000 });
   expect(await page.evaluate(() => (window as any).bobReceivedData[0])).toEqual([42, 43, 44]);
+
+  // Media flows the other way too: Bob's link opened before his presence named his session in the
+  // call, and Alice's tile for him plays the camera he sends over it.
+  await page.evaluate(() => (window as any).bobSendsCamera());
+  await expect.poll(() => page.evaluate(() => (window as any).liveVideoFromBob()), { timeout: 10_000 }).toBe(1);
 
   // Our own presence came back over the signal bus: the grid shows Alice once, as herself; Bob,
   // a member without a name, is anonymous with his key's alias.

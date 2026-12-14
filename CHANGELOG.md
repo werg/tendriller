@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: a call participant whose link opened before their presence arrived is seen and heard.**
+  The call room takes only the link to the session in the call, so a link that was already open
+  (a mesh neighbour) was passed over while that session was still unknown, and nothing attached it
+  later: the other side's camera, microphone and data streams never reached this device. The call
+  room now attaches it once presence names the session.
 - **Desktop programs can reach the internet, from their owner's browser.** A guest's `await_http`
   request (https only) is released by the Desktop tab of the account that owns the process, after a
   per-origin prompt: Allow once, Always for this origin, or Deny. "Always" is remembered per browser
