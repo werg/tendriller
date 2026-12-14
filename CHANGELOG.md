@@ -9,6 +9,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: a role given by another member's device takes effect at once.** A page's owner who signed
+  in while its agent ran stayed read-only: the agent gave the owner's account its role, the fact
+  arrived over their direct link, and Chronolog takes link-carried facts without a sync, while a
+  device with links puts off its next sync for up to ten minutes. Until then the page saw the old
+  status (`canAuthor` false), and an admin did not seal the page keys for a member admitted the
+  same way. A page session now syncs as soon as a link brings it authority facts.
 - **Fix: the Devices sheet no longer stays open by itself once a device holds the page keys.** A
   device that needs Home to open the page brings Devices & access forward; it now puts it away again
   when the keys arrive. Turning central access off made this happen on the next reopen: the device

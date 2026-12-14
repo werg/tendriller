@@ -63,6 +63,32 @@ test('two members link by themselves and carry a fact over the link while the se
   gate.paused = false;
 });
 
+test('a role another member gives over a link reaches this device\'s status at once, with no sync of its own due', { timeout: 120_000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const owner = await host.open({ ...PAGE, peers: PEERS, syncIntervalMs: 500 });
+  // The agent's device syncs on nothing but what it hears: no timer
+  const gate = { paused: false };
+  const agent = await host.open({ ...PAGE, account: 'agent:scribe', peers: PEERS, gate });
+  await host.syncAll();
+  await until(() => owner.app.isReader(agent.app.publicKeyHex) && agent.app.isReader(owner.app.publicKeyHex), 'both members');
+  await until(() => owner.app.peers.list().some(info => info.peer === agent.app.publicKeyHex) && agent.app.peers.list().some(info => info.peer === owner.app.publicKeyHex), 'the members link', 60_000);
+  await until(() => agent.app.status.canAuthor === true, 'the agent writes');
+  const heard = [];
+  const stop = agent.app.onStatus(status => heard.push(status.canAuthor));
+  t.after(() => stop());
+
+  // The owner makes the agent's account a reader; the fact reaches the agent over its link alone
+  gate.paused = true;
+  const res = await owner.app.session.submitAuthority([{ relation: 'account_role', accountId: 'agent:scribe', role: 'reader' }]);
+  assert.equal(res.ok, true);
+  await until(() => agent.app.session.authority?.latest().registers.accountRoles.get('agent:scribe') === 'reader', 'the role reaches the agent over the link', 30_000);
+  // Its status says so within moments, not at a sync ten minutes on
+  await until(() => heard.includes(false), 'the agent\'s status drops canAuthor', 10_000);
+  assert.equal(agent.app.status.canAuthor, false);
+  gate.paused = false;
+});
+
 test('a held link is to members only, never this device; native handles carry media and streams', { timeout: 120_000 }, async t => {
   const { owner, agent } = await twoMembers(t);
   const ownerPeers = nativePeerHandles(owner.app), agentPeers = nativePeerHandles(agent.app);
