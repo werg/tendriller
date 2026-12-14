@@ -77,6 +77,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'templates/verified-poll/setup.mjs',
   'templates/verified-poll/template.json',
   'templates/verified-poll/tendril.json',
+  'templates/verified-poll/view.mjs',
   'templates/verified-poll/worker.mjs',
   'deploy/Dockerfile',
   'deploy/Dockerfile.dockerignore',
