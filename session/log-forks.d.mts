@@ -20,6 +20,11 @@ export interface ForkSeed {
   readonly seeds: Readonly<Record<string, unknown>>;
   /** Topics of key groups the source device does not hold: they start empty. */
   readonly skipped: readonly string[];
+  /** The page's own private releases, by branch: their files, which the copy publishes as its own. */
+  readonly releases?: readonly {
+    readonly branch: string; readonly entry: string; readonly css: readonly string[]; readonly params: Readonly<Record<string, unknown>>;
+    readonly files: readonly { readonly path: string; readonly type: string; readonly bytes: Uint8Array }[];
+  }[];
   readonly parentUrl?: string;
   readonly publicCasRoots?: readonly string[];
   readonly publicBindings?: Readonly<Record<string, {
