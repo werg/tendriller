@@ -203,12 +203,16 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\n`, step: true });
   let requestedCold = false, faultCold = true;
   const getContent = host.getContent.bind(host);
-  host.getContent = (logId, hashes, options) => {
+  // The host withholds the program, asked for or carried in a closure answer (a descriptor's
+  // closure brings its program along)
+  host.getContent = async (logId, hashes, options) => {
     if (hashes.includes(programHash)) {
       requestedCold = true;
-      if (faultCold) return Promise.resolve({ nodes: [], absent: [programHash] });
+      if (faultCold) return { nodes: [], absent: [programHash] };
     }
-    return getContent(logId, hashes, options);
+    const got = await getContent(logId, hashes, options);
+    if (faultCold && got.nodes?.some(node => node.hash === programHash)) requestedCold = true;
+    return faultCold ? { ...got, nodes: got.nodes.filter(node => node.hash !== programHash) } : got;
   };
   await assert.rejects(privateSubmit([spawn]), { reason: 'missing-content' });
   assert.deepEqual(await store.entries(), entries);
