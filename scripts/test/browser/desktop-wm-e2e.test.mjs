@@ -1255,141 +1255,139 @@ async function checkPackage(a,b) {
 async function checkGuiReconciliation(a,b) {
   await a.evaluate(key => window.fixtureAdmit(key),await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
-  const win = page => page.locator('.wm-window.shared[data-app-name="art"]').first();
-  const local = page => page.locator('.wm-window.local').filter({has:page.locator('iframe[title="Piskel"]')}).first();
+  // Excalidraw keyed merge: elements by id through the format lens checkpoint.
+  const title = 'Excalidraw';
+  const win = page => page.locator('.wm-window.shared[data-app-name="excalidraw"]').first();
+  const local = page => page.locator('.wm-window.local').filter({has:page.locator(`iframe[title="${title}"]`)}).first();
   const frame = async (window, active = true) => (await window.locator(active ?
-    'iframe[title="Piskel"]:not([inert])' : 'iframe[title="Piskel"]').first().elementHandle()).contentFrame();
-  const pixel = async (window,x,y,active) => (await frame(window,active)).evaluate(([x,y]) =>
-    window.pskl.app.piskelController.getCurrentFrame().getPixel(x,y),[x,y]);
-  const draw = async (page,x,y,color,window = win(page)) => {
-    const surface = window.locator('iframe[title="Piskel"]:not([inert])').first();
-    await surface.scrollIntoViewIfNeeded();
-    const editor = await frame(window);
-    await editor.waitForFunction(([x,y]) => {
-      const drawer = globalThis.pskl?.app?.drawingController;
-      if (!drawer) return false;
-      const point = drawer.getScreenCoordinates(x,y);
-      if (!document.elementFromPoint(point.x,point.y)?.closest('#drawing-canvas-container')) return false;
-      // The upstream renderer applies a delayed resize after its first layout.
-      const key = `${x},${y}:${point.x},${point.y}:${innerWidth},${innerHeight}`;
-      if (globalThis.fixturePiskelLayout?.key !== key) globalThis.fixturePiskelLayout = {key,at:performance.now()};
-      return performance.now() - globalThis.fixturePiskelLayout.at >= 250;
-    },[x,y],{timeout:15000}).catch(async cause => {
-      const debug = await editor.evaluate(([x,y]) => {
-        const drawer = globalThis.pskl?.app?.drawingController;
-        const point = drawer?.getScreenCoordinates(x,y);
-        const hit = point && document.elementFromPoint(point.x,point.y);
-        const target = document.querySelector('#drawing-canvas-container')?.getBoundingClientRect();
-        return { point, hit:hit?.id || hit?.className, viewport:[innerWidth,innerHeight],
-          canvas:target && [target.width,target.height], zoom:drawer?.getRenderer().getZoom() };
-      },[x,y]).catch(() => null);
-      throw Error(`Piskel's (${x}, ${y}) drawing point did not settle: ${JSON.stringify(debug)}`,{cause});
-    });
-    const at = await editor.evaluate(([x,y,color]) => {
-      if (color) window.$.publish('SELECT_PRIMARY_COLOR',[color]);
-      const app = window.pskl.app;
-      const point = app.drawingController.getScreenCoordinates(x,y);
-      return {point,inverse:app.drawingController.getSpriteCoordinates(point.x,point.y),
-        prior:app.piskelController.getCurrentFrame().getPixel(x,y)};
-    },[x,y,color]);
-    assert.deepEqual(at.inverse,{x,y});
-    await surface.click({position:at.point});
-    const changed = await editor.evaluate(([x,y]) => window.pskl.app.piskelController.getCurrentFrame().getPixel(x,y),[x,y]);
-    assert.notEqual(changed,at.prior,`Native Piskel draw at (${x}, ${y}) must change that pixel`);
-    return changed;
+    `iframe[title="${title}"]:not([inert])` : `iframe[title="${title}"]`).first().elementHandle()).contentFrame();
+  // The view exposes Excalidraw's own API inside its sandbox as excalidrawAPI.
+  const editor = async (window, active) => {
+    const content = await frame(window,active);
+    await content.waitForFunction(() => globalThis.excalidrawAPI?.getSceneElements().some(e => e.id === 'merge'),
+      null,{timeout:45000});
+    return content;
   };
+  const scene = async (window,active) => (await editor(window,active)).evaluate(() =>
+    Object.fromEntries(globalThis.excalidrawAPI.getSceneElements().map(e => [e.id,{type:e.type,strokeColor:e.strokeColor}])));
+  const stroke = (window,id,value,active) => expect.poll(async () => (await scene(window,active))[id]?.strokeColor,{timeout:30000}).toBe(value);
+  const present = (window,id,yes=true) => expect.poll(async () => !!(await scene(window))[id],{timeout:30000}).toBe(yes);
+  // Pan to empty canvas, choose a tool and drag with the pointer.
+  const draw = async (page,tool,window = win(page)) => {
+    const surface = window.locator(`iframe[title="${title}"]:not([inert])`).first();
+    await surface.scrollIntoViewIfNeeded();
+    const content = await editor(window);
+    const before = await content.evaluate(tool => {
+      const api = globalThis.excalidrawAPI;
+      api.updateScene({appState:{scrollX:-3000,scrollY:-3000}});
+      api.setActiveTool({type:tool});
+      return api.getSceneElements().map(e => e.id);
+    },tool);
+    const box = await surface.boundingBox();
+    const at = (x,y) => [box.x + box.width*x, box.y + box.height*y];
+    await page.mouse.move(...at(0.35,0.35));
+    await page.mouse.down();
+    await page.mouse.move(...at(0.55,0.55),{steps:8});
+    await page.mouse.up();
+    const id = await (await content.waitForFunction(([before,tool]) => globalThis.excalidrawAPI.getSceneElements()
+      .find(e => e.type === tool && !before.includes(e.id))?.id,[before,tool],{timeout:15000})).jsonValue();
+    assert.ok(id,`Native Excalidraw ${tool} drag must add an element`);
+    return id;
+  };
+  // A property edit through the same API Excalidraw's own collaboration uses.
+  const restyle = async (window,id,color) => (await editor(window)).evaluate(([id,color]) => {
+    const api = globalThis.excalidrawAPI;
+    api.updateScene({captureUpdate:'IMMEDIATELY', elements:api.getSceneElementsIncludingDeleted().map(e => e.id !== id ? e :
+      {...e,strokeColor:color,version:e.version+1,versionNonce:Math.floor(Math.random()*2**31),updated:Date.now()})});
+  },[id,color]);
   const seen = (page,text) => win(page).locator('.local-history output').filter({hasText:text}).waitFor();
+  const described = (page,text) => win(page).locator('.local-detail').filter({hasText:text}).waitFor({timeout:30000});
   const hold = () => b.evaluate(() => window.fixtureGuiHold());
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
   const release = () => b.evaluate(() => window.fixtureGuiRelease());
-  const colorAt = (window,x,y,value) => expect.poll(() => pixel(window,x,y),{timeout:30000}).toBe(value);
-  const submittedPixel = (page,x,y) => page.evaluate(async ([x,y]) => {
+  const submitted = page => page.evaluate(async () => {
     const updates = window.fixtureLastGuiUpdate.updates;
     const point = updates.find(update => update.topic === 'wm').input.arguments.point;
     const inline = updates.find(update => update.topic === 'vfs').input.arguments.base64;
     const raw = new Blob([Uint8Array.fromBase64(inline)]);
     const stream = point.gzip ? raw.stream().pipeThrough(new DecompressionStream('gzip')) : raw.stream();
-    const state = await new Response(stream).json();
-    const url = JSON.parse(state.project.piskel.layers[0]).chunks[0].base64PNG;
-    const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(url.split(',')[1])],{type:'image/png'}));
-    const canvas = new OffscreenCanvas(bitmap.width,bitmap.height);
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bitmap,0,0);
-    bitmap.close();
-    const [r,g,b,a] = ctx.getImageData(x,y,1,1).data;
-    return (r+256*g+65536*b+16777216*a)>>>0;
-  },[x,y]);
-  await (await inWelcome(a, '[data-studio=art]')).click();
+    const doc = await new Response(stream).json();
+    return {type:doc.type, keyed:Object.keys(doc.keyed), ids:doc.elements.map(e => e.id)};
+  });
+  await launch(a,'#open-excalidraw');
   for (const page of [a,b]) {
     await win(page).locator('.wm-titlebar [data-action=fork]:enabled').waitFor({timeout:45000});
-    assert.equal(await pixel(win(page),5,5),0);
+    await stroke(win(page),'merge','#1e1e1e');
+    await seen(page,'1 / 1');
   }
+  // Two peers add different shapes at once: both land, in a valid order.
   await hold();
-  assert.equal(await draw(b,5,5),0xff000000);
+  const rectangle = await draw(b,'rectangle');
   await queued();
-  assert.equal(await submittedPixel(b,5,5),0xff000000,'Held edit contains the authored pixel');
-  assert.equal(await draw(a,7,9),0xff000000);
+  const held = await submitted(b);
+  assert.deepEqual([held.type,held.keyed,held.ids.includes(rectangle)],['excalidraw',['elements','files'],true]);
+  const ellipse = await draw(a,'ellipse');
   await seen(a,'2 / 2');
-  assert.equal(await submittedPixel(a,7,9),0xff000000,'Concurrent accepted edit contains its authored pixel');
+  await described(a,'Added ellipse');
   await release();
   for (const page of [a,b]) {
     await seen(page,'3 / 3');
-    await colorAt(win(page),5,5,0xff000000);
-    await colorAt(win(page),7,9,0xff000000);
+    await present(win(page),rectangle);
+    await present(win(page),ellipse);
   }
-  assert.equal(await submittedPixel(b,5,5),0xff000000,'Rebased checkpoint retains the losing author’s pixel');
+  await described(a,'Merged · Added rectangle');
+  assert.ok((await submitted(b)).ids.includes(ellipse),'The merged checkpoint keeps the concurrent shape');
   await win(b).getByRole('button',{name:'Undo my edit'}).click();
   for (const page of [a,b]) {
     await seen(page,'4 / 4');
-    await colorAt(win(page),5,5,0);
-    await colorAt(win(page),7,9,0xff000000);
+    await present(win(page),rectangle,false);
+    await present(win(page),ellipse);
   }
+  // The same property of one shape: the later edit is kept for review.
   await hold();
-  await draw(b,12,10,'#0000ff');
+  await restyle(win(b),'merge','#1971c2');
   await queued();
-  const proposal = await pixel(win(b),12,10,false);
-  assert.notEqual(proposal,0);
-  await draw(a,12,10,'#ff0000');
+  await restyle(win(a),'merge','#e03131');
   await seen(a,'5 / 5');
-  const winner = await pixel(win(a),12,10);
-  assert.notEqual(winner,proposal);
+  await described(a,"Restyled diamond 'Merge by'");
   await release();
   await win(b).getByRole('button',{name:'Open recovered copy'}).waitFor({timeout:30000});
-  await colorAt(win(b),12,10,winner);
+  await stroke(win(b),'merge','#e03131');
   await win(b).getByRole('button',{name:'Open recovered copy'}).click();
   await expect(b.locator('#desktop')).toHaveClass(/layout-focus/);
-  await colorAt(local(b),12,10,proposal);
+  await stroke(local(b),'merge','#1971c2');
   await b.reload();
   await seen(b,'5 / 5');
   const shelf = b.locator('#app-copies-group');
   await shelf.evaluate(element => { element.open = true; });
   await shelf.locator('[data-resume]').filter({hasText:'recovered edit'}).evaluate(button => button.click());
   await expect(b.locator('#desktop')).toHaveClass(/layout-focus/);
-  await colorAt(local(b),12,10,proposal);
-  await colorAt(win(a),7,9,0xff000000);
+  await stroke(local(b),'merge','#1971c2');
+  await present(win(a),ellipse);
 
   const merge = shelf.locator('button').filter({hasText:'Merge into shared'});
   await merge.evaluate(button => button.click());
   await expect(b.locator('#local-app-status')).toContainText('Recovered edit conflicts');
-  await colorAt(win(a),12,10,winner);
-  await colorAt(local(b),12,10,proposal);
-  // Resolve the overlap privately, then add a separate edit and reconcile it
-  // onto the shared window through the ancestor recorded before the reload.
-  await draw(b,12,10,'#ff0000',local(b));
+  await expect(b.locator('#local-app-status')).toContainText('both changed strokeColor');
+  await stroke(win(a),'merge','#e03131');
+  await stroke(local(b),'merge','#1971c2');
+  // Resolve the overlap privately, add a separate shape and merge through
+  // the ancestor recorded before the reload.
+  await restyle(local(b),'merge','#e03131');
   await expect(local(b).locator('.local-history output')).toHaveText('2 / 2');
-  await draw(b,14,10,undefined,local(b));
+  const diamond = await draw(b,'diamond',local(b));
   await expect(local(b).locator('.local-history output')).toHaveText('3 / 3');
-  await b.locator('#window-tabs').getByRole('button',{name:'Piskel',exact:true}).click();
+  await b.locator('#window-tabs').getByRole('button',{name:title,exact:true}).click();
   await expect(win(b)).toBeVisible();
   await expect(shelf.locator('[data-resume]').filter({hasText:'recovered edit'})).toContainText('3 points');
   await merge.evaluate(button => button.click());
-  // A verified receipt follows the notary watermark, which itself lags by 5 s.
   await seen(a,'6 / 6');
   await expect(b.locator('#local-app-status')).toContainText('Recovered edit merged',{timeout:30000});
   for (const page of [a,b]) {
     await seen(page,'6 / 6');
-    await colorAt(win(page),12,10,winner);
-    await colorAt(win(page),14,10,winner);
+    await stroke(win(page),'merge','#e03131');
+    await present(win(page),diamond);
+    await present(win(page),ellipse);
   }
 }
 
