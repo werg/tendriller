@@ -4,6 +4,24 @@ import { mark, onTimeline, span, timeline } from './timeline.mjs';
 
 const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 const NAMESPACE = 'tendriller';
+/** While it opens, the Worker tells the tab it is alive this often (`{ type: 'alive' }`). */
+export const OPEN_HEARTBEAT_MS = 5_000;
+/** The heartbeat stops after this long even if opening never settles (the tab's own ceiling is the same). */
+export const OPEN_HEARTBEAT_LIMIT_MS = 15 * 60_000;
+
+/**
+ * Posts `{ type: 'alive', elapsedMs }` every `intervalMs` until stopped (or `limitMs` passes), so
+ * the tab can tell an open that is still working (folding a long history) from one that hangs.
+ */
+export function startOpenHeartbeat(post, { intervalMs = OPEN_HEARTBEAT_MS, limitMs = OPEN_HEARTBEAT_LIMIT_MS, now = Date.now } = {}) {
+  const started = now();
+  const timer = setInterval(() => {
+    const elapsedMs = now() - started;
+    if (elapsedMs > limitMs) { clearInterval(timer); return; }
+    post({ protocol: TAB_OWNER_PROTOCOL, type: 'alive', elapsedMs });
+  }, intervalMs);
+  return () => clearInterval(timer);
+}
 
 /**
  * Serves one dedicated Worker owned by a browser tab: Chronolog's `serveTabWorkerOwner`
@@ -15,7 +33,9 @@ const NAMESPACE = 'tendriller';
  *   here, connected by the tab's RTC host; tab network changes wake the Worker.
  * - wake: resync from the shared store, then the session's own `onWake`.
  * - the Worker's boot/admission timeline is posted to the tab in microtask batches
- *   (`{ type: 'timeline', entries }`).
+ *   (`{ type: 'timeline', entries }`), and from `boot` until its session opens it posts
+ *   `{ type: 'alive', elapsedMs }` every 5 s: the tab restarts a Worker that goes silent, never
+ *   one that is still opening (a long history can take longer than any fixed limit).
  * - started as a reducer worker (a nested Worker from this script, Chronolog's
  *   `createBrowserReducerHost`), it serves reducer calls instead of an owner.
  */
@@ -43,13 +63,20 @@ export function serveBrowserOwner(options) {
     if (!timelineQueued) { timelineQueued = true; queueMicrotask(flushTimeline); }
   });
   timelineQueued = true; queueMicrotask(flushTimeline);
-  const onBoot = ({ data }) => { if (data?.protocol === TAB_OWNER_PROTOCOL && data.type === 'boot') mark('worker:boot-received'); };
+  let stopHeartbeat = () => {};
+  const onBoot = ({ data }) => {
+    if (data?.protocol !== TAB_OWNER_PROTOCOL || data.type !== 'boot') return;
+    mark('worker:boot-received');
+    stopHeartbeat();
+    stopHeartbeat = startOpenHeartbeat(post);
+  };
   scope.addEventListener('message', onBoot);
 
   const configure = config => ({
     ...config,
     async openSession(context) {
-      const owned = await span('worker:open-session', () => config.openSession(context));
+      let owned;
+      try { owned = await span('worker:open-session', () => config.openSession(context)); } finally { stopHeartbeat(); }
       if (!owned?.session) throw Error('OWNER_SESSION_REQUIRED');
       return {
         ...owned,
@@ -78,7 +105,7 @@ export function serveBrowserOwner(options) {
     get owner() { return handle.owner; },
     wake: () => handle.wake(),
     async close() {
-      try { stopTimeline(); } catch {}
+      try { stopTimeline(); stopHeartbeat(); } catch {}
       scope.removeEventListener('message', onBoot);
       await handle.close();
     },

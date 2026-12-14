@@ -1,7 +1,8 @@
 // Automatic retry of a failed browser-owner open: which failures retry, and how long to wait.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openRetryDelay, transientOpenError } from '../../session/browser.mjs';
+import { createOpenWatchdog, openBrowserOwner, openRetryDelay, transientOpenError } from '../../session/browser.mjs';
+import { startOpenHeartbeat } from '../../session/worker.mjs';
 
 const coded = (code, message = code) => Object.assign(new Error(message), { code });
 
@@ -26,4 +27,67 @@ test('retry waits double from about 1 s to 30 s with jitter, and never undercut 
   assert.equal(openRetryDelay(1, Object.assign(coded('rate_limited'), { retryAfterMs: 12_000 }), low), 12000);
   assert.equal(openRetryDelay(1, coded('host_unavailable', 'Host request failed (503) Retry after 9 s.'), low), 9000, 'Retry-After survives the Worker boundary in the message');
   assert.equal(openRetryDelay(6, Object.assign(coded('rate_limited'), { retryAfterMs: 2_000 }), high), 30000);
+});
+
+test('the open watchdog gives up only on silence: beats keep it waiting, one silent stretch fails it once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let silent = 0;
+  const watchdog = createOpenWatchdog({ silenceMs: 30_000, onSilent: () => silent++ });
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(25_000); watchdog.beat(); }
+  assert.equal(silent, 0, 'eight minutes of beats 25 s apart never time out');
+  t.mock.timers.tick(30_000);
+  assert.equal(silent, 1);
+  watchdog.beat(); t.mock.timers.tick(60_000);
+  assert.equal(silent, 1, 'a watchdog that fired stays fired');
+  const stopped = createOpenWatchdog({ silenceMs: 1_000, onSilent: () => silent++ });
+  stopped.stop(); t.mock.timers.tick(5_000);
+  assert.equal(silent, 1);
+});
+
+test('the Worker heartbeat posts its elapsed time until stopped, and stops by itself at its limit', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let clock = 0;
+  const posted = [];
+  const stop = startOpenHeartbeat(value => posted.push(value), { intervalMs: 5_000, limitMs: 12_000, now: () => clock });
+  for (let i = 0; i < 4; i++) { clock += 5_000; t.mock.timers.tick(5_000); }
+  assert.deepEqual(posted.map(p => [p.type, p.elapsedMs]), [['alive', 5_000], ['alive', 10_000]]);
+  stop();
+  const again = [], stopAgain = startOpenHeartbeat(value => again.push(value), { intervalMs: 5_000, now: () => clock });
+  stopAgain(); t.mock.timers.tick(20_000);
+  assert.deepEqual(again, []);
+});
+
+/** A prestarted Worker stand-in: answers `boot` with heartbeats for `aliveMs`, then goes silent; never opens. */
+function slowWorker({ beatMs, aliveMs }) {
+  const worker = new EventTarget();
+  worker.posted = [];
+  worker.postMessage = message => {
+    worker.posted.push(message?.type);
+    if (message?.type === 'retire') { queueMicrotask(() => worker.dispatchEvent(new MessageEvent('message', { data: { protocol: 'tendriller/tab-owner', type: 'retired', id: message.id } }))); return; }
+    if (message?.type !== 'boot') return;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - started > aliveMs) { clearInterval(timer); return; }
+      worker.dispatchEvent(new MessageEvent('message', { data: { protocol: 'tendriller/tab-owner', type: 'alive', elapsedMs: Date.now() - started } }));
+    }, beatMs);
+    worker.stop = () => clearInterval(timer);
+  };
+  worker.terminate = () => worker.stop?.();
+  return worker;
+}
+
+test('opening waits for a Worker that keeps answering past timeoutMs, and fails with BOOT_TIMEOUT only once it goes silent', async () => {
+  const worker = slowWorker({ beatMs: 40, aliveMs: 900 });
+  const progress = [];
+  const started = Date.now();
+  await assert.rejects(openBrowserOwner({
+    workerUrl: 'https://page.example/worker.mjs', profileId: 'p', applicationId: 'a'.repeat(64), retry: false,
+    timeoutMs: 200, runtime: { takeWorker: () => worker }, onProgress: value => progress.push(value.elapsedMs),
+  }), error => error?.code === 'BOOT_TIMEOUT');
+  const elapsed = Date.now() - started;
+  worker.stop?.();
+  assert.ok(elapsed >= 900, `a Worker still answering was not cut off at timeoutMs (gave up after ${elapsed} ms)`);
+  assert.ok(elapsed < 2_000, `a silent Worker was given up about timeoutMs after its last answer (${elapsed} ms)`);
+  assert.deepEqual(worker.posted, ['boot', 'retire'], 'the silent Worker was retired, after one boot');
+  assert.ok(progress.length >= 10, `each heartbeat reported progress (${progress.length})`);
 });
