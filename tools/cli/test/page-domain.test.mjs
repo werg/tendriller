@@ -18,11 +18,12 @@ test('a domain with the declarations and its own code is accepted as it is', () 
     imports: { 'app/x': 'export default {};' },
     topics: { x: { module: 'app/x', export: 'default', initialState: {}, config: { n: 1 } } },
     groups: { journal: { members: ['owner'], agents: false, topics: ['x'], policy: { rotateOnRemove: true } } },
+    observations: { exports: [{ name: 'count', topic: 'x', path: ['n'], to: '*' }], connections: [], outbox: true },
     deriveView: () => null, VIEW_REDUCER_SOURCE: 'export default {};',
     MAX_ITEMS: 100, DEFAULT_TAGS: ['work'], PATTERN_RE: /^[a-z]+$/,
   };
   assert.equal(assertPageDomain(domain, { slug: 'notes' }), domain);
-  assert.deepEqual(Object.keys(PAGE_DOMAIN_DECLARATIONS), ['definition', 'imports', 'topics', 'groups']);
+  assert.deepEqual(Object.keys(PAGE_DOMAIN_DECLARATIONS), ['definition', 'imports', 'topics', 'groups', 'observations']);
 });
 
 test('an export no page log reads fails by name, whatever it is called', () => {
@@ -46,12 +47,13 @@ test('a field a declaration does not carry fails by name too', () => {
   assert.match(refused({ groups: { journal: { members: ['owner'], topics: [], fuel: 1 } } }).message, /group 'journal' sets 'fuel', which page logs do not support/u);
   assert.match(refused({ definition: { id: 'a', version: '1', commands: {}, queries: {}, admission: {} } }).message, /definition sets 'admission', which page logs do not support/u);
   assert.equal(refused({ topics: { notes: { module: 'app/notes', seals: 1 } } }).code, 'DOMAIN_EXPORT_UNKNOWN');
+  assert.match(refused({ observations: { exports: [], inbox: true } }).message, /domain\.mjs observations sets 'inbox', which page logs do not support/u);
 });
 
 test('the refusal has a specific next action, never the generic one', () => {
   const finding = diagnosticFinding(refused({ seals: {} }));
   assert.doesNotMatch(finding.nextAction, GENERIC);
-  assert.match(finding.nextAction, /definition, imports, topics and groups/u);
+  assert.match(finding.nextAction, /definition, imports, topics, groups and observations/u);
 });
 
 test('every bundled template\'s domain.mjs passes, so a template cannot carry a setting nothing reads', async () => {
