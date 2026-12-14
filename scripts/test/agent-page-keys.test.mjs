@@ -2,15 +2,15 @@
 // membership failure, seed 31: the setup closed the owner tab as soon as the agent could author,
 // the restarted agent held no key of the page's group, so its writes stayed pending with
 // MISSING_GROUP_KEY, it could deliver nothing to the owner's next device, and its key state said
-// `ready` throughout). The page logs here keep a real watermark lag, so a delivery that waited for
-// the admission to settle would not have happened by the time the owner leaves.
+// `ready` throughout). The page logs here keep a real settlement window (the helper's 3 s slack), so
+// a delivery that waited for the admission to settle would not have happened by the time the owner
+// leaves.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { pageStatus } from '../../session/page-session.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
 
-const LAG_MS = 5_000;
 const add = text => ({ command: 'add', arguments: { text } });
 
 async function world() {
@@ -19,7 +19,7 @@ async function world() {
   host.agents.add('agent:a1');
   host.managers.add('agent:a1');
   const ownerStore = new MemoryBytesStore();
-  const openOwner = (store = ownerStore) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, watermarkLagMs: LAG_MS });
+  const openOwner = (store = ownerStore) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const agentStore = new MemoryBytesStore();
   const agentIdentity = createLogIdentity();
   const openAgent = () => openLogPage({ base: BASE, store: agentStore, imports, topics, fetch: host.fetchAs(null), builtins, syncIntervalMs: 0,
