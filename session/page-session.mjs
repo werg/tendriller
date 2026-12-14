@@ -12,13 +12,36 @@ export function pageHistory(session, status = session.status) {
   return status.online ? 'catching-up' : 'unknown';
 }
 
+// A write the service could not take for want of a key (Chronolog's `syncWithHost` rejection): the
+// write stays pending until a member seals this device the key
+const KEY_WAIT = /^(?:MISSING_GROUP_KEY|AWAITING_GROUP_KEY|EPOCH_KEY_MISSING)\b/u;
+
+/**
+ * Whether this device lacks the current key of a group it holds. Natively the page session is the
+ * log application itself, which knows; a remote session (a tab's, an attached terminal's) has only
+ * the status, and answers false here.
+ */
+function missingGroupKey(session) {
+  const log = session.session;
+  const authority = log?.authority;
+  if (!authority || typeof log.getGroupKey !== 'function' || typeof session.holdsGroup !== 'function') return false;
+  for (const [group, g] of authority.latest().registers.groups) {
+    if (g.currentEpoch > 0 && session.holdsGroup(group) && log.getGroupKey(group, g.currentEpoch)?.epoch !== g.currentEpoch) return true;
+  }
+  return false;
+}
+
 /** `status` with the page fields: history, key state, peers (the log service is the only one). */
 export function pageStatus(session, status = session.status) {
   const member = session.isMember();
+  // A member waits for a key (a passkey, the host's courier or a member online seals it) while it
+  // stopped at a fact it holds no key for, while a write of its own waits for one, or while it
+  // lacks the current key of a group it holds: a member that is admitted is not yet one that can
+  // read and write
+  const ready = member && !status.awaitingKeys && !KEY_WAIT.test(status.syncError ?? '') && !missingGroupKey(session);
   return Object.freeze({
     ...status,
-    // A member that stopped at a fact it holds no key for waits for a key (a passkey or a member online)
-    keyState: member && !status.awaitingKeys ? 'ready' : 'missing-keys',
+    keyState: ready ? 'ready' : 'missing-keys',
     canAuthorData: status.canAuthor,
     // The page's log service is its one peer: counted while the session reaches it
     connectedPeers: status.online ? 1 : 0,
