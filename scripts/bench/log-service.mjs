@@ -3,7 +3,7 @@
 // and Memory Ceiling Benchmark.
 //
 // Measures hot paths that the notes-starter browser bench (`scripts/bench/run.mjs`) does not cover:
-//   1. Standalone Node 22+ persistent Log Service (`server/node-service.mjs`) over real HTTP:
+//   1. Standalone Node 24+ persistent Log Service (`server/node-service.mjs`) over real HTTP:
 //      - `createLog` + 50-member `admitPrincipal` + `LogSession.bootFromHost()` (1-RTT boot + lockbox unwrap)
 //      - `LogSession.syncWithHost()` (20 ML-DSA-65 signed commands) + `pullAfter` + `reconcileUnsequenced`
 //      - `publishExportedView` + `proveExportedViewLookup` + `rotateGroupEpoch`
