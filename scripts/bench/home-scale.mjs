@@ -312,9 +312,10 @@ function gate(r) {
     // One person in, one out: Home publishes the change, not its list. Chronolog batch5 publishes a
     // view in two signed requests (draftExportedView, then publishExportedView carrying the cut Home
     // signs over the drafted root): three ML-DSA-65 signatures with their signer keys, 23,054 bytes on
-    // the wire (7,239 per request, 8,576 for the cut) whatever the change. The budget keeps the
-    // 8,761 bytes the single-request publish had for everything else (16,000 - 7,239).
-    check(p.publish.bytesSent < 32_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 32,000)`);
+    // the wire (7,239 per request, 8,576 for the cut) whatever the change; the publish sends 23,648
+    // bytes at N=100 and N=1000 alike. The budget is that fixed cost and a few hundred bytes, so a
+    // change that grows what Home sends for two people fails here.
+    check(p.publish.bytesSent < 24_000, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 24,000)`);
     check(p.follow.moved && p.follow.facts === 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget 1)`);
     check(p.follow.factBytes < 32_000, `home-publish N=${p.n}: the page's import fact is ${p.follow.factBytes} bytes (budget 32,000)`);
     check(p.follow.bytesRead < 48_000, `home-publish N=${p.n}: the page read ${p.follow.bytesRead} bytes of Home's view to move (budget 48,000)`);
