@@ -58,7 +58,7 @@ function ownRoles(app) {
  *   Home's view does not repeat it.
  */
 export function homeRoster(app, links = {}) {
-  const people = m => m.role && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
+  const people = m => m.role && m.keyringScope === undefined && (m.accountId === undefined || m.accountId === null || PERSON_ACCOUNT(m.accountId));
   const byAccount = new Map();
   const ownRole = ownRoles(app);
   for (const m of app.members().filter(people)) {

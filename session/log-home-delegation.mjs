@@ -282,13 +282,22 @@ async function delegateTo(app, alias, { sourceLogId, source, maxRole = FOLLOWED[
   const imported = sameSource && declared.cutTimeMs >= cutTimeMs
     ? { cutTimeMs: declared.cutTimeMs }
     : await app.importView({ alias, sourceHost: source, ...(sameSource ? {} : { sourceLogId, viewName: FOLLOWED[alias].view }) });
-  // No staleness bound: a source publishes only when its list changes, so an old cut is a current one
-  await app.setDelegation(alias, maxRole);
+  // No staleness bound: a source publishes only when its list changes, so an old cut is a current one.
+  // A role above `maxRole` gives `maxRole` (Chronolog drops an entry `max` does not dominate)
+  await app.setDelegation(alias, maxRole, { map: cappedRoles(maxRole) });
   // The source's list decides from now on: a sign-in nothing names waits for approval. Devices
   // already here through the default keep it as the log's own grant (`keep`), so turning following
   // on takes nobody's access away; the list decides for the accounts it names.
   await dropSignedInGrant(app, { keep: !current || current.sourceLogId !== sourceLogId });
   return { following: true, cutTimeMs: imported.cutTimeMs };
+}
+
+// Source roles from strongest to weakest, as a delegation maps them
+const CAPPED_ORDER = ['owner', 'admin', 'writer', 'reader'];
+/** Each source role mapped to itself, or to `max` when stronger. */
+function cappedRoles(max) {
+  const cap = CAPPED_ORDER.indexOf(max);
+  return Object.fromEntries(CAPPED_ORDER.map((role, i) => [role, cap >= 0 && i < cap ? max : role]));
 }
 
 /** Follow Home's list (`home`): `delegateTo` Home's log (`homeLogId`), read through `source` (`homeDelegationSource`). */

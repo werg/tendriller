@@ -6,7 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
-import { bytesToHex } from '@chronolog/peer-session';
+import { bytesToHex, domainLabel } from '@chronolog/peer-session';
+import { registersOf } from '../../session/log-grants.mjs';
+import { groupPolicyOf } from '../../session/log-groups.mjs';
 import { deviceLogIdentity } from '../../session/log-page.mjs';
 import { forkExtensions, openForkSeed } from '../../session/log-forks.mjs';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
@@ -364,7 +366,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   assert.equal(child.created, true);
   assert.deepEqual(child.app.genesis.domains.map(d => [d.domain, d.topics]), owner.app.genesis.domains.map(d => [d.domain, d.topics]));
   assert.notEqual(child.app.groupOfTopic('journal'), owner.app.groupOfTopic('journal'));
-  assert.deepEqual(child.app.groupPolicy(child.app.groupOfTopic('journal')), owner.app.groupPolicy(owner.app.groupOfTopic('journal')));
+  assert.deepEqual(groupPolicyOf(registersOf(child.app), child.app.groupOfTopic('journal')), groupPolicyOf(registersOf(owner.app), owner.app.groupOfTopic('journal')));
   assert.ok(child.app.holdsGroup(child.app.groupOfTopic('journal')), 'the copy\'s owner holds its own group');
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['note kept in the copy']);
   // The parent's program runs on in the copy
@@ -441,7 +443,7 @@ test('a public copy of a private page publishes its app as public content a sign
   const shell = { imports: {}, topics: {}, groups: undefined, privateLog: false, builtins, syncIntervalMs: 0 };
   const child = await openLogPage({ base: BASE, store: childStore, ...shell, fetch: childHost.fetchAs('acct:owner'), forkSeed: async () => seed });
   assert.equal(child.created, true);
-  assert.deepEqual(child.app.genesis.domains.map(d => [d.domain, d.label]), [['app', 'public']]);
+  assert.deepEqual(child.app.genesis.domains.map(d => [d.domain, domainLabel(d)]), [['app', 'public']]);
   assert.deepEqual(child.app.topic('notes').map(n => n.text), ['kept in the public copy']);
   assert.equal(child.app.session.authority.latest().registers.bindings.has('journal'), false);
   const release = privateReleaseExtensions(child.app).methods['privatePub.list']().publicationsByGroup.default.branches.main.current;
@@ -597,11 +599,12 @@ test('page access: the owner opens a public page to readers, to signed-in guests
   const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const access = admissionExtensions(page.app).methods['admission.access'];
   assert.equal((await access(null)).access, 'private');
-  for (const [level, openRoles, defaultJoinRole, guests] of [['read', ['reader'], 'reader', null], ['write', ['reader'], 'reader', 'signed-in'], ['write-anonymous', ['reader'], 'reader', 'anyone'], ['private', [], 'writer', null]]) {
+  // What `@anyone` and `@signed-in` are granted on the page, and who writes as a guest
+  for (const [level, openRole, signedInRole, guests] of [['read', 'reader', 'reader', null], ['write', 'reader', 'reader', 'signed-in'], ['write-anonymous', 'reader', 'reader', 'anyone'], ['private', null, 'writer', null]]) {
     const set = await access(level);
     assert.equal(set.access, level);
-    assert.deepEqual([...set.openRoles].sort(), openRoles);
-    assert.equal(set.defaultJoinRole, defaultJoinRole);
+    assert.equal(set.openRole ?? null, openRole);
+    assert.equal(set.signedInRole, signedInRole);
     assert.equal(set.guests?.who ?? null, guests);
     assert.equal(set.state.access, level);
   }
