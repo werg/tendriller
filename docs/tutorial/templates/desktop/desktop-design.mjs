@@ -202,7 +202,17 @@ ${TONES.map(t => `.os-badge[data-tone=${t}] { color: var(--os-${t}); background:
 .os-keys { display: grid; grid-template-columns: 1fr auto; gap: 6px var(--os-space-4); margin: 0; }
 .os-keys dt { color: var(--os-ink); }
 .os-keys dd { margin: 0; color: var(--os-muted); text-align: right; white-space: nowrap; }
-.os-keys-note { margin: var(--os-space-4) 0 0; color: var(--os-muted); font-size: var(--os-text-sm); }`;
+.os-keys-note { margin: var(--os-space-4) 0 0; color: var(--os-muted); font-size: var(--os-text-sm); }
+.pop-choice { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 6px; }
+.pop-choice + .pop-choice, .pop-choice + .pop-switch { margin-top: var(--os-space-2); }
+.pop-choice legend { padding: 0; margin-bottom: 6px; font-weight: var(--os-weight-strong); }
+.pop-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: var(--os-r-sm); background: var(--os-hover); }
+.pop-seg label { position: relative; display: grid; place-items: center; min-height: 28px; padding: 0 6px; border-radius: 6px; color: var(--os-muted); font-weight: var(--os-weight-strong); font-size: var(--os-text-sm); cursor: pointer; }
+.pop-seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.pop-seg label:has(input:checked) { background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-sm); }
+.pop-seg label:has(input:focus-visible) { outline: 2px solid var(--os-focus); outline-offset: 1px; }
+.sb-pop .pop-toggle[aria-pressed=true] { background: var(--os-accent); border-color: transparent; color: var(--os-on-accent); }
+@media (forced-colors: active) { .pop-seg label:has(input:checked) { outline: 2px solid Highlight; } }`;
 
 /** The token CSS: `--os-*` per theme, legacy aliases, more contrast, accessibility rules. */
 export function tokenCss() {
