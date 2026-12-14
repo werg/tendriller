@@ -80,13 +80,16 @@ test('an attachment on a private page is the group\'s content: the write naming 
   // What chat attachments store on a private page (session/chat-feed.mjs putAttachment)
   const ref = await app.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: 'text/plain' });
   const op = await app.write('notes', 'add', { text: 'see attached', attachment: ref });
-  assert.equal((await op.finalized()).outcome, 'accepted');
+  // Applied on this device: the page never waits for finality
+  assert.equal((await op.materialized()).outcome, 'accepted');
   const [note] = app.topic('notes');
   assert.equal(new TextDecoder().decode(await app.content.get(note.attachment)), 'PRIVATE_ATTACHMENT_MARKER');
+  // The host holds the sealed write and its content, never their plaintext
+  await app.sync();
   assert.equal(await store.holds('PRIVATE_ATTACHMENT_MARKER'), false);
   // Public content named in a sealed write is not declared (it could be plaintext): the program's read refuses it
   const pub = await app.content.put(new TextEncoder().encode('PUBLIC_BYTES'), { visibility: 'public', mediaType: 'text/plain' });
-  const refused = await (await app.write('notes', 'add', { text: 'public ref', attachment: pub })).finalized();
+  const refused = await (await app.write('notes', 'add', { text: 'public ref', attachment: pub })).materialized();
   assert.equal(refused.outcome, 'rejected');
   assert.match(refused.rejectionCode ?? '', /^content:undeclared/u);
 });
