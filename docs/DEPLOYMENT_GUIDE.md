@@ -127,7 +127,7 @@ an explicit host budget, not a memory or Internet-connectivity qualification.
 
 ## Node 22+ self-hosted Log Service (`server/node-service.mjs`)
 
-Every page's Durable Object hosts Chronolog's `LogService` (`@chronolog/peer-session/log-service`): every record of the page's log lives in the object's SQLite, each call's writes commit together, and a woken object loads only the log's head records, so waking costs the log's state, never its history. `server/node-service.mjs` hosts the same service on Node 22.15+ (built-in `node:sqlite`) and speaks the same wire at `/log/<method>`, so a page's `connectLogService` client works against either. Use it for a self-hosted log service that does not depend on Cloudflare.
+The stateless Worker hosts every page's Chronolog `LogService` (`@chronolog/peer-session/log-service`) over an R2 log and R2 CAS: each call's writes commit together through a conditional R2 manifest, and normal log calls wake no Durable Object (the page object holds only live signal rooms and owner operations). `server/node-service.mjs` hosts the same service on Node 22.15+ (built-in `node:sqlite`) and speaks the same wire at `/log/<method>`, so a page's `connectLogService` client works against either. Use it for a self-hosted log service that does not depend on Cloudflare.
 
 The service takes only public data and signed facts and requests; application reducers, Datalog rulesets and crypto suites run on the participants, so the two tiers enforce identical rules and neither refuses a log the other accepts. Anyone who can reach the Node service may open logs on it: expose it only where that is intended. A restart goes on from the store at once.
 
