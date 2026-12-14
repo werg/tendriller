@@ -72,9 +72,7 @@
     {
       "binding": "ACCOUNTS",
       "database_name": "tendriller-staging-s22-accounts",
-      // Storage revision 22's fresh accounts database: `npx wrangler d1 create tendriller-staging-s22-accounts`
-      // names its id (docs/OPERATIONS.md, storage revision cutover). Until then the deploy's migration step fails.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "cecd37ba-e1c4-404e-a996-c2b6847eec87",
       "migrations_dir": "migrations"
     }
   ],
