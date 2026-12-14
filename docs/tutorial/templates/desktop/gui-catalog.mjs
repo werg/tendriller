@@ -14,5 +14,7 @@ export const catalog = [
   ...simulations,
   { id: 'nethack', title: 'NetHack' },
   { id: 'chess', title: 'Chess' },
+  // Runs cells in the window's kernel process (notebook-host.mjs)
+  { id: 'notebook', title: 'Notebook', kernel: true },
   ...puzzleGames,
 ];

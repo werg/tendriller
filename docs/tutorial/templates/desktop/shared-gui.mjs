@@ -27,6 +27,7 @@ export function sharedGui({
   processStorage,
   allowOrdered=()=>false,
   loadApp = builtin,
+  kernelFor = null,
 }) {
   const openings = new Map();
   const reconcilers = new Map();
@@ -297,7 +298,9 @@ export function sharedGui({
       controller = mountLocalApp(
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery,
-          tour: !head && opening?.tour, seed: !head && opening?.seed },
+          tour: !head && opening?.tour, seed: !head && opening?.seed,
+          // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
+          kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined },
         () => focus(latest)
       );
       if (error) {

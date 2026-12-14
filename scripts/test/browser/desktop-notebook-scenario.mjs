@@ -1,0 +1,97 @@
+// DESKTOP_NOTEBOOK: two peers share one Notebook window. They edit different
+// cells and both edits merge; cells run as operations of one CPython kernel
+// process, whoever runs them, and both peers see the recorded outputs; a fork
+// of the window forks the kernel with its variables, and the two kernels
+// diverge. Needs the `python-kernel` program registered in the machine's apps.
+// Wired into desktop-wm-e2e.test.mjs as checkNotebook(owner, visitor, {launch}).
+import { expect } from '@playwright/test';
+
+export async function checkNotebook(a, b, { launch }) {
+  await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
+  await b.waitForFunction(() => window.fixtureReader());
+  const windows = page => page.locator('.wm-window.shared[data-app-name="notebook"]');
+  let pid;
+  const original = page => windows(page).and(page.locator(`[data-pid="${pid}"]`));
+  const forked = page => page.locator(`.wm-window.shared[data-app-name="notebook"]:not([data-pid="${pid}"])`).first();
+  const book = window => window.frameLocator('iframe[title="Notebook"]:not([inert])').first();
+  const cell = (window, id) => book(window).locator(`.cell[data-id="${id}"]`);
+  const described = (window, text) => window.locator('.local-detail').filter({ hasText: text }).waitFor({ timeout: 60_000 });
+  // Replace a cell's source as a person would, then leave the cell to share it.
+  const edit = async (window, id, from, to) => {
+    const editor = cell(window, id).locator('.cm-content');
+    await editor.click();
+    await expect(editor).toContainText(from);
+    await editor.press('ControlOrMeta+a');
+    await editor.pressSequentially(to);
+    await editor.press('Escape');
+  };
+  const run = async (window, id) => {
+    await cell(window, id).locator('.cm-content').click();
+    await cell(window, id).locator('.cm-content').press('Shift+Enter');
+  };
+  const output = (window, id) => cell(window, id).locator('.outputs');
+
+  await launch(a, '#open-notebook');
+  await windows(a).first().waitFor({ timeout: 60_000 });
+  pid = await windows(a).first().getAttribute('data-pid');
+  for (const page of [a, b]) {
+    await original(page).locator('.wm-titlebar [data-action=fork]:enabled').waitFor({ timeout: 60_000 });
+    await expect(book(original(page)).locator('h1')).toHaveText('Explore the sales log');
+    await expect(book(original(page)).locator('#kernel')).toContainText('none yet');
+  }
+
+  // Different cells, edited at the same time, merge.
+  await Promise.all([
+    edit(original(a), 'walk-setup', 'seed = 7', 'import random\nseed = 11\ndrift = 0.0\nrng = random.Random(seed)\nposition, path = 0.0, [0.0]'),
+    edit(original(b), 'regions', 'Counter', 'from collections import Counter\nrevenue = Counter()\nfor row in rows:\n    revenue[row["region"]] += row["revenue"]\nsorted(revenue.items())'),
+  ]);
+  for (const page of [a, b]) {
+    await expect(cell(original(page), 'walk-setup')).toContainText('seed = 11', { timeout: 45_000 });
+    await expect(cell(original(page), 'regions')).toContainText('sorted(revenue.items())', { timeout: 45_000 });
+  }
+
+  // Ada starts the kernel; Bob runs the next cell on the same kernel state.
+  await run(original(a), 'load');
+  await expect(output(original(a), 'load')).toHaveText('6', { timeout: 120_000 });
+  await expect(book(original(a)).locator('#kernel')).toContainText('process nb-');
+  await described(original(a), 'Ran cell 2');
+  await expect(output(original(b), 'load')).toHaveText('6', { timeout: 45_000 });
+  await run(original(b), 'regions');
+  await expect(output(original(b), 'regions')).toContainText("('APAC', 8200)", { timeout: 120_000 });
+  await expect(output(original(a), 'regions')).toContainText("('APAC', 8200)", { timeout: 45_000 });
+  await expect(cell(original(a), 'regions').locator('.prompt')).toHaveText('[2]:');
+
+  // The walk keeps its state between runs, whoever runs it.
+  await run(original(a), 'walk-setup');
+  await expect(cell(original(a), 'walk-setup').locator('.prompt')).toHaveText('[3]:', { timeout: 120_000 });
+  await run(original(a), 'walk');
+  await expect(output(original(a), 'walk')).toContainText('25 steps', { timeout: 120_000 });
+  await expect(output(original(b), 'walk')).toContainText('25 steps', { timeout: 45_000 });
+  await run(original(b), 'walk');
+  await expect(output(original(b), 'walk')).toContainText('50 steps', { timeout: 120_000 });
+  await expect(output(original(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
+
+  // Fork the window: its first run forks the kernel, variables and all.
+  await original(a).locator('.wm-titlebar [data-action="fork"]').click();
+  for (const page of [a, b]) await expect(windows(page)).toHaveCount(2, { timeout: 45_000 });
+  await expect(output(forked(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
+  await book(forked(a)).getByRole('button', { name: '+ Code' }).click();
+  await book(forked(a)).locator('.cell.selected .cm-content').pressSequentially('drift = 0.4');
+  await book(forked(a)).locator('.cell.selected .cm-content').press('Shift+Enter');
+  await expect(book(forked(a)).locator('#kernel')).toContainText('forked from', { timeout: 120_000 });
+  await run(forked(a), 'walk');
+  await expect(output(forked(a), 'walk')).toContainText('75 steps', { timeout: 120_000 });
+  await run(original(b), 'walk');
+  await expect(output(original(b), 'walk')).toContainText('75 steps', { timeout: 120_000 });
+
+  // Two futures from one state: the same step count, different walks, and
+  // each window names its own kernel process.
+  for (const page of [a, b]) {
+    await expect(output(forked(page), 'walk')).toContainText('75 steps', { timeout: 45_000 });
+    await expect(output(original(page), 'walk')).toContainText('75 steps', { timeout: 45_000 });
+  }
+  const line = async window => (await output(window, 'walk').locator('pre').first().innerText()).trim();
+  expect(await line(forked(b))).not.toBe(await line(original(b)));
+  const kernelOf = async window => (await book(window).locator('#kernel').innerText()).match(/process (\S+)/)?.[1];
+  expect(await kernelOf(forked(a))).not.toBe(await kernelOf(original(a)));
+}

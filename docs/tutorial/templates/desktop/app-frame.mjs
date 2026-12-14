@@ -20,6 +20,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   frame.referrerPolicy = 'no-referrer';
   frame.sandbox = 'allow-scripts allow-downloads';
   const pending = new Map();
+  const kernelRuns = new Map();
   let manual = false, port, sequence = 0, closed = false, currentPath = path;
   function appearance() {
     frame.style.colorScheme = theme() || 'normal';
@@ -27,6 +28,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   }
   const observer = new MutationObserver(appearance);
   function detach() {
+    for (const run of kernelRuns.values()) run.abort();
     port?.close();
     port = null;
     for (const task of pending.values()) task.reject(Error('Window changed during the operation.'));
@@ -47,6 +49,8 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     appearance();
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
+      if (data.type === 'kernel') { void answerKernel(active, data); return; }
+      if (data.type === 'kernel-abort') { kernelRuns.get(data.id)?.abort(); return; }
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
       else if (data.type === 'focus') callbacks.focus();
@@ -57,6 +61,20 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
         else task.resolve(data);
       }
     };
+  }
+  // A notebook's run goes to its window's kernel process (notebook-host.mjs).
+  // The reply only reaches the document that asked.
+  async function answerKernel(active, { id, request }) {
+    if (typeof id !== 'string' || id.length > 64 || kernelRuns.has(id)) return;
+    const answer = message => { if (!closed && port === active) active.postMessage({ type: 'kernel-reply', id, ...message }); };
+    if (!callbacks.kernel) return answer({ error: 'This window has no kernel.', code: 'kernel:none' });
+    const stop = new AbortController();
+    kernelRuns.set(id, stop);
+    try { answer({ result: await callbacks.kernel(request, { signal: stop.signal }) }); }
+    catch (error) {
+      answer({ error: String(error?.message ?? error).slice(0, 400), code: typeof error?.code === 'string' ? error.code : 'kernel:error',
+        ...(error?.head && { head: error.head }) });
+    } finally { kernelRuns.delete(id); }
   }
   // Manual adapters expose only save/restore. Ask for a save after a
   // quiet input burst. No keys or pointer data cross the frame boundary.

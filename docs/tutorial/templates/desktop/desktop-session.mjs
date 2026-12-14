@@ -9,4 +9,5 @@ export { mountRoomChat, reviewedRoomFile } from '@tendriller/kit/helpers/room-ch
 export { desktopProcessViews } from './process-views.mjs';
 export { packageShelf, enablePackage } from './portable-apps.mjs';
 export { sharedGui } from './shared-gui.mjs';
+export { notebookKernels } from './notebook-host.mjs';
 export { roomProcessPermissions, submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';

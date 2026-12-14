@@ -439,6 +439,10 @@ const boot = async () => {
   const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: 'os', ...params }]);
 
   const simulateSubmission = (mode, submission) => session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
+  // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
+  let notebookKernel = null;
+  const kernelOf = (win, mode) => (request, options) => notebookKernel
+    ? notebookKernel(win, mode)(request, options) : Promise.reject(Error('The workspace is still opening.'));
 
   function normalizeMountPath(base, rawTarget) {
     const joined = rawTarget.startsWith('/') ? rawTarget : `${base.replace(/\/$/u, '')}/${rawTarget}`;
@@ -1370,7 +1374,7 @@ const boot = async () => {
           controller = gui.mount(body,win,onSyncStatus,forkSetter(win));
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
-          controller = mountLocalApp(body, {...win,setFork:forkSetter(win)}, () => {
+          controller = mountLocalApp(body, {...win,setFork:forkSetter(win),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
             if (localFocusedId !== win.id) focusAnyWindow(win);
           });
         }
@@ -1911,7 +1915,7 @@ const boot = async () => {
     const profileId = browserProfileId(configuration.applicationId);
     const {
       openBrowserOwner, createOsBridge, createLiveView, desktopProcessViews,
-      packageShelf, enablePackage, sharedGui, roomAgents, mountRoomChat, reviewedRoomFile,
+      packageShelf, enablePackage, sharedGui, roomAgents, mountRoomChat, reviewedRoomFile, notebookKernels,
     } = runtime;
     const attachment = await openBrowserOwner({
       workerUrl: new URL('./worker.mjs', import.meta.url),
@@ -1937,7 +1941,22 @@ const boot = async () => {
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
     }));
-    gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    notebookKernel = notebookKernels({
+      topic: PROCS_TOPIC,
+      programs: () => snapshot.wm?.apps ?? {},
+      simulate: simulateSubmission,
+      submit: (mode, updates, options) => mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options),
+      permissions: async () => roomProcessPermissions((await session.extensions.call('admission.state', [])).guests),
+      async read(mode, pid) {
+        if (mode === 'private') return { proc: localProcs[pid] ?? null, reads: {} };
+        const view = await session.readView();
+        try {
+          return { proc: await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid } }),
+            reads: { [PROCS_TOPIC]: view.topicLastOpId(PROCS_TOPIC), vfs: view.topicLastOpId('vfs') } };
+        } finally { await view.release(); }
+      },
+    });
+    gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       resumeRecovery: record => localApps.resume(record),
       focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},

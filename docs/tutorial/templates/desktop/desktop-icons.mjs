@@ -28,7 +28,7 @@ const NAMES = { pi: 'Pi Agent' };
 
 const BY_APP = {
   pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
-  excalidraw: 'whiteboard', chess: 'chess', puzzles: 'puzzle',
+  excalidraw: 'whiteboard', notebook: 'chart', chess: 'chess', puzzles: 'puzzle',
 };
 const BY_KIND = {
   terminal: 'terminal', 'file-explorer': 'folder', 'connect-agent': 'link', 'forks-gallery': 'remix',
