@@ -1,36 +1,56 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 import { EXPLORE_NOTEBOOK, EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from '../../docs/tutorial/templates/desktop/notebook-seed.mjs';
 import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 
 // A process tree that answers each delivered request with a kernel reply frame.
+// A cell whose source is `plot` displays a 12 KB PNG.
+const PLOT = Buffer.alloc(12 * 1024, 7).toString('base64');
+const root = (pid, step) => 'cas:sha256-' + createHash('sha256').update(pid + '/' + step).digest('hex');
 function fakeDesktop({ drive = false } = {}) {
   const procs = {};
+  const clock = { now: 1_000_000 };
   let lastOpId = 'op-0';
   const log = { simulated: [], submitted: [] };
   const frame = body => '\x1echronolog-kernel/1 ' + JSON.stringify(body) + '\n';
+  const kept = proc => proc.stepHistory.push({ step: proc.step, stepId: proc.step, checkpointRoot: proc.checkpointRoot, timeMs: clock.now, stdout: proc.stdout });
   function apply(state, updates) {
     const next = structuredClone(state);
     for (const { command, input: { arguments: args } } of updates) {
-      if (command === 'spawn') next[args.pid] = { pid: args.pid, status: 'waiting', waitReason: 'stdin', step: 1, incarnation: 0,
-        checkpointRoot: 'c1', stdout: frame({ type: 'ready', implementation: 'python', python: '3.13', execution_count: 0 }) };
-      else if (command === 'deliver') {
+      if (command === 'spawn') {
+        next[args.pid] = { pid: args.pid, status: 'waiting', waitReason: 'stdin', step: 1, incarnation: 0, stepHistory: [],
+          checkpointRoot: root(args.pid, 1), stdout: frame({ type: 'ready', implementation: 'python', python: '3.13', execution_count: 0 }) };
+        kept(next[args.pid]);
+      } else if (command === 'fork') {
+        const from = next[args.pid];
+        const at = from.stepHistory.find(entry => entry.step === args.fromStep && entry.checkpointRoot === args.fromCheckpointRoot);
+        if (!at) throw Error('no such step');
+        next[args.childPid] = { ...structuredClone(from), pid: args.childPid, step: at.step, checkpointRoot: at.checkpointRoot,
+          stdout: at.stdout, count: at.count, stepHistory: [], forkedFrom: args.pid };
+        kept(next[args.childPid]);
+      } else if (command === 'deliver') {
         const proc = next[args.pid];
         const request = JSON.parse(args.data);
         proc.count = (proc.count ?? 0) + 1;
         proc.step += 1;
-        proc.checkpointRoot = 'c' + proc.step;
-        proc.stdoutDelta = frame({ type: 'execute_reply', id: request.id, cell: request.cell, status: 'ok', execution_count: proc.count,
-          outputs: [{ output_type: 'stream', name: 'stdout', text: request.source + '\n' }] });
+        proc.checkpointRoot = root(proc.pid, proc.step);
+        const outputs = request.source === 'plot'
+          ? [{ output_type: 'display_data', data: { 'image/png': PLOT, 'text/plain': '<Figure 1>' }, metadata: {} }]
+          : [{ output_type: 'stream', name: 'stdout', text: request.source + ' #' + proc.count + '\n' }];
+        proc.stdoutDelta = frame({ type: 'execute_reply', id: request.id, cell: request.cell, status: 'ok', execution_count: proc.count, outputs });
         proc.stdout += proc.stdoutDelta;
+        kept(proc);
+        proc.stepHistory.at(-1).count = proc.count;
       }
     }
     return next;
   }
   return {
-    log, procs,
+    log, procs, clock,
     deps: {
+      now: () => clock.now,
       programs: () => ({ [KERNEL_PROGRAM]: { descriptorRef: 'cas:sha256-' + 'a'.repeat(64), kind: 'program' } }),
       async read(mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: lastOpId, vfs: null } }; },
       async simulate(mode, submission) {
@@ -49,7 +69,7 @@ function fakeDesktop({ drive = false } = {}) {
 
 test('kernel requests from the sandbox are checked field by field', () => {
   assert.deepEqual(kernelRequest({ op: 'execute', cell: 'c1', source: '1', extra: 'dropped' }),
-    { cell: 'c1', source: '1', intent: 'run', named: null });
+    { op: 'execute', cell: 'c1', source: '1', intent: 'run', named: null });
   for (const bad of [null, { op: 'shell' }, { op: 'execute', cell: '../x', source: '' }, { op: 'execute', cell: 'c', source: 1 },
     { op: 'execute', cell: 'c', source: '', intent: 'always' }, { op: 'execute', cell: 'c', source: '', named: { pid: 1 } }])
     assert.throws(() => kernelRequest(bad), error => error.code?.startsWith('kernel:'));
@@ -99,6 +119,65 @@ test('an interrupted run is not signed, and files a cell writes publish with it'
   const interrupted = await run({ op: 'execute', cell: 'b', source: 'x', named: first.kernel }, { signal: stop.signal }).then(() => null, error => error);
   assert.equal(interrupted?.code, 'kernel:interrupted');
   assert.equal(desk.log.submitted.length, signed);
+});
+
+test('a run names who ran it and its signed operation, and a large plot is stored on the shared drive by sha256', async () => {
+  const desk = fakeDesktop();
+  const drive = new Map();
+  const deps = { ...desk.deps, who: () => 'Ana',
+    writeFiles: async (mode, files) => { for (const file of files) drive.set(file.path, file.bytes); },
+    readFile: async (mode, path) => drive.get(path) ?? null };
+  const run = notebookKernels(deps)({ id: 'w1' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: 'plot' });
+  const signed = desk.log.submitted.at(-1).options;
+  assert.deepEqual(first.run, { by: 'Ana', at: signed.authorTimeMs, operationId: signed.operationId });
+  const sha = createHash('sha256').update(Buffer.from(PLOT, 'base64')).digest('hex');
+  const ref = { path: `/shared/.notebook-outputs/${sha}.png`, sha256: sha, bytes: 12 * 1024 };
+  assert.deepEqual(first.reply.outputs, [{ output_type: 'display_data', data: { 'text/plain': '<Figure 1>' }, metadata: { 'chronolog/files': { 'image/png': ref } } }]);
+  assert.deepEqual([...drive.keys()], [ref.path]);
+  assert.deepEqual(await run({ op: 'output', mime: 'image/png', ...ref }), { value: PLOT }, 'the cell reads its plot back');
+
+  drive.set(ref.path, new Uint8Array(ref.bytes));
+  const changed = await run({ op: 'output', mime: 'image/png', ...ref }).then(() => null, error => error);
+  assert.equal(changed?.code, 'output:mismatch', 'a file that is not the plot is not shown');
+  drive.delete(ref.path);
+  assert.equal((await run({ op: 'output', mime: 'image/png', ...ref }).then(() => null, error => error))?.code, 'kernel:no_output');
+  for (const bad of [{ ...ref, path: '/shared/../etc/passwd' }, { ...ref, path: '/mnt/x.png' }, { ...ref, mime: 'text/html' }])
+    assert.throws(() => kernelRequest({ op: 'output', mime: 'image/png', ...bad }), error => error.code === 'kernel:invalid_request');
+
+  const local = notebookKernels(deps)({ id: 'w2', isLocal: true }, 'private');
+  const privateRun = await local({ op: 'execute', cell: 'a', source: 'plot' }).catch(error => error);
+  assert.equal(privateRun.reply?.outputs?.[0]?.data?.['image/png'], PLOT, 'a private window keeps its plots in its notebook');
+  assert.deepEqual(await run({ op: 'trust', operationId: signed.operationId }), { state: 'unknown', label: 'Not checked here' });
+});
+
+test('as of a time runs the cell on a fork of the kernel from then, and the present kernel stays as it is', async () => {
+  const desk = fakeDesktop();
+  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  let kernel = (await run({ op: 'execute', cell: 'a', source: 'x' })).kernel;
+  desk.clock.now += 60_000;
+  kernel = (await run({ op: 'execute', cell: 'a', source: 'x', named: kernel })).kernel;
+  desk.clock.now += 10 * 60_000;
+  kernel = (await run({ op: 'execute', cell: 'a', source: 'x', named: kernel })).kernel;
+  const present = structuredClone(desk.procs[kernel.pid]);
+
+  const then = await run({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  assert.equal(then.point.step, 3, 'the last state between cells at least 5 minutes old');
+  assert.deepEqual(then.reply.outputs, [{ output_type: 'stream', name: 'stdout', text: 'x #3\n' }]);
+  assert.equal(then.kernel.window, 'w1-asof');
+  assert.notEqual(then.kernel.pid, kernel.pid);
+  assert.deepEqual(desk.log.submitted.at(-2).updates.map(update => update.command), ['fork']);
+  assert.equal(desk.log.submitted.at(-2).updates[0].input.arguments.fromStep, 3);
+  assert.deepEqual(desk.procs[kernel.pid], present, 'the present kernel is not touched');
+  assert.equal(then.run, undefined, 'a comparison is not a run of the notebook');
+
+  const signed = desk.log.submitted.length;
+  const early = await run({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 60 }).then(() => null, error => error);
+  assert.equal(early?.code, 'kernel:no_point');
+  assert.match(early.message, /kept no state from that long ago; its earliest kept state is from /);
+  assert.equal(desk.log.submitted.length, signed, 'nothing is forked or signed');
+  for (const bad of [{ minutesAgo: 0 }, { minutesAgo: 'x' }, { minutesAgo: 5, named: null }])
+    assert.throws(() => kernelRequest({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, ...bad }), error => error.code === 'kernel:invalid_request');
 });
 
 test('a Desktop without the kernel program says so', async () => {

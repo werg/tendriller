@@ -70,7 +70,9 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     if (!callbacks.kernel) return answer({ error: 'This window has no kernel.', code: 'kernel:none' });
     const stop = new AbortController();
     kernelRuns.set(id, stop);
-    try { answer({ result: await callbacks.kernel(request, { signal: stop.signal }) }); }
+    // What the running cell reports (pip's downloads) reaches the document before the result.
+    const progress = value => { if (!closed && port === active) active.postMessage({ type: 'kernel-progress', id, progress: value }); };
+    try { answer({ result: await callbacks.kernel(request, { signal: stop.signal, progress }) }); }
     catch (error) {
       answer({ error: String(error?.message ?? error).slice(0, 400), code: typeof error?.code === 'string' ? error.code : 'kernel:error',
         ...(error?.head && { head: error.head }) });
