@@ -24,9 +24,19 @@ import {
   LOG_STORAGE_SCHEMA_SQL,
   openLogServiceHost,
 } from '@chronolog/peer-session/log-service';
+import { installMLDSA65Module } from '@chronolog/peer-session';
 
 const proc = globalThis.process;
 const builtin = name => proc.getBuiltinModule(name);
+
+// Chronolog signs and verifies ML-DSA-65 with one wasm module. Install the module the package ships
+// before any signature, as the Worker does. In a process that has already signed (a test or tool
+// that embeds this service), the package compiled the same bytes from its embedded copy.
+try {
+  installMLDSA65Module(new WebAssembly.Module(builtin('node:fs').readFileSync(new URL(import.meta.resolve('@chronolog/peer-session/mldsa65.wasm')))));
+} catch (error) {
+  if (!String(error?.message).startsWith('MLDSA65_ALREADY_LOADED')) throw error;
+}
 
 /** `node:sqlite` as the storage's SQL, with a transaction for each batch the service commits. */
 function nodeSqlRunner(db) {

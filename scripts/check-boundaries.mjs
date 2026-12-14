@@ -56,8 +56,13 @@ const portablePeerSession = new Set([
   '@chronolog/peer-session/mirror',
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
-const isPortableAuthorityArtifact = input => /^node_modules\/@chronolog\/authority\/(?:(?:index|codec|definition|admission|interpretation|settlement|effects)\.mjs|chunks\/[^/]+\.mjs)$/.test(input);
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|settlement)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|authority-jet)\.wasm)$/.test(input);
+// workerd compiles no wasm at run time: the Worker installs each package's ML-DSA-65 module.
+const mldsa65Install = new Set([
+  '@chronolog/peer-session', '@chronolog/peer-session/mldsa65.wasm',
+  '@chronolog/authority', '@chronolog/authority/mldsa65.wasm',
+]);
+const isPortableAuthorityArtifact = input => /^node_modules\/@chronolog\/authority\/(?:(?:index|codec|definition|admission|interpretation|settlement|effects)\.mjs|chunks\/[^/]+\.mjs|wasm\/mldsa65\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|settlement)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|authority-jet|mldsa65)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);
@@ -70,7 +75,8 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       contractCodecImports.get(rel)?.has(match[1]) ||
       (['server/src/log-service.ts', 'server/src/log-edge.ts', 'server/src/notary-signals.ts', 'server/src/notary-log.ts', 'server/src/wasm.d.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
-      (hostedMcpImports.has(rel) && portablePeerSession.has(match[1]));
+      (hostedMcpImports.has(rel) && portablePeerSession.has(match[1])) ||
+      (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(match[1]));
     assert.ok((allowedChronolog || !application.test(match[1])) && !tooling.test(match[1]), `${rel} imports application/tool implementation ${match[1]}`);
   }
 }
