@@ -34,7 +34,7 @@ const tx = (author, command, args = {}, { guest = !members.has(author), at = 10_
   author, authorTimestampMs: at, opId: 'op-' + command, ...(guest ? { guest: { account: null } } : {}), payload: { command, arguments: args },
 });
 const hex = n => n.toString(16).padStart(64, '0');
-const fork = (id, n, extra = {}) => ({ id, name: 'Fork ' + id, branch: hex(n), genesis: { v: 1, logId: hex(n) }, ...extra });
+const fork = (id, n, extra = {}) => ({ id, name: 'Fork ' + id, branch: hex(n), genesis: JSON.stringify({ v: 1, logId: hex(n) }), ...extra });
 const run = (wm, s, author, command, args) => wm.reduce(s, tx(author, command, args), ctx());
 
 const checks = {
@@ -42,12 +42,12 @@ const checks = {
     let r = run(wm, null, MEMBER, 'recordFork', fork('f1', 1, { moment: hex(99) }));
     assert.equal(r.ok, true, r.code);
     let s = r.state;
-    assert.deepEqual(s.forks.f1, { id: 'f1', name: 'Fork f1', branch: hex(1), genesis: { v: 1, logId: hex(1) }, moment: hex(99), maker: MEMBER, author: MEMBER, at: 10_000, opId: 'op-recordFork' });
+    assert.deepEqual(s.forks.f1, { id: 'f1', name: 'Fork f1', branch: hex(1), genesis: JSON.stringify({ v: 1, logId: hex(1) }), moment: hex(99), maker: MEMBER, author: MEMBER, at: 10_000, opId: 'op-recordFork' });
     assert.deepEqual(wm.query(s, { query: 'wm', arguments: {} }).forkList.map(f => f.id), ['f1']);
     // Nearest refused: a genesis for another branch, a bad name, a taken id
-    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: { v: 1, logId: hex(3) } }).code, 'wm:invalid_fork', 'a fork names the branch its genesis commits to');
+    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: JSON.stringify({ v: 1, logId: hex(3) }) }).code, 'wm:invalid_fork', 'a fork names the branch its genesis commits to');
     assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), name: '  ' }).code, 'wm:invalid_fork');
-    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: { v: 1, logId: hex(2), pad: 'x'.repeat(17_000) } }).code, 'wm:invalid_fork', 'a fork record stays small');
+    assert.equal(run(wm, s, MEMBER, 'recordFork', { ...fork('f2', 2), genesis: JSON.stringify({ v: 1, logId: hex(2), pad: 'x'.repeat(66_000) }) }).code, 'wm:invalid_fork', 'a fork record stays small');
     assert.equal(run(wm, s, OTHER, 'recordFork', fork('f1', 5)).code, 'wm:fork_exists', 'a fork id is never taken over');
     // A guest keeps two forks; a member eight; an administrator is bound only by the list's sixteen
     for (const n of [10, 11]) { r = run(wm, s, GUEST, 'recordFork', fork('g' + n, n)); assert.equal(r.ok, true, r.code); s = r.state; }
@@ -162,7 +162,9 @@ test('a recorded fork opens for a guest on its shared branch; the rules hold on 
   assert.equal(typeof branch.logId, 'string');
   const wrote = await branch.submit({ updates: [update('vfs', 'writeFile', { path: '/shared/fork-only.txt', text: 'on the fork' })] });
   assert.equal(wrote.accepted, true);
-  const recorded = await settle(owner, update('wm', 'recordFork', { id: 'f1', name: 'Try it', branch: branch.logId, genesis: branch.genesis }));
+  // Its write reaches the host (a shared branch's submit pushes it on its own; this waits for that)
+  await branch.rebase();
+  const recorded = await settle(owner, update('wm', 'recordFork', { id: 'f1', name: 'Try it', branch: branch.logId, genesis: JSON.stringify(branch.genesis) }));
   assert.equal(recorded.outcome, 'accepted', recorded.rejectionCode);
   // A guest finds it and opens the same branch; the present is untouched
   const guest = await open();

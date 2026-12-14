@@ -130,19 +130,21 @@ export async function withdrawSince(app, { by, sinceMs } = {}) {
   const finalCommands = app.session.finalCommands.bind(app.session);
   const provisionalCommands = app.session.provisionalCommands.bind(app.session);
   // Commands dated at or after sinceMs: authored order is (time, id), and no id sorts after f…f
+  const start = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };
   const since = () => {
     const out = [];
     for (const { domain } of app.genesis.domains) {
-      let after = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };
+      let after = start;
       for (;;) {
-        const page = finalCommands(domain, { after, limit: 256 });
+        const page = finalCommands(domain, after ? { after, limit: 256 } : { limit: 256 });
         out.push(...page);
         if (page.length < 256) break;
         after = { authorTimeMs: page.at(-1).authorTimeMs ?? 0, factId: page.at(-1).factId };
       }
-      out.push(...provisionalCommands(domain, { after: { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) } }));
+      out.push(...provisionalCommands(domain, start ? { after: start } : {}));
     }
-    return out.filter(c => (c.authorTimeMs ?? 0) >= sinceMs && c.withdrawn !== true);
+    // Both lists start at sinceMs
+    return out.filter(c => c.withdrawn !== true);
   };
   const accepted = c => c.parts.length > 0 && c.parts.every(p => p.outcome === ACCEPTED);
   const before = since();
