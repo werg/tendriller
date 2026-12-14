@@ -20,7 +20,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
     // The service anchors the log on its own timers, as a page's host does (docs/TIME_AND_FINALITY.md)
     const { anchorKeyHex } = await host.info();
-    const genesis = await log.createLog(host, { creator: owner, settlement: log.notaryPolicy(anchorKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'] }] });
+    const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
     const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new log.QuickJsSandbox() } });
     await setup.bootFromHost();
@@ -76,7 +76,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
   const host = connect();
   try {
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
-    const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'] }] });
+    const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     const open = (identity, through) => log.LogApplicationSession.open({ genesis, identity, host: through, store: new MemoryBytesStore(), syncIntervalMs: 600_000 });
     const a = await open(owner, host);
     await a.sync();
@@ -170,7 +170,7 @@ test('the Node signal socket answers relayed frames on it and closes a removed l
   t.after(() => server.close());
   const host = log.connectLogService(`${server.url}/log`, { signals: false });
   const owner = log.createLogIdentity(), member = log.createLogIdentity();
-  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', label: 'private', isDefaultDomain: true, topics: ['feed'] }] });
+  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'private' } }, isDefaultDomain: true, topics: ['feed'] }] });
   await log.admitPrincipal(host, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
   const url = `${server.url.replace(/^http/, 'ws')}/log/signals`;
   const watch = async who => {

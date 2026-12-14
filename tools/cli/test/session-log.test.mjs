@@ -37,7 +37,7 @@ const definition = defineApplication({
 async function page(t) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, settlement: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes', 'counter'] }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes', 'counter'] }] });
   const store = new MemoryBytesStore();
   const cas = new ContentAddressedStore({ store });
   const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
@@ -169,7 +169,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
   const { admissionState } = await import('@tendriller/core/log-admission');
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity(), guest = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, settlement: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', label: 'public', isDefaultDomain: true, topics: ['notes'] }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
   const admin = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => admin.close());
   await admin.sync();

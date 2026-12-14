@@ -62,7 +62,7 @@ describe('@cloud coding', () => {
     const host = connectLogService(`${base}_tendril/log`, { fetch: (input, init) => req(input, init) });
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(host, { creator: owner,
-      domains: [{ domain: 'site', label: 'public', isDefaultDomain: true, topics: ['notes'] }],
+      domains: [{ domain: 'site', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
     });
     const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(),
       syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });

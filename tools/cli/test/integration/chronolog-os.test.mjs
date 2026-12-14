@@ -23,7 +23,7 @@ test('local computer operations on real owner', async t => {
   const identity = createLogIdentity({ accountId: 'alice' });
   const genesis = await createLog(host, {
     creator: identity,
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'] }],
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'] }],
   });
   const app = await LogApplicationSession.open({
     genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,

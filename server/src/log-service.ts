@@ -267,9 +267,11 @@ export const logWire = { encode: encodeLogWire, decode: decodeLogWire, response:
 export type { LogServiceMethod };
 
 /** One log service call on this page's log, among `methods` only (a trusted contact's route, home-guardians.ts). */
-export async function servePageLogCall(tendril: Tendril, method: LogServiceMethod, args: readonly unknown[], methods: readonly LogServiceMethod[]): Promise<Response> {
+export async function servePageLogCall(tendril: Tendril, method: LogServiceMethod, args: readonly unknown[], methods: readonly LogServiceMethod[], accept: string | null = null): Promise<Response> {
   const handler = createLogServiceHandler(logServiceHost(tendril), { prefix: '/log', methods: [...methods] });
-  const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: encodeLogWire(args) }));
+  // The caller's Accept goes through: content answers in CBOR only (`getContent`)
+  const headers = { 'content-type': 'application/json', ...(accept ? { accept } : {}) };
+  const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers, body: encodeLogWire(args) }));
   return res ?? wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
 }
 

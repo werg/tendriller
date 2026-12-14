@@ -30,7 +30,7 @@ async function makeLog(t, { kilo = false, others = {} } = {}) {
     // Anchored by its host, as a page log is. Nothing here waits for finality, so the window only
     // bounds how late a write may reach the host: wide enough for a real Wasm step to run first
     creator: identity, settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 60_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['procs', 'vfs'] }],
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs', 'vfs'] }],
   });
   const store = new MemoryBytesStore();
   const open = async (principal = identity, storage = store, policy = { mode: 'execute' }) => {

@@ -102,7 +102,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const owner = createLogIdentity({ accountId: h.account! });
     const genesis = await createLog(api, {
       creator: owner,
-      domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+      domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const booted = await api.boot({ logId: genesis.logId });
     expect(booted.genesis.logId).toBe(genesis.logId);
@@ -122,8 +122,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const genesis = await createLog(api, {
       creator: owner,
       domains: [
-        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
+        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [aliceP1.publicKey, bobP1.publicKey])],
     });

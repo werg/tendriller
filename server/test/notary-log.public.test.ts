@@ -31,7 +31,7 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
   const { logId, domains } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
     creator: owner,
     initialGroups: [groupEpoch(group, key)],
-    domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+    domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
   });
   const get = vi.fn(() => {
     throw Error('A log RPC woke the page DO');
@@ -234,7 +234,7 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
   const { logId, domains } = await createLog(host, {
     creator: owner,
-    domains: [{ domain: 'feed', topics: ['feed'], label: 'public', isDefaultDomain: true }],
+    domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
       {
         relation: 'guest_writes',
@@ -364,7 +364,7 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
     creator: owner,
-    domains: [{ domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] }],
+    domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex, role: 'writer' }],
   });
   const frame = (seq: number) => {
@@ -430,9 +430,9 @@ it('anchors a page log by default as its only signer, debounced on the page obje
   const { anchorKeyHex } = await host.info();
   const finality = (body?: unknown) =>
     req(`${h.page_url}_tendril/log/finality`, body === undefined ? {} : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const domains = [{ domain: 'feed', label: 'public' as const, isDefaultDomain: true, topics: ['feed'] }];
+  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: false });
-  const { logId } = await createLog(host, { creator: owner, domains, settlement: notaryPolicy(anchorKeyHex) });
+  const { logId } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex) });
   // The genesis fixes it from now on
   expect((await finality({ finality: 'owners' })).status).toBe(409);
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: true });
@@ -461,9 +461,9 @@ it('signs the closing statement once the window behind the last write passes, th
     owner = createLogIdentity({ accountId: h.account! });
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
-  const domains = [{ domain: 'feed', label: 'public' as const, isDefaultDomain: true, topics: ['feed'] }];
+  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   const slackMs = 1_500;
-  const { logId } = await createLog(host, { creator: owner, domains, settlement: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const { logId } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
   const writtenAt = Date.now();
   const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
@@ -493,7 +493,7 @@ it('signs nothing for a page log its owners anchor, and refuses to be named its 
   const { anchorKeyHex } = await host.info();
   const put = await req(`${h.page_url}_tendril/log/finality`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ finality: 'owners' }) });
   expect(put.status).toBe(200);
-  await expect(createLog(host, { creator: owner, settlement: notaryPolicy(anchorKeyHex) })).rejects.toThrow(/keeps its host out/u);
+  await expect(createLog(host, { creator: owner, finality: notaryPolicy(anchorKeyHex) })).rejects.toThrow(/keeps its host out/u);
   const { logId } = await createLog(host, { creator: owner });
   const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'open_roles', roles: ['reader'] }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);

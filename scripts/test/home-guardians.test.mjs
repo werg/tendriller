@@ -105,7 +105,7 @@ function accountDirectory() {
         const fact = decodeLogWire(text)[1];
         if (bytesToHex(fact.author) !== key || fact.parts.some(p => p.relation !== 'recovery_share')) return error(403, 'forbidden');
       }
-      return home.host.handler(new Request(new URL(`/_tendril/log/${proxy[2]}`, PAGE), { method: 'POST', headers: { 'content-type': 'application/json' }, body: text }));
+      return home.host.handler(new Request(new URL(`/_tendril/log/${proxy[2]}`, PAGE), { method: 'POST', headers: { 'content-type': 'application/json', ...(request.headers.get('accept') ? { accept: request.headers.get('accept') } : {}) }, body: text }));
     }
     return error(404, 'not_found');
   }
@@ -192,7 +192,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   const status = await owner.methods['homeGuardians.status']({ guarding: false });
   assert.deepEqual(status.contacts.map(c => c.onLog), [true, true, true]);
   // The guardians' recovery keyring holds what a device of the owner's account holds: Home's owner-only access group too
-  const groups = [...owner.app.session.authority.latest().registers.groupPolicies.keys()];
+  const groups = [...owner.app.session.authority.latest().registers.groups.keys()];
   assert.ok(groups.length > 0 && groups.every(g => owner.app.holdsGroup(g, set.guardians.keyringHex)), 'the keyring holds the access group');
 
   // A private page of the account, linked to Home while the owner's laptop has it open
@@ -252,7 +252,8 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   await assert.rejects(tablet.methods['recovery.complete'](), /RECOVERY_SHARES_BELOW_THRESHOLD/u);
   await ben.methods['homeGuardian.approve']('homeownerabc', tablet.app.publicKeyHex);
   const done = await tablet.methods['recovery.complete']();
-  assert.equal(done.role, 'admin');
+  // The recovered device holds what the owner's account holds: the owner grant
+  assert.equal(done.role, 'owner');
   assert.ok(done.keys >= 1, 'the keyring held Home\'s owner-only access group');
   assert.equal(tablet.app.status.awaitingKeys, false);
   assert.deepEqual((await tablet.methods['recovery.status']()).requests, []);

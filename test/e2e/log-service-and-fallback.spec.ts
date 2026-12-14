@@ -54,8 +54,8 @@ async function buildBrowserLogBundle(): Promise<string> {
           const genesis = await createLog(api, {
             creator: owner,
             domains: [
-              { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
-              { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
+              { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+              { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
             ],
             initialGroups: [groupEpoch(group, k1, 1, [aliceP1.publicKey, bobP1.publicKey])],
           });

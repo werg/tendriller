@@ -229,7 +229,7 @@ for (const writeTarget of ['log', 'family']) {
     const identity = createLogIdentity();
     const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const genesis = await createLog(host, { creator: identity, domains: [
-      { domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'] },
+      { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'] },
     ] });
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(),
       syncIntervalMs: 0, writeTarget, derive: { policy: { mode: 'execute' } } });
@@ -1077,7 +1077,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
   const genesis = await createLog(host, {
     creator: identity,
     settlement: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', label: 'public', isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'] }],
+    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs','wm'] }],
   });
   const {nativeJets}=await import('../../docs/tutorial/shared/helpers/native-jets.mjs');
   const jetRegistry=await nativeJets();
