@@ -1,6 +1,7 @@
 // Time travel on the Desktop: one timeline for the whole computer, the computer as it was at any
 // moment (files, windows, terminal screens), Restore, Fork from here, Compare, and deep links to a
-// moment, window or file. docs/DESKTOP_APPS.md ("Time travel") describes it for people.
+// moment, window or file. Forks of the whole computer made here, and Compare between any two of
+// the present, a moment and those forks. docs/DESKTOP_APPS.md ("Time travel") describes it.
 //
 //   const timeTravel = createTimeTravel();          // at page start
 //   session = timeTravel.guard(rawSession);         // every shared write refused while in the past
@@ -17,6 +18,8 @@ import { copyDeepLink, deepLinkNotice, deepLinkUrl, replaceDeepLink, resolveDeep
 import { announce, badge, button, openDialog, panel, toast } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { registerTourStep } from './tour.mjs';
+import { createForkShelf, diffSections, diffSummary } from './machine-forks.mjs';
+import { addWindowMenuItem } from './window-menu.mjs';
 
 const loadTimeline = () => import('@chronolog/wasm-os/timeline');
 const loadFork = () => import('@chronolog/wasm-os/fork');
@@ -53,7 +56,19 @@ const STYLE = `
 #tt-past .tt-win{display:grid;gap:var(--os-space-1);padding:var(--os-space-2) 0;border-top:1px solid var(--os-line)}
 #tt-past .tt-win:first-child{border-top:0}
 #tt-past .tt-win[data-highlight="true"]{outline:2px solid var(--os-focus);outline-offset:2px;border-radius:var(--os-r-xs)}
-#tt-past .tt-diff h3{margin:var(--os-space-2) 0 var(--os-space-1);font-size:var(--os-text-md)}
+#tt-past .tt-diff h3,.tt-dialog h3{margin:var(--os-space-2) 0 var(--os-space-1);font-size:var(--os-text-md)}
+.tt-dialog{display:grid;gap:var(--os-space-2);min-width:min(32rem,86vw);max-height:70vh;overflow:auto}
+.tt-dialog ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.tt-dialog li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2)}
+.tt-dialog .tt-note{margin:0;color:var(--os-muted)}
+.tt-dialog pre{margin:0;max-height:12rem;overflow:auto;padding:var(--os-space-2);border-radius:var(--os-r-sm);background:var(--os-surface-2);
+  font:var(--os-text-sm)/1.35 var(--os-font-mono);white-space:pre-wrap;word-break:break-word}
+.tt-dialog button.tt-entry{all:unset;box-sizing:border-box;display:flex;width:100%;padding:var(--os-space-1) var(--os-space-2);border-radius:var(--os-r-xs);
+  cursor:pointer;font-family:var(--os-font-mono);font-size:var(--os-text-sm)}
+.tt-dialog button.tt-entry:hover{background:var(--os-hover)}
+.tt-dialog button.tt-entry:focus-visible{outline:2px solid var(--os-focus)}
+.tt-dialog .tt-fork{display:grid;gap:var(--os-space-1);padding:var(--os-space-2) 0;border-top:1px solid var(--os-line)}
+.tt-dialog .tt-actions{display:flex;flex-wrap:wrap;gap:var(--os-space-2)}
 `;
 
 const el = (doc, tag, props = {}, ...children) => {
@@ -101,6 +116,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   let ownsAddress = false;
   let ui = null;
   let names = new Map();
+  // Forks of the whole computer made in this tab, on branches of the page's log (machine-forks.mjs)
+  const shelf = createForkShelf({
+    fork: async ({ at }) => (await loadFork()).forkComputer(deps.session, { follow: false, ...(at ? { at } : {}) }),
+    onChange: list => ui?.renderForks?.(list),
+  });
+  // Each shared window's title-bar menu copies its link (while the past is shown, each window's
+  // card under "Windows then" copies its link at that moment)
+  addWindowMenuItem(win => (win?.isLocal || !win?.id ? null
+    : { id: 'copy-link', text: 'Copy link to this window', run: () => copyLink({ window: win.id }, win.title || 'this window') }));
 
   function syncAddress() {
     const state = timeline?.state;
@@ -259,61 +283,20 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
           : state.pastError?.message ?? 'The files at this moment are not available.';
         return panel({ title: 'Files then', body: [el(doc, 'p', { className: 'tt-note', dataset: { ttFiles: 'unavailable' } }, why)], doc });
       }
-      const list = el(doc, 'ul', { 'aria-label': 'Files at this moment' });
-      const detail = el(doc, 'div', { role: 'region', 'aria-label': 'Selected file' });
-      const filter = el(doc, 'input', { type: 'search', placeholder: 'Find a file', 'aria-label': 'Find a file then', className: 'os-input' });
-      const host = panel({ title: 'Files then', body: [filter, list, detail], doc });
-      const open = new Set(['/', '/home']);
-      let entries = [];
-      const draw = () => {
-        const q = filter.value.trim().toLowerCase();
-        const shown = entries.filter(e => (q ? e.path.toLowerCase().includes(q) : open.has(parentOf(e.path))));
-        list.replaceChildren(...shown.slice(0, 400).map(e => {
-          const name = q ? e.path : e.path.slice(e.path.lastIndexOf('/') + 1) + (e.kind === 'dir' ? '/' : '');
-          const item = el(doc, 'button', { className: 'tt-entry', type: 'button', 'aria-current': String(focus.file === e.path), dataset: { path: e.path, kind: e.kind } },
-            el(doc, 'span', { style: q ? '' : `padding-left:${depth(e.path)}ch` }, (e.kind === 'dir' ? (open.has(e.path) ? '▾ ' : '▸ ') : '  ') + name));
-          item.onclick = () => {
-            if (e.kind === 'dir') { if (open.has(e.path)) open.delete(e.path); else open.add(e.path); }
-            select(e.path);
-            draw();
-          };
-          return el(doc, 'li', {}, item);
-        }));
-        if (shown.length > 400) list.append(el(doc, 'li', { className: 'tt-note' }, `${shown.length - 400} more: narrow the search`));
-        if (!shown.length) list.append(el(doc, 'li', { className: 'tt-note' }, q ? 'No file matches.' : 'The drive was empty.'));
-      };
-      filter.oninput = draw;
-      async function select(path) {
-        focus = { ...focus, file: path };
-        syncAddress();
-        const entry = entries.find(e => e.path === path);
-        detail.replaceChildren();
-        if (!entry) { detail.append(el(doc, 'p', { className: 'tt-note' }, `${path} did not exist at this moment.`)); return; }
-        const actions = el(doc, 'div', { className: 'tt-actions' },
-          button(entry.kind === 'dir' ? 'Restore this folder' : 'Restore this file', { variant: 'primary', onClick: () => void restore(state, path) }),
-          button('Copy link', { onClick: () => void copyLink({ at: state.selected.id, file: path }, path) }));
-        actions.firstChild.dataset.action = 'tt-restore';
-        detail.append(el(doc, 'p', {}, el(doc, 'code', {}, path)), actions);
-        if (entry.kind === 'file') {
-          try {
-            const res = await state.past.query('vfs', { query: 'readRange', arguments: { path, length: PREVIEW_BYTES, encoding: 'utf8' } });
-            if (typeof res?.text === 'string') detail.insertBefore(el(doc, 'pre', {}, res.text + ((res.size ?? 0) > PREVIEW_BYTES ? '\n…' : '')), actions);
-            else detail.insertBefore(el(doc, 'p', { className: 'tt-note' }, 'This file is stored by reference; Restore brings it back whole.'), actions);
-          } catch (error) { detail.insertBefore(el(doc, 'p', { className: 'tt-note' }, 'Could not read it: ' + error.message), actions); }
-        }
-      }
-      ui.selectFile = path => {
-        for (let p = parentOf(path); p !== '/'; p = parentOf(p)) open.add(p);
-        draw();
-        return select(path);
-      };
-      list.append(el(doc, 'li', { className: 'tt-note', role: 'status' }, 'Reading the drive…'));
-      void state.past.query('vfs', { query: 'tree', arguments: {} }).then(tree => {
-        entries = (tree?.entries ?? []).filter(e => typeof e?.path === 'string' && e.path !== '/').sort((a, b) => (a.path < b.path ? -1 : 1));
-        draw();
-        if (focus.file) void ui.selectFile(focus.file);
-      }, error => list.replaceChildren(el(doc, 'li', { className: 'tt-note' }, 'Could not read the drive: ' + error.message)));
-      return host;
+      const source = pastSource(state);
+      const browser = filesBrowser(state.past, {
+        label: 'Files at this moment', missing: path => `${path} did not exist at this moment.`,
+        current: () => focus.file,
+        onSelect: path => { focus = { ...focus, file: path }; syncAddress(); },
+        actions: entry => {
+          const restoreBtn = button(entry.kind === 'dir' ? 'Restore this folder' : 'Restore this file', { variant: 'primary', onClick: () => void restore(source, entry.path) });
+          restoreBtn.dataset.action = 'tt-restore';
+          return [restoreBtn, button('Copy link', { onClick: () => void copyLink({ at: state.selected.id, file: entry.path }, entry.path) })];
+        },
+      });
+      ui.selectFile = browser.select;
+      if (focus.file) void browser.ready.then(() => browser.select(focus.file));
+      return panel({ title: 'Files then', body: browser.nodes, doc });
     }
 
     // Windows then: from the past window manager when it can be read, else what each window kept
@@ -357,43 +340,20 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       return host;
     }
 
-    async function showCompare(state) {
-      const host = panel({ title: 'Changed since then', body: [el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Comparing…')], doc,
-        actions: [button('×', { variant: 'ghost', size: 'sm', label: 'Close comparison', onClick: () => host.remove() })] });
-      host.classList.add('tt-diff');
-      pastLayer.querySelector('.tt-grid')?.prepend(host);
-      try {
-        const { diffMachines } = await loadTimeline();
-        const diff = await diffMachines(state.past, deps.session, { wmTopic: 'wm' });
-        host.querySelector('.os-panel-body').replaceChildren(...diffView(diff, state));
-      } catch (error) {
-        host.querySelector('.os-panel-body').replaceChildren(el(doc, 'p', { className: 'tt-note' }, 'Could not compare: ' + error.message));
-      }
+    // Compare: the moment shown against now; either side opens what it lists
+    function showCompare(state) {
+      const then = { label: 'Then', machine: state.past, open: item => (item.kind === 'file' ? ui.selectFile?.(item.id) : item.kind === 'window' ? ui.highlightWindow?.(item.id) : null) };
+      void compareMachines(then, presentSide(), { title: 'Changed since then' });
     }
 
-    function diffView(diff, state) {
-      const section = (title, items, render) => (items.length ? [el(doc, 'h3', {}, `${title} (${items.length})`), el(doc, 'ul', {}, items.slice(0, 200).map(render))] : []);
-      const fileItem = (path, sides) => el(doc, 'li', {}, el(doc, 'code', {}, path), ' ',
-        ...sides.map(side => button(side === 'then' ? 'Open then' : 'Open now', { size: 'sm', variant: 'ghost', onClick: () => {
-          if (side === 'then') void ui.selectFile?.(path);
-          else { timeline.backToNow(); void deps.openFile?.(path); }
-        } })));
-      const winItem = (id, sides) => el(doc, 'li', {}, el(doc, 'code', {}, id), ' ', ...sides.map(side => button(side === 'then' ? 'Show then' : 'Open now', { size: 'sm', variant: 'ghost',
-        onClick: () => { if (side === 'then') ui.highlightWindow?.(id); else { timeline.backToNow(); deps.focusWindow?.(id); } } })));
-      const out = [
-        ...section('Added since', diff.vfs.added, p => fileItem(p, ['now'])),
-        ...section('Changed since', diff.vfs.modified, p => fileItem(p, ['then', 'now'])),
-        ...section('Gone since', diff.vfs.deleted, p => fileItem(p, ['then'])),
-        ...section('Windows opened since', diff.windows.opened, id => winItem(id, ['now'])),
-        ...section('Windows closed since', diff.windows.closed, id => winItem(id, ['then'])),
-        ...section('Windows that moved on', diff.windows.changed, id => winItem(id, ['then', 'now'])),
-        ...section('Processes', diff.procs, p => el(doc, 'li', {}, el(doc, 'code', {}, p.pid), ` ${p.before ?? 'not running'} → ${p.after ?? 'ended'}`)),
-      ];
-      return out.length ? out : [el(doc, 'p', { className: 'tt-note' }, 'Nothing changed since this moment.')];
-    }
+    // The Forks button in the History bar: the forks of this computer made in this tab
+    const forksBtn = button('Forks', { variant: 'ghost', size: 'sm', title: 'Forks of this computer, and Compare', onClick: () => showForks() });
+    forksBtn.dataset.action = 'tt-forks';
+    bar.insertBefore(forksBtn, close);
 
     return {
       showBar, render,
+      renderForks(list) { forksBtn.textContent = list.length ? `Forks (${list.length})` : 'Forks'; forksDialog?.render(list); },
       selectFile: null,
       highlightWindow(id) {
         for (const node of pastLayer.querySelectorAll('.tt-win')) node.dataset.highlight = String(node.dataset.window === id);
@@ -403,48 +363,209 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     };
   }
 
-  // ─────────────────────────────────────────────── restore and fork
-  async function restore(state, path, onConflict = 'refuse') {
+  // ─────────────────────────────────────────────── machines: files, compare, restore
+  // A drive as a list to browse: search, folders that open, a file's start, actions for what is chosen
+  function filesBrowser(machine, { label, missing, actions, current = () => null, onSelect = () => {} }) {
+    const list = el(doc, 'ul', { 'aria-label': label });
+    const detail = el(doc, 'div', { role: 'region', 'aria-label': 'Selected file' });
+    const filter = el(doc, 'input', { type: 'search', placeholder: 'Find a file', 'aria-label': 'Find a file', className: 'os-input' });
+    const expanded = new Set(['/', '/home', '/shared']);
+    let entries = [];
+    const draw = () => {
+      const q = filter.value.trim().toLowerCase();
+      const shown = entries.filter(e => (q ? e.path.toLowerCase().includes(q) : expanded.has(parentOf(e.path))));
+      list.replaceChildren(...shown.slice(0, 400).map(e => {
+        const name = q ? e.path : e.path.slice(e.path.lastIndexOf('/') + 1) + (e.kind === 'dir' ? '/' : '');
+        const item = el(doc, 'button', { className: 'tt-entry', type: 'button', 'aria-current': String(current() === e.path), dataset: { path: e.path, kind: e.kind } },
+          el(doc, 'span', { style: q ? '' : `padding-left:${depth(e.path)}ch` }, (e.kind === 'dir' ? (expanded.has(e.path) ? '▾ ' : '▸ ') : '  ') + name));
+        item.onclick = () => {
+          if (e.kind === 'dir') { if (expanded.has(e.path)) expanded.delete(e.path); else expanded.add(e.path); }
+          void select(e.path);
+          draw();
+        };
+        return el(doc, 'li', {}, item);
+      }));
+      if (shown.length > 400) list.append(el(doc, 'li', { className: 'tt-note' }, `${shown.length - 400} more: narrow the search`));
+      if (!shown.length) list.append(el(doc, 'li', { className: 'tt-note' }, q ? 'No file matches.' : 'The drive is empty.'));
+    };
+    filter.oninput = draw;
+    async function show(path) {
+      onSelect(path);
+      const entry = entries.find(e => e.path === path);
+      detail.replaceChildren();
+      if (!entry) { detail.append(el(doc, 'p', { className: 'tt-note' }, missing(path))); return; }
+      const row = el(doc, 'div', { className: 'tt-actions' }, ...actions(entry));
+      detail.append(el(doc, 'p', {}, el(doc, 'code', {}, path)), row);
+      if (entry.kind !== 'file') return;
+      try {
+        const res = await machine.query('vfs', { query: 'readRange', arguments: { path, length: PREVIEW_BYTES, encoding: 'utf8' } });
+        const text = typeof res === 'string' ? res : res?.text;
+        detail.insertBefore(typeof text === 'string' ? el(doc, 'pre', {}, text + ((res?.size ?? 0) > PREVIEW_BYTES ? '\n…' : ''))
+          : el(doc, 'p', { className: 'tt-note' }, 'This file is stored by reference: it is copied whole.'), row);
+      } catch (error) { detail.insertBefore(el(doc, 'p', { className: 'tt-note' }, 'Could not read it: ' + error.message), row); }
+    }
+    async function select(path) {
+      await ready;
+      for (let p = parentOf(path); p !== '/'; p = parentOf(p)) expanded.add(p);
+      draw();
+      await show(path);
+    }
+    list.append(el(doc, 'li', { className: 'tt-note', role: 'status' }, 'Reading the drive…'));
+    const ready = machine.query('vfs', { query: 'tree', arguments: {} }).then(tree => {
+      entries = (tree?.entries ?? []).filter(e => typeof e?.path === 'string' && e.path !== '/').sort((a, b) => (a.path < b.path ? -1 : 1));
+      draw();
+    }, error => { list.replaceChildren(el(doc, 'li', { className: 'tt-note' }, 'Could not read the drive: ' + error.message)); });
+    return { nodes: [filter, list, detail], select, ready };
+  }
+
+  // The present as a side of a comparison: opening leaves the past first
+  const presentSide = (label = 'Now') => ({
+    label, machine: deps.session,
+    open: item => {
+      timeline?.backToNow();
+      if (item.kind === 'file') void deps.openFile?.(item.id);
+      else if (item.kind === 'window') deps.focusWindow?.(item.id);
+    },
+  });
+  const forkSide = entry => ({
+    label: entry.label, machine: entry.handle,
+    open: item => (item.kind === 'file' ? showForkFiles(entry, item.id) : null),
+    opens: kind => kind === 'file',
+  });
+  const pastSource = state => ({ machine: state.past, key: state.selected.id, label: stamp(state.selected.atMs ?? Date.now()), what: 'at that moment' });
+  const forkSource = entry => ({ machine: entry.handle, key: `${entry.id}.${entry.createdAtMs}`, label: entry.label, what: 'in ' + entry.label });
+
+  /** Compare two machines (`{ label, machine, open(item), opens?(kind) }`) in a dialog: what differs, each side openable. */
+  async function compareMachines(left, right, { title = `${left.label} and ${right.label}` } = {}) {
+    const body = el(doc, 'div', { className: 'tt-dialog' }, el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Comparing…'));
+    const dialog = openDialog({ title, body: [body], label: 'Compare' });
+    dialog.dialog.dataset.compare = `${left.label}|${right.label}`;
+    try {
+      const { diffMachines } = await loadTimeline();
+      const sections = diffSections(await diffMachines(left.machine, right.machine, { wmTopic: 'wm' }), { left: left.label, right: right.label });
+      const summary = diffSummary(sections);
+      announce(summary);
+      const sideButton = (side, item) => {
+        const target = side === 'left' ? left : right;
+        if (target.opens && !target.opens(item.kind)) return null;
+        if (item.kind === 'process') return null;
+        return button(`Open in ${target.label}`, { size: 'sm', variant: 'ghost', onClick: () => { dialog.close('open'); target.open(item); } });
+      };
+      body.replaceChildren(el(doc, 'p', { dataset: { summary: 'true' } }, summary), ...sections.flatMap(section => [
+        el(doc, 'h3', {}, `${section.title} (${section.total})`),
+        el(doc, 'ul', {}, section.items.map(item => el(doc, 'li', { dataset: { kind: item.kind, id: item.id } },
+          el(doc, 'code', {}, item.id), item.text ? ' ' + item.text : null, ...item.sides.map(side => sideButton(side, item)))),
+          section.more ? el(doc, 'li', { className: 'tt-note' }, `and ${section.more} more`) : null),
+      ]));
+    } catch (error) {
+      body.replaceChildren(el(doc, 'p', { className: 'tt-note' }, 'Could not compare: ' + error.message));
+    }
+  }
+
+  // Restore `path` from a source (a moment, a fork) into the present, in one operation
+  async function restore(source, path, onConflict = 'refuse') {
     const { restoreFromPast, restoreOperationId } = await loadTimeline();
     try {
       // Restore writes to the present on purpose: through the session itself, not the guarded one
-      const result = await restoreFromPast(deps.session, state.past, path, {
-        onConflict, label: stamp(state.selected.atMs ?? Date.now()),
-        operationId: await restoreOperationId(state.selected.id, path, onConflict),
+      const result = await restoreFromPast(deps.session, source.machine, path, {
+        onConflict, label: source.label,
+        operationId: await restoreOperationId(source.key, path, onConflict),
       });
       const done = result.operation ? await result.operation.materialized() : { outcome: 'accepted' };
       if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode === 'vfs:version_conflict'
         ? 'Someone changed it while you restored. Nothing was restored; try again.' : 'The restore was refused: ' + (done.rejectionCode ?? 'unknown reason')), { code: done.rejectionCode });
       const count = result.created.length + result.replaced.length + result.kept.length;
       toast(count ? `Restored ${path}${result.kept.length ? ' beside the newer copy' : ''}` : `${path} is already as it was`, {
-        tone: 'ok', action: { text: 'Back to now', onClick: () => timeline.backToNow() } });
-      emit('restored', { path, moment: state.selected.id });
+        tone: 'ok', ...(timeline?.state.mode === 'past' ? { action: { text: 'Back to now', onClick: () => timeline.backToNow() } } : {}) });
+      emit('restored', { path, source: source.key });
     } catch (error) {
-      if (error?.code !== 'RESTORE_CONFLICT') { toast(error.message, { tone: 'danger' }); return; }
+      if (error?.code !== 'RESTORE_CONFLICT') {
+        toast(error?.code === 'RESTORE_NOT_FOUND' ? `${path} is not there ${source.what}.` : error.message, { tone: 'danger' });
+        return;
+      }
       const listed = error.paths.slice(0, 8).map(p => el(doc, 'li', {}, el(doc, 'code', {}, p)));
       const { closed } = openDialog({
-        title: 'Changed since then',
-        body: [el(doc, 'p', {}, `${error.paths.length} ${error.paths.length === 1 ? 'path holds' : 'paths hold'} something newer now:`), el(doc, 'ul', {}, listed),
-          el(doc, 'p', { className: 'tt-note' }, 'Keep both puts the earlier version beside the newer one. Replace writes over the newer one.')],
+        title: 'Newer here now',
+        body: [el(doc, 'p', {}, `${error.paths.length} ${error.paths.length === 1 ? 'path holds' : 'paths hold'} something different now:`), el(doc, 'ul', {}, listed),
+          el(doc, 'p', { className: 'tt-note' }, 'Keep both puts the copy beside what is there now. Replace writes over it.')],
         actions: [{ text: 'Keep both', variant: 'primary', value: 'keep-both' }, { text: 'Replace', variant: 'danger', value: 'replace' }, { text: 'Cancel', variant: 'ghost', value: 'cancel' }],
       });
       const choice = await closed;
-      if (choice === 'keep-both' || choice === 'replace') await restore(state, path, choice);
+      if (choice === 'keep-both' || choice === 'replace') await restore(source, path, choice);
     }
   }
 
-  async function forkHere(state) {
+  // ─────────────────────────────────────────────── forks
+  async function makeFork({ at = null, label = null } = {}) {
     try {
-      const { forkComputer } = await loadFork();
-      // An in-page fork of the whole computer at that moment: instant, and open to anyone who may write here
-      const fork = await forkComputer(deps.session, { at: { factId: state.selected.id }, shared: true });
-      emit('forked', { moment: state.selected.id, fork });
+      const entry = await shelf.make({ at, label });
+      emit('forked', { moment: at?.factId ?? null, fork: entry.id });
       const separate = deps.signedIn?.() ? { text: 'Make it a separate page', onClick: () => deps.openForks?.() } : undefined;
-      toast(`Forked the computer as it was at ${stamp(state.selected.atMs ?? Date.now())}`, { tone: 'ok', ...(separate ? { action: separate } : {}) });
-      deps.openFork?.(fork, state.selected);
+      toast(at ? `Forked the computer as it was at ${label?.replace(/^From /u, '') ?? 'that moment'}` : `Forked the computer: ${entry.label}`,
+        { tone: 'ok', ...(separate ? { action: separate } : {}) });
+      return entry;
     } catch (error) {
       toast(error.code === 'TIME_TRAVEL_UNAVAILABLE' ? 'Forking an earlier moment needs a newer Chronolog.' : 'Could not fork: ' + error.message, { tone: 'danger' });
+      return null;
     }
+  }
+
+  function forkHere(state) {
+    return makeFork({ at: { factId: state.selected.id }, label: `From ${stamp(state.selected.atMs ?? Date.now())}` });
+  }
+
+  // A fork's files, read-only, with Bring to now (a restore from the fork into the present)
+  function showForkFiles(entry, path = null) {
+    const source = forkSource(entry);
+    const browser = filesBrowser(entry.handle, {
+      label: `Files in ${entry.label}`, missing: p => `${p} is not in ${entry.label}.`,
+      actions: item => [button(item.kind === 'dir' ? 'Bring this folder to now' : 'Bring this file to now', { variant: 'primary', onClick: () => void restore(source, item.path) }),
+        button('Compare with now', { onClick: () => void compareMachines(presentSide('Main'), forkSide(entry)) })],
+    });
+    openDialog({ title: `Files in ${entry.label}`, body: [el(doc, 'div', { className: 'tt-dialog' }, el(doc, 'p', { className: 'tt-note' },
+      'A fork changes nothing here. Bring a file or folder back to have it in the present.'), ...browser.nodes)] });
+    if (path) void browser.select(path);
+  }
+
+  // The Forks dialog: make a fork of now, and for each fork its files, Compare and Discard
+  let forksDialog = null;
+  function showForks() {
+    const body = el(doc, 'div', { className: 'tt-dialog' });
+    const make = button('Fork this computer now', { variant: 'shared', title: 'A copy of the whole computer as it is now, in this tab', onClick: () => void makeFork() });
+    make.dataset.action = 'tt-fork-now';
+    const dialog = openDialog({ title: 'Forks of this computer', body: [body] });
+    const render = list => {
+      if (!dialog.dialog.open) return;
+      const ready = list.filter(f => f.status === 'ready');
+      const rows = list.map(f => {
+        const entry = shelf.get(f.id);
+        const others = ready.filter(o => o.id !== f.id);
+        const pick = others.length ? el(doc, 'select', { 'aria-label': `Compare ${f.label} with` },
+          ...others.map(o => el(doc, 'option', { value: o.id }, o.label))) : null;
+        const actions = f.status !== 'ready' ? [el(doc, 'span', { className: 'tt-note', role: 'status' }, 'Making the fork…')] : [
+          button('Files', { size: 'sm', onClick: () => { dialog.close('files'); showForkFiles(entry); } }),
+          button('Compare with main', { size: 'sm', onClick: () => { dialog.close('compare'); void compareMachines(presentSide('Main'), forkSide(entry)); } }),
+          ...(pick ? [pick, button('Compare', { size: 'sm', onClick: () => {
+            const other = shelf.get(pick.value);
+            if (!other) return;
+            dialog.close('compare');
+            void compareMachines(forkSide(other), forkSide(entry));
+          } })] : []),
+          button('Discard', { size: 'sm', variant: 'danger', onClick: () => void shelf.discard(f.id) }),
+        ];
+        return el(doc, 'div', { className: 'tt-fork', dataset: { fork: f.id } },
+          el(doc, 'strong', {}, f.label),
+          el(doc, 'span', { className: 'tt-note' }, `${f.at ? 'From an earlier moment' : 'From the computer as it was'} · made ${stamp(f.createdAtMs)} in this tab`),
+          el(doc, 'div', { className: 'tt-actions' }, ...actions));
+      });
+      body.replaceChildren(
+        el(doc, 'p', { className: 'tt-note' }, 'A fork is a copy of the whole computer: files, windows and processes. It lives in this tab until you discard it or close the page, and changes nothing here.'),
+        el(doc, 'div', { className: 'tt-actions' }, make),
+        ...(rows.length ? rows : [el(doc, 'p', { className: 'tt-note' }, 'No forks yet.')]));
+    };
+    forksDialog = { render };
+    void dialog.closed.then(() => { if (forksDialog?.render === render) forksDialog = null; });
+    render(shelf.list());
   }
 
   // ─────────────────────────────────────────────── links
@@ -453,7 +574,13 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     if (!link) return null;
     if (!deps) { pending = link; return null; }
     const resolution = await resolveDeepLink(link, {
-      fork: () => ({ status: 'unsupported', message: 'Links to forks open once this page runs a newer Chronolog.' }),
+      // A fork lives in the tab that made it; others' forks open once forks are shared on the page
+      fork: id => {
+        const entry = shelf.get(id);
+        if (!entry?.handle) return { status: 'unsupported', message: 'Links to forks open only in the tab that made the fork, for now.' };
+        showForkFiles(entry);
+        return { status: 'ok' };
+      },
       at: async id => {
         await open();
         if (!timeline.state.moments.some(m => m.id === id)) {
@@ -496,6 +623,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     get state() { return timeline?.state ?? null; },
     /** Hear `restored`, `forked` and `viewed` (a moment shown). */
     on,
+    /** The forks of this computer made in this tab (machine-forks.mjs). */
+    forks: shelf,
+    /** Compare two of: the present (`'now'`), a fork's id. */
+    compare(leftId, rightId) {
+      const side = id => (id === 'now' ? presentSide('Main') : shelf.get(id)?.handle ? forkSide(shelf.get(id)) : null);
+      const [left, right] = [side(leftId), side(rightId)];
+      if (!left || !right) throw Object.assign(Error('No such fork in this tab.'), { code: 'FORK_UNKNOWN' });
+      return compareMachines(left, right);
+    },
     /** A link to a moment, window, file or cell of this page (`deepLinkUrl`). */
     linkTo: linkFor,
     copyLink,
@@ -504,7 +640,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     /**
      * Mount the timeline once the workspace is open. `deps`: `session` (the page session itself),
      * `windows()`, `procOf(win)`, `focusWindow(id)` → bool, `openFile(path)`, `openCell?(window,
-     * cell)`, `signedIn()`, `openForks()`, `openFork?(fork, moment)`, `runShared?(cmd)`.
+     * cell)`, `signedIn()`, `openForks()` (the separate-page copies).
      */
     attach(next) {
       if (deps) return;
