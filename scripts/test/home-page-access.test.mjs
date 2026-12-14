@@ -141,7 +141,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   // Central access from Home: the host's keyring joins as a key courier, and leaves again
   await homeMethods['homePages.central'](PAGE_ID, true);
   const withCentral = await homeMethods['homePages.access'](PAGE_ID);
-  assert.deepEqual(withCentral.members.filter(m => m.accountId === 'keyring:central').map(m => [m.publicKey, m.role]), [[host.central.publicKeyHex, 'key-courier']]);
+  assert.deepEqual(withCentral.members.filter(m => m.accountId === 'keyring:central').map(m => [m.publicKey, m.role]), [[host.central.publicKeyHex, 'courier']]);
   await homeMethods['homePages.central'](PAGE_ID, false);
   assert.equal((await homeMethods['homePages.access'](PAGE_ID)).members.some(m => m.accountId === 'keyring:central'), false);
 
@@ -172,7 +172,7 @@ test('a page\'s administrator device keeps the host\'s central-access keyring in
   assert.equal(await syncCentralAccess(laptop.app, undefined), null, 'the host said nothing');
   assert.deepEqual(await syncCentralAccess(laptop.app, { keyring: first, wrapKey: bytesToHex(host.central.wrapPublicKey) }), { admitted: false, removed: [] });
   // Members seal it the page keys: a device that later holds its secret could open them
-  assert.equal(laptop.app.members().find(m => m.principalHex === first)?.role, 'key-courier');
+  assert.equal(laptop.app.members().find(m => m.principalHex === first)?.role, 'courier');
   // A replaced keyring retires the old one
   host.putCentral();
   const second = host.central.publicKeyHex;

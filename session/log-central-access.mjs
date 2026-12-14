@@ -2,7 +2,7 @@
 //
 // The host keeps a keyring secret for each private page log and offers the keyring's public keys
 // to the page's owner (`centralAccess` in `_tendril/log/page`, or `PUT log/central-access`). An
-// administrator's device admits it as a key courier, its wrap key in the same fact
+// administrator's device admits it as a courier, its wrap key in the same fact
 // (`keyring:central`), so members seal it every epoch's keys; the host then seals the current keys
 // to each new device of a signed-in account, with nothing else online. Paranoid (approval) pages
 // keep no keyrings. Turning it off removes the keyring (rotating the page keys) and makes the host
@@ -10,13 +10,14 @@
 
 import { confirmMemberKeys, settingUpKeyring } from './log-member-keys.mjs';
 
-export const CENTRAL_KEYRING_ACCOUNT = 'keyring:central';
-export const CENTRAL_KEYRING_ROLE = 'key-courier';
+/** The scope the central access keyring is admitted under (`keyring:central` names it). */
+export const CENTRAL_KEYRING_SCOPE = 'central';
+export const CENTRAL_KEYRING_ROLE = 'courier';
 const KEY = /^[0-9a-f]{3904}$/u;
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
 
 /** The central-access keyrings on the log (one at most, unless the host replaced it). */
-export const centralKeyrings = app => app.members().filter(m => m.accountId === CENTRAL_KEYRING_ACCOUNT);
+export const centralKeyrings = app => app.keyrings({ scope: CENTRAL_KEYRING_SCOPE });
 
 /**
  * Keep the log's central-access keyring in step with what the host offers, as a device that may
@@ -33,7 +34,7 @@ export async function syncCentralAccess(app, offer) {
   const valid = offer && KEY.test(offer.keyring ?? '') && WRAP_KEY.test(offer.wrapKey ?? '') && app.admissionMode !== 'approval';
   let admitted = false;
   if (valid && !current.some(m => m.principalHex === offer.keyring)) {
-    await app.admitMember({ principalHex: offer.keyring, role: CENTRAL_KEYRING_ROLE, accountId: CENTRAL_KEYRING_ACCOUNT, wrapKeyHex: offer.wrapKey });
+    await app.admitMember({ principalHex: offer.keyring, role: CENTRAL_KEYRING_ROLE, keyringScope: CENTRAL_KEYRING_SCOPE, wrapKeyHex: offer.wrapKey });
     // Seal it the keys now, as admitted: the host holds this keyring's secret and keys new devices
     // with it, so it must hold the page keys before any other device of the page is online
     await confirmMemberKeys(app, offer.keyring).catch(() => {});

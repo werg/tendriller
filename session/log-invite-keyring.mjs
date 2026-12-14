@@ -12,14 +12,15 @@
 import { bytesToHex } from '@chronolog/peer-session';
 import { keyringIdentity } from '../contract/keyring.mjs';
 
-export const INVITE_KEYRING_PREFIX = 'keyring:invite:';
+/** The scope of an invite's keyring is `invite:<inviteId>` (`keyring:invite:<inviteId>` names it). */
+export const INVITE_KEYRING_PREFIX = 'invite:';
 const HEX64 = /^[0-9a-f]{64}$/u;
 const hexBytes = hex => Uint8Array.from(hex.match(/../gu), byte => parseInt(byte, 16));
 
-/** The invite id a keyring account names (`keyring:invite:<inviteId>`), else null. */
-export function inviteOfKeyring(accountId) {
-  if (typeof accountId !== 'string' || !accountId.startsWith(INVITE_KEYRING_PREFIX)) return null;
-  const id = accountId.slice(INVITE_KEYRING_PREFIX.length);
+/** The invite id a keyring's scope names (`invite:<inviteId>`), else null. */
+export function inviteOfKeyring(scope) {
+  if (typeof scope !== 'string' || !scope.startsWith(INVITE_KEYRING_PREFIX)) return null;
+  const id = scope.slice(INVITE_KEYRING_PREFIX.length);
   return HEX64.test(id) ? id : null;
 }
 
@@ -52,7 +53,7 @@ export async function attachInviteKeys(app, invite) {
   if (app.admissionMode === 'approval' || !app.can('admit') || !holdsCurrentKeys(app)) return false;
   const keyring = await inviteKeyringIdentity(invite.token, app.logId);
   try {
-    await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'reader', accountId: INVITE_KEYRING_PREFIX + invite.inviteId, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
+    await app.admitMember({ principalHex: keyring.publicKeyHex, role: 'reader', keyringScope: INVITE_KEYRING_PREFIX + invite.inviteId, wrapKeyHex: bytesToHex(keyring.wrapPublicKey) });
     return true;
   } finally { wipe(keyring); }
 }
@@ -69,7 +70,7 @@ export async function openWithInvite(app, token) {
 /** The keyring members of an invite (all invite keyrings when `inviteId` is null). */
 export async function inviteKeyrings(app, inviteId = null) {
   return (await app.members()).filter(m => {
-    const of = inviteOfKeyring(m.accountId);
+    const of = inviteOfKeyring(m.keyringScope);
     return of !== null && (inviteId === null || of === inviteId);
   });
 }
@@ -83,7 +84,7 @@ export async function retireInviteKeyrings(app, { now = app.session.nowMs?.() ??
   const invites = new Map(app.invites().map(i => [i.inviteId, i]));
   const removed = [];
   for (const m of await inviteKeyrings(app)) {
-    const invite = invites.get(inviteOfKeyring(m.accountId));
+    const invite = invites.get(inviteOfKeyring(m.keyringScope));
     if (invite && !invite.revoked && invite.expiresAtMs > now && invite.uses < invite.maxUses) continue;
     await app.removeMember(m.principalHex);
     removed.push(m.principalHex);

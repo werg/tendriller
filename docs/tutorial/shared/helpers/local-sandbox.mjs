@@ -1,3 +1,4 @@
+import { guestsOf } from '@tendriller/core/log-admission';
 import { submitProcessWindow } from './proc-operation.mjs';
 
 const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
@@ -50,7 +51,7 @@ export function localSandboxExtensions({ app, names }) {
   };
   const canAuthorShared = async (targetTopics = ['procs']) => {
     if (app.can('write')) return true;
-    const guests = app.guestWrites();
+    const guests = guestsOf(app);
     if (!guests) return false;
     const guestAllowed = guests.who === 'anyone' || Boolean((await names?.state())?.signedIn);
     return guestAllowed && (guests.topics === null || targetTopics.every(topic => guests.topics.includes(topic)));
@@ -214,13 +215,13 @@ export function localSandboxExtensions({ app, names }) {
     },
     'sandbox.shareDesktopProcess': async ({ sourcePid, window, control = 'source' } = {}) => {
       const domain = 'os';
-      const guests = app.guestWrites();
+      const guests = guestsOf(app);
       const guestAllowed = Boolean(guests) && (guests.who === 'anyone' || Boolean((await names?.state())?.signedIn));
       if (!app.can('write') && (!guestAllowed ||
           (guests.topics !== null && !['procs', 'wm'].every(topic => guests.topics.includes(topic))))) {
         throw new Error('Sign in with access to the Shared Workspace to share an app.');
       }
-      if (app.genesis.domains.find(d => d.domain === domain)?.label !== 'public') {
+      if (app.genesis.domains.find(d => d.domain === domain)?.privacy.content !== 'public') {
         throw new Error('Checkpoint sharing is only available on a public workspace.');
       }
       if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('procs') !== domain)

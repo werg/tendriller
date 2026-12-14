@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
+import { setGuestDeciders } from '@tendriller/core/log-admission';
 import {
   casRef,
   putBlobDag,
@@ -487,13 +488,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     });
   }
 
-  // 7. Apply optional declarative per-log derivation deciders (`derivation_deciders`) if declared.
-  if (spec.derivationDeciders !== undefined && typeof app.setDerivationDeciders === 'function') {
-    const current = typeof app.derivationDeciders === 'function' ? app.derivationDeciders() : null;
-    if (JSON.stringify(current) !== JSON.stringify(spec.derivationDeciders)) {
-      await app.setDerivationDeciders(spec.derivationDeciders);
-    }
-  }
+  // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):
+  // members decide by their role (`writer` holds `decide`); guests only by the page's `decider` grant
+  if (spec.derivationDeciders !== undefined) await setGuestDeciders(app, spec.derivationDeciders?.guests ?? 'none');
 
   await app.sync();
   return { topic, drive, domain, registeredApps };

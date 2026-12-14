@@ -12,12 +12,12 @@ import {
   decodeLogWire,
   encodeLogWire,
   generateEpochKey,
-  groupAdmits,
   groupEpoch,
   notaryPolicy,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
-import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
+import { domainLabel } from '@chronolog/peer-session';
+import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
@@ -26,6 +26,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
+import { PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, orgGroupRolesOf, registersOf } from './log-grants.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -148,7 +149,7 @@ export default {
 // Only a final policy under the standard governance binding may authorize
 // a public cache hit. Check the live policy again before using a restored tree.
 export async function readPageBuilderPolicy(app) {
-  if (app.genesis.domains.some(domain => domain.label !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
+  if (app.genesis.domains.some(domain => domainLabel(domain) !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
   await app.sync();
   const topic = '$builders';
   const imports = await contentImports(app.cas, { 'page/builders': PAGE_BUILDERS_PROGRAM });
@@ -217,28 +218,15 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
     ...names.filter(n => !grouped.has(n) && topics[n]?.domain === undefined),
     ...(grouped.has(PAGE_SOURCE_TOPIC) ? [] : [PAGE_SOURCE_TOPIC]),
   ])].sort();
-  const label = privateLog ? group : 'public';
+  const privacy = { content: privateLog ? { group } : 'public' };
   return [
-    { domain: 'app', label, isDefaultDomain: true, topics: defaults },
-    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, label, isDefaultDomain: false, topics: list.sort() })),
-    ...declared.map(decl => ({ domain: groupDomainName(decl.label), label: groupIds[decl.label], isDefaultDomain: false, topics: decl.topics })),
+    { domain: 'app', privacy, isDefaultDomain: true, topics: defaults },
+    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, privacy, isDefaultDomain: false, topics: list.sort() })),
+    ...declared.map(decl => ({ domain: groupDomainName(decl.label), privacy: { content: { group: groupIds[decl.label] } }, isDefaultDomain: false, topics: decl.topics })),
   ];
 }
 
 const TOPIC_DOMAIN_RE = /^[a-z][a-z0-9]{0,15}$/u;
-
-/** Whether a log's creator is one of the members a group policy admits (else it leaves the group unkeyed). */
-function creatorHolds(identity, policy) {
-  const account = identity.accountId;
-  const regs = {
-    roles: new Map([[identity.publicKeyHex, 'owner']]),
-    accounts: new Map(account ? [[identity.publicKeyHex, account]] : []),
-    accountRoles: new Map(account ? [[account, 'owner']] : []),
-    openJoins: new Map(), settledJoins: new Map(), revoked: new Set(), ownerGrant: 'owner',
-    groupPolicies: new Map([['g', policy]]),
-  };
-  return groupAdmits(regs, { defaultSelfAdmitRole: 'writer', creatorPublicKeyHex: identity.publicKeyHex }, 'g', identity.publicKeyHex);
-}
 
 /**
  * Put the app's module sources and the standard modules into the content store and return the
@@ -300,40 +288,48 @@ const AGENT_ACCOUNT = /^agent:/u;
 const HOSTED_ACCOUNT = /^mcp:/u;
 
 /**
- * Give the page's owner account the owner role on a log an agent opened before anyone claimed
- * the page (the host names the owner to the agent once someone claims it).
+ * Give the page's owner account the owner grant on a log an agent opened before anyone claimed
+ * the page (the host names the owner to the agent once someone claims it): it joins `grp:owners`.
  */
 export async function syncOwnerRole(app, owner) {
   if (typeof owner !== 'string' || !owner || !app.can('admin')) return false;
-  const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
-  if (roles.get(owner) === 'owner') return false;
-  const res = await app.session.submitAuthority([{ relation: 'account_role', accountId: owner, role: 'owner' }]);
-  if (!res.ok) throw Object.assign(Error(`Giving the page's owner the owner role was refused: ${res.code}`), { code: res.code });
-  return true;
+  if (accountRoleOf(registersOf(app), owner) !== null && owner === app.genesis.creatorAccountId) return false;
+  const before = JSON.stringify([...(registersOf(app)?.groupMembers.keys() ?? [])]);
+  // The owner account holds the owner grant as a member of `grp:owners`
+  await addOwnerAccount(app, owner);
+  return JSON.stringify([...(registersOf(app)?.groupMembers.keys() ?? [])]) !== before;
 }
 
 /**
  * Keep the page's agents' log roles in step with the host's grants (an admin's device does
  * this). An agent's role follows its scopes: `host:manage` makes it an admin, any other grant a
- * key courier (it writes, and its always-on device delivers page keys to new members when no
- * person's device is online). A hosted MCP connection's account is a writer or a reader. Devices
+ * writer and courier (it writes, and its always-on device delivers page keys to new members when
+ * no person's device is online). A hosted MCP connection's account is a writer or a reader. Devices
  * of an agent or connection that is gone are removed (the host no longer attests them, so they
  * cannot come back) — except the log's creator, which only the creator can remove.
  */
 export async function syncAgentRoles(app, agents, hosted = []) {
-  if (!Array.isArray(agents) || !app.can('admin')) return { granted: 0, removed: 0 };
+  if (!Array.isArray(agents) || !app.can('admit')) return { granted: 0, removed: 0 };
   const want = new Map();
   for (const a of agents) {
     // `{ accountId, role }` from the host
-    if (typeof a?.accountId === 'string' && AGENT_ACCOUNT.test(a.accountId) && (a.role === 'admin' || a.role === 'key-courier')) want.set(a.accountId, a.role);
+    if (typeof a?.accountId === 'string' && AGENT_ACCOUNT.test(a.accountId)) {
+      if (a.role === 'admin') want.set(a.accountId, ['admin']);
+      else if (a.role === 'courier') want.set(a.accountId, ['courier', 'writer']);
+    }
   }
   for (const h of Array.isArray(hosted) ? hosted : []) {
-    if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, h.role);
+    if (typeof h?.accountId === 'string' && HOSTED_ACCOUNT.test(h.accountId) && (h.role === 'writer' || h.role === 'reader')) want.set(h.accountId, [h.role]);
   }
-  const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
-  // An agent that created the log keeps the owner role its genesis gave it
-  const assertions = [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .filter(([a, role]) => roles.get(a) !== role && a !== app.genesis.creatorAccountId).map(([accountId, role]) => ({ relation: 'account_role', accountId, role }));
+  const regs = registersOf(app);
+  // An agent that created the log keeps the owner grant its genesis gave it
+  const assertions = [];
+  for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (accountId === app.genesis.creatorAccountId) continue;
+    const subject = accountSubject(accountId), held = grantsTo(regs, subject);
+    for (const role of roles) if (!held.includes(role)) assertions.push({ relation: 'grant', subject, role, target: PAGE });
+    for (const role of held) if (!roles.includes(role)) assertions.push({ relation: 'revoke_grant', subject, role, target: PAGE });
+  }
   if (assertions.length > 0) {
     const res = await app.session.submitAuthority(assertions);
     if (!res.ok) throw Object.assign(Error(`Giving the page's agents their role was refused: ${res.code}`), { code: res.code });
@@ -358,13 +354,13 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
   // Each account without a role is asked about once (a guest's account keeps the default role)
   const asked = new Set();
   const unroled = async () => {
-    const roles = app.session.authority?.latest().registers.accountRoles ?? new Map();
+    const roles = accountRoles(registersOf(app));
     const fresh = (await app.members()).filter(m => m.accountId && !roles.has(m.accountId) && !asked.has(m.accountId));
     for (const m of fresh) asked.add(m.accountId);
     return fresh.length > 0;
   };
   const schedule = () => {
-    if (stopped || timer || !app.can('admin')) return;
+    if (stopped || timer || !app.can('admit')) return;
     timer = setTimeout(() => {
       void unroled().then(some => (some && !stopped ? refreshRoles() : undefined)).catch(onError).finally(() => { timer = null; });
     }, delayMs);
@@ -533,25 +529,29 @@ export async function openLogPage({
     const layout = seed?.layout && Object.keys(topics ?? {}).length === 0
       ? layoutDomains(seed.layout, { group, privateLog, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
     const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
-    const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ relation: 'group_policy', group: groupIds[decl.label], policy: logGroupPolicy(decl) }));
-    // The creator keys the page's group and each declared group it is a member of; an excluded
-    // creator (an agent, for an `agents: false` group) leaves that group to the owner's device
+    // What the page grants from its start besides its owner's grant: any account the host attests
+    // (its own sign-ins, `trustedIssuers`) writes. A declared group's readers by role are named
+    // from these grants (session/log-groups.mjs).
+    const grants = [{ subject: '@signed-in', role: 'writer', target: 'page' }];
+    const pageGrants = [...grants, ...(identity.accountId ? [{ subject: `acct:${identity.accountId}`, role: 'owner', target: 'page' }] : [])];
+    const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ group: groupIds[decl.label], policy: logGroupPolicy(decl, { pageGrants }) }));
+    // The creator governs the page, so it reads and keys the page's group and every declared group
     const keys = [
       ...(privateLog ? [{ group, key: generateEpochKey() }] : []),
-      ...policies.filter(p => creatorHolds(identity, p.policy)).map(p => ({ group: p.group, key: generateEpochKey() })),
+      ...policies.map(p => ({ group: p.group, key: generateEpochKey() })),
     ];
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     const opener = openLog ? { info: () => host.info(), openLog } : host;
+    const initialAuthority = policies.flatMap(p => groupPolicyAssertions(p.group, p.policy));
     genesis = await createLog(opener, {
       creator: identity,
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
-      settlement: pageSettlement(page, settlement),
+      finality: pageSettlement(page, settlement),
       domains: layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds }),
-      admissionPreset: 'attestedAdmission',
       trustedIssuers: [page.issuerPublicKeyHex],
-      defaultSelfAdmitRole: 'writer',
+      grants,
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
-      ...(policies.length ? { initialAuthority: policies } : {}),
+      ...(initialAuthority.length ? { initialAuthority } : {}),
       ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),
     });
     if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));
@@ -559,7 +559,7 @@ export async function openLogPage({
     if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
   }
-  if ((compute || builders) && genesis.domains.some(domain => domain.label !== 'public'))
+  if ((compute || builders) && genesis.domains.some(domain => domainLabel(domain) !== 'public'))
     throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
@@ -654,8 +654,8 @@ export async function openLogPage({
     // without an account role gives the owner its role (`watchAccountRoles`).
     let guestRenewal = null;
     const writesAsGuest = () => {
-      const regs = app.session.authority?.latest().registers;
-      return page.role !== 'owner' && app.guestWrites() !== null && !regs?.accountRoles?.has(page.accountId) && !(regs?.orgGroupRoles?.size > 0);
+      const regs = registersOf(app);
+      return page.role !== 'owner' && guestWritesOf(regs) !== null && accountRoleOf(regs, page.accountId) === null && orgGroupRolesOf(regs).size === 0;
     };
     renewGuest = async () => {
       if (app.status.phase === 'closed' || app.isMember() || !writesAsGuest()) return;
@@ -802,7 +802,7 @@ export async function openLogPage({
     // Ask the host again whom the page's roles belong to (after a claim, or a change of grants)
     const refreshRoles = async () => {
       await background;
-      if (!app.can('admin')) return;
+      if (!app.can('admit')) return;
       const now = pageInfo ? await pageInfo() : await fetchPageLog(base, { fetch: doFetch, signal });
       if (now.agents) await syncAgentRoles(app, now.agents, now.hosted);
       if (now.owner) await syncOwnerRole(app, now.owner);

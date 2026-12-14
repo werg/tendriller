@@ -13,7 +13,8 @@ import { HOME_RECOVERY_SLOT, type RecoveryBackup } from './home-recovery-storage
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const seedBytes = (hex: string) => Uint8Array.from(hex.match(/../gu)!, value => parseInt(value, 16));
-const RECOVERY_ACCOUNT = 'keyring:recovery';
+/** The scope Home's recovery keyring is admitted under (`keyring:recovery` names its keyrings). */
+const RECOVERY_SCOPE = 'recovery';
 
 interface HomeLog {
   logId: string;
@@ -31,7 +32,7 @@ async function homeLog(t: Tendril): Promise<HomeLog | null> {
   if (!logId) return null;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
   let key: string | null = null;
-  for (const [principal, account] of regs.accounts) if (account === RECOVERY_ACCOUNT && !regs.revoked.has(principal)) key = principal;
+  for (const [principal, scope] of regs.keyringScopes) if (scope === RECOVERY_SCOPE && !regs.revoked.has(principal)) key = principal;
   return {
     logId,
     paranoid: regs.admissionMode === 'approval',

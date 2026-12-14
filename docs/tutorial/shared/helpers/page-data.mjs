@@ -3,7 +3,7 @@
 // app's domain encrypted under a key group unless the page is public), holds the page's keys, and
 // gives the owner's account the owner role once someone claims the page. A browser-first page
 // (`browserFirst: true`) leaves the log to the owner's first browser.
-import { setAccess, accessOf } from '@tendriller/core/log-admission';
+import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
 import { openNativePage } from '../native-page.mjs';
 
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
@@ -53,7 +53,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       }
       // The agent created the log, so it holds the owner role these settings need
       if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
-      if (grantRole && owner.app.ownerGrant !== grantRole) await owner.app.setOwnerGrant(grantRole);
+      if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
       if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
       dataInitialized = true;
     } finally {

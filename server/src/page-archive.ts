@@ -132,7 +132,7 @@ async function archive(t: Tendril, body: Record<string, unknown>): Promise<Respo
 async function tombstoneOf(t: Tendril, archivedAt: number, bytes: number): Promise<Tombstone> {
   const regs = await pageLogRegisters(t).catch(() => null);
   const release = regs?.releases?.get(regs.routes?.get('default') ?? DEFAULT_BRANCH) ?? null;
-  const members = regs ? [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys()])].filter(key => !regs.revoked.has(key)) : [];
+  const members = regs ? [...regs.devices.values()].filter(key => !regs.revoked.has(key)) : [];
   return {
     archived_at: archivedAt,
     host_data_deleted_at: t.now(),

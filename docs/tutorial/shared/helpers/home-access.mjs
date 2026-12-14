@@ -7,7 +7,7 @@
 // Every view calls the Home Worker's owner methods through `session.extensions.call`.
 import { accessFeedback } from './access-feedback.mjs';
 
-const ROLE_WORDS = { owner: 'Owner', admin: 'Administrator', 'key-courier': 'Key courier', writer: 'Can edit', reader: 'Can read' };
+const ROLE_WORDS = { owner: 'Owner', admin: 'Administrator', 'courier': 'Key courier', writer: 'Can edit', reader: 'Can read' };
 const KEYRING_WORDS = { home: 'Your Home', central: 'Central access (host)', invite: 'Invite link', recovery: 'Home recovery code', account: 'Passkey', page: 'Passkey' };
 
 function dom(doc) {

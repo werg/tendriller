@@ -11,7 +11,6 @@
  * - Paranoid pages NEVER register host watches or consume host hints (direct polling only).
  */
 import { bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
-import { createCrossLogWatcher } from '@chronolog/peer-session/browser';
 import { logReleaseHistory, preparePublication, publicationFileHash, releaseFileRecord, uploadReleaseAssets } from './publication.mjs';
 import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
 
@@ -796,8 +795,74 @@ export async function discardPreviewBranch(session, { branch, encrypted = false,
 }
 
 /**
- * Generalized cross-log upstream watcher (Phases 2 & 6).
- * Uses Chronolog's `createCrossLogWatcher`:
+ * One verified source followed by checks (`check`): an untrusted hint (`notifyHint`, `hint-driven`
+ * mode only) or a timer (`poll` mode) only wakes a check, never supplies its result, and a check's
+ * result replaces the last only when its revision does not go back. Overlapping wake-ups fold into
+ * one follow-up check; a failed check retries with backoff (2 s doubling to 60 s).
+ */
+function followSource({ sourceId, kind, check, mode, pollIntervalMs, checkOnStart = true, now = () => Date.now() }) {
+  const listeners = new Set(), controller = new AbortController();
+  let state = { sourceId, kind, phase: 'idle', verified: null, lastCheckedAtMs: null, lastHintAtMs: null, consecutiveErrors: 0, error: null };
+  let stopped = false, inFlight = null, followUp = false, pendingHint, retryTimer = null, pollTimer = null;
+  const snapshot = () => ({ [sourceId]: state });
+  const emit = () => { const snap = snapshot(); for (const fn of listeners) { try { fn(snap); } catch { /* a listener never stops the follower */ } } };
+  const settle = patch => { state = { ...state, ...patch }; emit(); };
+  const retry = () => {
+    clearTimeout(retryTimer);
+    const delay = Math.min(60_000, 2_000 * 2 ** Math.min(6, Math.max(0, state.consecutiveErrors - 1)));
+    retryTimer = setTimeout(() => { retryTimer = null; if (!stopped) void run(); }, delay);
+  };
+  const run = hint => {
+    if (stopped) return Promise.resolve();
+    if (inFlight) { followUp = true; if (hint) pendingHint = hint; return inFlight; }
+    clearTimeout(retryTimer); retryTimer = null;
+    inFlight = (async () => {
+      let active = hint;
+      for (;;) {
+        if (stopped) return;
+        followUp = false; pendingHint = undefined;
+        settle({ phase: 'checking', error: null });
+        try {
+          const result = await check({ signal: controller.signal, ...(active ? { hint: active } : {}) });
+          if (stopped) return;
+          const verified = result !== null && (state.verified === null || result.revision >= state.verified.revision) ? result : state.verified;
+          settle({ phase: verified?.updateAvailable ? 'update-available' : 'current', verified, lastCheckedAtMs: now(), consecutiveErrors: 0, error: null });
+        } catch (error) {
+          if (stopped) return;
+          settle({ phase: 'error', lastCheckedAtMs: now(), consecutiveErrors: state.consecutiveErrors + 1, error: error instanceof Error ? error.message : String(error) });
+          if (!followUp) { if (mode !== 'manual') retry(); return; }
+        }
+        if (!followUp || stopped) return;
+        active = pendingHint;
+      }
+    })().finally(() => { inFlight = null; });
+    return inFlight;
+  };
+  const notifyHint = (hint, { force = false } = {}) => {
+    // A paranoid page polls: it takes no host hints unless forced
+    if (stopped || (mode !== 'hint-driven' && !force) || hint.sourceId !== sourceId) return;
+    const prev = state.verified, digest = hint.commitSha ?? hint.treeRoot ?? null;
+    state = { ...state, lastHintAtMs: hint.observedAtMs ?? now() };
+    // A hint of a revision already verified wakes nothing
+    if (prev !== null && typeof hint.revision === 'number' && hint.revision <= prev.revision && (!digest || digest === prev.digest)) return;
+    void run(hint);
+  };
+  if (mode === 'poll') pollTimer = setInterval(() => { if (!stopped) void run(); }, Math.max(500, pollIntervalMs));
+  if (mode !== 'manual' && checkOnStart) void run();
+  return {
+    snapshot,
+    notifyHint,
+    checkNow: () => run(),
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    stop() {
+      if (stopped) return;
+      stopped = true; controller.abort(); clearInterval(pollTimer); clearTimeout(retryTimer); listeners.clear();
+    },
+  };
+}
+
+/**
+ * Generalized cross-log upstream watcher (Phases 2 & 6), over `followSource`:
  * - Non-Paranoid pages use `hint-driven` mode (untrusted host hints pulled on attach wake up
  *   Layer-1 verification; automatically registers the host watch once on attach).
  * - Paranoid pages use `poll` mode (direct client checks, zero host watches or hints).
@@ -815,24 +880,22 @@ export function createUpstreamWatcher(session, {
 } = {}) {
   const mode = paranoid ? 'poll' : 'hint-driven';
   const sourceId = 'upstream';
-  const watcher = createCrossLogWatcher({
+  const watcher = followSource({
     mode,
     pollIntervalMs,
     checkOnStart: true,
-    sources: [{
-      sourceId,
-      kind: 'release-head',
-      async check({ signal }) {
-        const inspection = await inspectUpstream(session, { upstream, configuration, serviceOrigin, fetcher, signal });
-        if (inspection.status === 'none' || !inspection.remote) return null;
-        return {
-          revision: inspection.remote.revision ?? (inspection.status === 'up-to-date' ? 0 : 1),
-          digest: inspection.remote.bundleHash || inspection.remote.treeRoot || inspection.remote.sourceCommit || 'current',
-          updateAvailable: inspection.status === 'fast-forward' || inspection.status === 'diverged' || inspection.status === 'blocked',
-          payload: inspection,
-        };
-      },
-    }],
+    sourceId,
+    kind: 'release-head',
+    async check({ signal }) {
+      const inspection = await inspectUpstream(session, { upstream, configuration, serviceOrigin, fetcher, signal });
+      if (inspection.status === 'none' || !inspection.remote) return null;
+      return {
+        revision: inspection.remote.revision ?? (inspection.status === 'up-to-date' ? 0 : 1),
+        digest: inspection.remote.bundleHash || inspection.remote.treeRoot || inspection.remote.sourceCommit || 'current',
+        updateAvailable: inspection.status === 'fast-forward' || inspection.status === 'diverged' || inspection.status === 'blocked',
+        payload: inspection,
+      };
+    },
   });
 
   const unsubscribe = onState ? watcher.subscribe(state => onState(state[sourceId] ?? null)) : () => {};
@@ -903,7 +966,7 @@ export function createUpstreamWatcher(session, {
   return Object.freeze({
     mode,
     snapshot: () => watcher.snapshot()[sourceId] ?? null,
-    checkNow: () => watcher.checkNow(sourceId),
+    checkNow: () => watcher.checkNow(),
     notifyHint: hint => watcher.notifyHint({ ...hint, sourceId }),
     pullHostHints,
     ensureHostWatch,

@@ -7,6 +7,7 @@
 // state here; it stores commits through the topic and trees and files as the page's content.
 // Writers push (the module's `writer`; the first push binds the topic, which needs `bind`); published
 // branches are the log's releases, routes and read policies (`branches.*`), which need `bind`.
+import { domainLabel } from '@chronolog/peer-session';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC } from './log-page.mjs';
 
@@ -22,7 +23,7 @@ export function sourceState(app) {
     log: true,
     available,
     bound,
-    privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => d.label !== 'public'),
+    privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
     paranoid: app.admissionMode === 'approval',
     canPush: app.can('writer') && (bound || app.can('bind')),
   };

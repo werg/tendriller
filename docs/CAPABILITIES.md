@@ -54,7 +54,7 @@ Chronolog separates meaning into **3 CALM classes** (monotone sets, clock-stabil
 
 The immutable first-app kit carries matching public SDK, kit, tools and session archives, with runtime/host/source hashes bound by composition. Read readiness before installing. Use public `@chronolog/peer-session` entrypoints (`/signing` for signed records); do not import private kernel files or tutorial modules into the host/kernel.
 
-The host is an application-neutral participant that reads only what is public, unless a page grants it key-courier access (central access, on by default for pages that are not paranoid): it authenticates accounts/origins, hosts each page's Chronolog `LogService` over DO SQLite (the same service `server/node-service.mjs` / `deploy/Dockerfile.node-service` hosts self-hosted on Node 24+), serves immutable UI and CAS mirrors, and introduces peers. Application reducers run on the participants. SQL DDL, upgrades, and grants are ordinary permissioned transactions, not host configuration switches.
+The host is an application-neutral participant that reads only what is public, unless a page grants it courier access (central access, on by default for pages that are not paranoid): it authenticates accounts/origins, hosts each page's Chronolog `LogService` over DO SQLite (the same service `server/node-service.mjs` / `deploy/Dockerfile.node-service` hosts self-hosted on Node 24+), serves immutable UI and CAS mirrors, and introduces peers. Application reducers run on the participants. SQL DDL, upgrades, and grants are ordinary permissioned transactions, not host configuration switches.
 
 ## Acquisition, tracking, interpretation and commit
 

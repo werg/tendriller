@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -157,7 +157,7 @@ function hostedSourceSession(app: LogApplicationSession) {
       log: true,
       available: app.genesis.domains.some(d => d.topics.includes('source')),
       bound,
-      privateLog: app.genesis.domains.some(d => d.label !== 'public'),
+      privateLog: app.genesis.domains.some(d => d.privacy.content !== 'public'),
       paranoid: app.admissionMode === 'approval',
       // Writers push; the first push binds the topic, which needs `bind`
       canPush: app.can('writer') && (bound || app.can('bind')),
@@ -488,9 +488,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           membership: {
             memberCount: members.length,
             role: members.find(m => m.principalHex === app.publicKeyHex)?.role ?? null,
-            // The role a signed-in account the log names no other way gets: the log's default join
-            // role register once set (none on a page that follows Home), else its genesis's
-            selfAdmitRole: (app as { defaultJoinRole?: string | null }).defaultJoinRole ?? null,
+            // The role a signed-in account the log names no other way gets: the `@signed-in` grant
+            // on the page (none on a page that follows Home)
+            selfAdmitRole: app.grants().find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null,
             canRead: app.can('read'),
           },
         };

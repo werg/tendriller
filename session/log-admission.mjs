@@ -5,7 +5,10 @@
 // `{ topic: 'admission', state }` whenever membership changes.
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
-import { groupLabelOfDomain, logGroupPolicy, normalizeGroupDeclaration } from './log-groups.mjs';
+import { domainLabel } from '@chronolog/peer-session';
+import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclaration, setGroupPolicy } from './log-groups.mjs';
+export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, registersOf, setGrant, setOwnerGrant, signedInRoleOf } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
@@ -25,66 +28,89 @@ const refused = (code, message) => Object.assign(Error(message), { code });
 const anonymousLabel = keyHex => `Anonymous · ${String(keyHex).slice(0, 4)}`;
 
 /**
- * Page access levels (`admission.access`): the log's open roles, the role a signed-in account the
- * log names nowhere joins with, and who writes without joining (`guest_writes`).
+ * Page access levels (`admission.access`), as grants on the log: the role anyone holds on the page
+ * (`@anyone`), the role any signed-in account the log names nowhere holds (`@signed-in`: its first
+ * write joins with it), and who writes without joining (`writer` below the page: guests).
  * - `private`: members only. The host attests only its members' and invited guests' sign-ins, so
- *   they join as writers (the page log's genesis default).
+ *   they join as writers (the page log's genesis grant).
  * - `read`: anyone reads; any signed-in account is attested, and joins as a reader.
  * - `write`: anyone reads; signed-in visitors write as guests, under their account, without
  *   joining (no device record on the log per visitor).
  * - `write-anonymous`: anyone reads and anyone writes as a guest, signed in or not.
- * People and agents the page names (an account role, an invite, an organization group) still join
- * as members with their role. Guests write commands only, within the log's guest limits.
+ * People and agents the page names (an account's grant, an invite, an organization group) still
+ * join as members with their role. Guests write commands only, within the log's guest limits.
  */
 export const ACCESS_LEVELS = Object.freeze({
-  private: Object.freeze({ openRoles: Object.freeze([]), defaultJoinRole: 'writer', guests: null }),
-  read: Object.freeze({ openRoles: Object.freeze(['reader']), defaultJoinRole: 'reader', guests: null }),
-  write: Object.freeze({ openRoles: Object.freeze(['reader']), defaultJoinRole: 'reader', guests: 'signed-in' }),
-  'write-anonymous': Object.freeze({ openRoles: Object.freeze(['reader']), defaultJoinRole: 'reader', guests: 'anyone' }),
+  private: Object.freeze({ anyone: null, signedIn: 'writer', guests: null }),
+  read: Object.freeze({ anyone: 'reader', signedIn: 'reader', guests: null }),
+  write: Object.freeze({ anyone: 'reader', signedIn: 'reader', guests: SIGNED_IN }),
+  'write-anonymous': Object.freeze({ anyone: 'reader', signedIn: 'reader', guests: ANYONE }),
 });
+
+const publicDomains = app => app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain);
+
+/** The targets guests write: the topics named (`topic:<t>`), else every public domain (`domain:<d>`). */
+const guestTargets = (app, topics) => (Array.isArray(topics) ? topics.map(t => `topic:${t}`) : publicDomains(app).map(d => `domain:${d}`)).sort();
+
+/** Grant `writer` on `targets` to `who` (`@signed-in`, `@anyone`, or null: nobody), taking every other guest grant away. */
+async function setGuestWriters(app, who, targets) {
+  const held = liveGrants(registersOf(app)).filter(g => g.target !== PAGE && (g.subject === ANYONE || g.subject === SIGNED_IN) && g.role === 'writer');
+  const wanted = who === null ? [] : targets;
+  for (const target of wanted) if (!held.some(g => g.subject === who && g.target === target)) await app.grant({ subject: who, role: 'writer', target });
+  for (const g of held) if (g.subject !== who || !wanted.includes(g.target)) await app.revokeGrant({ subject: g.subject, role: g.role, target: g.target });
+}
 
 /**
  * Set the page's access level (`ACCESS_LEVELS`) on its log: no authority fact when the log already
- * reads so, and a guest level keeps the topics and limits the page set for guests. Needs an owner
- * or admin device. A private log takes only `private`.
+ * reads so, and a guest level keeps the topics the page set for guests. Needs an owner or admin
+ * device. A private log takes only `private`.
  */
 export async function setAccess(app, level) {
   const plan = Object.hasOwn(ACCESS_LEVELS, level) ? ACCESS_LEVELS[level] : null;
   if (!plan) throw refused('ACCESS_INPUT_INVALID', `Page access is ${Object.keys(ACCESS_LEVELS).join(', ')}.`);
-  if (level !== 'private' && !app.genesis.domains.some(d => d.label === 'public')) {
+  if (level !== 'private' && publicDomains(app).length === 0) {
     throw refused('ACCESS_PRIVATE_LOG', 'This page\'s data is encrypted for its members, so it cannot be opened to everyone. Publish a public copy of it instead (tendril page fork <slug> --public).');
   }
-  if (JSON.stringify([...app.openRoles].sort()) !== JSON.stringify([...plan.openRoles].sort())) await app.setOpenRoles(plan.openRoles);
-  if (app.defaultJoinRole !== plan.defaultJoinRole) await app.setDefaultJoinRole(plan.defaultJoinRole);
-  const guests = app.guestWrites();
-  if ((guests?.who ?? null) !== plan.guests) {
-    await app.setGuestWrites(plan.guests === null ? null : { who: plan.guests, topics: guests?.topics ?? null, ...(guests?.limits ? { limits: guests.limits } : {}) });
-  }
+  if (app.openRole !== plan.anyone) await app.setOpenRole(plan.anyone);
+  await setGrant(app, SIGNED_IN, plan.signedIn);
+  const guests = guestsOf(app);
+  await setGuestWriters(app, plan.guests, guestTargets(app, guests?.topics ?? null));
 }
 
-/** The access level the log's registers give (`ACCESS_LEVELS`). */
+/** The access level the log's grants give (`ACCESS_LEVELS`). */
 export function accessOf(app) {
-  const guests = app.guestWrites();
+  const guests = guestWritesOf(registersOf(app));
   if (guests?.who === 'anyone') return 'write-anonymous';
   if (guests?.who === 'signed-in') return 'write';
-  return new Set(app.openRoles).has('reader') ? 'read' : 'private';
+  return openRolesOf(registersOf(app)).includes('reader') ? 'read' : 'private';
 }
 
 /**
- * Who may write without joining, where, and how much (`guest_writes`), as `admission.guests` reads
- * and sets it: `topics` (null: every topic) and `limits` (per window: `perKey`, `perAccount`,
- * `perLog`, `windowMs`; `maxFactBytes`). Who they are is the access level's (`setAccess`).
+ * Who writes without joining, where, and how much, as `admission.guests` reads it: `who`
+ * (`signed-in` or `anyone`), `topics` (null: every public topic) and `limits` (the log's guest
+ * limits, per window: `perKey`, `perAccount`, `perLog`, `windowMs`; `maxFactBytes`). Null: nobody.
  */
-export async function setGuestScope(app, { topics, limits } = {}) {
-  const guests = app.guestWrites();
-  if (!guests) throw refused('GUESTS_CLOSED', 'Nobody writes without joining here: set page access to write or write-anonymous first.');
-  const next = { who: guests.who, topics: topics === undefined ? guests.topics : topics, ...((limits === undefined ? guests.limits : limits) ? { limits: limits === undefined ? guests.limits : limits } : {}) };
-  await app.setGuestWrites(next);
-  return app.guestWrites();
+export function guestsOf(app) {
+  const writes = guestWritesOf(registersOf(app));
+  if (!writes) return null;
+  const topics = writes.targets.every(t => t.startsWith('topic:')) ? writes.targets.map(t => t.slice('topic:'.length)) : null;
+  return { who: writes.who, topics, limits: app.guestLimits() };
 }
 
-// The rights the owner account's signed-in devices get (`ownerGrant`), as the devices view words
-// them and as the log's owner grant: Administrator is the log's default, the owner role.
+/**
+ * Where guests write and how much (`admission.guests`): `topics` (null: every public topic) and
+ * `limits` (null: the defaults). Who they are is the access level's (`setAccess`).
+ */
+export async function setGuestScope(app, { topics, limits } = {}) {
+  const guests = guestsOf(app);
+  if (!guests) throw refused('GUESTS_CLOSED', 'Nobody writes without joining here: set page access to write or write-anonymous first.');
+  if (topics !== undefined) await setGuestWriters(app, guests.who === 'anyone' ? ANYONE : SIGNED_IN, guestTargets(app, topics));
+  if (limits !== undefined) await app.setGuestLimits(limits);
+  return guestsOf(app);
+}
+
+// The rights the owner account's signed-in devices get (the owner grant: `grp:owners`'s role on the
+// page, session/log-grants.mjs), as the devices view words them: Administrator is the log's default, the owner role.
 const GRANT_OF_ROLE = {
   owner: { reader: true, writer: true, administrator: true, publisher: true },
   admin: { reader: true, writer: true, administrator: true, publisher: true },
@@ -97,12 +123,12 @@ function ownerGrantRole(input) {
   return grant.administrator ? 'owner' : grant.writer ? 'writer' : grant.reader !== false ? 'reader' : null;
 }
 
-// A passkey keyring is a reader member admitted under the account id `keyring:<scope>`
-// (contract/keyring.mjs derives its keys from the passkey's per-page secret); an invite that carries
-// keys has one under `keyring:invite:<inviteId>` (session/log-invite-keyring.mjs)
-// and the host's central access keyring `keyring:central` (session/log-central-access.mjs)
-const KEYRING_ACCOUNT = /^keyring:(account|page|recovery|home|central)$/u;
-const keyringScopeOfAccount = accountId => KEYRING_ACCOUNT.exec(accountId ?? '')?.[1] ?? (inviteOfKeyring(accountId) ? 'invite' : null);
+// A passkey keyring is a reader member admitted under its scope (`keyring:<scope>` names them:
+// account, page, recovery, home), with no account (contract/keyring.mjs derives its keys from the
+// passkey's per-page secret); an invite that carries keys has one of scope `invite:<inviteId>`
+// (session/log-invite-keyring.mjs) and the host's central access keyring is of scope `central`
+// (session/log-central-access.mjs). The devices view names an invite's keyrings `invite`.
+const keyringScopeOf = m => (m?.keyringScope === undefined ? null : inviteOfKeyring(m.keyringScope) ? 'invite' : m.keyringScope);
 const KEYRING_LABELS = { recovery: 'Home recovery kit', home: 'Personal Home', invite: 'Invite link', central: 'Central access (host)' };
 const HEX64 = /^[0-9a-f]{64}$/u;
 
@@ -161,14 +187,13 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   // A keyring this device is still enrolling (or whose enrollment failed) is listed as `settingUp`
   // and counts for nothing below: it is on only once the host holds its keys (log-member-keys.mjs)
   const settingUp = keyringsSettingUp(app);
-  const allKeyrings = members.filter(m => keyringScopeOfAccount(m.accountId) !== null)
-    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOfAccount(m.accountId), ...(settingUp.has(m.principalHex) ? { settingUp: true } : {}) }));
+  const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
+    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), ...(settingUp.has(m.principalHex) ? { settingUp: true } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const waitingForKeys = member && needsKeys(app);
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
   const paranoid = app.admissionMode === 'approval';
   const requests = app.joinRequests?.() ?? [];
-  const accountRoles = app.session.authority?.latest().registers.accountRoles ?? new Map();
   // A removal is a settled revoke_device on the log's authority: the runtime wipes this
   // device's local data when it sees `removed` with `selfRemoved` (runtime/src/device.ts)
   const selfRemoved = !member && app.session.authority?.latest().registers.revoked?.has(self) === true;
@@ -183,22 +208,22 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     administrator,
     canAdmit: app.can('admit'),
     accountRole: VIEW_ROLE[members.find(m => m.principalHex === self)?.role] ?? null,
-    ownerGrant: GRANT_OF_ROLE[app.ownerGrant ?? 'owner'],
+    ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))],
     paranoid,
     /** Who reads and writes without an invite (`admission.access`): private, read, write or write-anonymous. */
     access: accessOf(app),
     /** Whether the page's data is unencrypted, so it can be opened to everyone (else: publish a public copy). */
-    canOpenAccess: app.genesis.domains.some(d => d.label === 'public'),
-    /** Who writes without joining, where and how much (`guest_writes`); null: nobody. */
-    guests: app.guestWrites(),
+    canOpenAccess: publicDomains(app).length > 0,
+    /** Who writes without joining, where and how much (`guestsOf`); null: nobody. */
+    guests: guestsOf(app),
     /** Banned guest keys and accounts. */
     banned: [...app.banned()].sort(),
     members: members.map(m => ({
       publicKey: m.principalHex,
       self: m.principalHex === self,
-      subject: keyringScopeOfAccount(m.accountId) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
+      subject: keyringScopeOf(m) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
       // Keyrings by what they are; people by the name they chose, else anonymous (an alias of the key, never the account)
-      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOfAccount(m.accountId)] ?? (keyringScopeOfAccount(m.accountId) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
+      label: m.principalHex === contactsKeyring ? 'Trusted contacts recovery' : KEYRING_LABELS[keyringScopeOf(m)] ?? (keyringScopeOf(m) ? KEYRING_LABEL : m.displayName ?? anonymousLabel(m.principalHex)),
       accountId: m.accountId ?? null,
       // The name the member chose (`display_name`); null: anonymous (shown by its key's alias)
       displayName: m.displayName ?? null,
@@ -206,11 +231,11 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       // The devices view's administrators let devices in (the log's `admin` role); the owner also holds `admin`
       administrator: m.capabilities.includes('admit'),
       writer: m.capabilities.includes('write'),
-      attested: m.accountId !== undefined && !keyringScopeOfAccount(m.accountId),
-      via: m.accountId !== undefined && !keyringScopeOfAccount(m.accountId) ? 'account' : 'grant',
+      attested: m.accountId !== undefined,
+      via: m.accountId !== undefined ? 'account' : 'grant',
       // The device that created the page's log (its genesis names it)
       ...(m.principalHex === app.genesis?.creatorPublicKeyHex ? { creator: true } : {}),
-      scopes: keyringScopeOfAccount(m.accountId) ? [m.accountId, ...m.capabilities] : m.capabilities,
+      scopes: m.keyringScope !== undefined ? [`keyring:${m.keyringScope}`, ...m.capabilities] : m.capabilities,
       keyReady: m.wrapKey,
     })),
     invites: invites.map(i => ({
@@ -223,7 +248,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       expired: i.expiresAtMs <= now,
       binding: { kind: i.maxUses === 1 ? 'open' : 'public', max: i.maxUses },
       /** The link opens the page keys with nobody else online (its keyring is a member). */
-      carriesKeys: members.some(m => inviteOfKeyring(m.accountId) === i.inviteId),
+      carriesKeys: members.some(m => inviteOfKeyring(m.keyringScope) === i.inviteId),
     })),
     // Devices that signed in while the page requires approval, or that nothing on the page names
     pending: administrator ? requests.map(r => ({
@@ -236,7 +261,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       reason: paranoid ? 'paranoid_mode' : 'not_on_home_list',
       requestedAtMs: r.requestedAtMs,
       // A known account adding a device joins with its role; the view asks to compare the fingerprint
-      ...(accountRoles.has(r.accountId) && r.role ? { accountRole: VIEW_ROLE[r.role] ?? r.role } : {}),
+      ...(accountRoleOf(registersOf(app), r.accountId) !== null && r.role ? { accountRole: VIEW_ROLE[r.role] ?? r.role } : {}),
       // On a page that follows Home: an account Home lists joins with the role Home gives it
       ...(homeListsAccount(app, r.accountId) ? { throughHome: true } : {}),
       // The role it joins with when approved as is (null: nothing names its account; it needs one)
@@ -302,7 +327,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     else {
       for (const m of value.members) {
         // An invite's keyring comes with the invite the owner just made: no news
-        if (known.has(m.publicKey) || m.self || inviteOfKeyring(m.accountId)) continue;
+        if (known.has(m.publicKey) || m.self || inviteOfKeyring(m.keyringScope)) continue;
         // A passkey keyring is not a device: its notice says passkey unlock was set up
         notices.push(m.subject === KEYRING_SUBJECT
           ? { id: `passkey-added:${m.publicKey}`, kind: 'passkey-added', subject: m.subject, label: m.label, publicKey: m.publicKey }
@@ -390,7 +415,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
         if (app.admissionMode !== 'approval') await app.setAdmissionMode('approval');
         // Hardened admission trusts no host: the owner's own account waits for approval too
         if (app.approvalScope !== 'every') await app.setApprovalScope('every');
-        for (const m of await app.members()) if (keyringScopeOfAccount(m.accountId)) await app.removeMember(m.principalHex);
+        for (const m of app.keyrings()) await app.removeMember(m.principalHex);
       } else {
         if (app.admissionMode !== 'attested') await app.setAdmissionMode('attested');
         if (app.approvalScope !== 'unnamed') await app.setApprovalScope('unnamed');
@@ -398,8 +423,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       return { paranoid: on, state: await state() };
     },
     /**
-     * Who reads and writes the page without an invite, changeable over the page's life (two
-     * authority registers: the log's open roles and the role a signed-in stranger joins with):
+     * Who reads and writes the page without an invite, changeable over the page's life (grants on
+     * the log: the role anyone holds, `openRole`, and the role a signed-in stranger joins with,
+     * `signedInRole`; `ACCESS_LEVELS`):
      * - `private`: members and invited accounts only;
      * - `read`: anyone reads without signing in; a signed-in stranger joins as a reader;
      * - `write`: anyone reads; any signed-in account writes (the open-write default);
@@ -409,13 +435,14 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
      */
     'admission.access': async input => {
       const current = () => accessOf(app);
-      if (input === undefined || input === null) return { access: current(), openRoles: [...app.openRoles], defaultJoinRole: app.defaultJoinRole };
+      const roles = () => ({ openRole: app.openRole, signedInRole: signedInRoleOf(registersOf(app)) });
+      if (input === undefined || input === null) return { access: current(), ...roles() };
       await setAccess(app, input);
-      return { access: current(), openRoles: [...app.openRoles], defaultJoinRole: app.defaultJoinRole, guests: app.guestWrites(), state: await state() };
+      return { access: current(), ...roles(), guests: guestsOf(app), state: await state() };
     },
     /** Where guests write and how much (`setGuestScope`): `{ topics?, limits? }`; no input reads it. */
     'admission.guests': async input => {
-      if (input === undefined || input === null) return { guests: app.guestWrites() };
+      if (input === undefined || input === null) return { guests: guestsOf(app) };
       if (typeof input !== 'object' || Array.isArray(input)) throw refused('GUESTS_INPUT_INVALID', 'Guests take { topics, limits }.');
       return { guests: await setGuestScope(app, input), state: await state() };
     },
@@ -469,10 +496,10 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     },
     /** The rights the owner account's signed-in devices get: admin (default), writer or reader. */
     'admission.ownerGrant': async input => {
-      if (input === undefined || input === null) return { ownerGrant: GRANT_OF_ROLE[app.ownerGrant] };
+      if (input === undefined || input === null) return { ownerGrant: GRANT_OF_ROLE[ownerGrantOf(registersOf(app))] };
       const role = ownerGrantRole(input);
       if (!role) throw refused('ADMISSION_GRANT_INVALID', 'A grant is admin, writer or reader.');
-      if (app.ownerGrant !== role) await app.setOwnerGrant(role);
+      if (ownerGrantOf(registersOf(app)) !== role) await setOwnerGrant(app, role);
       return { ownerGrant: GRANT_OF_ROLE[role], state: await state() };
     },
     'admission.removeAccount': async accountId => {
@@ -495,11 +522,11 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const keyring = await keyringIdentity(app, secret);
       try {
         const existing = (await app.members()).find(m => m.principalHex === keyring.publicKeyHex);
-        if (existing && keyringScopeOfAccount(existing.accountId) !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
+        if (existing && existing.keyringScope !== which) throw refused('KEYRING_SCOPE_MISMATCH', 'This passkey is already set up for this page with another scope.');
         if (!existing && !(await state()).keyringEnroll) throw refused('KEYRING_ENROLL_UNAVAILABLE', 'Only an administrator of a private page sets up passkey unlock.');
         // Home's keyring is one of the page's owners: Home manages the page's access through it
         const { created, repaired } = await settingUpKeyring(app, keyring.publicKeyHex,
-          () => app.enrollKeyring(keyring, `keyring:${which}`, which === 'home' ? { role: 'owner' } : {}));
+          () => app.enrollKeyring(keyring, { scope: which, ...(which === 'home' ? { role: 'owner' } : {}) }));
         return { keyring: keyring.publicKeyHex, scope: which, created, repaired };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
@@ -510,7 +537,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     'admission.keyring.unlock': async secret => {
       const keyring = await keyringIdentity(app, secret);
       try {
-        const scope = keyringScopeOfAccount((await app.members()).find(m => m.principalHex === keyring.publicKeyHex)?.accountId);
+        const scope = keyringScopeOf((await app.members()).find(m => m.principalHex === keyring.publicKeyHex));
         if (!scope) throw refused('KEYRING_NO_MATCH', 'This passkey does not unlock this page. Use the passkey you set up for it, or wait for your agent or another device.');
         if (scope === 'recovery') throw refused('KEYRING_RECOVERY_FLOW_REQUIRED', 'Use Home recovery to restore this browser.');
         if (!app.isMember()) throw refused('KEYRING_NOT_MEMBER', 'Sign in on this device first: passkey unlock opens the page keys for a device of your account.');
@@ -524,7 +551,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const which = scope === undefined || scope === null ? null : keyringScope(scope);
       const removed = [];
       for (const m of await app.members()) {
-        const of = keyringScopeOfAccount(m.accountId);
+        const of = keyringScopeOf(m);
         if (!of || (which !== null && of !== which) || (publicKey !== null && m.principalHex !== publicKey)) continue;
         await app.removeMember(m.principalHex);
         removed.push(m.principalHex);
@@ -661,18 +688,18 @@ export function contentExtensions(app) {
 export function groupExtensions(app) {
   const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const list = () => {
-    const registers = app.session.authority?.latest().registers;
-    return app.genesis.domains.filter(d => d.label !== 'public').map(d => {
-      const label = groupLabelOfDomain(d.domain);
+    const registers = registersOf(app);
+    return app.genesis.domains.filter(d => domainLabel(d) !== 'public').map(d => {
+      const group = domainLabel(d), label = groupLabelOfDomain(d.domain);
       return {
-        id: label ? d.label : 'default',
-        group: d.label,
+        id: label ? group : 'default',
+        group,
         label: label ?? 'page',
         topics: [...d.topics],
-        held: app.holdsGroup(d.label),
-        exists: registers?.groups.has(d.label) ?? false,
-        stale: registers?.staleGroups.has(d.label) ?? false,
-        policy: app.groupPolicy(d.label),
+        held: app.holdsGroup(group),
+        exists: registers?.groups.has(group) ?? false,
+        stale: registers?.staleGroups.has(group) ?? false,
+        policy: groupPolicyOf(registers, group),
       };
     });
   };
@@ -692,32 +719,37 @@ export function groupExtensions(app) {
         if (!g) throw refused('GROUP_UNKNOWN', 'No key group of this page has that id.');
         if (g.id === 'default') return { target, everyone: true, group: 'default', label: g.label, canRead: g.held, members: [] };
         // Its holders, as far as a holder may know; a viewer outside the group learns nothing about them
-        const owners = new Set([...(app.session.authority?.latest().registers.accountRoles ?? new Map())].filter(([, r]) => r === 'owner').map(([a]) => a));
-        const members = g.held ? app.members().filter(m => m.capabilities.includes('read') && app.holdsGroup(group, m.principalHex) && !keyringScopeOfAccount(m.accountId)).map(m => ({
+        const owners = new Set([...accountRoles(registersOf(app))].filter(([, r]) => r === 'owner').map(([a]) => a));
+        const members = g.held ? app.members().filter(m => m.capabilities.includes('read') && app.holdsGroup(group, m.principalHex) && m.keyringScope === undefined).map(m => ({
           publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.publicKeyHex,
           agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creatorPublicKeyHex || owners.has(m.accountId),
           label: m.accountId ?? null,
         })) : [];
         return { target, everyone: false, group: g.group, label: g.label, canRead: g.held, policy: g.held ? g.policy : null, members };
       },
-      /** Set who holds a declared group (an administrator); leaving it rotates its key. */
+      /**
+       * Set who holds a declared group (an administrator): its grants, each `{ subject, role }`
+       * (`logGroupPolicy`'s form), or null for every member of the page; leaving it rotates its key.
+       */
       'groups.setPolicy': async (group, policy) => {
         const g = list().find(x => x.group === group && x.id !== 'default');
         if (!g) throw refused('GROUP_UNKNOWN', 'No declared group of this page has that id.');
-        if (!app.can('admin')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
-        await app.setGroupPolicy(g.group, policy && Object.keys(policy).length ? policy : null);
-        return { group: g.group, policy: app.groupPolicy(g.group) };
+        if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
+        const valid = p => p === null || (Array.isArray(p) && p.every(x => typeof x?.subject === 'string' && typeof x?.role === 'string'));
+        if (!valid(policy ?? null)) throw refused('GROUP_POLICY_INVALID', 'A group policy is a list of { subject, role } grants, or null for every member.');
+        await setGroupPolicy(app, g.group, policy ?? null);
+        return { group: g.group, policy: groupPolicyOf(registersOf(app), g.group) };
       },
       /** Bring a declared group's members on the log in line with its declaration (`apply`: write it). */
       'groups.declare': async (raw, { apply = false } = {}) => {
         const decl = normalizeGroupDeclaration(raw?.label, raw);
         const g = byLabel(decl.label);
-        const policy = logGroupPolicy(decl);
+        const policy = logGroupPolicy(decl, { pageGrants: liveGrants(registersOf(app)) });
         if (!sameJson(g.topics, decl.topics)) throw refused('GROUP_TOPICS_FIXED', `groups.${decl.label} keeps the topics its log was created with (${g.topics.join(', ')}).`);
         if (sameJson(g.policy, policy)) return { label: decl.label, status: 'current' };
         if (!apply) return { label: decl.label, status: 'planned', policy };
-        if (!app.can('admin')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
-        await app.setGroupPolicy(g.group, policy);
+        if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
+        await setGroupPolicy(app, g.group, policy);
         return { label: decl.label, status: 'updated', policy };
       },
     },

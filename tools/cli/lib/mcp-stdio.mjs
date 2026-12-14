@@ -745,8 +745,8 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           members: state.members, pending: state.pending, invites: state.invites });
       }
       if (name === 'page_access') {
-        const { access, openRoles, defaultJoinRole, guests } = await session.extensions.call('admission.access', [args.access ?? null]);
-        return toolOk({ page: args.page, access, openRoles, defaultJoinRole, ...(guests !== undefined ? { guests } : {}) });
+        const { access, openRole, signedInRole, guests } = await session.extensions.call('admission.access', [args.access ?? null]);
+        return toolOk({ page: args.page, access, openRole, signedInRole, ...(guests !== undefined ? { guests } : {}) });
       }
       if (name === 'page_guests') {
         const input = args.topics !== undefined || args.limits !== undefined ? { ...(args.topics !== undefined ? { topics: args.topics } : {}), ...(args.limits !== undefined ? { limits: args.limits } : {}) } : null;

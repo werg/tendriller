@@ -473,7 +473,7 @@ test('an agent granted without host:manage is a key courier: it writes and deliv
   const roles = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await handKeys(roles);
   await agent.app.sync();
-  assert.equal(owner.app.session.authority?.latest().registers.accountRoles.get('agent:courier') ?? roles.app.session.authority?.latest().registers.accountRoles.get('agent:courier'), 'key-courier');
+  assert.equal(owner.app.session.authority?.latest().registers.accountRoles.get('agent:courier') ?? roles.app.session.authority?.latest().registers.accountRoles.get('agent:courier'), 'courier');
   assert.ok(agent.app.can('write') && agent.app.can('deliver_keys'));
   assert.ok(!agent.app.can('admit') && !agent.app.can('bind'));
   for (const s of [agent, owner, roles]) await s.app.close();

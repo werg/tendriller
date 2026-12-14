@@ -199,10 +199,10 @@ test('page_access reads and sets who reads and writes without an invite', async 
   const calls = [];
   const owned = { session: { extensions: { call: async (method, args) => {
     calls.push([method, args]);
-    return { access: args[0] ?? 'private', openRoles: args[0] === 'write' ? ['reader'] : [], defaultJoinRole: 'writer', state: { ignored: true } };
+    return { access: args[0] ?? 'private', openRole: args[0] === 'write' ? 'reader' : null, signedInRole: args[0] === 'write' ? 'reader' : 'writer', state: { ignored: true } };
   } } } };
-  assert.deepEqual((await mcp(owned, call('page_access', {}))).result.structuredContent, { page: 'notes', access: 'private', openRoles: [], defaultJoinRole: 'writer' });
-  assert.deepEqual((await mcp(owned, call('page_access', { access: 'write' }))).result.structuredContent, { page: 'notes', access: 'write', openRoles: ['reader'], defaultJoinRole: 'writer' });
+  assert.deepEqual((await mcp(owned, call('page_access', {}))).result.structuredContent, { page: 'notes', access: 'private', openRole: null, signedInRole: 'writer' });
+  assert.deepEqual((await mcp(owned, call('page_access', { access: 'write' }))).result.structuredContent, { page: 'notes', access: 'write', openRole: 'reader', signedInRole: 'reader' });
   assert.deepEqual(calls, [['admission.access', [null]], ['admission.access', ['write']]]);
 });
 

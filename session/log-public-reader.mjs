@@ -12,6 +12,7 @@
 // It starts from the newest checkpoint an owner or admin of the page claimed (checked against the
 // authority at its time cut) and fetches only what came after it
 // (docs/VERIFIED_CHECKPOINTS.md). `checkpoints: { trust: 'none' }` replays from the genesis.
+import { domainLabel } from '@chronolog/peer-session';
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity } from '@chronolog/peer-session/log-service';
 
 const refused = (code, message) => Object.assign(new Error(message), { code });
@@ -45,7 +46,7 @@ export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThi
   if (!genesis || genesis.logId !== logId) {
     throw refused('PUBLIC_LOG_GENESIS_MISMATCH', 'The page served a log that is not the one asked for.');
   }
-  if (!genesis.domains.some(d => d.label === 'public')) throw refused('PUBLIC_LOG_PRIVATE', 'This page\'s log has no public domains to read.');
+  if (!genesis.domains.some(d => domainLabel(d) === 'public')) throw refused('PUBLIC_LOG_PRIVATE', 'This page\'s log has no public domains to read.');
   const app = await LogApplicationSession.open({
     genesis, host, store: store ?? new MemoryBytesStore(),
     // A reader's own key: it never joins, writes or signs a request
