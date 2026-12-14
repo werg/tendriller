@@ -31,6 +31,7 @@ declare module 'vitest' {
 const HEX = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 const LOG_KEY = 'log_service_log';
 const FOLLOWERS_KEY = 'home_delegation_followers';
+const SUBSCRIBED_KEY = 'home_delegation_subscribed';
 
 // --- Counters: every D1 statement and every Durable Object request, wherever it runs ---
 
@@ -148,6 +149,18 @@ const serviceCalls = (id: string) => inDO(id, () => {
   return out;
 });
 
+/**
+ * Finish an object's deferred setup writes before a measurement: its page summary (setup that runs
+ * inside the object skips the request path that syncs it) and its debounced DO-usage row, so neither
+ * lands in a later operation's count by timing (a 15 s timer, or the object's next request).
+ */
+const settle = (id: string) => inDO(id, async t => {
+  await (t as unknown as { syncSummaryChange(): Promise<void> }).syncSummaryChange();
+  await (await import('../../src/do-quotas')).flushDoUsageNow(t);
+});
+/** Write the DO-usage rows an operation recorded (each object's one debounced statement), so they count in it. */
+const flushUsage = (ids: readonly string[]) => Promise.all(ids.map(id => inDO(id, async t => (await import('../../src/do-quotas')).flushDoUsageNow(t))));
+
 /** A private page log made on the page's own service, as its owner's device would (no HTTP round trips). */
 async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity) {
   const { logServiceHost } = await import('../../src/log-service');
@@ -210,8 +223,9 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
   const setup0 = performance.now();
   // An account keeps at most 20 active pages: a fresh agent's account every 18
   let maker: Handle = home, made = 1;
+  const makers = [home.id];
   for (let i = 0; i < pages; i++) {
-    if (made >= 18) { maker = await create(); made = 1; }
+    if (made >= 18) { maker = await create(); makers.push(maker.id); made = 1; }
     const p = await createPage({ token: maker.token, agent: maker.agent });
     made += 1;
     await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id = ? WHERE id = ?').bind(teamId, p.id).run();
@@ -228,14 +242,18 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
         cut: source.cut, grants: { set: source.grants, removed: [] },
       });
       await submit(session, [{ relation: 'delegate', alias: 'roster', maxRole: 'admin' }, { relation: 'default_join_role', role: null }]);
-      // Subscribed with Home below (as the page does once it follows)
-      t.db.set('home_delegation_subscribed', rosterLogId);
       instrument(t.env);
     });
+    // Following subscribes the page with Home (and caches its Home): done here, not in the announce
+    for (const until = performance.now() + 30_000; await inDO(p.id, t => t.db.get<string | null>(SUBSCRIBED_KEY, null)) !== rosterLogId;) {
+      if (performance.now() > until) throw new Error(`page ${p.id} did not subscribe with Home`);
+      await new Promise(r => setTimeout(r, 5));
+    }
     pageIds.push(p.id);
     handles.push(p);
   }
   const setupMs = Math.round(performance.now() - setup0);
+  for (const id of [...makers, ...pageIds]) await settle(id);
   await inDO(home.id, t => {
     const known = new Set(t.db.get<{ pageId: string }[]>(FOLLOWERS_KEY, []).map(f => f.pageId));
     t.db.set(FOLLOWERS_KEY, [...t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []), ...pageIds.filter(id => !known.has(id)).map(pageId => ({ pageId, at: t.now() }))]);
@@ -273,6 +291,8 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const held = await behind();
       if (moved + held.length >= pages && held.every(b => b.tries > 0)) break;
     }
+    // Each object's DO-usage row for this operation, written now rather than by its 15 s timer
+    await flushUsage([home.id, ...pageIds]);
   });
   // Durable convergence: Home's alarm rounds (its clock moved past each retry) until no page is behind, counted
   const pushedMoved = moved;

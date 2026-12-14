@@ -339,7 +339,7 @@ function gate(r) {
     if (s.durable?.failed) check(s.durable.behind === 0 && s.durable.rounds <= 2, `roster ${s.members}x${s.pages}: ${s.durable.failed} lost pushes left ${s.durable.behind} pages behind after ${s.durable.rounds} alarm rounds (budget 2)`);
     check(!s.announce.doRequests['/home-delegation/read'], `roster ${s.members}x${s.pages}: pages called Home back ${s.announce.doRequests['/home-delegation/read']} times (the push carries the change)`);
     check(s.announce.doRequestsTotal <= 4 + 2 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.doRequestsTotal} object requests (budget 4 + 2 per page: the advance and the session revocation)`);
-    check(s.announce.d1 <= 40 + 4 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 40 + 4 per page: revocation + DO quota/signal accounting)`);
+    check(s.announce.d1 <= 40 + 4 * s.pages, `roster ${s.members}x${s.pages}: ${s.announce.d1} D1 statements (budget 40 + 4 per page: the session revocation's 3 and the page's DO-usage row)`);
     check(s.announce.ms < 60_000 + s.pages * 1_000, `roster ${s.members}x${s.pages}: ${s.announce.ms} ms (budget ${60_000 + s.pages * 1_000} ms)`);
     check(s.sweep.d1 <= 2 && s.sweep.doRequestsTotal === 0, `roster ${s.members}x${s.pages}: an idle sweep made ${s.sweep.d1} D1 statements, ${s.sweep.doRequestsTotal} object requests`);
     check(s.logPage.d1 <= 8, `roster ${s.members}x${s.pages}: log/page made ${s.logPage.d1} D1 statements (budget 8)`);
