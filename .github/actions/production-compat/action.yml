@@ -1,0 +1,19 @@
+name: Production compatibility checkout
+description: >-
+  Check out the files of the commit production runs that the production gate
+  (scripts/test/production-log-compat.test.mjs) reads: its storage revision and its Chronolog tarball.
+runs:
+  using: composite
+  steps:
+    - id: production
+      shell: bash
+      run: echo "commit=$(node -p "require('./scripts/compat/production.json').deployed.tendriller")" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ steps.production.outputs.commit }}
+        path: .compat/production
+        persist-credentials: false
+        sparse-checkout: |
+          server/src/db.ts
+          test/artifacts
+        sparse-checkout-cone-mode: false

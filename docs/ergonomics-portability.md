@@ -234,7 +234,7 @@ All twelve workstreams are mandatory and execute concurrently against shared ver
 
 ### Workstream W8: Multi-Runtime Qualification — Node 22.15+, Node 24+, Bun & Deno (`tendriller`, `chronolog`)
 
-* **Current Baseline:** Tutorial packages declare Node 24 (`docs/tutorial/package.json`, `docs/tutorial/sql/package.json`), while `scripts/test-collaboration.mjs` uses a Node 22.15 test-shim workaround.
+* **Current Baseline:** Tutorial packages declare Node 24 (`docs/tutorial/package.json`, `docs/tutorial/sql/package.json`), while the collaboration suite (`collaboration` in `scripts/test-cache/suites.mjs`) runs on Node 22.15 and Node 24 in CI.
 * **Mandatory Deliverables:**
   1. **Zero `nvm` Requirement:** Never install `nvm` or any runtime version manager automatically.
   2. **Full Node 22.15+ & Node 24+ Artifact Qualification:** Exercise the exact packed `events` and `sql` starters (init, persistence, reopen, concurrent IPC attach, commands, publication, relay/HTTPS transport) on Node 22.15, Node 22 LTS latest, and Node 24 LTS latest across Linux, macOS, and Windows. Fix incompatibilities (removing ad-hoc test-shim workarounds) and update `engines.node` to `>=22.15.0` strictly on passing artifact evidence.

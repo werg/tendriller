@@ -18,7 +18,8 @@ Use Node 22.15 or newer and `npm ci`. Core builds independently of contrib. Ther
 | `npm run test:first-app -- --session-archive /absolute/path/to/chronolog-peer-session.tgz` | After `build:artifacts`: run the downloaded first-app tutorial against an isolated packed host and real Chromium |
 | `npm run test:first-app:feedback -- --first-app-archive /absolute/tendriller-first-app-VERSION.tgz` | Qualify resident signed publication, explicit enrollment recovery and signal freshness on the selected public composition |
 | `npm run test:chaos -- --seed N --steps 80` | After `release:artifacts`: seeded monkey testing of the first-app workspace (agent kills/pauses, offline browsers, reloads, publications) with replay and shrinking; see [chaos testing](CHAOS_TESTING.md) |
-| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools |
+| `npm run check` | Contract generation, a committed-bootstrap freshness check (`scripts/check-bootstrap.mjs`: `scripts/tendriller-bootstrap.mjs` must equal what `scripts/build-bootstrap.mjs` generates, so regenerate and commit it whenever `scripts/bootstrap/` or a contract module it bundles changes), types, build boundaries, Node/Worker tests, independent package consumer and tools. Test files whose recorded inputs are unchanged since they passed are reused, not rerun; see [incremental checks](#incremental-checks) |
+| `npm run check:build` | The build and static part of `check` (everything before the Node test suites), which CI runs once and shares with the test shards and the artifact job |
 | `npm run test:sea` | The real-build executable tests (`scripts/test/sea/`): download the pinned Node, build the linux/darwin executables, run the host's one and verify the darwin signatures. Network-bound and minutes long, so outside `npm run check`; run by `check:release` and by the CI artifacts job before `release:artifacts` |
 | `npm run check:release` | Core checks, the real-build executable tests (`test:sea`) and browser qualification |
 | `npm run test:e2e:voice-controls` | Chromium, Firefox, desktop WebKit and mobile WebKit controls plus real AudioWorklet fixtures; deterministic inference |
@@ -96,7 +97,7 @@ composition, first-app archive and provenance files for immutable publication.
 
 Commit and push incremental changes before publishing clean artifacts. A source build may update the tracked runtime manifest; include that generated update in a checkpoint, then rebuild from the clean tree.
 
-The Public service workflow builds/checks once on Node 24, seals a deployment
+The Public service workflow builds and checks once on Node 24 ([incremental checks](#incremental-checks)), seals a deployment
 bundle into the manifest, then qualifies those same bytes in browser, exact-kit
 and native jobs. Browser qualification runs the exact first-app kit in independent contexts and checks retained state, direct RTC and relay. Node 22 retains a separate compatibility check. PR and branch
 jobs have read-only permissions and never publish or deploy. Push and PR events
@@ -331,6 +332,27 @@ The Worker, readiness check, page origins and claim redirects use that same port
 Do not reuse or stop another session's fixture to make a test pass. Full Chrome
 installability tests keep their temporary data inside the selected scratch directory;
 on Linux a short directory-descriptor alias avoids Unix socket path limits.
+
+## Incremental checks
+
+`npm run check` reuses work only where the reused result is provably the one a fresh run would give.
+
+**Test files.** The Node suites (`test:ci`, `test:contract`, `test:collaboration`, `test:runtime-unit`, `test:tools`) run through `scripts/test-cache/run.mjs`, with the flags and files they had before (`scripts/test-cache/suites.mjs`). Each test file's process, every worker thread and every Node process it starts load `scripts/test-cache/tracer.mjs` (through `NODE_OPTIONS`), which records what the test actually depended on: every module it loaded (a `module.registerHooks` hook), every file it read, directory it listed and path it probed through `fs` and `fs/promises`, every glob it expanded, and, for esbuild (whose service binary reads files itself), each build's metafile inputs plus the package.json, tsconfig.json and sibling listings that decided resolution. A passing file is stored in `.cache/test-results/` under a key of the Node version, OS, both lockfiles, the suite's runner flags and working directory, the tracer version and the values of an allowlist of environment variables (`ENV_EXACT` and `ENV_PREFIXES` in `scripts/test-cache/store.mjs`: `TENDRIL*`, `CHRONOLOG*`, `E2E_*`, `FIRST_APP_*`, `PLAYWRIGHT_*`, `LC_*`, `VITEST*`, `CI`, `TZ`, `LANG`, `NODE_ENV` and a few more; add a name there when a test starts to read one). A later run reuses the pass only when the key is equal and every recorded input hashes as it did; otherwise the file runs.
+
+A file always runs, and is never stored, when:
+
+- it failed, crashed, or had no passing test (only passes are stored; a skip is no evidence);
+- it is denylisted by path (`chaos`, `browser`, `e2e`, `perf`, `bench`) or opts out with a `// test-cache: never` line, which a test should carry when its outcome depends on the clock (dates, expiry) or anything else the tracer cannot see;
+- it, or a process it started, connected or sent beyond loopback or resolved a non-loopback name, watched the file system, ran a shell or any program the tracer cannot follow (`git`, `npm` lifecycle scripts, workerd, Playwright browsers; only Node children and the esbuild service are followed), started an esbuild build that failed or watched, or wrote inside the repository outside its temporary directory;
+- a file it read changed while it ran, or the stored pass is older than seven days (`TENDRILLER_TEST_CACHE_MAX_AGE_DAYS`).
+
+The Worker suite (`test:server`, workerd) and `test:consumer` (npm installs) always run. Build outputs stamp the source commit and tree: when hashing a test's inputs, those two IDs are replaced by a placeholder, so a commit that changes only, say, documentation does not invalidate every test that loads `@tendriller/core`; a test whose outcome depends on the stamped value itself has to compare it with git, an untraced child, so it is never cached. File modification times, sizes reported by `stat` and other environment variables are not inputs.
+
+**Evidence.** A reused result is evidence only because its recorded inputs are byte-identical now; it is never a skip. Every run prints, per file, `ran` or `reused from <commit> (inputs <digest>)`, and CI's step summary lists every unit. A file that was neither run nor validly reused fails the run, as does an empty suite. `TENDRILLER_TEST_CACHE=0` runs every file exactly as `node --test` would (no tracer, no reuse); `TENDRILLER_TEST_CACHE_FULL=1` runs every file and reports any whose cached pass would have differed (a failure it would have hidden is an error; different input sets are warnings); `TENDRILLER_TEST_CACHE_DIR` moves the store.
+
+**Builds.** `scripts/lib/build-cache.mjs` keys each esbuild build in `build.mjs`, `package-engine.mjs` and `build-tools.mjs` on its options (absolute paths made repository-relative, each plugin replaced by the key its caller declares for the state it closes over) and validates the same kind of recorded inputs, including the build script itself; a hit writes back the exact stored bytes and modes. Builds whose plugins declare no key always run. The engine Worker embeds the commit, so it is reused only within one commit. `npm run typecheck` (`scripts/typecheck.mjs`) is incremental, with its `.tsbuildinfo` files in `.cache/tsc/`. `TENDRILLER_BUILD_CACHE=0` turns both off.
+
+**CI.** The Public service workflow runs `check:build` once on Node 24 (`build`), packs its output (`scripts/build-output.mjs`), and assigns every test unit (test files, plus the Worker suite in two vitest shards) to four shards by measured duration (`run.mjs --plan`; deterministic for the plan's inputs). The shards run their units with the store the plan was made with; `check` then requires every unit at the commit, recomputed from the suites, to appear in exactly one shard report as run-and-passed or validly reused, merges the shards' new passes into the store and saves it. Branches read main's newest store. The artifact job packages the build job's output; on main the build audit rebuilds from scratch with every cache off and fails on any byte that differs from the cached build, and publication requires it. A weekly scheduled run, and a manual run with `full`, ignores the test cache and reports every divergence. Node 22.15 runs the whole `npm run check` in its own job with its own caches.
 
 ## Temporary directories
 
