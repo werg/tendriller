@@ -5,7 +5,8 @@
 //   bans of a key or an account, and withdrawing what a guest did since a time
 //   (session/log-admission.mjs `admission.*`);
 // - the window manager reducer (domain.mjs): kick, watch-only app windows, guest window limits;
-// - the process tree: an administrator may stop any process;
+// - the process tree: an administrator may stop any process, and a program's owner or an
+//   administrator makes it watch-only for guests (`setPermissions`: typing and signals for members);
 // - the OS: only members ask for root, and two of them must agree (setup.mjs DESKTOP_SUDO).
 // The panel reads those rules and says them in plain words. Guests are named by their key
 // ("Calm Otter 3f", from guest-name.mjs) and a fingerprint, never by the name they announce.
@@ -142,10 +143,23 @@ export function kickUpdates(subject, pids = []) {
   };
 }
 
+// A program window's rules for typing (deliver) and Ctrl-C (signal)
+const INPUT_RULES = ['deliver', 'signal'];
+/** Whether guests only watch this program: members type into it and signal it. */
+export const processWatchOnly = proc => INPUT_RULES.every(k => proc?.permissions?.[k] === 'members');
+/**
+ * The process-tree update that makes a program watch-only for guests, or gives it back the
+ * page's rules for typing and signals (`defaults`: roomProcessPermissions for the page's guests).
+ */
+export function processAccessUpdate(pid, watchOnly, defaults = {}) {
+  const permissions = Object.fromEntries(INPUT_RULES.map(k => [k, watchOnly ? 'members' : defaults[k] ?? 'writers']));
+  return { topic: 'procs', command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid, permissions } } };
+}
+
 /** Plain words for a moderation refusal code, or null when it is not one. */
 export function moderationRefusal(code) {
   const text = String(code ?? '');
-  if (text.includes('wm:guest_read_only')) return 'An administrator made this window watch-only for guests.';
+  if (text.includes('wm:guest_read_only') || /proc:(?:deliver|signal)_denied/u.test(text)) return 'An administrator made this window watch-only for guests.';
   if (text.includes('wm:room_full')) return 'The shared desktop is full. Close one of your windows, or open this one just for you.';
   if (text.includes('wm:window_limit')) return 'You have as many shared windows as you can have. Close one first.';
   if (text.includes('sudo:voter_not_allowed')) return 'Only members of this page ask for root or vote on it.';
@@ -228,7 +242,9 @@ async function openPanel(ctx) {
 function panelBody(ctx, { admission, names, bindings }, refresh) {
   const role = roleOf({ admission, names });
   const wm = ctx.wm();
-  const watchOnly = Object.values(wm?.windows ?? {}).filter(w => w.guests === 'read').map(w => w.title || w.id);
+  const procs = ctx.procs() ?? {};
+  const watchOnly = Object.values(wm?.windows ?? {})
+    .filter(w => w.guests === 'read' || (w.pid && processWatchOnly(procs[w.pid]))).map(w => w.title || w.id);
   const out = [
     el('p', {}, badge(role.label, role.tone), ' ', role.why),
     el('ul', { class: 'mod-rights' }, ...rightsOf({ admission, names, watchOnly }).map(line => el('li', {},
@@ -329,22 +345,30 @@ function adminSections(ctx, { admission, bindings, wm }, refresh) {
     el('div', { class: 'mod-row' }, limits),
     el('p', { class: 'mod-note', text: 'A guest is one browser. Someone who clears it comes back as a new guest with a new name: to make bans stick, let only signed-in visitors use the page, and keep guest limits strict.' })));
 
-  // Watch-only app windows
-  const apps = Object.values(wm?.windows ?? {}).filter(w => w.kind === 'gui' && !w.pid);
-  if (apps.length) {
-    const rows = apps.map(w => {
+  // Watch-only for guests: app windows in the window manager, programs in the process tree.
+  // The Shared Terminal's command line is not a program: it follows the page setting above.
+  const procs = ctx.procs() ?? {};
+  const live = pid => procs[pid] && !['exited', 'killed'].includes(procs[pid].status);
+  const shown = Object.values(wm?.windows ?? {}).filter(w => (w.kind === 'gui' && !w.pid) || (w.pid && live(w.pid)));
+  if (shown.length) {
+    const rows = shown.map(w => {
       const box = el('input', { type: 'checkbox', id: `mod-watch-${w.id}` });
-      box.checked = w.guests === 'read';
+      box.checked = w.pid ? processWatchOnly(procs[w.pid]) : w.guests === 'read';
       box.addEventListener('change', act('Watch-only', async () => {
-        await submit(session, [{ topic: 'wm', command: 'setWindowAccess', input: { command: 'setWindowAccess', arguments: { id: w.id, guests: box.checked ? 'read' : 'write' } } }],
-          `access.${w.id}.${crypto.randomUUID().slice(0, 8)}`);
+        const op = `access.${w.id}.${crypto.randomUUID().slice(0, 8)}`;
+        if (w.pid) {
+          const defaults = box.checked ? {} : (await import('@tendriller/kit/helpers/provisional-proc')).roomProcessPermissions(admission.guests);
+          await submit(session, [processAccessUpdate(w.pid, box.checked, defaults)], op);
+        } else {
+          await submit(session, [{ topic: 'wm', command: 'setWindowAccess', input: { command: 'setWindowAccess', arguments: { id: w.id, guests: box.checked ? 'read' : 'write' } } }], op);
+        }
         ctx.onChanged?.();
         return `${w.title || w.id} is ${box.checked ? 'watch-only for guests' : 'open to guests again'}.`;
       }, refresh));
       return el('label', { class: 'mod-row', for: box.id }, box, w.title || w.id);
     });
     sections.push(el('section', { class: 'mod-section', 'aria-label': 'Watch-only windows' }, el('h3', { text: 'Watch-only for guests' }), ...rows,
-      el('p', { class: 'mod-note', text: 'App windows only. Terminals follow the page setting above.' })));
+      el('p', { class: 'mod-note', text: 'Guests see these windows but cannot type, click or stop them. The Shared Terminal’s command line follows the page setting above.' })));
   }
   return sections;
 }
