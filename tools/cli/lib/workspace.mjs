@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { bareUrlForPage } from './page-urls.mjs';
+import { reportProgress } from './progress.mjs';
 import { hasPageModule, pageSource } from './templates.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
@@ -778,7 +779,9 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
     /** Everything a page module needs; it never sees the agent token or private key bytes. */
     async pageContext(ref, { signal, report = () => {}, roster, broadcasts } = {}) {
       const page = await workspace.page(ref), agent = await getClient(), shared = await workspace.signer(), { wrapKey: wrap } = await workspace.wrapKeys();
-      const host = agent.page(page.id, { applicationId: page.application.id });
+      const pageClient = agent.page(page.id, { applicationId: page.application.id });
+      // Each answered host request is progress: a publication's uploads keep its invocation alive
+      const host = { ...pageClient, request: (path, options) => pageClient.request(path, options).finally(() => reportProgress({ step: 'host', path: String(path).split('?')[0] })) };
       const privatePath = name => {
         if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name)) throw failure('invalid_private_name', 'Private record names are plain file names.');
         return join(page.directory, name);

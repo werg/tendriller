@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPageDomain } from './page-domain.mjs';
+import { reportProgress } from './progress.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
 import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
@@ -1084,6 +1085,7 @@ export async function publishFromCommit(workspace, slug, { session, repo, branch
 
 const timed = async (timings, label, run) => {
   const started = performance.now();
+  reportProgress({ step: label });
   try { return await run(); } finally { timings[label] = Math.round(performance.now() - started); }
 };
 

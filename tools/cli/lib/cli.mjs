@@ -22,6 +22,7 @@ import { tunnelCommand } from './tunnel.mjs';
 import { homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
+import { createInvocationWatchdog, limitBySilence, progressPrinter } from './progress.mjs';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -216,7 +217,9 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
 
 --workspace DIR (or TENDRIL_WORKSPACE) selects the workspace; otherwise the nearest
 tendriller.json above the current folder. --timeout SECONDS bounds an invocation
-(default 30; watch, logs, mcp-stdio and agent run wait until interrupted).
+(default 30; watch, logs, mcp-stdio and agent run wait until interrupted). A build or
+publication (page new|publish|build, …) times out only after --timeout seconds without
+progress (default 300), within an hour overall; it prints {"progress":…} lines to stderr.
 --pretty formats JSON. Session commands attach to the page owner inside tendril
 agent run; detaching never stops it, and attach failure never opens a second signer.
 Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
@@ -1147,6 +1150,8 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
 }
 
 const KEY_RE = /^[0-9a-f]{3904}$/u;
+/** The overall bound of a build or publication, which otherwise times out only on silence. */
+const BUILD_CAP_SECONDS = 3600;
 const PASSKEY_ACTIONS = ['status', 'account', 'page', 'off', 'remove'];
 /**
  * Passkey unlock of one page. The offer (`account`, `page` or `off`) is a build setting the page's
@@ -1397,7 +1402,13 @@ export async function main(argv, { attach } = {}) {
   const lifetime = new AbortController();
   const abort = () => lifetime.abort(Object.assign(Error('Invocation interrupted; inspect the original operation before retrying'), { code: 'invocation_interrupted' }));
   process.once('SIGINT', abort); process.once('SIGTERM', abort);
-  const timer = seconds && !(cmd === 'session' && args[0] === 'wait') ? setTimeout(() => lifetime.abort(Object.assign(Error('Invocation timed out; inspect or retry the original operation'), { code: 'invocation_timeout' })), seconds * 1000) : undefined;
+  // A build or publication times out on silence, not on duration: each progress report (a module
+  // the bundler resolved or loaded) restarts --timeout, and the invocation is capped at an hour.
+  const limited = seconds && !(cmd === 'session' && args[0] === 'wait');
+  const onExpire = error => lifetime.abort(error);
+  const stopLimit = !limited ? () => {}
+    : builds ? limitBySilence({ silenceMs: seconds * 1000, capMs: Math.max(BUILD_CAP_SECONDS, seconds) * 1000, onExpire, onEvent: progressPrinter(text => { process.stderr.write(text); }) })
+      : createInvocationWatchdog({ silenceMs: seconds * 1000, onExpire }).stop;
   const emit = async value => {
     if (!process.stdout.write(jsonText(value, flags.pretty) + '\n')) await once(process.stdout, 'drain', { signal: lifetime.signal });
   };
@@ -1448,7 +1459,7 @@ export async function main(argv, { attach } = {}) {
     }
     throw error;
   } finally {
-    clearTimeout(timer); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
+    stopLimit(); process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
   }
 }
 
