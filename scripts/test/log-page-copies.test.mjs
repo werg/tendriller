@@ -509,7 +509,14 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   const admission = admissionExtensions(owner.app).methods;
   await admission['admission.access']('write');
   await new Promise(r => setTimeout(r, 2));
-  await admission['admission.guests']({ limits: { perAccount: 2 } });
+  // The service meters guests in fixed windows of wall time (`floor(now / windowMs)`) and a
+  // refused write stays in its author's outbox, retried at every sync: past a window boundary it
+  // is admitted. With the default minute window the test straddled one about once in ten runs.
+  // A day window that the test never starts near the end of keeps every write in one window.
+  const windowMs = 86_400_000;
+  const leftMs = windowMs - (Date.now() % windowMs);
+  if (leftMs < 200_000) await new Promise(r => setTimeout(r, leftMs + 10));
+  await admission['admission.guests']({ limits: { perAccount: 2, windowMs } });
 
   const visitor = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: guestImports, topics: guestTopics, privateLog: false, fetch: host.fetchAs('acct:visitor'), builtins, syncIntervalMs: 0 });
   assert.equal(visitor.joined, false);
@@ -521,9 +528,13 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   // No device record for the visitor on the log
   assert.equal((await owner.app.members()).some(m => m.principalHex === visitor.identity.publicKeyHex), false);
   // Past the account's limit the service refuses it
-  await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
-  await visitor.app.write('book', 'sign', { text: 'three' });
+  const secondWrite = await (await visitor.app.write('book', 'sign', { text: 'two' })).finalized();
+  assert.equal(secondWrite.outcome, 'accepted', secondWrite.rejectionCode);
+  const third = await visitor.app.write('book', 'sign', { text: 'three' });
+  // Pushed and refused (INGRESS_RATE_LIMITED is retryable: it stays held, never accepted)
   await handKeys(visitor);
+  await visitor.app.sync();
+  assert.equal((await third.inspect()).status, 'provisional');
   await owner.app.sync();
   assert.equal((await owner.app.query('book', null)).length, 2);
 
