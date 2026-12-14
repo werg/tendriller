@@ -93,7 +93,7 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 Both local `tendril mcp-stdio` and Hosted `/mcp` expose direct sandbox & studio tools:
 - **VFS:** `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` (preview by default; `preview: false` + stable `operationId` to commit)
 - **Processes & builds:** `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`, `page_proc_fork`, `page_presence_announce`, `page_build`, `page_tool_run`, `page_os_preview`
-- **Named Forks Gallery:** Click **🌿 Forks** in Desktop (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
+- **Named Forks Gallery:** Open **Remix workspace** in the Desktop's Apps drawer (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
 ## Outbound HTTP (`await_http`)
 
