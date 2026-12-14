@@ -350,9 +350,11 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
   for (const ws of sockets) {
     const state = signalSocketState(tendril, ws);
     if (state === null || state.logId !== logId || !forSignalSocket(item, state.signerHex)) continue;
-    // A listener removed since it connected hears nothing more
-    if (!(await relay.service.canReadLog(logId, state.signerHex).catch(() => false))) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
-    try { ws.send(encodeLogWire({ ring: room.id, cursor: item.seq, signals: [item] })); } catch { /* closing */ }
+    // As this listener may see it: a listener removed since it connected hears nothing more, and a
+    // guest's change notice names no private domain, id or write count (Chronolog's `noticeForGuest`)
+    const seen = await relay.service.signalFor(logId, state.signerHex, item).catch(() => null);
+    if (seen === null) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
+    try { ws.send(encodeLogWire({ ring: room.id, cursor: item.seq, signals: [seen] })); } catch { /* closing */ }
   }
 }
 
@@ -376,8 +378,9 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   try {
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
-    const { signerHex } = await signalHost(tendril).host.service.authorizeSignalWatch(request);
-    const answer = signalRoom(tendril).read(signerHex, request.body);
+    const { service } = signalHost(tendril).host;
+    const { signerHex } = await service.authorizeSignalWatch(request);
+    const answer = await signalRoom(tendril).read(signerHex, request.body, item => service.signalFor(request.logId, signerHex, item));
     ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex, ring: answer.ring } satisfies SignalSocketState);
     ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals.filter(item => forSignalSocket(item, signerHex)) }));
   } catch (err) {

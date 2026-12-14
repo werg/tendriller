@@ -1,4 +1,4 @@
-import type { RelayedSignal } from '@chronolog/peer-session/log-service';
+import { LOG_CHANGED_SIGNAL, type RelayedSignal } from '@chronolog/peer-session/log-service';
 
 /** How long the relay holds a signal (Chronolog's `SIGNAL_TTL_MS`). */
 const SIGNAL_TTL_MS = 120_000;
@@ -22,13 +22,30 @@ export class NotarySignalRoom {
     return item;
   }
 
-  /** Signals after the reader's cursor (all held, from another ring) addressed to it or to everyone, not its own. */
-  read(signerHex: string, body: { ring?: unknown; after?: unknown } | null | undefined) {
-    const after = body?.ring === this.id && typeof body.after === 'number' && Number.isSafeInteger(body.after) ? body.after : 0;
+  /**
+   * Signals after the reader's cursor (all held, from another ring) addressed to it or to everyone,
+   * not its own. Each `$log` change notice is replayed as `notice` gives it for this reader (the
+   * service's `signalFor`: a guest's names no private domain, id or write count; null drops it).
+   */
+  async read(
+    signerHex: string,
+    body: { ring?: unknown; after?: unknown } | null | undefined,
+    notice: (signal: RelayedSignal) => Promise<RelayedSignal | null>,
+  ) {
+    let cursor = body?.ring === this.id && typeof body.after === 'number' && Number.isSafeInteger(body.after) ? body.after : 0;
     const since = Date.now() - SIGNAL_TTL_MS;
-    const signals = this.items.filter(
-      (s) => s.sentAtMs >= since && s.seq > after && s.from !== signerHex && (s.to === null || s.to === signerHex),
-    );
+    const signals: RelayedSignal[] = [];
+    // Until the ring holds nothing newer: a signal appended while a notice was checked is in the
+    // answer, since the socket is not yet listed for pushes
+    while (cursor < this.cursor) {
+      const upTo = this.cursor;
+      const due = this.items.filter((s) => s.sentAtMs >= since && s.seq > cursor && s.seq <= upTo && s.from !== signerHex && (s.to === null || s.to === signerHex));
+      for (const s of due) {
+        const seen = s.topic === LOG_CHANGED_SIGNAL ? await notice(s) : s;
+        if (seen !== null) signals.push(seen);
+      }
+      cursor = upTo;
+    }
     return { ring: this.id, cursor: this.cursor, signals };
   }
 }
