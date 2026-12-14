@@ -1,4 +1,5 @@
 import { executableBytes } from '@tendriller/kit/helpers/wasm-builder';
+import { reportCard } from '@tendriller/kit/helpers/interaction';
 import { fingerprint } from './app-saves.mjs';
 
 const chunk = 24 * 1024;
@@ -50,7 +51,27 @@ export async function inspectPackage(bytes) {
     module,
     build: await fingerprint(bytes),
     length: stateBytes + width * height * 4,
+    ...(await packageProfile(doc)),
   };
+}
+
+// A commutation profile names the package it measured: these bytes without
+// the profile, as the packager writes them. The caller passes profileBuild
+// with the profile, so one measured for another build is ignored. It only
+// guides this browser's own proposals. See rebasePlan in the kit.
+async function packageProfile(doc) {
+  if (doc.profile === undefined) return { profile: null, profileBuild: null };
+  const { profile, ...rest } = doc;
+  return { profile, profileBuild: await fingerprint(new TextEncoder().encode(JSON.stringify(rest) + '\n')) };
+}
+
+// What this app can do here: every portable window rewinds, forks and
+// verifies a step. Merging and commutation come from the profile.
+export function packageCard({ profile, profileBuild }) {
+  return reportCard({ build: profileBuild, profile, rewind: true, fork: true, verify: true });
+}
+export function cardText(card) {
+  return card.rows.map(([name, ok]) => name + ' ' + (ok ? '✓' : '–')).join(' · ') + '\n' + card.commutation;
 }
 
 export async function loadPackage(os, pkg) {
@@ -143,7 +164,9 @@ export function packageShelf({ os, session, launch, command, admin, shared, pack
             app.title +
             ' for everyone in this room?\n' +
             app.build +
-            '\nOnly install trusted Wasm. Existing windows keep their original version.'
+            '\n\nWhat this app can do here\n' +
+            cardText(packageCard(app)) +
+            '\n\nOnly install trusted Wasm. Existing windows keep their original version.'
         )
       )
         return '';

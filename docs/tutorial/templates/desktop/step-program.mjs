@@ -1,4 +1,5 @@
 import { intervening } from './rebase.mjs';
+import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/helpers/derived-command';
 export function validStep(previous,args) {
   if(!Array.isArray(args)||args.length!==3||!args.every(Number.isInteger))return false;
@@ -83,6 +84,7 @@ export async function submitStep(session, win, client, args, {
   allowOrdered = () => false,
   compare = input => session.extensions.call('compute.compare', [input]),
   live = () => true,
+  profile = async () => null,
 } = {}) {
   const base = win.points.at(-1)?.id;
   try {
@@ -114,9 +116,26 @@ export async function submitStep(session, win, client, args, {
       return {applied:false,unavailable:error.refusal};
     }
   }
+  // The package's commutation profile decides only what this browser runs
+  // next. 'skip' runs the proposal once at the head instead of both orders at
+  // every checkpoint. 'review' holds it without running anything. The reducer
+  // re-executes the proposal and checks its digest either way.
+  let plan = { decision:'experiment' };
+  try {
+    const known = await profile();
+    const view = await session.readView();
+    let next;
+    try { next = (await view.query('wm',{query:'wm',arguments:{}})).windows[id]; }
+    finally { view.release(); }
+    const path = next?.build === build && intervening(next.points, base);
+    if (path && path.every(p => p.action?.command))
+      plan = rebasePlan(known?.profile, known?.profileBuild, path.map(p => p.action.command), args);
+  } catch { /* Without a plan, compare both orders. */ }
+  if (plan.decision === 'review') return { applied:false, review:plan };
   let report;
-  try { report = await compare({ id, build, base, args }); }
+  try { report = await compare({ id, build, base, args, predict:plan.decision === 'skip' }); }
   catch (error) { return { applied:false, unavailable:error.message }; }
+  if (report.predicted) report.plan = plan;
   if (!report.exact || !live()) return { ...report, applied:false };
   const next = { ...win, points:[{id:report.head}] };
   try {
