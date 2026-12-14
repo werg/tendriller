@@ -7,6 +7,17 @@ import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.mjs';
+import { setGrant } from '../../session/log-grants.mjs';
+
+/**
+ * Who writes in the OS domain without joining (`anyone`, `signed-in`, or null: nobody): a `writer`
+ * grant on `domain:os`, not the page, so visitors write as guests (within the guest limits) and
+ * never become members.
+ */
+async function setOsGuestWrites(app, who) {
+  const want = who === 'anyone' ? '@anyone' : who === 'signed-in' ? '@signed-in' : null;
+  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'domain:os');
+}
 import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
@@ -99,7 +110,7 @@ const newFixture = async t => {
   }
   const owner = await open(identity);
   await bindPageTopics(owner, { cas: owner.cas, topics, imports });
-  await owner.setGuestWrites({ who: 'anyone', topics: null });
+  await setOsGuestWrites(owner, 'anyone');
   await owner.sync();
   return { owner, open, identity, host };
 };
@@ -171,7 +182,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
   })).ok, true);
-  await owner.setGuestWrites({ who: 'signed-in', topics: null });
+  await setOsGuestWrites(owner, 'signed-in');
   const store = new MemoryBytesStore();
   const reader = await open(createLogIdentity(), store);
   assert.equal(reader.can('write'), false);
@@ -219,10 +230,10 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
   assert.deepEqual(await store.entries(), entries);
   const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'tui-repl', kind: 'tui', title: 'Shared copy' } };
-  await owner.setGuestWrites(null);
+  await setOsGuestWrites(owner, null);
   await reader.sync();
   await assert.rejects(scratch.methods['sandbox.shareDesktopProcess'](share), /Sign in/);
-  await owner.setGuestWrites({ who: 'anyone', topics: null });
+  await setOsGuestWrites(owner, 'anyone');
   await reader.sync();
   assert.equal((await scratch.methods['sandbox.reset']()).ok, true);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot]), /BRANCH_CLOSED/);
@@ -293,7 +304,9 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
       [principalOf(owner.publicKeyHex)]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
-  await bindOsServices(owner, { name: 'desktop' });
+  // The guest here is anonymous (no sign-in on its facts): by default only members and signed-in
+  // guests ask for root or vote (an anonymous key costs nothing), so this page lets anyone
+  await bindOsServices(owner, { name: 'desktop', voters: 'anyone' });
   await owner.sync();
   await guest.sync();
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello', from: 'forged' }))).rejectionCode, 'mail:invalid_message');
