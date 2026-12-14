@@ -16,7 +16,7 @@ import {
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
-import { forkOrigin, keepFollowPlace, seedForkLog } from './log-forks.mjs';
+import { forkOrigin, keepFollowPlace, layoutTopics, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
@@ -466,6 +466,7 @@ export async function openLogPage({
       !Number.isSafeInteger(builders.threshold ?? 1) || (builders.threshold ?? 1) < 1 ||
       (builders.threshold ?? 1) > new Set(builders.builders).size))
     throw Object.assign(Error('Choose a quorum of distinct builder signing keys.'), { code: 'PAGE_BUILDERS_INVALID' });
+  const namesNoTopics = Object.keys(topics ?? {}).length === 0;
   const derive = compute === undefined ? pageDerive(givenDerive) :
     { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'deferred' : false };
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
@@ -551,7 +552,8 @@ export async function openLogPage({
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     genesis = await createLog(opener, {
       creator: identity, watermarkLagMs,
-      domains: pageLogDomains({ topics, privateLog, group, groups, groupIds }),
+      // A Worker that names no topics (a private release's generic Worker) creates a copy with its parent's
+      domains: pageLogDomains({ topics: namesNoTopics && seed?.layout ? layoutTopics(seed.layout) : topics, privateLog, group, groups, groupIds }),
       admissionPreset: 'attestedAdmission',
       trustedIssuers: [page.notaryPublicKeyHex],
       defaultSelfAdmitRole: 'writer',
@@ -699,7 +701,7 @@ export async function openLogPage({
       }
     };
     // Seed a copy (or finish seeding one) before the app's own programs are bound
-    const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports }) : null;
+    const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports, programs: namesNoTopics }) : null;
     await bindTopics();
     await seeding?.finish?.();
     // Keeping roles in step is housekeeping: a refusal (a role only the creator may change) never
