@@ -68,6 +68,9 @@ export async function checkModeration(owner, open, { publicUrl }) {
     return listed;
   }, { timeout: 60_000, intervals: [1000, 2000, 4000] }).toBe(1);
 
+  // Ada sees the guest's presence (live signals, not facts)
+  await expect(owner.locator('#presence-list')).toContainText(name, { timeout: 60_000 });
+
   // 3. Terminals for members only: the guest's panel says so
   {
     const dialog = await whoCan(owner);
@@ -109,6 +112,8 @@ export async function checkModeration(owner, open, { publicUrl }) {
   }
   for (const tab of [owner, guest]) await expect(tab.locator(life)).toHaveCount(0, { timeout: 60_000 });
   await expectRole(guest, 'Banned', { 'Change anything shared': false });
+  // Every device refuses a banned key's live signals too: its presence ages out and does not come back
+  await expect(owner.locator('#presence-list')).not.toContainText(name, { timeout: 150_000 });
 
   // 6. A banned guest's window never reaches the shared desktop
   await guest.goto('about:blank');
@@ -116,6 +121,7 @@ export async function checkModeration(owner, open, { publicUrl }) {
   await guest.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length === 1, null, { timeout: 90_000 });
   await owner.waitForTimeout(10_000);
   await expect(owner.locator(life)).toHaveCount(0);
+  await expect(owner.locator('#presence-list')).not.toContainText(name);
 
   // 7. Unban: the guest may use the page again
   {
