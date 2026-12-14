@@ -1414,6 +1414,10 @@ export async function upgradeWorkspace(root, {
       const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
       const installed = await readJson(join(dir, 'composition.json'), true);
       let baseline = null, baselineSource = null;
+      // Kept on purpose: workspaces installed from a release before 2026-11-28 have no kit-files.json,
+      // and they live on people's own disks, where no migration reaches them. Nothing produces them
+      // any more (every release kit since writes kit-files.json). Remove this, and kitOwnedFiles'
+      // no-manifest branch, once the CLI stops accepting kits from before that release.
       if (previousKit) {
         const previousStage = await stageKit(dir, previousKit, 'Previous kit'); staged.push(previousStage);
         const previous = await verifiedKit(previousStage.dir, 'Previous kit');
