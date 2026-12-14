@@ -115,7 +115,11 @@ async function runCli({ cwd, preload, cli, args, expectFail = false, timeout = 1
   }
 }
 
-test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, selective @handle wakeup & restart durability', { timeout: 115_000 }, async t => {
+// One dependent scenario on the packed workerd host: two `tendril agent run` starts and some fifteen
+// CLI processes, each a fresh Node start. It takes about 50 s on an idle machine and about 2.5 times
+// that at gate load. The phases build on each other, and most of the cost is the host, workspace and
+// hub setup they share, so splitting would repeat it. test:ci runs this file alone with a 300 s limit.
+test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, selective @handle wakeup & restart durability', { timeout: 280_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tagent-dx-'));
   const app = join(directory, 'workspace');
   const engine = join(directory, 'engine');
@@ -278,11 +282,13 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
   //    Spawn TWO real concurrent `tendril hub wait --handle` processes against the same daemon.
   const waitReview = spawnCliJson({
     cwd: app, preload, cli,
-    args: ['hub', 'wait', '--page', 'hub', '--handle', 'review-pilot', '--timeout', '25'],
+    args: ['hub', 'wait', '--page', 'hub', '--handle', 'review-pilot', '--timeout', '60'],
   });
   const waitBuild = spawnCliJson({
     cwd: app, preload, cli,
-    args: ['hub', 'wait', '--page', 'hub', '--handle', 'build-captain', '--timeout', '6'],
+    // Long enough to outlast its own start and the routine-update check under load, short enough
+    // to prove it stays asleep through the addressed message
+    args: ['hub', 'wait', '--page', 'hub', '--handle', 'build-captain', '--timeout', '15'],
   });
   spawnedWaiters.push(waitReview, waitBuild);
   await new Promise(r => setTimeout(r, 1_500));

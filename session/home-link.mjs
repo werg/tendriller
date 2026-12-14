@@ -66,7 +66,16 @@ function askHome(win, { homeUrl, purpose, logId, pageId, onSecret, onState = () 
   }
   win.addEventListener('message', onMessage);
   timer = setInterval(() => { if (popup.closed) finish(Object.assign(Error('Home closed before confirming.'), { code: 'HOME_CLOSED' })); }, 500);
-  return { ready, close() { try { popup.close(); } catch {} finish(Object.assign(Error('Cancelled.'), { code: 'HOME_CANCELLED' })); } };
+  return {
+    ready,
+    close() {
+      // Home already sent the secret and this page is using it: the keys it opens are what closes the
+      // view asking here, so finish and tell Home rather than leave its window waiting
+      if (busy) return;
+      try { popup.close(); } catch {}
+      finish(Object.assign(Error('Cancelled.'), { code: 'HOME_CANCELLED' }));
+    },
+  };
 }
 
 /**
@@ -86,13 +95,17 @@ export async function pageHome(configuration, win = globalThis) {
 /**
  * Ask Home to open this page on this device (it waits for keys; the page is linked to Home).
  * `pageId`: this page's id, which Home checks with the host for a page linked while Home was closed.
+ * `logId`: this page's log, when the caller knows it (Home then opens at once).
  */
-export function requestHomeUnlock(session, homeUrl, { onState, pageId, win = globalThis } = {}) {
-  const asked = (async () => {
-    const state = await session.extensions.call('admission.state', []);
-    return askHome(win, { homeUrl, purpose: 'unlock', logId: state.logId, pageId, onState,
-      onSecret: secret => session.extensions.call('admission.keyring.unlock', [secret]) });
-  })();
+export function requestHomeUnlock(session, homeUrl, { onState, pageId, logId = null, win = globalThis } = {}) {
+  const ask = id => askHome(win, { homeUrl, purpose: 'unlock', logId: id, pageId, onState,
+    onSecret: secret => session.extensions.call('admission.keyring.unlock', [secret]) });
+  // With the page log known (`logId`), Home opens within the click that asked: a browser may block a
+  // pop-up opened after waiting on the page's Worker
+  let asked;
+  if (HEX64.test(logId ?? '')) {
+    try { asked = Promise.resolve(ask(logId)); } catch (error) { asked = Promise.reject(error); }
+  } else asked = session.extensions.call('admission.state', []).then(state => ask(state.logId));
   let current;
   return {
     ready: asked.then(a => { current = a; return a.ready; }),
