@@ -16,7 +16,7 @@ import { badge, button, toast } from './desktop-design.mjs';
 import { showInvite } from './invite.mjs';
 import { mountWindowPresence, renderWindowAvatars } from './presence-ui.mjs';
 import { startTour, waitForState } from './tour.mjs';
-import { createSyncTally, networkSummary, pauseHostSync } from '@tendriller/kit/helpers/network-status';
+import { canPauseNetwork, createSyncTally, networkSummary, pauseNetwork } from '@tendriller/kit/helpers/network-status';
 import { createOfflineGrace } from './offline-grace.mjs';
 
 const STYLE = `
@@ -56,11 +56,11 @@ function installStyle(doc = document) {
 }
 
 const DISMISSED = 'chronolog-desktop.alone-dismissed';
-const toneOf = state => ({ offline: 'warn', paused: 'warn', alone: 'neutral', relay: 'info', direct: 'ok', mixed: 'shared' })[state] ?? 'neutral';
+const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', alone: 'neutral', relay: 'info', direct: 'ok', mixed: 'shared' })[state] ?? 'neutral';
 
 /**
  * Mount the Desktop's "together" parts. The page gives:
- *   session              the page session (presence, peers, status, setOnline)
+ *   session              the page session (presence, peers, status, network.pause/resume)
  *   tabId, shortWho      this tab's id and the visitor's display name
  *   people()             the other people online (kit presencePeople)
  *   tray                 the status bar element the network indicator goes into (before `before`)
@@ -166,11 +166,15 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   popTitle.textContent = 'Network';
   const popDetail = document.createElement('p');
   const popLinks = document.createElement('ul');
-  const pauseBtn = button('Pause host sync', { size: 'sm', onClick: () => void togglePause() });
+  const popWire = document.createElement('p'); // the session's own counts: open links, the signal stream
+  popWire.dataset.net = 'wire';
+  const pauseBtn = button('Go offline', { size: 'sm', onClick: () => void togglePause() });
   pauseBtn.dataset.net = 'pause';
   const pauseNote = document.createElement('p');
-  pauseNote.textContent = 'Pausing stops syncing with the host: your changes wait on this device. Direct links to other people stay open. To cut everything, turn off this device\'s network.';
-  pop.append(popTitle, popDetail, popLinks, pauseBtn, pauseNote, ...networkExtras);
+  pauseNote.textContent = 'Going offline takes this page off the network, as if this device lost it: direct links close, nothing syncs with the host and live cursors stop. Keep working; your changes wait here and go out when you choose Back online.';
+  // Only a session that can take itself off the network offers it (session.network.pause)
+  pauseBtn.hidden = pauseNote.hidden = !canPauseNetwork(session);
+  pop.append(popTitle, popDetail, popWire, popLinks, pauseBtn, pauseNote, ...networkExtras);
   if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
   (tray?.closest('#computer-chassis') ?? document.body).append(pop);
 
@@ -180,7 +184,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   async function togglePause() {
     pauseBtn.disabled = true;
     try {
-      await pauseHostSync(session, !paused);
+      await pauseNetwork(session, !paused);
       paused = !paused;
     } catch (error) {
       toast(error?.message ?? String(error), { tone: 'danger' });
@@ -194,15 +198,22 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     const status = session.status ?? {};
     const browserOnline = globalThis.navigator?.onLine !== false;
     const hostOnline = status.online !== false;
+    // The session's own word: online, offline (host sync off) or paused (off the network)
+    const network = status.network;
     const others = people();
     const links = linksNow();
     const summary = networkSummary({ people: others, links, meshEnabled: session.peers?.enabled === true,
-      hostOnline, browserOnline, pending: status.pendingOperations ?? 0, hostCanRead: hostCanRead() });
+      network, hostOnline, signalStream: status.signalStream, browserOnline, pending: status.pendingOperations ?? 0, hostCanRead: hostCanRead() });
     const shown = grace.pill(summary, renderNetwork);
     pill.replaceChildren(badge(shown.label, toneOf(shown.state), { title: shown.reconnecting ? 'Reconnecting…' : 'How this page is connected' }));
     pill.dataset.state = shown.reconnecting ? 'reconnecting' : summary.state;
     pill.title = shown.reconnecting ? 'Reconnecting…' : summary.label;
     popDetail.textContent = summary.detail;
+    const wire = [];
+    if (Number.isSafeInteger(status.links)) wire.push(`${status.links} direct link${status.links === 1 ? '' : 's'} open`);
+    if (typeof status.signalStream === 'boolean') wire.push(`live signal stream ${status.signalStream ? 'open' : 'closed'}`);
+    popWire.textContent = wire.length ? 'Now: ' + wire.join(' · ') + '.' : '';
+    popWire.hidden = !wire.length;
     const linked = new Set(links.map(link => link.peer));
     popLinks.replaceChildren(...others.map(person => {
       const li = document.createElement('li');
@@ -210,10 +221,11 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
       return li;
     }));
     popLinks.hidden = !others.length;
-    paused = !hostOnline;
-    pauseBtn.textContent = paused ? 'Resume host sync' : 'Pause host sync';
+    paused = network === 'paused';
+    pauseBtn.textContent = paused ? 'Back online' : 'Go offline';
     pauseBtn.setAttribute('aria-pressed', String(paused));
-    const done = tally.update({ online: browserOnline && hostOnline, pending: status.pendingOperations ?? 0 });
+    const syncing = network === undefined ? hostOnline : network === 'online';
+    const done = tally.update({ online: browserOnline && syncing, pending: status.pendingOperations ?? 0 });
     if (done && !grace.quiet()) toast(`Synced ${done.synced} change${done.synced === 1 ? '' : 's'}`, { tone: 'ok' });
   }
   for (const name of ['online', 'offline']) globalThis.addEventListener?.(name, renderNetwork, { signal: stop.signal });
