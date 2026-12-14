@@ -68,8 +68,9 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       if (data.type === 'ready') { manual = !!data.manual; callbacks.ready(data); }
       else if (data.type === 'changed') callbacks.changed();
       else if (data.type === 'focus') callbacks.focus();
-      // The app document's own title names the frame for screen readers (bridge.mjs label())
-      else if (data.type === 'label') frame.title = frameTitle(app.title, data.title);
+      // The app document's own title names the frame for screen readers (bridge.mjs label()); the
+      // title attribute stays the app's name, which code and tests select frames by
+      else if (data.type === 'label') frame.setAttribute('aria-label', frameTitle(app.title, data.title));
       // The app's own live presence (an exact board cell, a notebook cell): it bubbles to the
       // window's presence (presence-ui.mjs), which checks it like any peer's field
       else if (data.type === 'presence') {
