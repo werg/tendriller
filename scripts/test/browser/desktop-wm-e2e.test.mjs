@@ -1097,6 +1097,17 @@ async function checkLife(a, b) {
   await view(a).locator('.sim-feed li', { hasText: 'stamped a glider gun' }).waitFor({ timeout: 30000 });
   await view(b).locator('[data-tool="draw"]').click();
   console.log('Life gun stamp OK');
+  // Keyboard play: the arrows move a drawing cursor (Shift: 8 cells), Space flips the cell under it
+  await b.mouse.move(0, 0);
+  await view(b).locator('canvas.sim-live').focus();
+  await b.keyboard.press('ArrowDown');
+  for (let i = 0; i < 4; i++) await b.keyboard.press('Shift+ArrowDown');
+  await expect(view(b).locator('canvas.sim-ghost')).toBeVisible();
+  await b.keyboard.press('Space');
+  for (const tab of [a, b]) await expect.poll(async () => (await lifeState(tab, life).catch(() => ({}))).alive, { timeout: 30000 }).toBe(37);
+  await b.keyboard.press('Space');
+  for (const tab of [a, b]) await expect.poll(async () => (await lifeState(tab, life).catch(() => ({}))).alive, { timeout: 30000 }).toBe(36);
+  console.log('Life keyboard cursor OK');
   const start = (await lifeState(a, life)).generation;
   await lifeGeneration(b, life, start);
   await b.context().setOffline(true);
