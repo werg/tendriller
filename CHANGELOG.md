@@ -9,6 +9,18 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: direct links and calls address one session of a device.** Chronolog (multi-session,
+  af2670f1) links every tab and process of a device on its own. `attachment.rtc` and
+  `nativePeerHandles` hold one handle per linked session (`peerSession`).
+  `getPeer(peer, session?)`, `connect(peer, session?)` and `release(peer, session?)` take the
+  session, and `peers.connect`/`peers.release` hold per member. `pagePresence` gains `members()`
+  (each online session of the other devices) while `entries()` still shows a device once.
+  `callParticipants` lists one participant per device with the `session` in the call. The call
+  room and `followCall` hold and attach the link to that session, never another tab's.
+- `ensureAgentRunning` finds the agent program where `endpoint.json` says it listens (a socket
+  moved off a long workspace path, or loopback TCP). It no longer waits out 15 s for each hub
+  command.
+
 - **Breaking: the page relay is `relaySignalFrame` and `readSignals`.** `pollSignals` (the long
   poll) and `sendSignal` are gone with Chronolog's one relay path. A session holds the page's
   hibernating signal socket and reads `readSignals` (answered at once) only while it cannot. The
