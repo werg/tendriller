@@ -148,6 +148,25 @@ const A11Y_CSS = `
   .wm-badge::before, .os-badge::before { forced-color-adjust: none; background: CanvasText; }
   #window-tabs .wtab.active, .os-btn.primary { outline: 2px solid Highlight; }
   .app-icon { forced-color-adjust: none; }
+  /* States drawn only with a fill vanish in forced colours: outline them */
+  [aria-pressed=true], [aria-checked=true][role=menuitemradio], [aria-selected=true], .palette-item.selected,
+  #window-tabs .wtab[aria-current=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+  :disabled { color: GrayText; }
+}
+/* 200% zoom and small screens. The palette fits a short viewport and its list scrolls. */
+.palette-box { max-height: calc(100dvh - 12vh - 16px); }
+.palette-box .palette-list { flex: 1 1 auto; min-height: 0; max-height: 340px; }
+@media (max-height: 520px) { #cmd-palette { padding-top: 8px; } .palette-box { max-height: calc(100dvh - 16px); } }
+/* A narrow window keeps its title and Close: Share and Fork show only their icon (their words
+   stay for screen readers), other buttons shorten, and the badge and viewer count step aside */
+.wm-titlebar { container: wm-bar / inline-size; }
+.wm-titlebar > button:is([data-action=maximize], [data-action=close]) { flex-shrink: 0; }
+@container wm-bar (max-width: 380px) {
+  .wm-titlebar .wm-badge, .wm-titlebar .wm-viewers { display: none; }
+  .wm-titlebar .wm-sync-pill { max-width: 88px; }
+  .wm-titlebar button:is([data-action=share], [data-action=fork]) { font-size: 0; gap: 0; padding: 0; width: 30px; flex-shrink: 0; }
+  .wm-titlebar button[data-action]:not([data-action=share], [data-action=fork], [data-action=maximize], [data-action=close]) {
+    min-width: 0; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 }`;
 
 // The primitives. Class names are `os-*`; tones come from data-tone.
