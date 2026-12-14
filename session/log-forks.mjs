@@ -219,8 +219,9 @@ async function privateLayout(app, { publicCopy = false } = {}) {
   let bytes = 0;
   for (const [topic, b] of app.session.authority?.latest().registers.bindings ?? new Map()) {
     if (isReleasesTopic(topic) || !keptDomains.has(b.domain)) continue;
+    // The initial state comes along: a topic the copy does not seed (a clean copy) starts from it
     bindings[topic] = { domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports ?? {}, builtins: b.builtins ?? {},
-      ...(b.config !== undefined ? { config: b.config } : {}) };
+      ...(b.initialState !== undefined ? { initialState: b.initialState } : {}), ...(b.config !== undefined ? { config: b.config } : {}) };
     for (const ref of [b.module, ...Object.values(b.imports ?? {})]) {
       const hash = CAS_REF_RE.exec(ref ?? '')?.[1];
       if (!hash || Object.hasOwn(modules, hash)) continue;
@@ -456,6 +457,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
         exportName: pubBinding.exportName,
         imports: pubBinding.imports,
         builtins: pubBinding.builtins,
+        ...(pubBinding.initialState !== undefined ? { initialState: pubBinding.initialState } : {}),
         ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
       });
       if (!rebound.ok) throw refused(rebound.code, `Rebinding ${topic} was refused: ${rebound.code}`);
