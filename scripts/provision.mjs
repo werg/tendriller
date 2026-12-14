@@ -75,7 +75,7 @@ export function deploymentConfig(plan, databaseId, account) {
     ratelimits: [
       ['CREATE_RATE', '101', 5], ['AGENT_RATE', '102', 300], ['PAGE_RATE', '107', 3000],
       ['ACCOUNT_RATE', '108', 6000], ['AUTH_RATE', '104', 20],
-      ['FAILED_AUTH_RATE', '105', 20], ['REPORT_RATE', '106', 5],
+      ['FAILED_AUTH_RATE', '105', 20], ['REPORT_RATE', '106', 5], ['SHARED_RATE', '109', 3000],
     ].map(([name, namespace_id, limit]) => ({ name, namespace_id, simple: { limit, period: 60 } })),
     vars: { PUBLIC_BASE: `https://${plan.service}`, PAGE_BASE_DOMAIN: plan.pages, ...(plan.suffix ? { PAGE_HOST_SUFFIX: plan.suffix } : {}), CLOUDFLARE_ACCOUNT_ID: account },
     routes: [{ pattern: plan.service, custom_domain: true },

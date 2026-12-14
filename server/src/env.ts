@@ -19,6 +19,8 @@ export interface Env {
   AUTH_RATE?: RateLimit;
   FAILED_AUTH_RATE?: RateLimit;
   REPORT_RATE?: RateLimit;
+  /** Shared image nodes and uploads, per requester address (docs/design/SHARED_OS_IMAGE.md). */
+  SHARED_RATE?: RateLimit;
   FILES: R2Bucket;
   ASSETS: Fetcher;
   PUBLIC_BASE: string;
