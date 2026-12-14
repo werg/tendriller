@@ -309,7 +309,7 @@ browsers; it does not send a notification.
 Native senders can use the workspace CLI:
 
 ```sh
-npx tendril --page my-page notify --title 'Review ready' \
+tendril --page my-page notify --title 'Review ready' \
   --body 'Open your page to review the result.' --path '#review' --tag review --badge 1
 ```
 

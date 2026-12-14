@@ -71,7 +71,7 @@ the key the owner's browser proved and the owner granted as that page's device
 email, agent token, page ID or the native device key. The inference
 allowlist is an additional permission to use the native provider budget.
 
-Keep `npm run agent` running. The inference launcher **attaches** to one page of
+Keep `tendril agent run` running. The inference launcher **attaches** to one page of
 that program and never opens a signer or the page's exclusive device store.
 Ctrl-C detaches the launcher only.
 

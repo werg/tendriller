@@ -1315,7 +1315,7 @@ export async function scaffoldTemplate(root, name, { from, extendsName, title, d
 }
 
 /**
- * Copy a template's source into pages/<slug>/ as a source page (`npm run page:new`, or an
+ * Copy a template's source into pages/<slug>/ as a source page (the npm kit's `setup.mjs new`, or an
  * ejected instance) and record where it came from in pages/<slug>/origin.json; its build
  * keeps those params. The folder must be empty apart from an instance.json being ejected.
  */

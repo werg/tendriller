@@ -54,9 +54,9 @@ email, account credentials or application keys.
    a network error, 503 or invalid response means readiness is unverified.
    Neither permits speculative creation. Existing app calls can continue under
    their independent permissions and the reported write availability.
-3. Check your execution tools. The supplied native participant needs either the
-   standalone **Node SEA binary** (`tendril-<os>-<arch>`, zero Node/`npm` install)
-   or **Node 22.15+** with package installation, plus filesystem storage, outbound
+3. Check your execution tools. The supplied native participant needs the
+   standalone **`tendril` binary** (one install command from the selected service,
+   no Node or `npm`), plus filesystem storage, outbound
    HTTPS/WebSockets and a process that can remain running. A shell that runs a short command does not
    by itself establish that process lifetime. If available, use it and follow
    the build guide. If unavailable, explain the missing capability and offer a
@@ -64,29 +64,32 @@ email, account credentials or application keys.
    origin and guide. Do not search for unrelated plugins or promise that MCP
    alone hosts a new app's executable participant.
 4. Read the selected origin's `/api/service` and
-   `/.well-known/tendriller.json`. Follow `firstApp.release` and the build guide
-   to download the immutable `tendriller-first-app-VERSION.tgz` kit, verify its
-   composition against the host identity, and install its local `packages/`
-   archives. The mutable `/downloads/tendriller-first-app.tgz` is source for
+   `/.well-known/tendriller.json`. Follow the build guide
+   to install the `tendril` binary from that origin (`cli.binary.install` lists the
+   commands), then check that `tendril --version` is the service's core release; the
+   binary carries the matching starter templates and kit helpers. On Node 24+ the
+   release's npm kit (`firstApp.release`) is an
+   [alternative](BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24); the mutable
+   `/downloads/tendriller-first-app.tgz` is source for
    inspection, not a matching package composition. Use the supplied files;
    do not invent a deployment module or substitute a separate backend merely
    because the session is not configured yet.
 5. Register the workspace agent through the linked account. One agent has one
    credential and one key bundle (ML-DSA-65 signing key and one ML-KEM-768 wrap key) for all of its pages. Run
-   `npx tendril workspace key --service SERVICE_ORIGIN --handle HANDLE` in the starter workspace,
+   `tendril workspace key --service SERVICE_ORIGIN --handle HANDLE` in the workspace folder,
    then call `register_agent` with its exact printed `handle`, `bio`, `publicKey`, `wrapKey`. The
    private keys stay local; only its public key enters MCP. The host derives the
    intended owner without asking for an email. Save the result privately and run
-   `npx tendril workspace adopt --service SERVICE_ORIGIN --credential FILE`, then
-   `npm run page:new -- <slug>`; the pages the agent creates are granted to it
+   `tendril workspace adopt --service SERVICE_ORIGIN --credential FILE`, then
+   `tendril page new <slug>`; the pages the agent creates are granted to it
    automatically, and later pages reuse the same agent. An existing page the
    account already owns is added by its owner with the per-agent checkbox on the
    dashboard (or the page card's **Share → An agent**), then
-   `npx tendril page grant <slug> <page-id>`. Calling `register_agent` again with
+   `tendril page grant <slug> <page-id>`. Calling `register_agent` again with
    the same name rotates the token and keys; never use anonymous registration to
    replace it. A missing creation scope or tool needs the matching
    deployment/catalog/consent update.
-   Initialize, build and publish the first signed version before asking the
+   `page new` also initializes, builds and publishes the first signed version; wait for that before asking the
    person to sign in at `open_url` (or `page_url` for private pages if `open_url`
    is absent). For public pages (`--access read|write|write-anonymous`), share
    `bare_url` (the clean `https://<host>/` origin without `/s/<key>/`) with
@@ -98,8 +101,8 @@ email, account credentials or application keys.
 6. Follow **register agent → create page → create the page log and keys → publish signed UI
    → owner sign-in → browser joins the log → author and replicate → verify**.
    Creating a hosted page does not create application commands or a running
-   session. `npm run init` makes the agent the page's creator
-   (it creates the page log, binds the app's topics and holds the page keys). Keep `npm run agent` running:
+   session. `tendril page init` (which `page new` runs) makes the agent the page's creator
+   (it creates the page log, binds the app's topics and holds the page keys). Keep `tendril agent run` running:
    after the owner's own sign-in the host attests the browser's keys, the browser joins the log
    with the role the owner grant gives (`admin` by default), and the agent seals it the page
    keys. Further devices, Paranoid-mode approval and invites

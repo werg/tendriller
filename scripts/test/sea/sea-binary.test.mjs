@@ -1,29 +1,35 @@
 // Real-build test (npm run test:sea, part of check:release; not the core gate, because it downloads the pinned Node and builds for minutes).
 // The built single-file executable, run for real: the release builds it from verified inputs on the pinned Node (scripts/sea.mjs),
 // and this runs the linux-x64 build (or the platform this machine runs): its version, a workspace init with a signing key, a page
-// created from the starter templates it carries, and both the default Oxc Wasm page build and the embedded esbuild-wasm compatibility build.
+// created from the starter templates it carries, both the default Oxc Wasm page build and the embedded esbuild-wasm compatibility build,
+// and `tendril upgrade` against a service whose release names this same executable (current) and then a newer one (replaced, verified).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, chmodSync, copyFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { unpackTarGz } from '../../../contract/archive.mjs';
+import { packTarGz, unpackTarGz } from '../../../contract/archive.mjs';
 import { buildSeaAssets, localSeaComponents, seaPlatforms } from '../../sea.mjs';
 
 const run = promisify(execFile), root = resolve(import.meta.dirname, '../../..');
 const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'.repeat(26);
 const platform = `${process.platform}-${process.arch}`;
 
-async function fakeHost(t) {
+async function fakeHost(t, release = {}) {
   const origin = () => `http://127.0.0.1:${server.address().port}`;
   const pages = [];
   const server = createServer(async (request, response) => {
     let body = ''; for await (const chunk of request) body += chunk;
     const json = (status, value) => { response.statusCode = status; response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
+    // The release the service names for `tendril upgrade` (`release.files` is replaceable by the test).
+    if (request.url === '/.well-known/tendriller.json' && release.files) return json(200, { core_release: release.version, cli: { binary: {
+      version: release.version, checksums: `${origin()}/release/SHA256SUMS`, assets: { [platform]: `${origin()}/release/${release.file}` }, executables: { [platform]: release.executable } } } });
+    if (request.url.startsWith('/release/') && release.files?.has(request.url.slice('/release/'.length))) { response.end(release.files.get(request.url.slice('/release/'.length))); return; }
     const readiness = { schemaVersion: 1, serviceOrigin: origin(), mode: 'open', environment: { id: origin(), kind: 'local', label: 'Local test' },
       build: { coreRelease: 'test', runtimeId: 'a'.repeat(64), sourceCommit: null }, creation: { available: true, code: null, message: 'Open.', nextAction: 'Create.' },
       writes: { available: true, code: null }, readinessUrl: origin() + '/api/readiness', statusUrl: origin() + '/status', checkedAt: new Date().toISOString() };
@@ -107,4 +113,27 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   for (const file of ['index.html', 'page.mjs', 'worker.mjs', 'configuration.json'])
     assert.ok(readFileSync(join(source, 'dist', file)).length > 0, file);
   assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /built inside the executable/);
+
+  // `tendril upgrade`: a service whose release names this very executable reports it current; one naming a newer
+  // executable has it downloaded, checked against SHA256SUMS and swapped in place of the running file.
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+  const assetBytes = readFileSync(join(work, 'out', asset.file));
+  const release = { version: version.tendril, file: asset.file, executable: asset.executable,
+    files: new Map([['SHA256SUMS', `${sha256(assetBytes)}  ${asset.file}\n`], [asset.file, assetBytes]]) };
+  const upgradeHost = await fakeHost(t, release);
+  const current = JSON.parse((await tendril(['upgrade', '--server', upgradeHost])).stdout);
+  assert.deepEqual({ upgraded: current.binary.upgraded, current: current.binary.current }, { upgraded: false, current: true });
+  const installed = join(work, 'installed-tendril'); copyFileSync(binary, installed); chmodSync(installed, 0o755);
+  const newer = Buffer.concat([readFileSync(binary), Buffer.from('\n')]);   // a different executable that still runs
+  const newerAsset = Buffer.from(packTarGz([{ path: asset.executable, bytes: newer, mode: 0o755 }]));
+  release.files = new Map([['SHA256SUMS', `${sha256(newerAsset)}  ${asset.file}\n`], [asset.file, newerAsset]]);
+  const checked = JSON.parse((await run(installed, ['upgrade', '--check', '--server', upgradeHost], { cwd: directory, env, maxBuffer: 64 * 1024 * 1024 })).stdout);
+  assert.deepEqual({ upgraded: checked.binary.upgraded, available: checked.binary.available }, { upgraded: false, available: true });
+  const upgraded = JSON.parse((await run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env, maxBuffer: 64 * 1024 * 1024 })).stdout);
+  assert.equal(upgraded.binary.upgraded, true);
+  assert.equal(sha256(readFileSync(installed)), sha256(newer), 'the running executable was replaced by the verified one');
+  assert.equal(JSON.parse((await run(installed, ['--version'], { env })).stdout).tendril, version.tendril, 'the replaced executable runs');
+  release.files = new Map([['SHA256SUMS', `${'0'.repeat(64)}  ${asset.file}\n`], [asset.file, assetBytes]]);
+  await assert.rejects(run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env }), error => /upgrade_binary_checksum_mismatch/.test(error.stderr));
+  assert.equal(sha256(readFileSync(installed)), sha256(newer), 'a checksum mismatch changes nothing');
 });

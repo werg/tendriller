@@ -3,20 +3,18 @@
 param(
   [Parameter(Mandatory=$true)][string]$AppDirectory,
   [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$TaskName = 'TendrillerAgent',
-  [string]$NodeExe = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+  # The standalone tendril binary (powershell -ExecutionPolicy Bypass -c "irm https://YOUR_SERVICE/install.ps1 | iex").
+  [string]$TendrilExe = (Get-Command tendril -CommandType Application -ErrorAction Stop).Source
 )
 $ErrorActionPreference = 'Stop'
 $directory = (Resolve-Path -LiteralPath $AppDirectory).Path
-$node = (Resolve-Path -LiteralPath $NodeExe).Path
-$launcher = Join-Path $directory 'node_modules\@tendriller\tools\bin\tendril.mjs'
-foreach ($path in @($launcher, (Join-Path $directory 'tendriller.json'))) {
-  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing agent workspace file: $path" }
-}
-$version = & $node --version
-if ($LASTEXITCODE -ne 0 -or ([Version]$version.TrimStart('v')) -lt [Version]'22.15.0') { throw 'The agent program requires Node 22.15 or newer.' }
+$tendril = (Resolve-Path -LiteralPath $TendrilExe).Path
+if (-not (Test-Path -LiteralPath (Join-Path $directory 'tendriller.json') -PathType Leaf)) { throw "Missing agent workspace file: $(Join-Path $directory 'tendriller.json')" }
+& $tendril --version | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "$tendril does not run; reinstall the tendril binary." }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 # Windows paths cannot contain double quotes. Keep both paths individually quoted.
-$action = New-ScheduledTaskAction -Execute $node -Argument "`"$launcher`" agent run" -WorkingDirectory $directory
+$action = New-ScheduledTaskAction -Execute $tendril -Argument 'agent run' -WorkingDirectory $directory
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

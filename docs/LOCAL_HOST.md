@@ -8,7 +8,7 @@ connect an application before creating anything on your production host.
 
 ## 1. Start the selected release
 
-Use Node 22.15+, Git and npm. Clone the current Tendriller repository for the local
+Use Node 24+, Git and npm. Clone the current Tendriller repository for the local
 host runner and install its locked development dependencies. You do not need a
 Cloudflare account, OAuth provider secrets, a Chronolog checkout, or a source
 build of the release.
@@ -60,7 +60,10 @@ sign-in link in the isolated Chromium window.
 
 ## 2. Copy the matching kit into a fresh workspace directory
 
-In another terminal, set `TENDRILLER_DEV_STATE` to the **absolute state path**
+<!-- npm-route -->
+The runner extracts the release's own first-app kit, so this walkthrough runs that
+release's exact `tendril` CLI and templates through npm, on Node 24+ (Node 22 is not
+supported). In another terminal, set `TENDRILLER_DEV_STATE` to the **absolute state path**
 printed by the runner. Use a separate new directory for the test workspace;
 the runner recreates its extracted release directory when restarted.
 
@@ -78,9 +81,16 @@ npm install --ignore-scripts --save-exact \
   "./packages/tendriller-kit-$TENDRILLER_CORE_VERSION.tgz" \
   "./packages/tendriller-tools-$TENDRILLER_CORE_VERSION.tgz" \
   "./packages/$TENDRILLER_SESSION_ARCHIVE"
+
+# Put the kit's CLI on this shell's path; later commands run it as `tendril`.
+export PATH="$PWD/node_modules/.bin:$PATH"
+tendril --version
 ```
 
-The verified universal kit supplies SDK, `@tendriller/kit`, tools (including pinned `esbuild-wasm`), and `@chronolog/peer-session` (events + lazy-loaded `sqlite-cas.wasm` + pure-JS WebRTC) — no native `esbuild` install is required, and you can also run the standalone Node SEA binary (`tendril-<os>-<arch>`) without installing `node_modules`. To try an existing page's source, copy it into
+The verified universal kit supplies SDK, `@tendriller/kit`, tools (including pinned `esbuild-wasm`), and `@chronolog/peer-session` (events + lazy-loaded `sqlite-cas.wasm` + pure-JS WebRTC) — no native `esbuild` install is required.
+<!-- /npm-route -->
+
+To try an existing page's source, copy it into
 `pages/<slug>/` of this fresh workspace. Keep your production workspace,
 credentials and device storage in their original folder. A local workspace has a
 different agent, signing key and application identities.
@@ -97,17 +107,17 @@ dependencies or calling a remote provider.
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
 
-npx tendril workspace init --service https://service.localhost:8790 \
+tendril workspace init --service https://service.localhost:8790 \
   --owner owner@example.test --handle local-agent
-npm run page:new -- notes --template notes --name "Local shared notes"
-npm run init -- notes
-npm run build -- notes
+tendril page new notes --template notes --name "Local shared notes"
 ```
 
 Use the printed service origin if you selected another port. `workspace init`
 performs the ordinary readiness check and registers one agent (one credential,
-one signing key, one wrap key) for the synthetic owner; `page:new` creates the
-page, granted to that agent; `init` creates its keys with the agent as creator.
+one signing key, one wrap key) for the synthetic owner; `page new` creates the
+page, granted to that agent, creates its log and keys with the agent as creator,
+and builds and publishes it (`--no-publish` stops once the log exists; `tendril page build`
+and `page publish` run those steps separately).
 The local host generates its own host attestation key when none is configured. Retain the complete `.tendriller/` directory and the signed
 publication operation ID. A retry in this same workspace resumes the same agent
 and page. To try another release, use a separate host state directory and a
@@ -115,21 +125,23 @@ separate workspace directory.
 
 ## 4. Run the agent program, claim and admit the browser
 
-In a second terminal with the same `NODE_OPTIONS`, start the workspace's one
-long-running program and leave it running, then publish through it:
+In a second terminal with the same `NODE_OPTIONS` and `PATH`, start the workspace's one
+long-running program and leave it running:
 
 ```sh
-npm run agent
-# in the first terminal:
-npm run deploy -- notes
+tendril agent run
 ```
 
-Open the `page_url` returned by `page:new` in the runner's Chromium window. Keep
+After you change the page's source (`tendril page eject notes` first copies the
+template into `pages/notes/`), publish it through the running program from the
+first terminal with `tendril page publish notes`.
+
+Open the `page_url` returned by `page new` in the runner's Chromium window. Keep
 its URL unchanged; the browser handles local port routing. Sign in to the local
 test account first if necessary, claim the page (this also claims the agent), and
 follow the normal browser connection flow. The local host attests the browser's
 device key for the test account; the running agent program (the page's creator
-after `npm run init`) admits it and wraps its keys, and the page connects by
+once `page new` has created its log) admits it and wraps its keys, and the page connects by
 itself, without an approval screen.
 The [build guide](BUILD_AN_APP.md) describes these normal connection steps.
 
@@ -138,13 +150,13 @@ directory, verify the agent program can read it:
 
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
-cd "$TENDRILLER_APP"
-npx tendril --page notes query notes null
+cd "$TENDRILLER_APP" && export PATH="$PWD/node_modules/.bin:$PATH"
+tendril --page notes query notes null
 ```
 
 Also submit a native command and observe it in the browser, reload the browser,
 and check that the original notes remain. Inspect the signed publication with
-`npx tendril --page notes publication`. These checks exercise real host setup,
+`tendril --page notes publication`. These checks exercise real host setup,
 publication, browser admission and connected application state. A successful
 server startup alone does not establish application connectivity.
 
@@ -160,8 +172,8 @@ For the unmodified Shared Notes kit, one retained example is:
 
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
-cd "$TENDRILLER_APP"
-npx tendril --page notes command addNote \
+cd "$TENDRILLER_APP" && export PATH="$PWD/node_modules/.bin:$PATH"
+tendril --page notes command addNote \
   '{"text":"A realistic local review note"}' --operation local-ux-note-1
 ```
 

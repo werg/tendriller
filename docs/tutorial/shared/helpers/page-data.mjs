@@ -1,4 +1,4 @@
-// Agent-first page data. `npm run init -- <slug>` opens the page's log as this agent before any
+// Agent-first page data. `tendril page init <slug>` opens the page's log as this agent before any
 // browser exists: the agent creates the log (its app topics bound to their pinned modules, the
 // app's domain encrypted under a key group unless the page is public), holds the page's keys, and
 // gives the owner's account the owner role once someone claims the page. A browser-first page

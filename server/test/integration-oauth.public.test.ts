@@ -272,14 +272,14 @@ it('provides a complete public MCP onboarding route without browsing or account 
   expect(start.setup.readinessUrl).toBe(origin + '/api/readiness');
   expect(start.setup).toMatchObject({ conversationGuide: origin + '/docs/CONVERSATION_DELIVERY.md',
     conversationWake: 'not-established', conversationNextAction: expect.stringContaining('same existing thread') });
-  expect(start.text).toContain('Node 22.15+');
+  expect(start.text).toContain(`curl -fsSL ${origin}/install.sh | sh`);
   expect(start.text).toContain('register_agent');
   expect(start.text).toContain('tendril workspace adopt');
   expect(start.text).not.toContain('prepare_tendril_setup');
   expect(start.text).not.toContain('https://tendriller.dev');
   expect(start.onboarding.interfaces.create_page.url).toBe(origin + '/api/agent/pages');
   const build = await readGuide({ topic: 'build' });
-  expect(build.text).toContain('npm run page:new');
+  expect(build.text).toContain('tendril page new');
   expect(build.text).toContain(origin + '/downloads/tendriller-first-app.tgz');
   await env.ACCOUNTS.prepare("UPDATE service_state SET mode='creation_paused' WHERE id=1").run();
   clearIsolateCaches();

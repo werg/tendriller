@@ -1,6 +1,6 @@
 # Decide the security scenario
 
-Most Tendriller security settings are chosen once when the page's log is created and managed afterwards with a `tendril` command. The browser shows only simple decisions to people: approve or remove a device, accept an invite, recover with the Home recovery code or passkey. Complexity is the agent's job. Before `npm run init`, work out the app's security scenario, choose the settings below, and tell the person what you chose and why, in plain words ("Only you and people you invite can read this; if you lose every device, your Home recovery code opens it again").
+Most Tendriller security settings are chosen once when the page's log is created and managed afterwards with a `tendril` command. The browser shows only simple decisions to people: approve or remove a device, accept an invite, recover with the Home recovery code or passkey. Complexity is the agent's job. Before `tendril page new` (or `tendril page init`), work out the app's security scenario, choose the settings below, and tell the person what you chose and why, in plain words ("Only you and people you invite can read this; if you lose every device, your Home recovery code opens it again").
 
 See [Membership, admission and key groups](MEMBERSHIP.md) for the mechanics and [Authority and publications](AUTHORITY_AND_PUBLICATIONS.md) for the host's role.
 
@@ -44,7 +44,7 @@ The page log has no fuel tier setting: the unmetered `trusted` tier is not on it
 ### Setup (agent-created page)
 
 ```sh
-npm run init -- <slug> [--access private|read|write|write-anonymous] [--owner-grant reader|writer|admin] [--paranoid]
+tendril page init <slug> [--access private|read|write|write-anonymous] [--owner-grant reader|writer|admin] [--paranoid]
 ```
 
 `tendril page new --template NAME` takes the same flags. `--owner-grant` and `--paranoid` are applied when the agent creates the log; on a `--browser-first` page set them after the first open with `tendril page owner-grant` and `tendril page paranoid`.
@@ -85,7 +85,7 @@ One per-page switch turns off every optimization that trades security for speed:
 - each published file is authorized on every request (no 5-second grant cache);
 - every fold is metered, as on every page log.
 
-`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `npm run init -- <slug> --paranoid` or `tendril page new --paranoid` (`initializePageData({ paranoid: true })`) creates the page paranoid. It applies from the fact onward: members admitted before stay, so review them with `tendril page devices <slug>`. Any admitter may turn it on. Only one of the owner's own devices turns it off: an agent, a passkey keyring or another account's device cannot, and neither can the host.
+`tendril page paranoid <slug> on|off` (an administrator action; no value prints the state), the **Paranoid mode** checkbox in Devices and access, or `admission.paranoid(true)` in the page owner. `tendril page init <slug> --paranoid` or `tendril page new --paranoid` (`initializePageData({ paranoid: true })`) creates the page paranoid. It applies from the fact onward: members admitted before stay, so review them with `tendril page devices <slug>`. Any admitter may turn it on. Only one of the owner's own devices turns it off: an agent, a passkey keyring or another account's device cannot, and neither can the host.
 
 The account setting **Paranoid mode for new pages** (dashboard settings) makes the host refuse any new page that is not paranoid, including pages agents create (`paranoid_required`); `tendril page new` applies it by itself. With it on, the dashboard, `tendril pages` and `tendril status` flag every page you take part in that is not paranoid, and such a page shows you a notice naming what it trades. Your preference is never written to any page log.
 

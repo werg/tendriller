@@ -210,43 +210,6 @@ jobs:
           echo "::error::Test shards: ${{ needs.test.result }}"
           exit 1
 
-  # The supported minimum: the whole check on Node 22.15, with its own build and test caches.
-  node22:
-    name: Check (22.15.0)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - id: deps
-        uses: ./.github/actions/node-modules
-        with:
-          node-version: 22.15.0
-      - uses: ./.github/actions/production-compat
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            .cache/build
-            .cache/tsc
-            .cache/test-results
-          key: check-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
-          restore-keys: check-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
-      - run: rm -f .cache/build/.updated .cache/test-results/.updated
-      - run: npm run check
-      - id: caches
-        if: always()
-        run: if [ -f .cache/build/.updated ] || [ -f .cache/test-results/.updated ]; then echo "updated=true" >> "$GITHUB_OUTPUT"; fi
-      - if: always() && steps.caches.outputs.updated == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            .cache/build
-            .cache/tsc
-            .cache/test-results
-          key: check-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.run_id }}-${{ github.run_attempt }}
-
   # On main (and the weekly full run): the cached build must equal a from-scratch build, byte for
   # byte, so a stale build cache can never ship. Publication requires it.
   build-audit:
@@ -309,9 +272,11 @@ jobs:
       - name: Start Linux audio output for real Web Audio tests
         run: bash scripts/start-ci-audio.sh
       - run: node scripts/test-browser.mjs
-      - name: Qualify the exact immutable first-app kit
-        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz"
-      - name: Qualify the immutable first-app kit without SharedWorker
+      # Both CLI routes: the release's standalone tendril executable (the recommended one) here, and the
+      # npm kit installed on Node 24 in the two runs after it.
+      - name: Qualify the first-app journey with the release's tendril executable
+        run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --tendril-binary
+      - name: Qualify the immutable first-app kit, installed with npm on Node 24, without SharedWorker
         env:
           FIRST_APP_NO_SHARED_WORKER: '1'
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-elected.json
@@ -411,7 +376,7 @@ jobs:
     # Packages the build job's output (the same bytes the test shards check) rather than
     # building again, so it runs beside the shards. A newer PR commit may cancel the longer
     # browser matrix; these are CI artifacts; deployments also require the check, the
-    # Node 22.15 check, the build audit, browser and native jobs.
+    # build audit, browser and native jobs.
     needs: [build]
     runs-on: ubuntu-latest
     permissions:
@@ -550,7 +515,7 @@ jobs:
 
   publish:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-    needs: [check, node22, build-audit, browser, performance, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
+    needs: [check, build-audit, browser, performance, feedback-qualification, native-owner, sql-starter, network-qualification, speech-qualification, artifacts]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml

@@ -70,8 +70,8 @@ Tendriller supports two first-class workflows — pick whichever fits your team:
 
 ### 1. One-time machine setup
 
-Ensure `tendril` is on `PATH` (either the standalone SEA executable `tendril-<os>-<arch>`
-linked at `~/.local/bin/tendril`, or `<workspace>/node_modules/.bin/tendril`) and point your
+Ensure `tendril` is on `PATH` (the standalone binary that the [install command](tools/CLI.md#install)
+puts at `~/.local/bin/tendril`; with the npm kit on Node 24+, the workspace's `node_modules/.bin` directory) and point your
 machine default at your initialized Tendriller workspace:
 
 ```sh
@@ -368,7 +368,7 @@ templates/<name>/domain.mjs …         page source: agent.mjs, setup.mjs, build
                                       worker.mjs, page.mjs, index.html (omitted by an `extends` variant)
 pages/<slug>/instance.json            an instance: template name, version, digest, templateRepo, params, session
 pages/<slug>/dist/                    its build output (gitignored)
-pages/<slug>/…, origin.json           a source page copied from a template (npm run page:new, page eject)
+pages/<slug>/…, origin.json           a source page copied from a template (tendril page eject)
 @tendriller/kit                       versioned UI, worker, media and build helpers templates import
 ```
 
@@ -428,7 +428,7 @@ tendril page sync-template [--std-modules]              # rebuild, republish, up
 
 `page new --template` creates the host page, writes the instance, creates the page's log (this
 agent holds the page keys), builds and publishes in one call, and reports per-step
-`timings`. It accepts the log settings of `npm run init` (`--owner-grant`, `--paranoid`, `--access`).
+`timings`. It accepts the log settings of `tendril page init` (`--owner-grant`, `--paranoid`, `--access`).
 A retry resumes the same page. `sync-template` compares each instance's recorded template
 digest with the template's current files; it republishes the UI and, through the running
 agent program, publishes any reducer import whose CAS hash changed (after a

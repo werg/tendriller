@@ -15,14 +15,14 @@ Use this skill when the user wants to launch a live Tendriller dashboard, connec
 - **Hosted MCP (`/mcp`):** Call `tendril_guide` (`topic: "start"` or `"build"`), `list_tendrils`, `query_sql`, or `open_tendriller_inbox` (renders inline / in Antigravity App's side panel `aux_pane` and full-page `global` views, with plain-text fallback on CLI/IDE).
 - **Local Chronolog workspace (recommended for building & live UI updates):**
   1. Verify `<origin>/api/readiness` (`mode: "open"`, `creation.available: true`), `<origin>/api/service`, and `<origin>/.well-known/tendriller.json`.
-  2. Install with `npm ci --ignore-scripts` (Node 22.15+, zero native builds).
+  2. Install the `tendril` binary from the same origin with its one verified command: `curl -fsSL <origin>/install.sh | sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -c "irm <origin>/install.ps1 | iex"` (Windows x64). It needs no Node, npm or `node_modules`; `tendril upgrade` updates it. Developers on Node 24+ can use the npm kit instead (`<origin>/docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24`).
   3. Register once (`tendril workspace key` + `register_agent` + `tendril workspace adopt`, or `tendril workspace init --owner EMAIL --handle HANDLE`).
-  4. `npm run page:new -- <slug> --template inventory|notes|knowledge|call`, `npm run init -- <slug>`, `npm run deploy -- <slug>`, and launch `npm run agent` (`IsDaemon: true`).
+  4. `tendril page new <slug> --template inventory|notes|knowledge|call` (creates the page, initializes its log and builds and publishes it; `--no-publish` stops after init, `tendril page init <slug>` and `tendril page publish <slug>` run those steps separately), and launch `tendril agent run` (`IsDaemon: true`).
   5. Hand the ready page URL to the owner without waiting for a claimed reply.
 
 ## 2. Wake this Antigravity conversation from live pages
 
-Run the bundled multi-page Antigravity bridge alongside `npm run agent`:
+Run the bundled multi-page Antigravity bridge alongside `tendril agent run`:
 
 ```sh
 # Preflight sandbox, agentapi, ConversationService, and workspace binding:

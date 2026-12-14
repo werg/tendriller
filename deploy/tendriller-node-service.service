@@ -1,5 +1,5 @@
 [Unit]
-Description=Tendriller Node 22+ Self-Hosted Chronolog Log Service
+Description=Tendriller Node 24+ Self-Hosted Chronolog Log Service
 After=network-online.target
 Wants=network-online.target
 

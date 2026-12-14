@@ -8,7 +8,9 @@ Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`,
 
 ## npm cannot write to its cache
 
-If npm reports `ENOENT` or `EACCES` while opening its cache, check the selected
+<!-- npm-route -->
+This applies to the [npm kit on Node 24+](BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24)
+only; the standalone `tendril` binary uses no npm. If npm reports `ENOENT` or `EACCES` while opening its cache, check the selected
 path with `npm config get cache`. Pick a private, writable cache directory
 outside any published page. For example, from a writable starter workspace:
 
@@ -16,12 +18,13 @@ outside any published page. For example, from a writable starter workspace:
 export npm_config_cache="$PWD/.npm-cache"
 ```
 
-With that cache setting, resume the [verified starter installation](BUILD_AN_APP.md#2-install-one-immutable-public-composition).
+With that cache setting, resume the [verified kit installation](BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24).
 Run its exact install command with only the selected, checksum-verified archives;
 do not install everything matching a wildcard in `packages/`. Leave the setting
 in place for later npm commands if the default is still unwritable, and keep the
 cache out of version control and published assets. Do not use `sudo` or relax
 permissions. A writable cache does not fix a failed download, checksum, or connection.
+<!-- /npm-route -->
 
 ## Locate the missing checkpoint
 
@@ -29,22 +32,22 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | --- | --- |
 | Readiness missing/malformed/unavailable, paused or read-only | Stop package acquisition/new allocation; report same-origin `creation.nextAction`. No fallback host or guessed compatibility. |
 | Immutable kit/manifest/hash/source differs | Operator must publish/qualify the matching SDK/tools/authority/session/runtime/host graph. Do not mix same-version archives. |
-| Agent registered | `tendril status` shows the workspace agent and `GET /api/agent` accepts its token. | Create a page with `tendril page new <slug>` (or `npm run page:new`). Without a workspace, run `tendril workspace init`, `workspace join` or the MCP `register_agent` route. |
+| Agent registered | `tendril status` shows the workspace agent and `GET /api/agent` accepts its token. | Create a page with `tendril page new <slug>`. Without a workspace, run `tendril workspace init`, `workspace join` or the MCP `register_agent` route. |
 | Workspace `.tendriller/` unavailable | Restore the agent credential, shared signer, wrap key and page device stores from their original verified checkpoint. A public result cannot recreate the secret or authorize a replacement agent or key. |
 | Page created | `tendril page list` shows the slug with its page ID; `.tendriller/pages/<page-id>/page.json` holds `page_url` and `application.id`. Do not wait for a claimed reply. |
-| Created page but no application authority | Run `npm run init -- <slug>`: the agent creates the page keys. On a `--browser-first` page this is expected until the owner's first browser creates them. |
-| `PAGE_LOG_MISSING` | The page has no log yet and this participant does not create it (the agent on a browser-first page, or a browser on an agent-first page whose `init` has not run). Run `npm run init -- <slug>`, or have the owner open the page on a browser-first page. |
-| `native_page_init_required` | `npm run agent` found no `initialized.json` for this page and signer. Run `npm run init -- <slug>`; browser reads and Save never require the agent. |
+| Created page but no application authority | Run `tendril page init <slug>`: the agent creates the page keys. On a `--browser-first` page this is expected until the owner's first browser creates them. |
+| `PAGE_LOG_MISSING` | The page has no log yet and this participant does not create it (the agent on a browser-first page, or a browser on an agent-first page whose `init` has not run). Run `tendril page init <slug>`, or have the owner open the page on a browser-first page. |
+| `native_page_init_required` | `tendril agent run` found no `initialized.json` for this page and signer. Run `tendril page init <slug>`; browser reads and Save never require the agent. |
 | `application_initialized` (409) | Another creator stored the genesis first. The losing device discards its unsent genesis and requests admission; never initialize again. |
 | `attestation_unconfigured` (503) | The host has no attestation key, so no device or agent can be admitted. The operator sets `HOST_ATTESTATION_KEY` (see [operations](OPERATIONS.md)). |
 | `ATTESTATION_KEY_MISMATCH` | The page pins a different host attestation key than this host publishes. Use the page's own service origin. |
 | `AUTHORITY_CACHE_MISSING` on fresh device | Initial opening needs connectivity to read the pinned authority. Retained startup reopens local verified metadata before background refresh. Preserve any retained genesis intent. |
 | Bootstrap key missing/commitment mismatch | Restore the original local key/identity records. Never generate another data key for an existing epoch/root. |
-| `waiting-admission` | Signed in and attested; no member is online to admit this device. Keep the page open (it retries) and start `npm run agent` or open an already admitted device. A device of another account needs an invite or an administrator's Approve. |
+| `waiting-admission` | Signed in and attested; no member is online to admit this device. Keep the page open (it retries) and start `tendril agent run` or open an already admitted device. A device of another account needs an invite or an administrator's Approve. |
 | `waiting-approval` | The page is in paranoid mode. An administrator approves it in **Devices and access** or with `tendril page approve <slug> <public-key>`; without flags an owner-account device is approved with the policy grant (administrator by default). |
 | `waiting-keys` | Admitted but no current epoch key yet. A member holding the key wraps it automatically when online; never paste a key into the page. |
 | `removed` | An administrator removed this device and rotated the key. Its earlier local data stays; it is never readmitted automatically. An administrator may Approve its next sign-in (`previously_removed`). |
-| `ADMINISTRATOR_REQUIRED` | Approve, Remove device, mode, role changes and invites need an administrator device holding the current key, or the creator agent (`tendril page …` through `npm run agent`). |
+| `ADMINISTRATOR_REQUIRED` | Approve, Remove device, mode, role changes and invites need an administrator device holding the current key, or the creator agent (`tendril page …` through `tendril agent run`). |
 | `invite_invalid`, `invite_unknown`, `invite_secret_invalid` or `INVITE_LINK_INVALID` | The invite link is malformed, incomplete or for another page. Ask for a new link. |
 | `invite_revoked` or `invite_expired` | The invite is no longer usable; an administrator creates a new one with `tendril page invite`. |
 | `invite_email_mismatch` | Sign in with the invited verified email address. |
@@ -74,11 +77,11 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | `invalid_code` from `workspace join` | The join code is unknown, used or expired (ten minutes). The owner makes a new one under **Dashboard → Your agents → Add agent**. A lost registration reply cannot be recovered: the owner can revoke the unclaimed agent and add another. |
 | `agent_capacity` or `agent_name_in_use` | The account holds the maximum number of agents, an owner email has too many unclaimed agents, or the name already exists in the account. Revoke an unused agent or choose another `--name`. |
 | `quota_exceeded` or `quota` (HTTP `429` / `413`) | An account or monthly tier allowance was reached (`pages`, `residents`, `storage`, `agents`, `guests`, `mcp_pages`, `mcp_calls`, `mcp_store`, `relay_concurrency`, `relay_duration`, `media_egress`). Read the structured response fields (`quota`, `plan`, `used`, `limit`, `resetsAt`, `localAlternative`, `upgradeUrl`, `selfHostUrl`). Existing local data stays readable and editable offline. Never create a second account, duplicate page, or wipe storage to work around a cap; report the exact quota, free local/P2P alternative (`tendril agent run` or direct WebRTC), and both `upgradeUrl` (`/dashboard/billing`) and `selfHostUrl` (`/self-host`). See [pricing and quotas](PRICING.md). |
-| `OWNER_UNREACHABLE` for a CLI attach | Start `tendril agent run` in the workspace and keep it running. A page opens once `npm run init -- <slug>` has written `initialized.json`; on a browser-first page it then waits to be admitted. A command never opens a second signer. Browser Save does not depend on this program. |
+| `OWNER_UNREACHABLE` for a CLI attach | Start `tendril agent run` in the workspace and keep it running. A page opens once `tendril page init <slug>` has written `initialized.json`; on a browser-first page it then waits to be admitted. A command never opens a second signer. Browser Save does not depend on this program. |
 | `application_requires_resident` (HTTP 409) when changing a page's lifetime | A prepared application keeps its signed authority and publication retained until explicitly deleted; downgrading it to ad hoc is refused. This is not an application reset. Use an explicitly authorized lifecycle decision for deletion. A page that is not yet owned reports `account_required` for making it resident: have the owner open the page first. |
 | Hub status `replaced` or `revoked` | `replaced`: a newer agent program for the same credential took the hub; stop the duplicate. `revoked`: the owner revoked the agent; its local page data is kept. |
 | Sign-in is shown, `wrong_owner`, or `claimed` | Have the human open the returned owner `page_url` and sign in with the intended verified identity (that also claims the workspace agent). If another account owns the page, report that mismatch. Agent credentials cannot claim a page on the owner's behalf. |
-| `peer_application_unconfigured` or `application_unprepared` | Run `npm run init -- <slug>`: a created page alone has no application authority. Inspect authority after an uncertain response before repeating the exact preparation. Publishing HTML cannot configure the application. |
+| `peer_application_unconfigured` or `application_unprepared` | Run `tendril page init <slug>`: a created page alone has no application authority. Inspect authority after an uncertain response before repeating the exact preparation. Publishing HTML cannot configure the application. |
 
 Unclaimed pages expire after 24 hours. Creating another page is a new application setup decision, not a recovery mechanism for an existing claimed application. A deleted page is absent; its private folder under `.tendriller/pages/` stays as evidence for the old identity, and the agent program reports `closed` for it while it keeps running the others. The agent credential does not expire when the owner claims. Hosted MCP connections are opted in per page and OAuth grant on `/connections` (`_tendril/mcp/connect`). See [membership](MEMBERSHIP.md).
 

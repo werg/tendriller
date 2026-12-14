@@ -232,12 +232,12 @@ All twelve workstreams are mandatory and execute concurrently against shared ver
   1. **One Universal Kit:** There is a single composition, `tendriller-release-composition-v1`, and a single first-app kit (`first-app-profile.json` profile `universal`: SDK, kit, tools and the pinned session). The session bundles `werift` for native RTC (bundled or pinned `werift@0.27.0`) and loads SQLite-CAS lazily, so an events app installs and loads no SQL and a SQL app needs no second kit. `FIRST_APP_PROFILES` (`events`, `sql`) names the app a run qualifies, not a different kit. There are no relay-only or per-engine profile variants, and the standalone bootstrap takes the one kit and no `--profile`.
   2. **Minimal Working End-to-End SQL Starter UI:** Build and ship a complete, runnable SQL starter web page (schema initialization, command submission, SQL query view, operation status inspector, checkpoint export button, and embedded diagnostics panel) so `tendriller create --model sql` works end-to-end with zero manual UI wiring.
 
-### Workstream W8: Multi-Runtime Qualification — Node 22.15+, Node 24+, Bun & Deno (`tendriller`, `chronolog`)
+### Workstream W8: One Supported Runtime — the `tendril` Binary, Node 24+ for the npm Kit, Bun & Deno (`tendriller`, `chronolog`)
 
-* **Current Baseline:** Tutorial packages declare Node 24 (`docs/tutorial/package.json`, `docs/tutorial/sql/package.json`), while the collaboration suite (`collaboration` in `scripts/test-cache/suites.mjs`) runs on Node 22.15 and Node 24 in CI.
+* **Current Baseline:** The CLI ships first as the standalone `tendril` binary, which carries its own pinned Node (`scripts/sea-node.json`), so a user needs no Node at all; each service serves a one-command installer per OS that verifies the release binary against `SHA256SUMS` (`/install.sh`, `/install.ps1`), and `tendril upgrade` / `tendril workspace upgrade` replace it the same way. The npm first-app kit remains the alternative for developers on Node 24+: every package declares `"engines": {"node": ">=24"}`, its `tendril` refuses to start on an older Node with a pointer to the binary (`tools/cli/lib/node-version.mjs`), and the pure-Node bootstrapper requires Node 24. Node 22 is not supported, and CI has no Node 22 job or matrix entry. The binary runs the first-app qualification in CI (`scripts/test-first-app.mjs --tendril-binary`), and its other runs install the kit with npm on Node 24.
 * **Mandatory Deliverables:**
-  1. **Zero `nvm` Requirement:** Never install `nvm` or any runtime version manager automatically.
-  2. **Full Node 22.15+ & Node 24+ Artifact Qualification:** Exercise the exact packed `events` and `sql` starters (init, persistence, reopen, concurrent IPC attach, commands, publication, relay/HTTPS transport) on Node 22.15, Node 22 LTS latest, and Node 24 LTS latest across Linux, macOS, and Windows. Fix incompatibilities (removing ad-hoc test-shim workarounds) and update `engines.node` to `>=22.15.0` strictly on passing artifact evidence.
+  1. **Zero `nvm` Requirement:** Never install `nvm` or any runtime version manager automatically; the binary is the answer to a missing or old Node.
+  2. **Binary & Node 24+ Artifact Qualification:** Exercise the exact packed `events` and `sql` starters (init, persistence, reopen, concurrent IPC attach, commands, publication, relay/HTTPS transport) through the release binary on Linux, macOS and Windows, and through the npm kit on Node 24 LTS latest. Raise `engines.node` only on passing artifact evidence; never lower it below 24.
   3. **Bun & Deno Compatibility Pass:** Run the exact packed `events` and WASM-SQL starters under current Bun and Deno releases, fixing pure-ESM/Web-standard portability bugs where feasible and recording exact pass/fail capability flags in the published compatibility matrix.
 
 ### Workstream W9: Automated Handoff, Checkpointing & Anti-Split-Brain Recovery (`tendriller`)
@@ -292,7 +292,7 @@ Track 1 (Core API, Lifecycle & Portability):
 Track 2 (Portable SQL & Packaging):               ├──► W6 (Shared Verifier + Bootstrapper + Probe)
   W3 (sqlite-cas.wasm on Node) ───────────────────┤            │
   W7 (v2 Composition + Relay-Only + SQL UI) ──────┤            ├──► W9 (Automated Handoff & Checkpoints)
-  W8 (Node 22.15+/24+ + Bun/Deno Qualification) ──┘            │    W10 (Hosting Recipes + Serverless Adapter)
+  W8 (Binary + Node 24+ + Bun/Deno Qualification) ──┘            │    W10 (Hosting Recipes + Serverless Adapter)
                                                                │
 Track 3 (Browser & Outbound Remote Access):                    │
   W4 (Browser Coordinator + Web Locks + In-Page Diagnostics) ──┤
@@ -322,7 +322,7 @@ Every gate below must pass automatically in CI or in a recorded qualification ru
 9. **Portable SQL Parity:** Install released SQL assets with `--ignore-scripts`, zero C/C++ compilers, and zero Emscripten; run representative DDL/DML commands via the minimal SQL starter UI; close and reopen persistent state; verify identical query results and state roots from `sqlite-cas.wasm` in Node, a browser and workerd.
 10. **Native Windows End-to-End:** Complete bootstrap, concurrent attach (via Windows named pipes), command execution, SQL persistence/reopen, and checkpoint export/restore on native Windows (`win32-x64`) without WSL or POSIX checks.
 11. **HTTPS-Only & Remote MCP Fallback:** Block WebSockets and WebRTC at the network layer; execute discover, batched command, inspect, and query flows cleanly through the outbound HTTPS polling gateway and port-443 Remote MCP server.
-12. **Node 22.15+ & Node 24+ Matrix:** Pass the full packed `events` and `sql` starter qualification suites on both Node 22.15+ and Node 24+ across Linux, macOS, and Windows (plus recorded Bun/Deno compatibility results).
+12. **Binary & Node 24+ Matrix:** Pass the full packed `events` and `sql` starter qualification suites through the release `tendril` binary and through the npm kit on Node 24+ across Linux, macOS, and Windows (plus recorded Bun/Deno compatibility results).
 13. **Restricted Network / Capability Degradation:** When npm, Node, WebSockets, browser storage, or connectors are individually disabled, return exit code `2` with a clear JSON capability report and a viable next route—never silently downgrading SQL to events or swapping origins.
 14. **Contributor Fast Lane & Independent Release CI:** Run `chronolog`'s import-closure `npm run test:fast` in `< 15` seconds with zero native builds, and pass `tendriller-contrib`'s released-artifact CI matrix with `--ignore-scripts` and no compiler/Emscripten/Docker.
 

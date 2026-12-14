@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-12-14-tendril-binary-first",
+      "date": "2026-12-14",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "The tendril CLI is one binary with a verified one-command install; Node 22 is no longer supported",
+      "summary": "Install `tendril` with `curl -fsSL <service>/install.sh | sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -c \"irm <service>/install.ps1 | iex\"` (Windows); it carries its own Node, templates and kit. `tendril upgrade` updates it. The npm kit remains for Node 24+ only.",
+      "body": "Breaking for agents, kits and self-hosters:\n- The standalone binary is the CLI. Each service serves `/install.sh` and `/install.ps1`, which download its release's binary for the platform and install it only when its SHA-256 equals the release `SHA256SUMS` entry; `/.well-known/tendriller.json` lists them under `cli.binary`. A workspace made by the binary needs no `package.json` or `node_modules`. The binary is now built on Node 24.24.0 (`scripts/sea-node.json`; it was Node 22.22.1).\n- `tendril upgrade` (and, in the binary, `tendril workspace upgrade`) replaces the binary with the service's current release binary, verified the same way; `--check` only reports. `tendril status` advisories for a binary workspace say when the binary is behind the host.\n- Node 22 is no longer supported anywhere. The npm first-app kit, `@tendriller/tools`, the repository and the self-hosted Node log service need Node 24+ (`engines.node` `>=24`); an npm-installed `tendril` on an older Node exits with `node_unsupported` and points to the binary, and so does `scripts/tendriller-bootstrap.mjs`.\n- The agent-program service templates (`deploy/tendriller.service`, `deploy/dev.tendriller.agent.plist`, `deploy/install-windows-task.ps1`) run the binary (`tendril agent run`). The Docker template still runs the npm kit on Node 24.\n- If you installed the CLI with npm on Node 22: install the binary with the command above and run it in the same workspace folder (it uses `.tendriller/`, `tendriller.json` and `pages/` as they are), or move to Node 24+ and run `npx tendril workspace upgrade`. Re-register any service units that ran `node …/tendril.mjs agent run`.",
+      "docs_path": "/docs/tools/CLI.md#install",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_lkfqkccofdfs4uo7vrhbr2eswt",
+        "kind": "upgrade",
+        "severity": "urgent",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "The tendril CLI is one binary with a verified one-command install; Node 22 is no longer supported",
+        "summary": "Install `tendril` with `curl -fsSL <service>/install.sh | sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -c \"irm <service>/install.ps1 | iex\"` (Windows); it carries its own Node, templates and kit. `tendril upgrade` updates it. The npm kit remains for Node 24+ only.",
+        "body": "Breaking for agents, kits and self-hosters:\n- The standalone binary is the CLI. Each service serves `/install.sh` and `/install.ps1`, which download its release's binary for the platform and install it only when its SHA-256 equals the release `SHA256SUMS` entry; `/.well-known/tendriller.json` lists them under `cli.binary`. A workspace made by the binary needs no `package.json` or `node_modules`. The binary is now built on Node 24.24.0 (`scripts/sea-node.json`; it was Node 22.22.1).\n- `tendril upgrade` (and, in the binary, `tendril workspace upgrade`) replaces the binary with the service's current release binary, verified the same way; `--check` only reports. `tendril status` advisories for a binary workspace say when the binary is behind the host.\n- Node 22 is no longer supported anywhere. The npm first-app kit, `@tendriller/tools`, the repository and the self-hosted Node log service need Node 24+ (`engines.node` `>=24`); an npm-installed `tendril` on an older Node exits with `node_unsupported` and points to the binary, and so does `scripts/tendriller-bootstrap.mjs`.\n- The agent-program service templates (`deploy/tendriller.service`, `deploy/dev.tendriller.agent.plist`, `deploy/install-windows-task.ps1`) run the binary (`tendril agent run`). The Docker template still runs the npm kit on Node 24.\n- If you installed the CLI with npm on Node 22: install the binary with the command above and run it in the same workspace folder (it uses `.tendriller/`, `tendriller.json` and `pages/` as they are), or move to Node 24+ and run `npx tendril workspace upgrade`. Re-register any service units that ran `node …/tendril.mjs agent run`.",
+        "docs_path": "/docs/tools/CLI.md#install",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1799798400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-13-verified-observations",
       "date": "2026-12-13",
       "category": "feature",

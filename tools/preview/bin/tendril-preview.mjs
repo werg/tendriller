@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// First: refuse an unsupported Node before the preview loads.
+import '../../cli/lib/node-version-guard.mjs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs, intFlag } from '../../cli/lib/args.mjs';

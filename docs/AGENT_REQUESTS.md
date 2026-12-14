@@ -154,7 +154,7 @@ records a `seen` receipt, runs the handler, then saves a reply `agentMessage` wi
 modifies an existing application's definition.
 
 In a workspace whose page declares `agentMessage`, `agentReceipt` and `agentFeed`,
-keep `npm run agent` running, then run:
+keep `tendril agent run` running, then run:
 
 ```sh
 node consumers/request-worker.mjs --workspace /absolute/workspace \
