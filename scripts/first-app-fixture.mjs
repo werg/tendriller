@@ -2,12 +2,13 @@
 // scripts/test-chaos.mjs): loopback-only networking, the packed host under
 // Miniflare with synthetic account sessions, the agent program process and the
 // synthetic owner claim. Nothing here is shipped; it consumes built public artifacts.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { packedEngineModules } from './packed-engine-modules.mjs';
 import { createAttestationKey } from './attestation-key.mjs';
@@ -109,6 +110,20 @@ export async function localCertificatePin(port = DEFAULT_FIXTURE_PORT) {
   });
 }
 
+/**
+ * A self-signed certificate (2 days, in `directory`) naming the fixture's service and page origins, for a client that
+ * verifies TLS as usual and trusts this one certificate as an extra root (NODE_EXTRA_CA_CERTS): the release's tendril
+ * executable, which runs no preload. Node matches no wildcard over a single label such as *.localhost, so the
+ * service name is listed itself. Pass it to `startPackedHost({ certificate })`.
+ */
+export async function fixtureCertificate(directory) {
+  const key = join(directory, 'fixture-key.pem'), cert = join(directory, 'fixture-cert.pem');
+  await promisify(execFile)('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2',
+    '-subj', '/CN=service.localhost', '-addext', 'subjectAltName=DNS:service.localhost,DNS:pages.localhost,DNS:*.pages.localhost,DNS:localhost,IP:127.0.0.1',
+    '-addext', 'basicConstraints=CA:FALSE', '-keyout', key, '-out', cert]);
+  return { key: await readFile(key, 'utf8'), cert: await readFile(cert, 'utf8'), certPath: cert };
+}
+
 /** Chromium options that trust only this loopback fixture certificate and
  * route every *.localhost page origin to the fixture port. With `frontPort` (an HTTP/2 front,
  * scripts/harness/h2-front.mjs), the browser reaches the host through that front instead; the
@@ -134,7 +149,9 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   oauthScopes = ['tendrils:create', 'tendrils:list'],
   // Windows `{ slackMs, intervalMs }` for page logs created on this host (TEST_PAGE_SETTLEMENT_JSON):
   // a run that checks the host settles a write passes them; others keep the default.
-  pageSettlement } = {}) {
+  pageSettlement,
+  // `fixtureCertificate()` to serve instead of Miniflare's built-in one (which names only localhost).
+  certificate } = {}) {
   const SERVICE = serviceOrigin(port);
   // Use the public runtime API directly: address-printing in the dev CLI needs
   // network-interface inspection that restricted execution hosts may disallow.
@@ -159,7 +176,7 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
   }
   const engineModules = await packedEngineModules(join(engine, 'package'));
   const options = () => ({ ...convertV4MiniflareOptions({
-    host: '127.0.0.1', port, https: true, cf: false,
+    host: '127.0.0.1', port, https: true, cf: false, ...(certificate ? { httpsKey: certificate.key, httpsCert: certificate.cert } : {}),
     workers: [
       { name: 'first-app-network', modules: true, script: proxyScript,
         compatibilityDate: workerOptions.compatibilityDate, serviceBindings: { PACKED_HOST: 'first-app-packed-host' } },

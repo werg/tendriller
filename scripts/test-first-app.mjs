@@ -3,11 +3,11 @@
 // The local host has synthetic account sessions; no OAuth provider or live service is used.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
@@ -15,7 +15,7 @@ import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
-import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
+import { chooseSeparateAccess, createLocalDispatcher, fixtureCertificate, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
   fixtureBrowserOptions, FIRST_APP_PAGE_SETTLEMENT, FIRST_APP_SETTLE_WAIT_MS } from './first-app-fixture.mjs';
 import { verifyFirstAppComposition } from './first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from './release-composition.mjs';
@@ -58,6 +58,14 @@ const npmCache = process.env.FIRST_APP_NPM_CACHE ? resolve(process.env.FIRST_APP
 const portInput = process.env.FIRST_APP_PORT ?? '8790';
 if (!/^[0-9]{1,5}$/.test(portInput) || Number(portInput) < 1 || Number(portInput) > 65535) throw Error('FIRST_APP_PORT must be an integer from 1 through 65535');
 const PORT = Number(portInput), SERVICE = `https://service.localhost:${PORT}`;
+// The executable resolves the service and page origins through this machine, as on a user's desktop: systemd-resolved
+// answers every *.localhost name with loopback (RFC 6761). A container that only forwards DNS needs a resolver that does
+// the same (CI runs dnsmasq --address=/localhost/127.0.0.1); a hosts-file line cannot cover the per-page names.
+if (binaryRoute) for (const name of ['service.localhost', 'first-app-preflight.pages.localhost']) {
+  const addresses = await lookup(name, { all: true }).catch(() => []);
+  if (!addresses.length || addresses.some(({ address }) => !/^127\./.test(address) && address !== '::1'))
+    throw Error(`--tendril-binary needs every *.localhost name to resolve to loopback on this machine; ${name} resolves to ${addresses.map(item => item.address).join(', ') || 'nothing'}. Run a resolver that answers *.localhost with 127.0.0.1 (systemd-resolved, or dnsmasq --address=/localhost/127.0.0.1).`);
+}
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 const report = { status: 'running', qualification: sqlBrowser ? 'isolated-browser-first-sql' : 'isolated-browser-first-events',
@@ -161,7 +169,10 @@ try {
   let existing;
   try { existing = await fetch(`${SERVICE}/health`, { signal: AbortSignal.timeout(1_000) }); } catch {}
   if (existing) { await existing.body?.cancel(); throw Error(`Port ${PORT} already serves a host. Choose an unused FIRST_APP_PORT for this isolated test; do not stop another session’s process.`); }
-  host = await startPackedHost({ root, engine, directory, kit, port: PORT, pageSettlement: FIRST_APP_PAGE_SETTLEMENT });
+  // The executable takes no preload (a single executable application ignores NODE_OPTIONS), so it verifies TLS as
+  // usual: the host serves a certificate naming the service and page origins, trusted through NODE_EXTRA_CA_CERTS.
+  const certificate = binaryRoute ? await fixtureCertificate(directory) : undefined;
+  host = await startPackedHost({ root, engine, directory, kit, port: PORT, pageSettlement: FIRST_APP_PAGE_SETTLEMENT, certificate });
   const { ownerToken, oauthToken } = host;
   if (kit) {
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
@@ -222,13 +233,16 @@ try {
   let tendril=async(args,options)=>JSON.parse(await node([cli,...args],options));
   let setup=async args=>JSON.parse(await node([join(app,'setup.mjs'),...args]));
   if(binaryRoute){
-    // The release's executable for this platform, verified against the release manifest, with the same loopback preload.
+    // The release's executable for this platform, verified against the release manifest. It resolves the service and
+    // page origins through this machine (checked in preflight) and trusts only the fixture's certificate beyond the
+    // system roots. A dead proxy for every other origin (NODE_USE_ENV_PROXY) keeps it on loopback .localhost names.
     const platform=`${process.platform}-${process.arch}`,record=kit.release.artifacts.find(item=>item.role===`sea-${platform}`);
     assert.ok(record&&CLI_PLATFORMS[platform],`The release must carry the ${platform} executable`);
     const asset=join(root,'dist',record.file);assert.equal(sha256(await readFile(asset)),record.sha256,'The executable asset must match the release manifest');
     const bin=join(directory,'bin');await mkdir(bin);await run('tar',['-xzf',asset,'-C',bin,CLI_PLATFORMS[platform]]);
     const executable=join(bin,CLI_PLATFORMS[platform]);
-    const env={...process.env,NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`,TENDRIL_SEA_CACHE_DIR:join(directory,'sea-cache'),TENDRIL_WORKSPACE:'',TENDRIL_SERVER:''};
+    const proxy='http://127.0.0.1:9',fence={NODE_USE_ENV_PROXY:'1',HTTPS_PROXY:proxy,https_proxy:proxy,HTTP_PROXY:proxy,http_proxy:proxy,NO_PROXY:'localhost,.localhost',no_proxy:'localhost,.localhost'};
+    const env={...process.env,...fence,NODE_OPTIONS:'',NODE_EXTRA_CA_CERTS:certificate.certPath,TENDRIL_SEA_CACHE_DIR:join(directory,'sea-cache'),TENDRIL_WORKSPACE:'',TENDRIL_SERVER:''};
     tendril=async(args,options={})=>JSON.parse(await run(executable,args,{env,timeout:600_000,...options}));
     // setup.mjs's new/init/deploy, as the binary does them: `page new --no-publish` creates and initializes, `page publish` deploys.
     const creators=new Map();
@@ -249,8 +263,10 @@ try {
   if (sqlBrowser) await cp(join(root, 'test/fixtures/templates/inventory'), join(app, 'templates/inventory'), { recursive: true });
   const workspaceFile=await jsonFile(join(app,'tendriller.json')),credential=await jsonFile(join(app,'.tendriller/agent/credential.json'));
   assert.match(credential.token,/^ta_[a-z2-7]{32}$/);assert.equal(JSON.stringify(enrolled).includes(credential.token),false);assert.equal(JSON.stringify(workspaceFile).includes(credential.token),false);
-  const created=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`]);
-  const resumed=await setup(['new',slug,'--template',sqlBrowser?'inventory':'notes','--agent-handle',`first-app-${slug}`]);assert.equal(resumed.id,created.id);
+  // The exact same call again resumes the page (`page new` refuses a retry whose creation intent, such as the name, differs).
+  const pageNew=['new',slug,'--template',sqlBrowser?'inventory':'notes','--name',sqlBrowser?'SQL browser qualification':'Browser qualification','--agent-handle',`first-app-${slug}`];
+  const created=await setup(pageNew);
+  const resumed=await setup(pageNew);assert.equal(resumed.id,created.id);
   const journal=await setup(['new','journal','--template','notes','--name','Second explicitly granted workspace page','--agent-handle','first-app-journal']);
   const journalInit=await setup(['init','journal']);assert.equal(journalInit.creator,'agent');const journalPublication=await setup(['deploy','journal']);assert.match(journalPublication.treeRoot,/^(?:cas|tree):sha256-[a-f0-9]{64}$/);
   const pageRecord=await jsonFile(join(app,'.tendriller/pages',created.id,'page.json'));

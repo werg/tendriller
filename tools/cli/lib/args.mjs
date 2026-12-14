@@ -12,7 +12,7 @@ export const BOOLEAN = new Set([
   "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "closed-imports", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
   "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
-  "paranoid", "no-paranoid", "hidden", "restricted", "archived", "apply", "lift",
+  "paranoid", "no-paranoid", "browser-first", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source
