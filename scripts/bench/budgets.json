@@ -158,6 +158,178 @@
         "vm.reduce": 119,
         "vm.verify": 53
       }
+    },
+    "large": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 3827,
+        "dataRendered": 33863,
+        "usable": 33863,
+        "historyCurrent": 3757
+      },
+      "memory": {
+        "jsHeapUsedMiB": 43,
+        "hostRssMiB": 702
+      },
+      "counters": {
+        "cbor.decode": 229,
+        "cbor.encode": 549,
+        "mldsa65.memo": 92,
+        "mldsa65.verify": 42,
+        "sha256Sync": 500
+      }
+    },
+    "large-warm": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 30648,
+        "dataRendered": 30648,
+        "usable": 30648
+      },
+      "memory": {
+        "jsHeapUsedMiB": 44,
+        "hostRssMiB": 727
+      },
+      "counters": {
+        "cbor.decode": 16438,
+        "cbor.encode": 77825,
+        "mldsa65.memo": 364,
+        "mldsa65.verify": 8143,
+        "sha256Sync": 61870,
+        "vm.bridge.host": 13517,
+        "vm.bridge.member": 2715,
+        "vm.bridge.view": 5415,
+        "vm.image.capture": 17,
+        "vm.image.restore": 2714,
+        "vm.newContext": 18,
+        "vm.reduce": 2715
+      }
+    },
+    "large-phone": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 3494,
+        "dataRendered": 32470,
+        "usable": 32470,
+        "historyCurrent": 3424
+      },
+      "memory": {
+        "jsHeapUsedMiB": 44,
+        "hostRssMiB": 720
+      },
+      "counters": {
+        "cbor.decode": 226,
+        "cbor.encode": 557,
+        "mldsa65.memo": 79,
+        "mldsa65.verify": 51,
+        "sha256Sync": 504
+      }
+    },
+    "large-phone-warm": {
+      "optional": true,
+      "fixture": {
+        "ops": 2000,
+        "notes": 1200,
+        "deletes": 20,
+        "largeRecords": 0,
+        "largeRecordBytes": [
+          2000,
+          2000
+        ],
+        "maxNoteBytes": 2000,
+        "stateBytes": 2097152,
+        "seed": 1,
+        "runs": 2,
+        "phoneCpu": 4,
+        "expectedNotes": 1180
+      },
+      "timeRule": {
+        "factor": 1.2,
+        "floorMs": 1000
+      },
+      "times": {
+        "tendrilReady": 32430,
+        "dataRendered": 32430,
+        "usable": 32430
+      },
+      "memory": {
+        "jsHeapUsedMiB": 45,
+        "hostRssMiB": 733
+      },
+      "counters": {
+        "cbor.decode": 16441,
+        "cbor.encode": 77862,
+        "mldsa65.memo": 369,
+        "mldsa65.verify": 8151,
+        "sha256Sync": 61908,
+        "vm.bridge.host": 13517,
+        "vm.bridge.member": 2715,
+        "vm.bridge.view": 5415,
+        "vm.image.capture": 17,
+        "vm.image.restore": 2714,
+        "vm.newContext": 18,
+        "vm.reduce": 2715
+      }
     }
   },
   "finalityWaits": {
