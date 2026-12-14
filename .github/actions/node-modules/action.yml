@@ -1,0 +1,68 @@
+name: Node and node_modules
+description: >-
+  Set up Node and restore node_modules from a cache keyed on the lockfile, the exact Node version,
+  the OS and the job's flavor (host or container image). On a miss, run npm ci (with npm's download
+  cache) and save node_modules before anything else touches it.
+inputs:
+  node-version:
+    description: Node version for actions/setup-node
+    required: true
+  flavor:
+    description: Where node_modules is installed (host, or a container image), since native builds differ
+    default: host
+  directory:
+    description: Directory holding package-lock.json
+    default: .
+  ignore-scripts:
+    description: Pass --ignore-scripts to npm ci
+    default: 'false'
+outputs:
+  node:
+    description: The exact Node version (node --version, such as v24.22.2)
+    value: ${{ steps.identity.outputs.node }}
+  version:
+    description: The exact Node version without its v, for actions/setup-node in later jobs
+    value: ${{ steps.identity.outputs.version }}
+  hit:
+    description: Whether node_modules came from the cache
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+    - id: identity
+      shell: bash
+      run: |
+        echo "node=$(node --version)" >> "$GITHUB_OUTPUT"
+        echo "version=$(node --version | sed 's/^v//')" >> "$GITHUB_OUTPUT"
+        echo "lock=$(sha256sum '${{ inputs.directory }}/package-lock.json' | cut -c1-64)" >> "$GITHUB_OUTPUT"
+        echo "os=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
+        echo "npm-cache=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.directory }}/node_modules
+        key: node-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flavor }}-${{ steps.identity.outputs.os }}-${{ steps.identity.outputs.node }}-scripts-${{ inputs.ignore-scripts != 'true' }}-${{ steps.identity.outputs.lock }}
+    - id: npm-cache
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.identity.outputs.npm-cache }}
+        key: npm-cache-v1-${{ runner.os }}-${{ steps.identity.outputs.lock }}
+        restore-keys: npm-cache-v1-${{ runner.os }}-
+    - if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: npm ci ${{ inputs.ignore-scripts == 'true' && '--ignore-scripts' || '' }}
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.directory }}/node_modules
+        key: ${{ steps.restore.outputs.cache-primary-key }}
+    - if: steps.restore.outputs.cache-hit != 'true' && steps.npm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.identity.outputs.npm-cache }}
+        key: npm-cache-v1-${{ runner.os }}-${{ steps.identity.outputs.lock }}

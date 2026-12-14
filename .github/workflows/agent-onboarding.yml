@@ -25,15 +25,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: core
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: ./core/.github/actions/node-modules
         with:
           node-version: 24
+          directory: core
       - name: Read the canonical public session pin
         id: session
         working-directory: core
         run: node scripts/session-pin.mjs
-      - run: npm ci
-        working-directory: core
       - uses: actions/download-artifact@v4
         with:
           name: public-packages

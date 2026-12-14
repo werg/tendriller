@@ -1,7 +1,7 @@
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
-import { build } from "esbuild";
+import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
 import { createWorkerdWasmPlugin } from "@chronolog/peer-session/workerd-plugin";
 import { cpSync, mkdirSync, existsSync, lstatSync, readdirSync, copyFileSync, rmSync, symlinkSync, watch, writeFileSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
@@ -20,6 +20,12 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = join(root, "server/public");
 const dist = join(root, "dist");
 const watching = process.argv.includes("--watch");
+// esbuild through the content-keyed build cache (scripts/lib/build-cache.mjs): a build is reused
+// only when its inputs, this script and the workerd plugin are byte-identical. Plugins defined
+// here declare a key for the state they close over; builds whose plugins declare none always run.
+const workerdPlugin = fileURLToPath(import.meta.resolve("@chronolog/peer-session/workerd-plugin"));
+const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), workerdPlugin], enabled: !watching && buildCacheEnabled() });
+const build = (options, extra) => buildCache.build(options, extra);
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 export function filesUnder(directory) {
   return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(entry =>
@@ -457,7 +463,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     loader: { ".wasm": "file" },
     plugins: [tendrillerPackages],
     logLevel: "silent",
-  });
+  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8");
   const stampedHomeHtml = releaseSource
     ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
@@ -627,7 +633,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     outExtension: { ".js": ".mjs" },
     plugins: [sharedRuntimePlugin],
     logLevel: "warning",
-  });
+  }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   const importmap = {
     imports: {
       "@tendriller/core": "/_tendril/sdk/core.mjs",
@@ -712,11 +718,11 @@ async function buildEngine() {
     return { provenanceSha256: sha256(bytes), files };
   };
   const session = sessionSnapshot();
-  const wasmAssets = new Set();
+  const wasmAssets = new Set(), wasmSources = new Map();
   const wasmBundlePlugin = createWorkerdWasmPlugin({
     outDir: join(dist, 'engine'),
     rootDir: root,
-    onAsset: name => wasmAssets.add(name),
+    onAsset: (name, source) => { wasmAssets.add(name); wasmSources.set(name, source); },
   });
   const result = await build({
     entryPoints: [join(root, "server/src/index.ts")],
@@ -730,13 +736,22 @@ async function buildEngine() {
     external: ["cloudflare:workers"],
     metafile: true,
     logLevel: "warning",
+  }, {
+    // The commit is stamped in, so the Worker is reused only within one commit. The wasm plugin
+    // copies each WASM module beside the Worker and reports it: those copies are outputs too.
+    name: "engine-worker",
+    pluginKeys: { "release-source": releaseSource, "chronolog-workerd-wasm": "dist/engine", "no-node-dynamic-imports": "v1" },
+    inputs: () => [...wasmSources.values()],
+    outputs: () => [...wasmSources.keys()].map(name => join(dist, "engine", name)),
+    data: () => [...wasmAssets].sort(),
+    replay: names => names.forEach(name => wasmAssets.add(name)),
   });
   if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) throw new Error('Session package changed while building the Worker');
   writeJson(join(dist, "engine/session-inputs.json"), session);
   writeJson(join(dist, "engine/wasm-assets.json"), [...wasmAssets].sort());
   writeJson(join(dist, "engine/inputs.json"), Object.keys(result.metafile.inputs).sort());
 }
-export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log("Built core SDK, runtime and engine artifacts"); }
+export async function buildAll() { await buildPublicArtifacts(); if (!process.argv.includes("--artifacts-only")) await buildEngine(); console.log(`Built core SDK, runtime and engine artifacts (${buildCache.summary()})`); }
 if (!process.argv.includes("--skip-initial")) await buildAll();
 if (watching) {
   let timer, building = false, again = false;
