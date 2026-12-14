@@ -145,5 +145,5 @@ test('every template has a row in the budget table, measured or pending with a r
     if (row.pending) assert.ok(row.pending.length > 20 && !row.unit && !row.browser, `${row.template}: a pending row says why and runs nowhere`);
     else assert.ok((row.unit || row.browser) && row.background && row.open && row.interact, `${row.template}: a measured row has all three stages`);
   }
-  assert.deepEqual(LAZY_BUDGETS.filter(r => r.pending).map(r => r.template), ['commons', 'home'], 'the templates not measured yet');
+  assert.deepEqual(LAZY_BUDGETS.filter(r => r.pending).map(r => r.template), ['commons', 'home', 'verified-poll'], 'the templates not measured yet');
 });

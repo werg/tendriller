@@ -60,6 +60,7 @@ export const LAZY_BUDGETS = Object.freeze([
   // Not measured yet, with the reason. Every template needs a row (the conformance test checks).
   { template: 'commons', pending: 'a visitor can run shell commands whose claim is late (upstream U4) and folds continuation steps by running them (U10); measure once those land' },
   { template: 'home', pending: 'one account\'s own page with no second person; its tabs already load on demand' },
+  { template: 'verified-poll', pending: 'a visitor reads only the public question (ballots are a members-only key group) and its one action is verifying the tally, which needs a proof the owner\'s agent makes natively (minutes); measure once the fixture can deliver a tally certificate' },
 ]);
 
 /**
