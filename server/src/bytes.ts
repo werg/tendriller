@@ -61,6 +61,16 @@ export function parseCasNodesInput(
 }
 
 /**
+ * The links of a canonical CAS node whose encoding hashes to `hash`, or null when the bytes are
+ * not that node (a different hash, or not a node encoding). The shared image store checks every
+ * node it takes with this (shared-content.ts).
+ */
+export function casNodeLinks(hash: string, bytes: Uint8Array): readonly string[] | null {
+  if (!isHex32(hash) || hashCasNode(bytes) !== hash) return null;
+  try { return decodeCasNode(bytes).links; } catch { return null; }
+}
+
+/**
  * Check binary CAS input: each node must be a canonical `CasNode` encoding
  * whose hash matches, or a raw leaf blob whose content hash matches.
  */

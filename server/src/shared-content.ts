@@ -18,7 +18,7 @@
 //   is whole.
 // - `node-roots/v1/<hash>`: the roots a node belongs to: what a read and a collection look up.
 // - `refs/v1/<root>/<tid>`: a page whose OS binding names the root.
-import { decodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
+import { casNodeLinks } from './bytes';
 import type { Env } from './env';
 import runtimeRelease from './runtime-release.json';
 
@@ -222,10 +222,8 @@ export async function putSharedNodes(
   let stored = 0;
   const refused: string[] = [];
   for (const node of nodes) {
-    if (!HEX.test(node.hash) || node.bytes.byteLength > MAX_NODE_BYTES || hashCasNode(node.bytes) !== node.hash
-      || !(await exists(env, PENDING + root + '/' + node.hash))) { refused.push(node.hash); continue; }
-    let links: readonly string[];
-    try { links = decodeCasNode(node.bytes).links; } catch { refused.push(node.hash); continue; }
+    const links = node.bytes.byteLength > MAX_NODE_BYTES ? null : casNodeLinks(node.hash, node.bytes);
+    if (links === null || !(await exists(env, PENDING + root + '/' + node.hash))) { refused.push(node.hash); continue; }
     if (!(await exists(env, SHARED_CAS_PREFIX + node.hash))) {
       await env.FILES.put(SHARED_CAS_PREFIX + node.hash, node.bytes);
       stored++;
@@ -259,7 +257,10 @@ export async function advanceSharedRoot(env: Env, root: string, now = Date.now()
       if (await exists(env, MEMBERS + root + '/' + hash)) { await env.FILES.delete(object.key); continue; }
       const held = await env.FILES.get(SHARED_CAS_PREFIX + hash);
       if (held === null) { missing.add(hash); continue; }
-      await confirm(env, root, hash, decodeCasNode(new Uint8Array(await held.arrayBuffer())).links);
+      // Only checked nodes are ever stored; one that no longer decodes is asked for again
+      const links = casNodeLinks(hash, new Uint8Array(await held.arrayBuffer()));
+      if (links === null) { missing.add(hash); continue; }
+      await confirm(env, root, hash, links);
       if (++work >= budget) break;
     }
     cursor = listed.truncated && work < budget && missing.size < budget ? listed.cursor : undefined;
