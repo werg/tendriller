@@ -21,6 +21,11 @@ export const REVIEW_FIXTURE_FILES = [
   ['native-page.mjs', 'docs/tutorial/shared/native-page.mjs'],
   ['helpers/native-jets.mjs', 'docs/tutorial/shared/helpers/native-jets.mjs'],
   ['support/page-worker.mjs', 'docs/tutorial/shared/helpers/page-worker.mjs'],
+  // page-worker.mjs serves the page's lazy counters and on-demand Worker work beside itself
+  ['support/lazy-counters.mjs', 'docs/tutorial/shared/helpers/lazy-counters.mjs'],
+  ['support/demand-worker.mjs', 'docs/tutorial/shared/helpers/demand-worker.mjs'],
+  ['support/demand.mjs', 'docs/tutorial/shared/helpers/demand.mjs'],
+  ['support/demand-session.mjs', 'docs/tutorial/shared/helpers/demand-session.mjs'],
   ['support/local-sandbox.mjs', 'docs/tutorial/shared/helpers/local-sandbox.mjs'],
   ['support/proc-operation.mjs', 'docs/tutorial/shared/helpers/proc-operation.mjs'],
   ['support/operation.mjs', 'docs/tutorial/shared/helpers/operation.mjs'],
@@ -40,6 +45,8 @@ export const REVIEW_FIXTURE_FILES = [
   ['helpers/member-names.mjs', 'docs/tutorial/shared/helpers/member-names.mjs'],
   ['support/access-feedback.mjs', 'docs/tutorial/shared/helpers/access-feedback.mjs'],
   ['ui/design.mjs', 'docs/tutorial/shared/ui/design.mjs'],
+  // devices-view.mjs and name-line.mjs (in support/) draw with ../ui/foundation.mjs
+  ['ui/foundation.mjs', 'docs/tutorial/shared/ui/foundation.mjs'],
   // ui/design.mjs reads who is here from the page's one presence
   ['helpers/presence.mjs', 'docs/tutorial/shared/helpers/presence.mjs'],
   ['helpers/router.mjs', 'docs/tutorial/shared/helpers/router.mjs'],
