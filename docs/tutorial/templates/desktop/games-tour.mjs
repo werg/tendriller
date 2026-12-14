@@ -13,8 +13,8 @@ export function simInputs(windows = [], app = 'life') {
 export const lifeInputs = windows => simInputs(windows, 'life');
 
 registerTourStep({
-  id: 'freedoom', order: 15, title: 'Play Doom-style co-op together, live',
-  body: 'Freedoom is a multiplayer Doom-engine game for up to 4 players. There is no server: every browser runs the game. ' +
+  id: 'freedoom', order: 15, title: 'Play a multiplayer Doom clone',
+  body: 'Freedoom is real-time co-op for up to 4 players. There is no server: every browser runs the game. ' +
     'Join a seat, choose Invite friends, and play together in real time.',
   available: ctx => ctx.has('freedoom') && ctx.state().canWrite,
   run: ctx => ctx.openScene('freedoom'),
