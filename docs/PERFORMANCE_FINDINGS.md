@@ -186,6 +186,58 @@ requests only; this run's front did not yet count the object's pushes (fixed in 
 (`wantedNeighbours`, fanout 4, distances 1, 2, 4, 6); this run's harness expected 8 and reported a
 timeout, fixed in 91b04f8c.
 
+## N2 (`chronolog-no-notary` 625502b6: Chronolog 33017f98, ws-wake) vs int and base
+
+Same harness, serial, load 5-10. The runs measured `~/tendriller-n2` at 625502b6. That branch has since
+merged `83c3beac`, which carries the hello fix and the per-session mesh, so the no-links row below
+predates both.
+
+| | base 562a2c66 | int b03d1ad7 | N2 625502b6 |
+|---|---:|---:|---:|
+| warm reload: usable (ab, median) | 1657 ms | 2448 ms | 1801 ms (-26 % vs int, p 0.008; +9 % vs base, n.s.) |
+| warm reload: `worker:log-open` | | 1722 ms | 1282 ms (-26 %, p 0.008) |
+| warm reload: document from the service worker | yes | yes | **no** (ttfb 3.7 -> 53 ms, p 0.008) |
+| warm reload: host requests | 17 | 24 | 26 |
+| warm reload: rendezvous POSTs (median, range) | 2.5 (2-3), 19 KB | 7 (6-18), 150 KB | 9 (7-13), 78 KB |
+| cold: data rendered | 7232 ms | 8951 ms | **3307 ms** (-63 % vs int) |
+| cold: host requests | 123 | 130 | 79 |
+| cold: rendezvous POSTs | 0 | 2 | 5 (2-9) |
+| converge: remote write visible | 651 ms | 146 ms | 159 ms |
+| mesh, 6 members: idle req/member-minute ($/page-month) | 0.67 ($0.05) | 1 ($0.08) | **0 ($0)** |
+| mesh, 6 members: active req/member-minute ($/page-month) | 15.1 ($5.29) | 15 ($5.28) | **3 ($4.43)** |
+| mesh, 12 members: active req/member-minute ($/page-month) | | 25.8 ($8.22) | **2.9 ($4.72)** |
+| mesh, 12 members: write visible on all (median) | | 450 ms | 534 ms (p90 1135 ms) |
+| no WebRTC, 6 members: idle req/member-minute ($/page-month) | | 260 ($35.50) | 224 ($31.07) |
+| desktop warm reload: session ready / host requests | 1551 ms / 16 | 7199 ms / 121 | 6720 ms / 49 |
+| desktop shared echo round trip | 80 ms | 181 ms | **786 ms** (p 0.000, worse) |
+
+- **Rendezvous POSTs did not go away.** N2 sends signal frames as `POST log/relaySignalFrame`
+  (about 8.6 KB each, against 21 KB for int's `sendSignal`), not over the page socket. The count
+  per warm reload is the same as int's or higher (9 vs 7). Bytes are halved. On the desktop the
+  warm reload sends 19 relay POSTs (int: 41 `sendSignal`); 39 of 182 answered `400
+  SIGNAL_UNAUTHORIZED` (int: 25 of 273). The ws-wake part works: the pull fan-out per change is
+  gone (12 members active: 23 `pullAfter` against 298), and idle meshes with links send nothing.
+- **The warm document is no longer served by the service worker** (`documentFromServiceWorker`
+  1 -> 0 on every run; ttfb +50 ms, runtime start +50 ms). That looks like a regression in the
+  N2 branch's page shell, not a Chronolog change.
+- **Desktop shared echo is 4x slower** (786 ms against int's 181 ms round trip, 15 of 15 samples).
+  The peer sees the shared echo faster than on base (1574 vs 3054 ms) but slower than on int
+  (295 ms).
+- **Without WebRTC N2 still ping-pongs** (4,023 relay POSTs in 3 idle minutes at 6 members):
+  33017f98 predates the hello fix. The coordinator's run on `83c3beac` measured 11.33.
+- **Large page (2,000 operations, `large-n2`): authoring is 5.5x slower and the warm reopen
+  still never opens.** Seeding the 2,000 operations took 711.6 ms per operation, against 133.7
+  (base) and 129 (int). The cold first visit was ready in 6.6 s, with the list rendered at
+  55.9 s (base 3.2 / 28.6 s). The first warm reopen timed out after 300 s, with 7 boots and 148
+  relay POSTs, as int's second one did. The cause shows in the code: with no notary nothing turns
+  final, and `#rebuildDomainEngineNow` caches only the settled prefix (`#settledEngines`). Every
+  rebuild applies all provisional facts again onto a clone, so on a no-notary page each rebuild
+  costs O(history), and so does every open. Chronolog `perf-fold` keeps the live fold across
+  reopen, which covers the open. A rebuild inside a session still refolds every provisional fact.
+  The next cut is to cache the live fold the way the settled one is cached: reuse it while the
+  provisional facts keep their prefix, and keep authored writes off it. (The run warned that
+  `~/tendriller-n2` was rebuilt while it ran, and load rose from 5 to 12.)
+
 ## Harness extensions (tendriller `perf-harness`)
 
 | What | Where | Gate |
@@ -270,6 +322,17 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
 - **Gain.** A large page opens at all on a warm device. With (a), the warm reopen goes from
   25 s to about the cold visit's 2.8 s ready mark. The 3 verifications per op disappear from
   every open.
+- **Done (round 2).** (a) Chronolog `perf-fold` (on batch5): each fold of a domain with at least
+  32 facts is kept as `fs/<domain>` in the device store, with a digest of the ordered fact ids,
+  the authority facts up to the last one, the latest withdrawals and the published base. A
+  reopen restores it when the facts held begin with exactly those facts and folds only the
+  rest; any difference discards it. In process a 2,000-fact page reopens in 474-735 ms with no
+  reducer calls (2,600 ms and 2,000 calls when refolded). The reopen does no reducer work at
+  all, which is where the 6,020 verifications were. The end-to-end number on this bench needs a
+  Tendriller build that vendors it. (b) Tendriller `boot-liveness` (on `83c3beac`): the worker
+  posts a heartbeat every 5 s while it opens. The tab's `timeoutMs` now bounds silence, not
+  duration, so a worker that is still folding is never restarted. `onProgress` reports the
+  heartbeat, and the shared connection view says the history is loading after 10 s.
 
 ### 3. WebRTC rendezvous goes out as one signed HTTP POST per ICE candidate, during log open
 
