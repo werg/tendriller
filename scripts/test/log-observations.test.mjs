@@ -44,7 +44,7 @@ function pageHost(base) {
   return {
     base, fetchAs,
     open: ({ store = new MemoryBytesStore(), privateLog = false } = {}) =>
-      openLogPage({ base, store, imports, topics, privateLog, fetch: fetchAs('acct:owner'), webSocket: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins }),
+      openLogPage({ base, store, imports, topics, privateLog, fetch: fetchAs('acct:owner'), signals: false, syncIntervalMs: 0, builtins }),
   };
 }
 
@@ -143,7 +143,7 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
   const poll = await import('../../docs/tutorial/templates/verified-poll/domain.mjs');
   const host = pageHost('https://template.test/');
   const opened = await openLogPage({ base: host.base, store: new MemoryBytesStore(), imports: poll.imports, topics: poll.topics, groups: poll.groups, privateLog: false,
-    fetch: host.fetchAs('acct:owner'), webSocket: false, syncIntervalMs: 0, watermarkLagMs: 10, builtins, definition: poll.definition });
+    fetch: host.fetchAs('acct:owner'), signals: false, syncIntervalMs: 0, builtins, definition: poll.definition });
   const write = async (topic, command, input) => (await (await opened.app.submit({ updates: [{ topic, command, input: { command, arguments: input } }] })).materialized()).outcome;
   assert.equal(await write('poll', 'ask', { question: 'Lunch?', options: ['Pizza', 'Soup', 'Pizza'] }), 'accepted');
   assert.equal(await write('poll', 'ask', { question: 'Again?', options: ['A', 'B'] }), 'rejected');

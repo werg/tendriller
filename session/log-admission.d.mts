@@ -6,8 +6,16 @@ export interface OwnerExtensions {
   readonly access: Readonly<Record<string, 'read' | 'write' | 'admin'>>;
   readonly subscribe?: unknown;
 }
-/** Page access levels (`admission.access`): the log's open roles and the role a signed-in stranger joins with. */
-export declare const ACCESS_LEVELS: Readonly<Record<'private' | 'read' | 'write' | 'write-anonymous', { readonly openRoles: readonly ('reader' | 'writer')[]; readonly defaultJoinRole: 'reader' | 'writer' }>>;
+/**
+ * Page access levels (`admission.access`) as the page's grants: the role `@anyone` and `@signed-in`
+ * hold on the page, and who writes as a guest (`writer` on the public domains: `@signed-in`,
+ * `@anyone` or nobody).
+ */
+export declare const ACCESS_LEVELS: Readonly<Record<'private' | 'read' | 'write' | 'write-anonymous', {
+  readonly anyone: 'reader' | null;
+  readonly signedIn: 'reader' | 'writer';
+  readonly guests: '@signed-in' | '@anyone' | null;
+}>>;
 /** Set the page's access level on its log (owner or admin device); a private log takes only `private`. */
 export declare function setAccess(app: LogApplicationSession, level: 'private' | 'read' | 'write' | 'write-anonymous'): Promise<void>;
 /** The access level the log's registers give. */

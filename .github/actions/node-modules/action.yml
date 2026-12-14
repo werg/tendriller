@@ -52,11 +52,21 @@ runs:
         path: ${{ steps.identity.outputs.npm-cache }}
         key: npm-cache-v1-${{ runner.os }}-${{ steps.identity.outputs.lock }}
         restore-keys: npm-cache-v1-${{ runner.os }}-
-    # The image tarballs package.json installs from test/artifacts/external/ (not in git)
+    # The image tarballs package.json installs from test/artifacts/external/ (not in git), as
+    # .github/actions/external-artifacts fetches them. Inline, not that action: a local action's
+    # path resolves against the workspace, which is not this checkout when a job checks out into
+    # a subdirectory (agent-onboarding's core/)
     - if: steps.restore.outputs.cache-hit != 'true'
-      uses: ./.github/actions/external-artifacts
+      uses: actions/cache@v4
       with:
-        directory: ${{ inputs.directory }}
+        path: ${{ runner.temp }}/tendriller-artifacts
+        key: tendriller-artifacts-v1-${{ hashFiles(format('{0}/test/artifacts/external.json', inputs.directory)) }}
+    - if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
+      run: node scripts/fetch-artifacts.mjs
     - if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
       working-directory: ${{ inputs.directory }}

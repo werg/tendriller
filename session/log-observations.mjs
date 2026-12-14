@@ -136,7 +136,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     const { connectLogService } = await library();
     const host = connectLogService(new URL('_tendril/log', page).href, {
       fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
-      webSocket: false,
+      signals: false,
       pullByGet: true,
     });
     const genesis = await host.genesisOf(connection.source);

@@ -361,7 +361,6 @@ export const EXACT = Object.freeze({
   HOME_REFUSED: 'Home declined this request, for example because the page is not linked to it or the device is not on Home. Read Home’s message, then connect the page to Home from an administrator’s device.',
   PAGE_LOG_AWAITING_RESTORE: 'The host lost this page\'s log and this device holds none of it. Open the page on a device that kept it (the owner\'s or the agent\'s) to give the host its log back, or start over with a new log from Home.',
   AWAITING_GROUP_KEY: 'This device has no key yet for the group that encrypted these facts. Keep the page open: an administrator, Home or central access seals it the key, and the waiting facts are read then.',
-  DOMAIN_DIVERGED: 'The host served a statement that conflicts with one this device already verified for this domain. Keep this device\'s copy, do not write until it is resolved, and report the host; the conflicting statement is evidence.',
   FAMILY_IMPORT_TOPIC: 'No topic of this log takes the imported fact. Bind the topic it was written to on this page (or skip the fact) before importing it from the copy or parent.',
   FAMILY_WRITE_PRIVATE: 'A private page\'s writes stay on its own log: they cannot target the page\'s copies or parent. Write to this page only, or make the shared topic public.',
   DELEGATION_VIEW_NO_DOMAIN: 'This log has no public domain to publish its delegation list from. Publish the list from a log with a public domain (a Home), or add one.',

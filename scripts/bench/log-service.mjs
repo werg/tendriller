@@ -76,8 +76,8 @@ async function benchNodeLogService() {
     const genesis = await createLog(api, {
       creator: owner,
       domains: [
-        { domain: 'feed', label: 'public', isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', label: group, isDefaultDomain: true, topics: ['notes'] },
+        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [memberPseudo.publicKey])],
     });
@@ -119,7 +119,6 @@ async function benchNodeLogService() {
           { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
           { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
         ],
-        hideMetadata: true,
       });
       const t0 = performance.now();
       const booted = await s.bootFromHost();
@@ -138,7 +137,6 @@ async function benchNodeLogService() {
         { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
         { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
       ],
-      hideMetadata: true,
     });
     await writer.bootFromHost();
 

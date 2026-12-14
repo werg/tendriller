@@ -16,9 +16,9 @@ const DOMAINS = [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomai
 
 async function page(host, owner, origin) {
   // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host
-  // does, with windows short enough for a test (a log naming no settlement takes Chronolog's ten minutes)
-  const settlement = notaryPolicy(host.identity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 });
-  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, settlement, ...(origin ? { origin } : {}) });
+  // does, with windows short enough for a test (a log naming no finality takes Chronolog's ten minutes)
+  const finality = notaryPolicy(host.identity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 });
+  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, finality, ...(origin ? { origin } : {}) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, writeTarget: 'family' });
   await app.sync();
   const module = `cas:sha256-${await app.cas.put(new TextEncoder().encode(BOARD), [], 'public')}`;

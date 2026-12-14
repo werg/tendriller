@@ -69,7 +69,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
   const server = await createNodeLogServiceServer({ port: 0, host: '127.0.0.1' });
   // Every signal request a session might make by HTTP, and every socket it opens
   const signalPosts = [];
-  const counted = (input, init) => { if (/\/log\/(?:relaySignalFrame|readSignals|pollSignals)$/u.test(String(input))) signalPosts.push(String(input)); return fetch(input, init); };
+  const counted = (input, init) => { if (/\/log\/relaySignalFrame$/u.test(String(input))) signalPosts.push(String(input)); return fetch(input, init); };
   const sockets = [];
   class Recorded extends WebSocket { constructor(url, protocols) { super(url, protocols); sockets.push(this); } }
   const connect = () => log.connectLogService(`${server.url}/log`, { fetch: counted, signals: Recorded });

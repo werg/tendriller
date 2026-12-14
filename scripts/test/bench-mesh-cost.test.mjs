@@ -24,7 +24,7 @@ test('page cost counts Worker and object requests, incoming socket messages and 
   assert.equal(reachesObject({ ws: true }), true);
   const items = [
     { t: 1_000, method: 'POST', route: 'page /s/:id/_tendril/log/pullAfter', serverTiming: 'host;dur=1', bytes: 100, requestBytes: 50 },
-    { t: 2_000, method: 'POST', route: 'page /s/:id/_tendril/log/sendSignal', serverTiming: 'object;dur=1, do;dur=1', bytes: 10 },
+    { t: 2_000, method: 'POST', route: 'page /s/:id/_tendril/log/relaySignalFrame', serverTiming: 'object;dur=1, do;dur=1', bytes: 10 },
   ];
   const sockets = {
     start: { open: 2, routes: { a: { messagesIn: 1, messagesOut: 0 } } },
@@ -127,14 +127,14 @@ test('the finality guard fails an unlisted finalized() call and counts listed de
 
 test('route summaries count refusal reasons per endpoint, and leave them out when nothing was refused', () => {
   const items = [
-    { method: 'POST', route: 'log/sendSignal', status: 200 },
-    { method: 'POST', route: 'log/sendSignal', status: 400, errorBody: 'SIGNAL_REPLAYED' },
-    { method: 'POST', route: 'log/sendSignal', status: 400, errorBody: 'SIGNAL_REPLAYED' },
-    { method: 'POST', route: 'log/sendSignal', status: 400, errorBody: 'SIGNAL_EXPIRED' },
+    { method: 'POST', route: 'log/relaySignalFrame', status: 200 },
+    { method: 'POST', route: 'log/relaySignalFrame', status: 400, errorBody: 'SIGNAL_REPLAYED' },
+    { method: 'POST', route: 'log/relaySignalFrame', status: 400, errorBody: 'SIGNAL_REPLAYED' },
+    { method: 'POST', route: 'log/relaySignalFrame', status: 400, errorBody: 'SIGNAL_EXPIRED' },
     { method: 'GET', route: 'log/pullAfter', status: 200 },
   ];
   const [signals, pulls] = aggregateRoutes(items);
-  assert.equal(signals.endpoint, 'POST log/sendSignal');
+  assert.equal(signals.endpoint, 'POST log/relaySignalFrame');
   assert.deepEqual(signals.statuses, { 200: 1, 400: 3 });
   assert.deepEqual(signals.errors, { '400 SIGNAL_REPLAYED': 2, '400 SIGNAL_EXPIRED': 1 });
   assert.equal('errors' in pulls, false);

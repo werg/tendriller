@@ -258,7 +258,13 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
         activator: follower, alias: 'roster', sourceLogId: rosterLogId, viewName: 'roster', sourceGenesis: source.genesis,
         cut: source.cut, grants: { set: source.grants, removed: [] },
       });
-      await submit(session, [{ relation: 'delegate', alias: 'roster', maxRole: 'admin' }, { relation: 'default_join_role', role: null }]);
+      // Follow the roster up to admin (a higher source role gives admin), and take away the page's
+      // `@signed-in` grant, as session/log-home-delegation.mjs does when a page follows a list
+      const capped = { reader: 'reader', writer: 'writer', admin: 'admin', owner: 'admin' };
+      await submit(session, [
+        { relation: 'delegate', alias: 'roster', delegation: { map: capped, max: 'admin' } },
+        { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
+      ]);
       instrument(t.env);
     });
     // Following subscribes the page with Home (and caches its Home): done here, not in the announce
