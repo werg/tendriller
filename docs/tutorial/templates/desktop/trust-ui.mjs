@@ -8,8 +8,8 @@
 // history and the costs panel read only when opened, and the panel stops reading when it closes.
 // Display never waits on verification: a result shows at once, and its badge improves later.
 
-import { badge, button, openDialog, announce } from './desktop-design.mjs';
-import { explainCosts, formatBytes, progressText, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
+import { badge, button, openDialog, announce, toast } from './desktop-design.mjs';
+import { buildMatch, explainCosts, formatBytes, progressText, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
 import { formatDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { guestName } from './guest-name.mjs';
 import { registerTourStep } from './tour.mjs';
@@ -346,6 +346,17 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
         attestation: byCommand ? await Promise.resolve(demand.attestation(osTarget)).catch(() => null) : null }, { name });
       return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOs : null,
         history: () => fileHistory(query, path, { os: OS_TOPIC }), ...backend });
+    },
+    /**
+     * A compile this browser made, against the build claimed for the same inputs (build-note.mjs
+     * `compileNote({ claims, onBuild })`: `{ sha256, claimed, path, claimers? }`): "Your build of
+     * hello matches Ada's bit for bit (SHA-256 …)", or the difference. Returns the `buildMatch`.
+     */
+    onBuild(build) {
+      const match = buildMatch(build, { name });
+      if (!match || match.state === 'alone') return match;
+      toast(match.text, { tone: match.state === 'matches' ? 'ok' : 'danger', duration: 8000, doc });
+      return match;
     },
     /** The status-bar button that opens "What my browser did". */
     trayButton() {

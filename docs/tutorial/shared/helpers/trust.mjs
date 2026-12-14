@@ -274,3 +274,33 @@ export function buildAgreement(records, { mine = null, name = shortKey } = {}) {
   return Object.freeze({ state: 'differs', text: `The builds differ: ${byDigest.join('; ')}.` });
 }
 const r0 = (list, mine, name) => (list[0].author === mine ? 'you' : name(list[0].author));
+
+const HEX64 = /^[0-9a-f]{64}$/u;
+const bareHash = value => {
+  const text = typeof value === 'string' ? value.replace(/^cas:sha256-/u, '') : '';
+  return HEX64.test(text) ? text : null;
+};
+
+/**
+ * A build this browser just made, against the build claimed for the same inputs (a Chronolog build
+ * key): `{ sha256, claimed, path, claimers }`, as the terminal's compile note reports it
+ * (`onBuild`), `claimers` naming who claimed it when the session says. The match is decided here
+ * from the two hashes, never from a caller's flag. Returns `{ state, tone, text }`, state `alone`
+ * (no claim for these inputs yet), `matches` or `differs`; null without a hash of its own.
+ */
+export function buildMatch({ sha256, claimed = null, path = null, claimers = [] } = {}, { name = shortKey } = {}) {
+  const mine = bareHash(sha256);
+  if (mine === null) return null;
+  const theirs = bareHash(claimed);
+  const what = path ? `Your build of ${path}` : 'Your build';
+  const who = namesText((Array.isArray(claimers) ? claimers : []).map(name)) || 'the build others claimed';
+  const whose = who === 'the build others claimed' ? who : `${who}'s`;
+  if (theirs === null) {
+    return Object.freeze({ state: 'alone', tone: 'neutral', text: `${what} was made in your browser (SHA-256 ${mine.slice(0, 12)}…). Nobody has claimed a build of the same inputs yet.` });
+  }
+  if (theirs === mine) {
+    return Object.freeze({ state: 'matches', tone: 'ok', text: `${what} matches ${whose} bit for bit (SHA-256 ${mine.slice(0, 12)}…).` });
+  }
+  return Object.freeze({ state: 'differs', tone: 'danger',
+    text: `${what} differs from ${whose} for the same inputs (yours ${mine.slice(0, 12)}…, claimed ${theirs.slice(0, 12)}…). Your browser recorded the difference.` });
+}
