@@ -27,10 +27,20 @@ const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromE
 const WM_FORMAT = 'chronolog-wm/v4';
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
+// A guest (no account on the log, signed in or not) keeps fewer shared windows, and never
+// evicts anyone else's: one visitor cannot fill or churn the room.
+const MAX_WINDOWS_PER_GUEST = 4;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs']);
+// A moderation subject, as the log's bans name it: a device key (hex) or account:<id>
+const KEY_RE = /^[0-9a-f]{64,3904}$/;
+const ACCOUNT_SUBJECT_RE = /^account:[^\\s\\0]{1,256}$/;
 
 const isAdmin = (ctx, tx) => Boolean(ctx && typeof ctx.can === 'function' && ctx.can('administrator', tx.author));
+// The runtime marks a fact written under guest standing (guest_writes) with tx.guest
+const isGuest = tx => tx.guest !== undefined && tx.guest !== null;
+// A window an administrator (or its member owner) made watch-only for guests
+const guestReadOnly = (w, tx) => Boolean(w && w.guests === 'read' && isGuest(tx));
 
 function principalOf(tx) {
   if (typeof tx.account === 'string' && tx.account) return tx.account;
@@ -176,15 +186,52 @@ const implementation = {
     if (input.action === 'setSeat') {
       // A seat is free, or its holder committed nothing for a while; the owner may free any seat
       const w = cur.windows[input.id];
+      // A guest may leave a seat of a watch-only window, never take one
+      if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       const r = simLedger.seat(w, input, tx.author, Boolean(w) && (w.owner === who || admin));
       if (!r.ok) return r;
+      // The holder's principal too, so a kick by account frees the seats of all its keys
+      if (input.join === true && r.w.seats[input.slot]) r.w.seats[input.slot] = {...r.w.seats[input.slot], who};
       cur.windows[w.id] = {...r.w,updatedAtMs:at};
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'setWindowAccess') {
+      // Watch-only for guests: an administrator, or the window's owner when it is a member.
+      // Only app windows, whose every change goes through this topic. A terminal's commands and
+      // a process's input go to the OS and process topics, whose rules this topic cannot change,
+      // so the flag would claim what it does not enforce (page-wide: guest topics without procs).
+      const w = cur.windows[input.id];
+      if (!w) return {ok:false,code:'wm:window_missing'};
+      if (input.guests !== 'read' && input.guests !== 'write') return {ok:false,code:'wm:invalid_access'};
+      if (!admin && (isGuest(tx) || w.owner !== who)) return {ok:false,code:'wm:not_window_owner'};
+      if (w.kind !== 'gui' || w.pid) return {ok:false,code:'wm:access_unsupported'};
+      const next = {...w,updatedAtMs:at};
+      if (input.guests === 'read') next.guests = 'read'; else delete next.guests;
+      cur.windows[w.id] = next;
+      return {ok:true,state:cur};
+    }
+    if (input.action === 'kick') {
+      // An administrator removes a guest's windows and frees its seats in one step. It does not
+      // stop the guest coming back: a ban does (the log's authority), and the page pairs them.
+      if (!admin) return {ok:false,code:'wm:admin_only'};
+      const subject = typeof input.subject === 'string' ? input.subject : '';
+      const account = ACCOUNT_SUBJECT_RE.test(subject) ? subject.slice('account:'.length) : null;
+      if (account === null && !KEY_RE.test(subject)) return {ok:false,code:'wm:invalid_subject'};
+      if (account === null && ctx.can('administrator', subject)) return {ok:false,code:'wm:kick_admin'};
+      const principal = account ?? subject;
+      for (const w of Object.values(cur.windows)) {
+        if (w.owner === principal) { delete cur.windows[w.id]; continue; }
+        if (!w.seats?.some(s => s && (s.who === principal || (account === null && s.author === subject)))) continue;
+        const seats = w.seats.map(s => s && (s.who === principal || (account === null && s.author === subject)) ? null : s);
+        cur.windows[w.id] = {...w,seats,epoch:w.epoch + 1,updatedAtMs:at};
+      }
       return {ok:true,state:cur};
     }
     if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simSnapshot') {
       // A seat's inputs for one segment, a compacted tape, or a final-state snapshot
       const w = cur.windows[input.id];
       if (!w?.sim) return {ok:false,code:'wm:sim_missing'};
+      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       const r = input.action === 'simInput' ? simLedger.input(w, input, tx.author)
         : input.action === 'simTape' ? simLedger.tape(w, input, tx.author)
         : simLedger.snapshot(w, input, tx.author, at);
@@ -195,6 +242,7 @@ const implementation = {
 
     if (input.action === 'commitStep') {
       const w=cur.windows[input.id];
+      if(guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       if(!w?.pkg || tx.updateIndex!==1 || tx.updates[0].topic!=='runs')
         return {ok:false,code:'wm:missing_execution'};
       const run=ctx.topic('runs'), r=run?.receipt, m=run?.metadata;
@@ -212,6 +260,7 @@ const implementation = {
     if (input.action === 'saveGui') {
       const w = cur.windows[input.id];
       if (!w || w.kind !== 'gui' || w.build !== input.build) return {ok:false,code:'wm:gui_missing'};
+      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       if (w.sim) return {ok:false,code:'wm:sim_window'};
       if(w.pkg) return {ok:false,code:'wm:derived_only'};
       const head = w.points.at(-1)?.id ?? null;
@@ -273,15 +322,17 @@ const implementation = {
         }
       }
       if (!existing) {
+        const guest = !admin && isGuest(tx);
         if (!admin) {
           const owned = Object.values(cur.windows).filter(w => w.owner === who).length;
-          if (owned >= MAX_WINDOWS_PER_USER) return { ok: false, code: 'wm:window_limit' };
+          if (owned >= (guest ? MAX_WINDOWS_PER_GUEST : MAX_WINDOWS_PER_USER)) return { ok: false, code: 'wm:window_limit' };
         }
         if (Object.keys(cur.windows).length >= MAX_WINDOWS) {
+          // The oldest unpinned window makes room; a guest's open only ever replaces its own
           const evict = Object.values(cur.windows)
-            .filter(w => !w.pinned)
+            .filter(w => !w.pinned && (!guest || w.owner === who))
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0];
-          if (!evict) return { ok: false, code: 'too_many_windows' };
+          if (!evict) return { ok: false, code: guest ? 'wm:room_full' : 'too_many_windows' };
           delete cur.windows[evict.id];
         }
       }
@@ -364,6 +415,8 @@ export const definition = defineApplication({
     commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
+    setWindowAccess: defineCommand({ description: 'Make an app window watch-only for guests, or usable again (an administrator, or its member owner).', input: anyObj, topic: 'wm', command: 'setWindowAccess' }),
+    kick: defineCommand({ description: 'Remove a guest\'s shared windows and free its seats (administrators).', input: anyObj, topic: 'wm', command: 'kick' }),
     vfsWrite: defineCommand({ description: 'Write a UTF-8 file directly to the shared VFS.', input: anyObj, topic: 'vfs', command: 'writeFile' }),
     vfsMkdir: defineCommand({ description: 'Create a directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'mkdir' }),
     vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
