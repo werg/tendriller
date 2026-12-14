@@ -847,9 +847,16 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
   // a page that follows Home, so a signed-in device nothing names holds no role)
   const roleOf = (key: string): string | undefined => (regs.revoked.has(key) ? undefined : effectiveRole(regs, genesis, key) ?? undefined);
   const isMember = (key: string) => roleOf(key) !== undefined;
+  // A member's record carries the organization groups its join attestation named (`joinGroups`,
+  // verified against the host key when the log recorded the join): a branch read rule by group
+  // (`read.groups`, `branchAttestedGroups`) reads them there
   const record = (key: string) => {
-    const role = roleOf(key), accountId = accountOf(key);
-    return { publicKey: key, administrator: role === 'owner' || role === 'admin', ...(accountId ? { attested: { accountId } } : {}) };
+    const role = roleOf(key), accountId = accountOf(key), groups = regs.joinGroups?.get(key) ?? [];
+    const attested = {
+      ...(accountId ? { accountId } : {}),
+      ...(groups.length > 0 ? { attestation: { payload: { publicKey: key, groups } } } : {}),
+    };
+    return { publicKey: key, administrator: role === 'owner' || role === 'admin', ...(Object.keys(attested).length > 0 ? { attested } : {}) };
   };
   const members = () => [...new Set([...regs.roles.keys(), ...regs.openJoins.keys(), ...regs.settledJoins.keys(), ...(regs.delegatedJoins?.keys() ?? [])])].filter(isMember);
   return {
