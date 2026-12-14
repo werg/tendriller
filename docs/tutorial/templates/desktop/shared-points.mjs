@@ -12,16 +12,64 @@ export function record(w) {
   };
 }
 
-export async function readPoint(os, build, branch, point) {
-  if (build !== branch.build) throw Error('Application build mismatch.');
+/** The staged chunks of `file`, `size` bytes in all, as one Blob. */
+export async function readChunks(os, file, size) {
   const blocks = [];
-  for (let i = 0; i * chunk < point.size; i++) {
-    const bytes = await os.file(path(point.file, i)).readBytes();
-    if (!bytes || bytes.length !== Math.min(chunk, point.size - i * chunk))
+  for (let i = 0; i * chunk < size; i++) {
+    const bytes = await os.file(path(file, i)).readBytes();
+    if (!bytes || bytes.length !== Math.min(chunk, size - i * chunk))
       throw Error('Shared checkpoint is incomplete.');
     blocks.push(bytes);
   }
-  return decodePoint(new Blob(blocks), point);
+  return new Blob(blocks);
+}
+
+export async function readPoint(os, build, branch, point) {
+  if (build !== branch.build) throw Error('Application build mismatch.');
+  return decodePoint(await readChunks(os, point.file, point.size), point);
+}
+
+/**
+ * Stage `blob` as the immutable chunks of `file`, then submit `wm` (a `{ command, arguments }`
+ * input) in the same operation when one chunk carries it, else right after the staged chunks.
+ * Resolves to the materialized operation.
+ */
+export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false }) {
+  const updates = [];
+  const entries = [];
+  for (let i = 0; i * chunk < blob.size; i++)
+    entries.push({
+      path: path(file, i), expectedVersion:0,
+      bytes: new Uint8Array(await blob.slice(i * chunk, (i + 1) * chunk).arrayBuffer()),
+    });
+  if (entries.length > 1) await os.writeFiles(entries);
+  else
+    updates.push({
+      topic: 'vfs',
+      command: 'writeFile',
+      input: {
+        command: 'writeFile',
+        arguments: {
+          path: path(file, 0), expectedVersion:0, onConflict:'reject',
+          base64: btoa(String.fromCharCode(...entries[0].bytes)),
+        },
+      },
+    });
+  if (closed()) throw Error('Window closed.');
+  updates.push({ topic: 'wm', command: wm.command, input: wm });
+  // A pre-admission domain mismatch means this batch was never signed.
+  // Stage immutable content first on split machines, then publish the same
+  // conditional pointer. Never retry a lost or ambiguous submission.
+  const submit = batch => session.submit({operationId, attest:true, updates:batch});
+  let op;
+  try { op = await submit(updates); }
+  catch (error) {
+    if (updates.length !== 2 || !/^CROSS_DOMAIN_WRITE:vfs,wm$/.test(error.message)) throw error;
+    await os.writeFiles(entries);
+    if (closed()) throw Error('Window closed.');
+    op = await submit(updates.slice(1));
+  }
+  return op;
 }
 export async function writePoint({
   os,
@@ -59,53 +107,16 @@ export async function writePoint({
     })
   );
   if (JSON.stringify(point).length > 4096) point.action = { summary: label, verdict: 'saved' };
-  const updates = [];
-  const entries = [];
-  for (let i = 0; i * chunk < blob.size; i++)
-    entries.push({
-      path: path(id, i), expectedVersion:0,
-      bytes: new Uint8Array(await blob.slice(i * chunk, (i + 1) * chunk).arrayBuffer()),
-    });
-  if (entries.length > 1) await os.writeFiles(entries);
-  else
-    updates.push({
-      topic: 'vfs',
-      command: 'writeFile',
-      input: {
-        command: 'writeFile',
-        arguments: {
-          path: path(id, 0), expectedVersion:0, onConflict:'reject',
-          base64: btoa(String.fromCharCode(...entries[0].bytes)),
-        },
-      },
-    });
-  if (closed()) throw Error('Window closed.');
-  updates.push({
-    topic: 'wm',
+  const op = await writeChunked({ os, session, operationId:'gui.' + id, file:id, blob, closed, wm:{
     command: 'saveGui',
-    input: {
-      command: 'saveGui',
-      arguments: {
-        id: win.id,
-        build: win.build,
-        base: branch.head,
-        point,
-        ...(term != null && { epoch: term, client: tabId }),
-      },
+    arguments: {
+      id: win.id,
+      build: win.build,
+      base: branch.head,
+      point,
+      ...(term != null && { epoch: term, client: tabId }),
     },
-  });
-  // A pre-admission domain mismatch means this batch was never signed.
-  // Stage immutable content first on split machines, then publish the same
-  // conditional pointer. Never retry a lost or ambiguous submission.
-  const submit = batch => session.submit({operationId:'gui.' + id, attest:true, updates:batch});
-  let op;
-  try { op = await submit(updates); }
-  catch (error) {
-    if (updates.length !== 2 || !/^CROSS_DOMAIN_WRITE:vfs,wm$/.test(error.message)) throw error;
-    await os.writeFiles(entries);
-    if (closed()) throw Error('Window closed.');
-    op = await submit(updates.slice(1));
-  }
+  } });
   // The save holds as soon as the session folds it; nothing waits for settlement. A caller that
   // keeps a device copy (`onSettled`) drops it, or offers it back, once the save settles.
   const done = await op.materialized();

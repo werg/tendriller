@@ -12,7 +12,7 @@ Landed in Tendriller:
 - One presence (`session.presence`, sections who/activity/call/agent) for the desktop people list,
   window viewers, call participants and agent cards.
 - Shared windows are signal groups (`helpers/window-group.mjs`); drafts, cursors, previews and the
-  Freedoom co-op lockstep run on group signals. The kit's host-candidate-only WebRTC stack is gone.
+  Freedoom co-op inputs (leaderless rollback) run on group signals. The kit's host-candidate-only WebRTC stack is gone.
 - Calls start as a mesh over held links and move to the SFU past six video senders or after a
   failed direct link, when the host has one; otherwise later joiners send audio only.
 
@@ -87,7 +87,7 @@ refused everything but host candidates. This document is the target and the remo
 ## Chronolog OS on the fabric
 
 - Window groups: opening a shared window subscribes to its group topic; closing it leaves. Input
-  drafts, cursors and the Freedoom co-op lockstep run in the group automatically. No join button.
+  drafts, cursors and the simulations' live inputs run in the group automatically. No join button.
 - Durable input stays a signed fact, as now.
 
 ## Root by consensus (chronolog-os)

@@ -905,58 +905,6 @@ test('partial fallback cannot execute the tail of a rejected terminal interactio
   assert.equal(sent.length,0);
 });
 
-test('fixed input expires lost releases, fences reordered packets and restores runs atomically',async()=>{
-  const {inputTape,inputSchema,heldControls}=await import('../../docs/tutorial/shared/helpers/fixed-input.mjs');
-  const schema=inputSchema([[-2,2],[0,1]]);
-  const a=heldControls(schema,8), b=heldControls(schema,8);
-  assert.ok(a.receive(2,[1,0],0));
-  assert.equal(a.receive(1,[2,0],4),false);
-  assert.equal(b.receive(3,[3,0],0),false);
-  const tape=inputTape({seats:2,schema,limit:64});
-  for(let t=0;t<20;t++) tape.append([a.at(t),b.at(t)]);
-  assert.deepEqual(tape.snapshot(),[[8,[[1,0],[0,0]]],[12,[[0,0],[0,0]]]]);
-  const copy=inputTape({seats:2,schema,limit:64});
-  copy.restore(tape.snapshot());
-  assert.throws(()=>copy.restore([...tape.snapshot(),[45,[[0,0],[0,0]]]]));
-  assert.deepEqual(copy.snapshot(),tape.snapshot());
-  assert.equal(copy.tick,20);
-});
-
-test('pause waits for the last ordered sample before exporting replay',async t=>{
-  const {fixedSession}=await import('../../docs/tutorial/shared/helpers/fixed-session.mjs');
-  const gate=Promise.withResolvers();
-  const messages=[];
-  const clock=fixedSession({profile:{hz:35,seats:2,fields:[['x',1,[]]],maxSeconds:10},seat:0,epoch:3,
-    initial:{runs:[],digest:'first'},send:m=>messages.push(m),step:()=>gate.promise,
-    onState(){},onError:e=>assert.fail(e)});
-  t.after(()=>clock.close());
-  clock.receive(1,{epoch:2,type:'ready',tick:0,digest:'first'});
-  assert.equal(clock.start(),false);
-  clock.receive(1,{epoch:3,type:'ready',tick:0,digest:'first'});
-  assert.equal(clock.start(),true);
-  const paused=clock.pause();
-  assert.equal(messages.at(-1).tick,1);
-  gate.resolve({digest:'second'});
-  await paused;
-  assert.deepEqual(clock.snapshot(),{runs:[[1,[[0],[0]]]],tick:1,digest:'second'});
-});
-
-test('a silent clock stops the follower even if the data channel stays open', async t=>{
-  const {fixedSession}=await import('../../docs/tutorial/shared/helpers/fixed-session.mjs');
-  t.mock.timers.enable({apis:['setTimeout']});
-  const errors=[];
-  const guest=fixedSession({profile:{hz:35,seats:2,fields:[['x',1,[]]],maxSeconds:10},seat:1,epoch:1,
-    initial:{runs:[],digest:'first'},send(){},step:async()=>({digest:'second'}),
-    onState(){},onError:e=>errors.push(e.message)});
-  t.after(()=>guest.close());
-  guest.receive(0,{epoch:1,type:'play',tick:0});
-  t.mock.timers.tick(1900);
-  assert.deepEqual(errors,[]);
-  guest.receive(0,{epoch:0,type:'tick',tick:0,values:[[0],[0]]});
-  t.mock.timers.tick(101);
-  assert.deepEqual(errors,['Peer timed out. Rejoin from the last shared save.']);
-});
-
 test('pkg-registry cargo FOD vendorer verifies SHA-256 checksums, unpacks transitive crates, and refuses tampered bytes', async () => {
   const { cratesIndexPath, installCargoCrate } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
   const { gzipSync } = await import('node:zlib');

@@ -735,6 +735,13 @@
     .sim-view .sim-readout {color:var(--mint);justify-content:space-between}
     .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
     .sim-view [hidden] {display:none!important}
+    .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;}
+    .sim-view .sim-tool-list {display:flex;gap:4px;margin-right:auto;}
+    .sim-view [data-tool][aria-pressed=true] {background:var(--mint);color:var(--on-mint);}
+    .sim-view .sim-live[data-input=on] {cursor:crosshair;touch-action:none;}
+    .sim-view .sim-timeline input {flex:1;min-width:12ch;}
+    .sim-view .sim-thumbs {display:flex;gap:4px;overflow-x:auto;width:100%;}
+    .sim-view .sim-thumb {padding:0;width:64px;height:44px;flex:none;}
     #rebase-help {display:block;line-height:1.35;color:var(--deck-subtle);font-size:.76rem}
     @container (width < 535px) {
       .local-history { padding:5px; gap:3px; flex-wrap:wrap; }
@@ -1220,6 +1227,7 @@
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
                 <button type="button" id="open-life" disabled><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
                 <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom co-op</span></button>
+                <button type="button" id="open-life-together" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Life together</span></button>
                 <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>
                 <button type="button" id="open-pi" disabled><span class="app-icon" data-icon="pi"></span><span class="app-name">Pi Agent</span></button>
               </div>

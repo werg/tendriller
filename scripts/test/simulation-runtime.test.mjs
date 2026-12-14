@@ -1,161 +1,359 @@
+// The leaderless rollback runtime: replicas exchanging live inputs over a lossy, reordering,
+// duplicating network and committing them to a simulated log must converge to the state the log's
+// sealed facts define, refuse the same late facts, and resume identically from a snapshot or a fork.
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { createSimulationRuntime } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
+import {
+  createLiveLink, createRollback, decodeRuns, encodeRuns, foldSegments, ledgerProfile, simulationLedger,
+  simulationProfile,
+} from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
 
-const profile = {
-  hz: 60, seats: 2, maxSeconds: 30,
-  fields: [['move', 10, ['left'], ['right']], ['fire', 1, [], ['fire'], 'boolean']],
+const spec = {
+  hz: 30, seats: 3, maxSeconds: 600, delay: 2, segment: 30, lag: 2, every: 2, window: 20, predict: 'repeat',
+  fields: [['move', -3, 3], ['fire', 0, 1, 'boolean']],
 };
-const empty = { runs: [], tick: 0, digest: '0' };
-const recording = { runs: [[2, [[3, 0], [-4, 1]]], [1, [[0, 0], [1, 0]]]], tick: 3, digest: '33' };
+const profile = simulationProfile(spec);
+const S = profile.segment;
+const sha = text => createHash('sha256').update(text).digest('hex');
+const ledger = simulationLedger({ test: ledgerProfile(spec) }, sha);
 
-function executor() {
-  let tick = 0;
-  let state = 0;
-  return async runs => {
-    for (const { count, inputs } of runs) {
-      assert.equal(typeof inputs[0].fire, 'boolean');
-      assert.equal(typeof inputs[1].fire, 'boolean');
-      for (let i = 0; i < count; i++) {
-        tick++;
-        state += inputs[0].move - inputs[1].move + Number(inputs[1].fire) * 10;
+// A tiny deterministic engine whose state depends on every input of every tick, in order.
+function tinyEngine(seats) {
+  let s = new Int32Array(seats + 1);
+  let frames = 0;
+  return {
+    tick({ inputs, render }) {
+      assert.equal(inputs.length, seats);
+      for (let i = 0; i < seats; i++) {
+        const v = inputs[i];
+        assert.equal(typeof v.fire, 'boolean');
+        s[i] = (Math.imul(s[i], 31) + v.move * 7 + (v.fire ? 3 : 0) + 1) | 0;
+        s[seats] = Math.imul(s[seats] ^ s[i], 16777619) | 0;
+      }
+      if (render) frames++;
+    },
+    save: () => new Uint8Array(s.buffer.slice(0)),
+    restore(bytes) { s = new Int32Array(bytes.slice().buffer); },
+    stateDigest: () => Array.from(s, x => (x >>> 0).toString(16).padStart(8, '0')).join(''),
+    get frames() { return frames; },
+  };
+}
+
+function rng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2 ** 32; };
+}
+
+function heldInputs(rand) {
+  let move = 0, fire = 0;
+  return () => {
+    if (rand() < 0.12) move = Math.floor(rand() * 7) - 3;
+    if (rand() < 0.06) fire = 1 - fire;
+    return [move, fire];
+  };
+}
+
+// The state the log defines: its sealed segments (a seat without a fact is neutral) from tick 0.
+function reference(sim, until) {
+  const engine = tinyEngine(spec.seats);
+  const segments = new Map(foldSegments(sim).map(([k, perSeat]) => [k, perSeat.map(r => r && decodeRuns(profile, r, S))]));
+  for (let t = 0; t < until; t++) {
+    const perSeat = segments.get(Math.floor(t / S));
+    const vectors = Array.from({ length: spec.seats }, (_, s) => perSeat?.[s]?.[t % S] ?? profile.neutral);
+    engine.tick({ inputs: vectors.map(([move, fire]) => ({ move, fire: fire === 1 })), render: false });
+  }
+  return engine.stateDigest();
+}
+
+/**
+ * Three replicas play for `seconds`; live frames see `latency` ms plus up to `jitter`, are lost
+ * with `drop` and duplicated with `dup`. Commits reach the log after `logLatency` (+ `lateBy` for
+ * `lateSeat`), and the log's fold reaches every replica after the same delay. Signals and the log
+ * draw from separate seeds so one log order can be replayed under different deliveries.
+ */
+function runMatch({ inputSeed = 1, netSeed = 2, logSeed = 3, latency = 60, jitter = 40, drop = 0.1, dup = 0.05,
+  logLatency = 80, lateSeat = -1, lateBy = 0, seconds = 10 } = {}) {
+  const net = rng(netSeed), logRand = rng(logSeed), inputsRand = rng(inputSeed);
+  let win = { appName: 'test', epoch: 0, sim: ledger.open('test'),
+    seats: Array.from({ length: spec.seats }, (_, i) => ({ author: 'dev' + i, client: 'tab', since: 0, last: null })) };
+  const outcomes = [];
+  const queue = new Map();
+  const schedule = (at, run) => { const list = queue.get(at) ?? []; list.push(run); queue.set(at, list); };
+  const peers = Array.from({ length: spec.seats }, (_, i) => {
+    let clock = 0;
+    return {
+      i, engine: null, own: new Map(), last: -1, committed: 0, phase: Math.floor(inputsRand() * 16),
+      next: heldInputs(rng(inputSeed * 31 + i)), depths: [], resimulated: 0, ticks: 0,
+      link: createLiveLink({ profile, seat: i, now: () => clock }), setClock: ms => { clock = ms; },
+    };
+  });
+  for (const peer of peers) {
+    peer.engine = tinyEngine(spec.seats);
+    peer.rb = createRollback({ profile, engine: peer.engine });
+  }
+  const endTick = seconds * profile.hz;
+  const totalMs = Math.ceil((seconds + (profile.lag + 4) * S / profile.hz) * 1000);
+  let ms = 0;
+  function fold(action, seat) {
+    const result = ledger.input(win, action, 'dev' + seat);
+    outcomes.push([seat, action.k, result.ok ? 'ok' : result.code]);
+    if (!result.ok) return;
+    win = result.w;
+    const sim = win.sim;
+    // A replica sees the log's folds in log order
+    for (const peer of peers) {
+      peer.foldAt = Math.max(peer.foldAt ?? 0, ms + logLatency + Math.floor(logRand() * jitter));
+      schedule(peer.foldAt, () => peer.rb.durable({ sealed: sim.sealed * S, segments: foldSegments(sim) }));
+    }
+  }
+  for (; ms <= totalMs; ms++) {
+    for (const run of queue.get(ms) ?? []) run();
+    queue.delete(ms);
+    for (const peer of peers) {
+      peer.setClock(ms);
+      if (ms < peer.phase || (ms - peer.phase) % 16) continue;
+      const target = Math.floor((ms - peer.phase) * profile.hz / 1000);
+      while (peer.last < target) {
+        const at = ++peer.last + profile.delay;
+        const vector = peer.last < endTick ? peer.next() : profile.neutral;
+        peer.own.set(at, vector);
+        peer.link.push(at, vector);
+        peer.rb.receive(peer.i, at, vector);
+      }
+      const result = peer.rb.advance(target);
+      assert.equal(result.lost, false);
+      if (result.rolledBack) peer.depths.push(result.rolledBack);
+      peer.resimulated += result.resimulated;
+      peer.ticks = result.tick;
+      const packet = peer.link.packet(target, peer.rb.sealed);
+      for (const other of peers) {
+        if (other === peer || net() < drop) continue;
+        for (let copy = net() < dup ? 2 : 1; copy > 0; copy--) {
+          const frame = structuredClone(packet);
+          schedule(ms + latency + Math.floor(net() * jitter), () => {
+            for (const [s, t, v] of other.link.receive('dev' + peer.i, peer.i, frame)) other.rb.receive(s, t, v);
+          });
+        }
+      }
+      while ((peer.committed + 1) * S <= target) {
+        const k = peer.committed++;
+        const vectors = Array.from({ length: S }, (_, x) => peer.own.get(k * S + x) ?? profile.neutral);
+        const wait = logLatency + Math.floor(logRand() * jitter) + (peer.i === lateSeat ? lateBy : 0);
+        schedule(ms + wait, () => fold({ seat: peer.i, k, runs: encodeRuns(vectors) }, peer.i));
       }
     }
-    return { tick, digest: String(state) };
-  };
+  }
+  // Deliver everything still in flight, including what a late fold schedules
+  while (queue.size) {
+    const at = Math.min(...queue.keys());
+    const runs = queue.get(at);
+    queue.delete(at);
+    ms = at;
+    for (const run of runs) run();
+  }
+  const final = Math.max(...peers.map(p => p.rb.tick));
+  for (const peer of peers) assert.equal(peer.rb.advance(final).lost, false);
+  return { peers, sim: win.sim, outcomes };
 }
 
-async function until(predicate) {
-  const deadline = Date.now() + 2000;
-  do {
-    if (predicate()) return;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  } while (Date.now() < deadline);
-  assert.fail('Simulated peers did not reach the expected tick');
-}
+const percentile = (values, p) => {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+};
 
-test('v1 recording replays named inputs and checks tick and digest before returning a frame', async () => {
-  const runtime = createSimulationRuntime(profile);
-  const bytes = runtime.encodeRecording('build-a', recording);
-  assert.deepEqual(runtime.decodeRecording('build-a', bytes), recording);
-  const restored = await runtime.replay(recording, executor());
-  assert.deepEqual(restored, { tick: 3, digest: '33' });
-  assert.throws(() => runtime.decodeRecording('build-b', bytes), /Incompatible recording/);
-  let booted = false;
-  await assert.rejects(runtime.replay({ ...recording, tick: 2 }, async () => { booted = true; }), /Incomplete recording/);
-  assert.equal(booted, false);
-  await assert.rejects(runtime.replay({ ...recording, runs: [[3, [[0, 2], [0, 0]]]] }, async () => { booted = true; }), /Invalid input run/);
-  assert.equal(booted, false);
-  await assert.rejects(runtime.replay(recording, async () => ({ tick: 2, digest: '33' })), /Invalid simulation result at tick 3/);
-  await assert.rejects(runtime.replay({ ...recording, digest: '34' }, executor()), /Replay mismatch at tick 3/);
+test('replicas converge to the sealed fold under random delivery, loss and duplication', () => {
+  for (const seed of [11, 12, 13, 14]) {
+    const run = runMatch({ inputSeed: seed, netSeed: seed * 7, logSeed: seed * 13, seconds: 8 });
+    const sealedTick = run.sim.sealed * S;
+    assert.ok(sealedTick >= 8 * profile.hz, 'the whole match is sealed');
+    const expected = reference(run.sim, sealedTick);
+    for (const peer of run.peers) {
+      const finals = new Map(peer.rb.finals());
+      assert.equal(finals.get(sealedTick), expected, `seed ${seed}: replica ${peer.i} at tick ${sealedTick}`);
+    }
+    assert.ok(run.outcomes.every(([, , code]) => code === 'ok'), 'no fact was late');
+    assert.ok(run.peers.some(p => p.depths.length), 'predictions were corrected');
+  }
 });
 
-test('two live peers record the same paired inputs, ignore a prior seat epoch, and independently replay', async t => {
-  const runtime = createSimulationRuntime(profile);
-  const errors = [];
-  const peers = [0, 1].map(seat => runtime.session({
-    seat, epoch: 5, initial: empty, advance: executor(),
-    send: packet => queueMicrotask(() => peers[1 - seat].receive(seat, packet)),
-    onError: error => errors.push(error.message),
-  }));
-  const [owner, follower] = peers;
-  t.after(() => peers.forEach(peer => peer.close()));
-  assert.equal(owner.start(), false);
-  for (const peer of peers) peer.hello();
-  await setImmediate();
-  assert.equal(follower.start(), false);
-  assert.equal(owner.start(), true);
-  await until(() => follower.snapshot().tick >= 1);
-  owner.input([3, 0]);
-  follower.input([-4, 1]);
-  owner.receive(1, { type: 'input', epoch: 4, tick: 1, sequence: 999, value: [10, 0] });
-  await until(() => owner.snapshot().runs.some(([, values]) => values[0][0] === 3 && values[1][0] === -4));
-  await owner.pause();
-  const cut = owner.snapshot();
-  await until(() => follower.snapshot().tick === cut.tick);
-  assert.deepEqual(follower.snapshot(), cut);
-  assert.deepEqual(errors, []);
-  assert.deepEqual(await runtime.replay(cut, executor()), { tick: cut.tick, digest: cut.digest });
+test('a late seat is refused identically everywhere and the replicas converge without its inputs', () => {
+  const runs = [5, 6, 7].map(netSeed => runMatch({ inputSeed: 21, netSeed, logSeed: 99, lateSeat: 2, lateBy: 3500, seconds: 8 }));
+  const [first] = runs;
+  const refused = first.outcomes.filter(([, , code]) => code !== 'ok');
+  assert.ok(refused.length > 3, 'some of the late seat\'s facts were refused');
+  assert.ok(refused.every(([seat, , code]) => seat === 2 && code === 'wm:sim_sealed'));
+  const sealedTick = first.sim.sealed * S;
+  const expected = reference(first.sim, sealedTick);
+  for (const run of runs) {
+    // The same log order: the same refusals and the same fold, whatever the live network did
+    assert.deepEqual(run.outcomes, first.outcomes);
+    assert.deepEqual(run.sim, first.sim);
+    for (const peer of run.peers) assert.equal(new Map(peer.rb.finals()).get(sealedTick), expected);
+  }
+  // A refused segment counts as neutral for that seat on every replica
+  const k = refused[0][1];
+  assert.equal(foldSegments(first.sim).find(([kk]) => kk === k)[1][2], null);
 });
 
-test('an interrupted engine result is not recorded or displayed after closing a session', async () => {
-  const runtime = createSimulationRuntime({ ...profile, seats: 1 });
-  const { promise, resolve } = Promise.withResolvers();
-  const shown = [];
-  const runner = runtime.session({ seat: 0, epoch: 0, initial: empty, advance: () => promise,
-    send() {}, onFrame: frame => shown.push(frame), onError: assert.fail });
-  assert.equal(runner.start(), true);
-  runner.close();
-  resolve({ tick: 1, digest: 'stale' });
-  await setImmediate();
-  assert.deepEqual(shown, []);
-  assert.deepEqual(runner.snapshot(), empty);
-});
-
-test('the actual Desktop worker executes both recorded and live plans', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'tendriller-simulation-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const path = join(directory, 'simulation-worker.mjs');
-  await copyFile(new URL('../../docs/tutorial/templates/desktop/simulation-worker.mjs', import.meta.url), path);
-  await writeFile(join(directory, 'fixture-engine.mjs'), `export function createEngine({ seed }) {
-    let state = new Uint8Array(seed)[0];
-    let frames = 0;
-    return {
-      tick({ inputs, render }) {
-        state += inputs[0].move - inputs[1].move + Number(inputs[1].fire) * 10;
-        if (render) frames++;
-        inputs[0].move = 999; // Repeated samples must still have their original value.
-      },
-      frame: () => ({ width: 1, height: 1, rgba: Uint8ClampedArray.of(state, frames, 0, 255) }),
-      stateDigest: () => String(state),
-      players: () => [{ state }, { state }],
-    };
-  }`);
-  const previousSelf = globalThis.self;
-  let result;
-  globalThis.self = { postMessage(frame) { result = frame; } };
-  t.after(() => {
-    if (previousSelf === undefined) delete globalThis.self;
-    else globalThis.self = previousSelf;
-  });
-  await import(pathToFileURL(path));
-  const receive = async data => {
-    await self.onmessage({ data });
-    assert.ok(!result.error, result.error);
-    return result;
+test('the log refuses facts out of turn: unseated, sealed, ahead, duplicate or malformed', () => {
+  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'),
+    seats: [{ author: 'a', client: 't', since: 0, last: null }, null, { author: 'c', client: 't', since: 0, last: null }] };
+  const runs = [[S, [0, 0]]];
+  const apply = (action, author) => {
+    const r = ledger.input(w, action, author);
+    if (r.ok) w = r.w;
+    return r.ok ? 'ok' : r.code;
   };
-  const runtime = createSimulationRuntime(profile);
-  const frame = await runtime.replay(recording, runs => receive({ runs, boot: {
-    profile: { engine: 'fixture-engine', dataKey: 'seed' }, seed: 'ignored', seat: 0, bytes: Uint8Array.of(0).buffer,
-  } }));
-  assert.deepEqual([...frame.rgba], [33, 1, 0, 255]);
-  const verified = Promise.withResolvers();
-  const runner = runtime.session({ seat: 1, epoch: 1, initial: recording, advance: runs => receive({ runs }),
-    send() {}, onFrame: verified.resolve, onError: verified.reject });
-  t.after(() => runner.close());
-  runner.receive(0, { epoch: 1, type: 'play', tick: 3 });
-  runner.receive(0, { epoch: 1, type: 'tick', tick: 3, values: [[2, 0], [0, 1]] });
-  const next = await verified.promise;
-  assert.equal(next.tick, 4);
-  assert.equal(next.digest, '45');
-  assert.deepEqual([...next.rgba], [45, 2, 0, 255]);
-  assert.equal(runner.snapshot().digest, '45');
+  assert.equal(apply({ seat: 1, k: 0, runs }, 'a'), 'wm:sim_not_seated');
+  assert.equal(apply({ seat: 0, k: 0, runs }, 'c'), 'wm:sim_not_seated');
+  assert.equal(apply({ seat: 0, k: 3, runs }, 'a'), 'wm:sim_ahead');
+  assert.equal(apply({ seat: 0, k: 0, runs: [[S - 1, [0, 0]]] }, 'a'), 'wm:sim_invalid');
+  assert.equal(apply({ seat: 0, k: 0, runs: [[S, [4, 0]]] }, 'a'), 'wm:sim_invalid');
+  assert.equal(apply({ seat: 0, k: 0, runs }, 'a'), 'ok');
+  assert.equal(apply({ seat: 0, k: 0, runs }, 'a'), 'wm:sim_duplicate');
+  assert.equal(apply({ seat: 0, k: 1, runs }, 'a'), 'ok');
+  assert.equal(w.sim.sealed, 0);
+  assert.equal(apply({ seat: 0, k: 2, runs }, 'a'), 'ok');
+  assert.equal(w.sim.sealed, 1, 'a fact for segment 2 seals segment 0');
+  assert.equal(apply({ seat: 2, k: 0, runs }, 'c'), 'wm:sim_sealed');
+  assert.deepEqual(w.sim.tail, [[runs, null, null]]);
+  assert.equal(apply({ seat: 2, k: 1, runs: [[S, [-3, 1]]] }, 'c'), 'ok');
+  assert.equal(w.seats[2].last, 1);
 });
 
-test('paused input runs compare in independent engines and reject a changed tape digest',async()=>{
-  const runtime=createSimulationRuntime(profile);
-  let closed=0;
-  const create=()=>({advance:executor(),close(){closed++}});
-  const report=await runtime.compareRuns('build',recording,create);
-  assert.equal(report.outcome,'matched');
-  assert.equal(report.cost,6);
-  assert.equal(closed,2);
-  await assert.rejects(runtime.compareRuns('build',{...recording,digest:'wrong'},create),/observation changed/);
-  assert.equal(closed,3);
-  assert.equal((await runtime.replay(recording,executor())).digest,'33');
+test('tape compaction must match the reducer\'s own digest; snapshots and marks flag a split', () => {
+  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [{ author: 'a', client: 't', since: 0, last: null }, null, null] };
+  for (let k = 0; k < 12; k++) w = ledger.input(w, { seat: 0, k, runs: [[S, [k % 3, 0]]] }, 'a').w;
+  assert.equal(w.sim.sealed, 10);
+  const text = ledger.tapeText(0, w.sim.tail.slice(0, 8));
+  const point = { file: 'tape-1', size: text.length, digest: sha(text) };
+  assert.equal(ledger.tape(w, { from: 0, to: 8, point: { ...point, digest: sha(text + ' ') } }, 'a').code, 'wm:sim_tape_mismatch');
+  assert.equal(ledger.tape(w, { from: 1, to: 8, point }, 'a').code, 'wm:sim_stale');
+  assert.equal(ledger.tape(w, { from: 0, to: 8, point }, 'b').code, 'wm:sim_not_seated');
+  w = ledger.tape(w, { from: 0, to: 8, point }, 'a').w;
+  assert.deepEqual([w.sim.base, w.sim.tail.length, w.sim.tape.length], [8, 2, 1]);
+  const snap = { file: 'snap-1', size: 10, length: 20, digest: 'a'.repeat(64), gzip: true };
+  assert.equal(ledger.snapshot(w, { tick: 5, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid');
+  assert.equal(ledger.snapshot(w, { tick: 11 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid', 'not yet sealed');
+  w = ledger.snapshot(w, { tick: 4 * S, state: 'ab', point: snap }, 'a', 1).w;
+  assert.equal(ledger.snapshot(w, { tick: 3 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_stale');
+  w = ledger.input(w, { seat: 0, k: 12, runs: [[S, [0, 0]]], mark: [4 * S, 'cd'] }, 'a').w;
+  assert.equal(w.sim.split, 4 * S, 'a replica attested a different state at the snapshot tick');
+});
+
+test('a stale seat is free to take; a live one is not', () => {
+  let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [null, null, null] };
+  const claim = (slot, author) => {
+    const r = ledger.seat(w, { slot, join: true, client: 'tab', epoch: w.epoch }, author, false);
+    if (r.ok) w = r.w;
+    return r.ok ? 'ok' : r.code;
+  };
+  assert.equal(claim(0, 'a'), 'ok');
+  assert.equal(claim(1, 'b'), 'ok');
+  assert.equal(claim(0, 'c'), 'wm:seat_taken');
+  assert.equal(ledger.seat(w, { slot: 0, join: true, client: 'tab', epoch: w.epoch - 1 }, 'c').code, 'wm:seat_changed');
+  for (let k = 0; k < 20; k++) w = ledger.input(w, { seat: 1, k, runs: [[S, [0, 0]]] }, 'b').w;
+  assert.equal(claim(0, 'c'), 'ok', 'seat 0 committed nothing for more than 15 sealed segments');
+  assert.equal(claim(1, 'd'), 'wm:seat_taken');
+});
+
+test('the snapshot ring restores the newest snapshot before a correction; corrections behind the seal are lost', () => {
+  const engine = tinyEngine(spec.seats);
+  const rb = createRollback({ profile, engine });
+  const restores = [];
+  const restore = engine.restore;
+  engine.restore = bytes => { restores.push(rb.tick); restore(bytes); };
+  rb.advance(10);
+  assert.equal(rb.receive(1, 5, [2, 1]), true);
+  assert.equal(rb.receive(1, 5, [3, 1]), false, 'the first live value for a tick wins');
+  const result = rb.advance(12);
+  assert.deepEqual([result.rolledBack, result.resimulated, result.tick, result.rendered], [6, 6, 12, true]);
+  // Straight-line replay of the same facts gives the same state
+  const check = tinyEngine(spec.seats);
+  for (let t = 0; t < 12; t++) {
+    const vectors = rb.inputs(t);
+    check.tick({ inputs: vectors.map(([move, fire]) => ({ move, fire: fire === 1 })), render: false });
+  }
+  assert.equal(rb.digest(), check.stateDigest());
+  assert.equal(rb.inputs(9)[1][0], 2, 'the late fact is repeated as the prediction for later ticks');
+  // A correction for an unchanged input costs nothing
+  assert.equal(rb.receive(0, 3, profile.neutral), true);
+  assert.equal(rb.advance(12).rolledBack, 0);
+  // Seal past a boundary: the boundary's state is final; a later change below it cannot be applied
+  rb.advance(3 * S + 5);
+  rb.durable({ sealed: 2 * S, segments: [[0, [null, [[S, [1, 0]]], null]], [1, [null, null, null]]] });
+  const sealedRun = rb.advance(3 * S + 5);
+  assert.ok(sealedRun.rolledBack > 0);
+  assert.equal(new Map(rb.finals()).has(2 * S), true);
+  assert.equal(rb.receive(2, 2 * S - 1, [1, 1]), false, 'a sealed tick takes no live fact');
+  rb.durable({ sealed: 2 * S, segments: [[0, [[[S, [3, 0]]], null, null]]] });
+  assert.equal(rb.advance(3 * S + 6).lost, true, 'the change is behind every retained snapshot');
+});
+
+test('joining from a final snapshot equals the full replay, and a fork continues from its origin alone', () => {
+  const run = runMatch({ inputSeed: 41, netSeed: 42, logSeed: 43, seconds: 6 });
+  const [host] = run.peers;
+  const sealedTick = run.sim.sealed * S;
+  const at = sealedTick - 2 * S;
+  // Join: a new replica starts from the final state at `at` plus the fold, not from tick 0
+  let w = { appName: 'test', epoch: 0, seats: [null, null, null], sim: run.sim };
+  const fullReplay = reference(run.sim, sealedTick);
+  const engine = tinyEngine(spec.seats);
+  const replica = createRollback({ profile, engine, tick: 0 });
+  replica.durable({ sealed: sealedTick, segments: foldSegments(run.sim) });
+  replica.advance(at);
+  const snapshot = replica.finalState(at);
+  assert.ok(snapshot, 'the boundary state is final and retained');
+  const joiner = createRollback({ profile, engine: tinyEngine(spec.seats), tick: at, state: snapshot.bytes });
+  joiner.durable({ sealed: sealedTick, segments: foldSegments(run.sim) });
+  joiner.advance(sealedTick);
+  assert.equal(joiner.digest(), fullReplay);
+  assert.equal(new Map(host.rb.finals()).get(sealedTick), fullReplay);
+  // Take over: snapshot at `at` on the log, fork at a later sealed boundary
+  w = ledger.snapshot(w, { tick: at, state: snapshot.digest, point: { file: 'snap', size: 1, length: 1,
+    digest: 'b'.repeat(64), gzip: true } }, 'x').code === 'wm:sim_not_seated' ? w : assert.fail('unseated snapshot');
+  w = { ...w, seats: [{ author: 'x', client: 't', since: 0, last: null }, null, null] };
+  w = ledger.snapshot(w, { tick: at, state: snapshot.digest, point: { file: 'snap', size: 1, length: 1,
+    digest: 'b'.repeat(64), gzip: true } }, 'x', 1).w;
+  const forkTick = sealedTick - S;
+  assert.equal(ledger.fork(w, forkTick + 1).code, 'wm:sim_unsealed');
+  assert.equal(ledger.fork(w, sealedTick + S).code, 'wm:sim_unsealed');
+  const { origin } = ledger.fork(w, forkTick);
+  assert.equal(origin.snap.tick, at);
+  assert.deepEqual(origin.parts.flatMap(p => p.segs ? [[p.from, p.to]] : []), [[at / S, forkTick / S]]);
+  const child = { appName: 'test', epoch: 0, seats: [null, null, null], sim: ledger.open('test', origin) };
+  assert.deepEqual([child.sim.start, child.sim.sealed, child.sim.base], [forkTick / S, forkTick / S, forkTick / S]);
+  // The fork's replica: the origin snapshot plus the origin's inline segments reach the fork tick
+  const forked = createRollback({ profile, engine: tinyEngine(spec.seats), tick: at, state: snapshot.bytes });
+  forked.durable({ sealed: forkTick, segments: origin.parts.flatMap(p => p.segs.map((perSeat, i) => [p.from + i, perSeat])) });
+  forked.advance(forkTick);
+  assert.equal(forked.digest(), reference(run.sim, forkTick));
+  // Play on in the fork: the original's history does not change
+  let c = { ...child, seats: [{ author: 'y', client: 't', since: forkTick / S, last: null }, null, null] };
+  const before = structuredClone(w.sim);
+  for (let k = forkTick / S; k < forkTick / S + 3; k++) c = ledger.input(c, { seat: 0, k, runs: [[S, [-3, 1]]] }, 'y').w;
+  assert.equal(ledger.input(c, { seat: 0, k: forkTick / S - 1, runs: [[S, [0, 0]]] }, 'y').code, 'wm:sim_sealed');
+  forked.durable({ sealed: c.sim.sealed * S, segments: foldSegments(c.sim) });
+  forked.advance(c.sim.sealed * S);
+  assert.notEqual(forked.digest(), reference(run.sim, c.sim.sealed * S));
+  assert.deepEqual(w.sim, before);
+});
+
+test('measurements: rollback depth against latency and re-simulation cost', () => {
+  const rows = [];
+  for (const latency of [20, 60, 120, 250]) {
+    const run = runMatch({ inputSeed: 7, netSeed: latency, logSeed: 8, latency, jitter: Math.ceil(latency / 2), seconds: 10 });
+    const depths = run.peers.flatMap(p => p.depths);
+    const resimulated = run.peers.reduce((n, p) => n + p.resimulated, 0);
+    const played = run.peers.reduce((n, p) => n + p.ticks, 0);
+    rows.push({ latency, rollbacks: depths.length, p50: percentile(depths, 0.5), p90: percentile(depths, 0.9),
+      p99: percentile(depths, 0.99), max: Math.max(0, ...depths), resimPerTick: +(resimulated / played).toFixed(2) });
+    const sealedTick = run.sim.sealed * S;
+    for (const peer of run.peers) assert.equal(new Map(peer.rb.finals()).get(sealedTick), reference(run.sim, sealedTick));
+  }
+  console.log('rollback depth (ticks at 30 Hz, delay 2) by one-way latency:');
+  for (const row of rows) console.log('  ' + JSON.stringify(row));
+  assert.ok(rows[0].p90 <= rows.at(-1).p90, 'deeper rollbacks with more latency');
 });
