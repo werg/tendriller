@@ -23,6 +23,7 @@ import { showInvite } from './invite.mjs';
 import { offerSeat } from './seat-invites.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
+import { sessionPreviews } from '@tendriller/kit/helpers/previews';
 import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
@@ -600,6 +601,8 @@ const boot = async () => {
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.mjs).
   const demand = createDemand({ session: () => session });
+  // Pictures signed into others' writes, read only while a summary shows one (previews.mjs)
+  const signedPictures = { list: (topic, options) => sessionPreviews(session).list(topic, options), read: preview => sessionPreviews(session).read(preview) };
   const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
     target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
   function focusAnyWindow(win) {
@@ -1447,7 +1450,7 @@ const boot = async () => {
         if (win.kind === 'gui') {
           el.dataset.sharedApp = win.appName;
           const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win)});
-          controller = partHere(win) ? live() : mountObservedWindow(body, win, { live, isPart: partHere,
+          controller = partHere(win) ? live() : mountObservedWindow(body, win, { live, isPart: partHere, previews: signedPictures,
             open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); } });
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;

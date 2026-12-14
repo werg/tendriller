@@ -1,3 +1,4 @@
+import { previewOfWrite, showPreview } from '@tendriller/kit/helpers/previews';
 // A shared app window someone else opened, shown without loading its app. A visitor sees what the
 // window is, its latest step, who signed it and whether this device ran it, and opens the app
 // only by choosing to (Open, a tab, a link). The app loads at once for whoever is part of the
@@ -32,8 +33,12 @@ export function observedSummary(win, { who = shortId } = {}) {
  * Mount `win` as a summary with an Open button; `open()` is the visitor's choice. `live()` mounts
  * the app (a window controller). The controller swaps to the app when `update(win)` finds this
  * visitor part of the window (`isPart(win)`), and passes everything to the app from then on.
+ *
+ * `previews` (previews.mjs: `{ list, read }`) shows the picture its author signed into the write
+ * of the latest point, labelled as theirs. It is read (one node, at most 16 KiB) only while the
+ * summary is on screen in a shown tab; a hidden summary reads nothing.
  */
-export function mountObservedWindow(body, win, { open, live, isPart, who = shortId }) {
+export function mountObservedWindow(body, win, { open, live, isPart, who = shortId, previews = null, topic = 'wm' }) {
   let current = win, app = null, shown = true;
   const pad = document.createElement('div');
   pad.className = 'pane-pad observed-window';
@@ -46,15 +51,49 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   button.textContent = 'Open';
   button.title = 'Load this app here. Until then this device only shows what others signed.';
   button.onclick = () => open();
-  pad.append(title, facts, button);
+  const figure = document.createElement('figure');
+  figure.className = 'observed-preview';
+  figure.hidden = true;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.hidden = true;
+  const caption = document.createElement('figcaption');
+  figure.append(img, caption);
+  pad.append(title, figure, facts, button);
   body.replaceChildren(pad);
+  const onScreen = () => shown && !app && !globalThis.document?.hidden;
+  const picture = previews ? showPreview(img, null, { read: p => previews.read(p), shown: onScreen, onShown: p => {
+    figure.hidden = false;
+    caption.textContent = `Picture signed by ${who(p.authorHex)} with this step · not replayed here`;
+    img.alt = `What ${who(p.authorHex)} saw: ${current.title || current.appName || 'the app'}`;
+  } }) : null;
+  // The latest point's picture, once per point; listing reads nothing
+  let lookedUp;
+  const findPicture = () => {
+    const point = current.points?.at?.(-1)?.id ?? null;
+    if (!picture || point === lookedUp) return picture?.refresh();
+    lookedUp = point;
+    void previewOfWrite(previews, topic, point).then(found => {
+      if (lookedUp !== point) return;
+      if (!found) figure.hidden = true;
+      picture.set(found);
+    }, () => {});
+  };
+  const onVisibility = () => picture?.refresh();
+  globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
   const render = () => {
     title.textContent = current.title || current.appName || 'Shared app';
     facts.replaceChildren(...observedSummary(current, { who }).map(text => Object.assign(document.createElement('div'), { textContent: text })));
+    findPicture();
   };
   render();
+  const stopPicture = () => {
+    picture?.stop();
+    globalThis.document?.removeEventListener?.('visibilitychange', onVisibility);
+  };
   const start = () => {
     if (app) return;
+    stopPicture();
     pad.remove();
     app = live();
     app.visibility?.(shown);
@@ -67,13 +106,13 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
       if (!app && isPart(next)) start();
       if (app) app.update?.(next); else render();
     },
-    visibility(value) { shown = value; app?.visibility?.(value); },
+    visibility(value) { shown = value; app?.visibility?.(value); picture?.refresh(); },
     fit() { app?.fit?.(); },
     focus(...args) { return app?.focus?.(...args); },
     openPath(...args) { return app?.openPath?.(...args); },
     machinePoint() { return app?.machinePoint?.(); },
     flush(...args) { return app?.flush?.(...args) ?? Promise.resolve(); },
-    destroy() { app?.destroy?.(); pad.remove(); },
+    destroy() { stopPicture(); app?.destroy?.(); pad.remove(); },
   };
 }
 

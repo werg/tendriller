@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mountObservedWindow, mountWhenShown, observedSummary, partOfWindow } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
 
 const fakeDocument = () => {
-  const node = tag => ({ tag, children: [], dataset: {}, textContent: '', remove() { this.removed = true; },
+  const node = tag => ({ tag, children: [], dataset: {}, textContent: '', remove() { this.removed = true; }, removeAttribute(name) { delete this[name]; },
     append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; } });
   return { createElement: node };
 };
@@ -40,7 +40,7 @@ test('an observed window loads its app on Open or once the visitor is part of it
     view.update({ ...win, points: [...win.points, { id: 'p2', author: 'ada', label: 'e5', action: { summary: 'Moved e5' } }] });
     assert.equal(mounts, 0, 'new steps from the peer render as text; the app does not load');
     assert.equal(view.live, false);
-    body.children[0].children[2].onclick();
+    body.children[0].children.find(c => c.dataset?.action === 'open-observed').onclick();
     assert.equal(mounts, 1, 'Open loads the app');
     assert.deepEqual(calls, [['visibility', false]], 'in the stage state it has now');
     view.update(win);
@@ -73,4 +73,55 @@ test('a process window nobody shows is not mounted; it mounts on first show with
   shell.note('hint');
   shell.runCommand('python report.py');
   assert.deepEqual(ran, [['note', 'hint'], ['run', 'python report.py']]);
+});
+
+test('a peer window\'s summary reads its signed picture only while on screen, one node per point', async () => {
+  const doc = fakeDocument();
+  const listeners = new Set();
+  Object.assign(doc, { hidden: false, addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn) });
+  globalThis.document = doc;
+  const urls = [];
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = () => { urls.push('blob:' + urls.length); return urls.at(-1); };
+  URL.revokeObjectURL = () => {};
+  try {
+    const signed = [{ factId: 'p1', ref: 'cas:sha256-' + '1'.repeat(64), bytes: 900, mediaType: 'image/webp', authorHex: 'ada', topic: 'wm' }];
+    const reads = [];
+    const previews = { list: async () => signed, read: async p => { reads.push(p.factId); return new Uint8Array(p.bytes); } };
+    const body = document.createElement('div');
+    const win1 = { ...win, points: [{ ...win.points[0], id: 'p1' }] };
+    const view = mountObservedWindow(body, win1, { live: () => ({}), isPart: () => false, open() {}, previews, who: x => x });
+    const settle = () => new Promise(r => setTimeout(r, 0));
+    view.visibility(false);
+    await settle();
+    assert.deepEqual(reads, [], 'off stage: the picture is not read');
+    doc.hidden = true;
+    view.visibility(true);
+    await settle();
+    assert.deepEqual(reads, [], 'in a background tab: not read');
+    doc.hidden = false;
+    for (const fn of listeners) fn();
+    await settle();
+    assert.deepEqual(reads, ['p1'], 'shown: one read');
+    const [, figure] = body.children[0].children;
+    assert.equal(figure.hidden, false);
+    assert.match(figure.children[1].textContent, /^Picture signed by ada with this step/u);
+    view.update(win1);
+    view.visibility(true);
+    await settle();
+    assert.deepEqual(reads, ['p1'], 'the same point is not read again');
+    signed.push({ ...signed[0], factId: 'p2', ref: 'cas:sha256-' + '2'.repeat(64) });
+    view.update({ ...win1, points: [...win1.points, { id: 'p2', author: 'ada', action: {} }] });
+    await settle();
+    assert.deepEqual(reads, ['p1', 'p2'], 'a new point with a picture: one more read');
+    view.update({ ...win1, points: [...win1.points, { id: 'p3', author: 'ada', action: {} }] });
+    await settle();
+    assert.equal(figure.hidden, true, 'a point without a picture shows none');
+    assert.deepEqual(reads, ['p1', 'p2']);
+    view.destroy();
+    assert.equal(listeners.size, 0);
+  } finally {
+    delete globalThis.document;
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+  }
 });

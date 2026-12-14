@@ -139,7 +139,7 @@ async function mutant(file, from, to) {
   try { return await import(pathToFileURL(copy).href + `?${Math.random()}`); } finally { unlinkSync(copy); }
 }
 
-const fakeDocument = () => ({ createElement: tag => ({ tag, children: [], dataset: {}, remove() {}, append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; } }) });
+const fakeDocument = () => ({ createElement: tag => ({ tag, children: [], dataset: {}, remove() {}, removeAttribute() {}, append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; } }) });
 const peerWindow = { id: 'gui-1', kind: 'gui', appName: 'chess', title: 'Chess', owner: 'ada', points: [] };
 const hidden = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
 
@@ -180,6 +180,32 @@ const BEHAVIOUR_MUTATIONS = [
       m.whileShown({ onChange: fn => { emit = fn; return () => {}; } }, { document: { hidden: true, addEventListener() {}, removeEventListener() {} } }).onChange(() => calls++);
       emit({ kind: 'forward' });
       return calls === 0;
+    },
+  },
+  {
+    name: 'a hidden summary reads no picture',
+    file: 'docs/tutorial/shared/helpers/previews.mjs',
+    from: 'if (stopped || !current || !shown() ||', to: 'if (stopped || !current ||',
+    probe: async m => {
+      let reads = 0;
+      m.showPreview({ removeAttribute() {} }, { ref: 'cas:sha256-' + '1'.repeat(64), bytes: 10, mediaType: 'image/webp' }, { read: async () => { reads++; return null; }, shown: () => false });
+      await new Promise(r => setTimeout(r, 0));
+      return reads === 0;
+    },
+  },
+  {
+    name: 'a summary off screen asks for no picture',
+    file: 'docs/tutorial/templates/desktop/observed-window.mjs',
+    from: 'const onScreen = () => shown && !app && !globalThis.document?.hidden;', to: 'const onScreen = () => !app;',
+    probe: async m => {
+      globalThis.document = { hidden: true, addEventListener() {}, removeEventListener() {}, ...fakeDocument() };
+      try {
+        let reads = 0;
+        const previews = { list: async () => [{ factId: 'p1', ref: 'cas:sha256-' + '1'.repeat(64), bytes: 10, mediaType: 'image/webp', authorHex: 'ada' }], read: async () => { reads++; return null; } };
+        m.mountObservedWindow(document.createElement('div'), { ...peerWindow, points: [{ id: 'p1' }] }, { live: () => ({}), isPart: () => false, open() {}, previews });
+        await new Promise(r => setTimeout(r, 10));
+        return reads === 0;
+      } finally { delete globalThis.document; }
     },
   },
   {

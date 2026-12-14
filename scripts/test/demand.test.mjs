@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-worker.mjs';
 import { canPrefetch, costsSince, createDemand, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy, whileShown } from '../../docs/tutorial/shared/helpers/demand.mjs';
 
 const memoryStorage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
@@ -89,16 +90,22 @@ test('this device runs others\' steps only when its user acts or the policy pick
 
 test('without the session API the stand-in keeps leases here and reads costs from the page Worker', async () => {
   const calls = [];
-  const session = { extensions: { call: async (method, args) => { calls.push(method); return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null }; } } };
+  // A page Worker whose Chronolog has no demand model
+  const session = { extensions: { call: async (method, args) => {
+    calls.push(method);
+    if (method.startsWith('demand.')) throw Object.assign(new Error('DEMAND_UNAVAILABLE'), { code: 'DEMAND_UNAVAILABLE' });
+    return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null };
+  } } };
   const backend = sessionDemand(session);
-  assert.equal(backend.native, false);
+  assert.equal(backend.native, 'worker', 'it asks the Worker first');
   const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
   const view = demand.view('term', { target: { topic: 'procs' } });
   view.set({ visible: true, interacting: true });
   assert.deepEqual(await view.verify(), { session: { verified: 0, overturned: 0 }, apps: [] });
-  assert.equal(view.attestation(), null, 'unknown until the session tells');
+  assert.equal(await view.attestation(), null, 'unknown until the session tells');
+  await new Promise(r => setTimeout(r, 0));
   const before = await demand.costs();
-  assert.deepEqual(calls, ['lazy.counters']);
+  assert.deepEqual(calls.filter(m => m === 'lazy.counters'), ['lazy.counters'], 'costs fall back to the Worker\'s lazy counters');
   assert.equal(before.fetches, 4);
   assert.equal(before.verifiedSteps, null);
   assert.deepEqual(costsSince({ fetches: 1, bytes: 4 }, { fetches: 4, bytes: 10 }).fetches, 3);
@@ -153,4 +160,34 @@ test('a live view source paused in a background tab re-derives nothing there and
   stop();
   assert.equal(emit, null);
   assert.equal(doc.listeners.size, 0);
+});
+
+test('a page reaches the leases, Verify and costs of the session in its Worker', async () => {
+  const log = [];
+  // Chronolog's app session, as the Worker holds it
+  const app = {
+    demand: {
+      observe: target => { log.push(['observe', target.topic]); return { act: async () => { log.push(['act', target.topic]); }, observe: () => log.push(['calm', target.topic]), release: () => log.push(['release', target.topic]) }; },
+      verify: async target => { log.push(['verify', target.topic]); return { verified: 2, overturned: 1 }; },
+    },
+    costs: () => Object.freeze({ fetches: 3, bytes: 900, verifiedSteps: 2, since() {} }),
+    attestation: topic => ({ topic, claimed: 2, verified: 2, claimers: ['ada'] }),
+  };
+  const worker = demandExtensions(app);
+  assert.ok(Object.values(worker.access).every(level => level === 'read'), 'no method writes to the log');
+  const session = { extensions: { call: async (method, args) => worker.methods[method](...args) } };
+  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
+  const view = demand.view('chess', { target: { topic: 'wm' } });
+  view.set({ visible: true });
+  view.set({ interacting: true });
+  view.set({ interacting: true });
+  view.set({ interacting: false });
+  view.close();
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(log, [['observe', 'wm'], ['act', 'wm'], ['calm', 'wm'], ['release', 'wm']], 'one lease: observed, acted on once, calmed, released');
+  assert.deepEqual(await demand.view('again', { target: { topic: 'wm' } }).verify(), { session: { verified: 2, overturned: 1 }, apps: [] });
+  assert.deepEqual((await demand.costs()).verifiedSteps, 2, 'costs come from the session');
+  assert.equal((await demand.costs()).instantiations, null);
+  assert.deepEqual((await demand.get('again').attestation()).claimers, ['ada']);
+  await assert.rejects(() => worker.methods['demand.act']('lease-99'), /DEMAND_LEASE_UNKNOWN/);
 });

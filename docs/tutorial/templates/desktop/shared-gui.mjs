@@ -94,7 +94,7 @@ export function sharedGui({
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
       load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
-      async save(branch, bytes, label, parent, route, action, inverse = false) {
+      async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null } = {}) {
         writing = true;
         hold = false;
         status({ phase: 'provisional', text: 'Sharing…' });
@@ -103,7 +103,7 @@ export function sharedGui({
         let held, captured, failure, format;
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
-          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed,
+          route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview,
           onSettled: held ? final => void marked.then(copy => settledHeld(copy, final)) : null,
         });
         // The copy names the shared save once the session folds it, until that save settles

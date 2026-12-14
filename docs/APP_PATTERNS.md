@@ -189,6 +189,21 @@ prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
   `session.attestation`, `session.costs`). Until the pinned session has them, `demand-session.mjs`
   stands in: leases are kept locally, and costs come from the page Worker's `lazy.counters`.
 
+**Previews.** A write may carry a small picture of what its author saw, at most 16 KiB. A
+visitor who has not opened the view sees that picture rather than running anything. It is
+signed with the write, labelled with its author, and never part of the state.
+`@tendriller/kit/helpers/previews` handles this:
+
+- `sessionPreviews(session)` gives `list` and `read`. Listing fetches nothing.
+- `previewOfWrite(previews, topic, factId)` finds the picture for one write.
+- `showPreview(img, preview, { read, shown })` reads its one content node the first time
+  `shown()` is true.
+- To attach one, pass `preview: { bytes, mediaType }` with the write. `previewAttachment(canvas)`
+  makes it from a canvas.
+
+On the Desktop, an app returns one from the frame bridge's optional `preview()`. A peer's window
+summary then shows it, and Open takes an act lease on the window.
+
 Page Workers that trust signed answers (`derive: 'submitters'`) set `prefetch: false`, so a
 visitor fetches no program until something runs it. Images below the fold use
 `loading="lazy"`, and media from the log uses `whenNearScreen` with `createMediaUrlCache`
