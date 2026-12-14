@@ -194,7 +194,7 @@ test('a page reaches the leases, Verify and costs of the session in its Worker',
     attestation: topic => ({ topic, claimed: 2, verified: 2, claimers: ['ada'] }),
   };
   const worker = demandExtensions(app);
-  assert.ok(Object.values(worker.access).every(level => level === 'read'), 'no method writes to the log');
+  assert.deepEqual(Object.entries(worker.access).filter(([, level]) => level !== 'read'), [['builds.built', 'admin']], 'only claiming a build writes, and only from the page\'s own documents');
   const session = { extensions: { call: async (method, args) => worker.methods[method](...args) } };
   const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
   const view = demand.view('chess', { target: { topic: 'wm' } });

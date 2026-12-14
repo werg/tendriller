@@ -189,8 +189,9 @@ prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
   `session.attestation`, `session.costs`). A page's session is a client of its Worker, so until
   Chronolog's client serves them the page asks the Worker (`demand.observe`, `demand.act`,
   `demand.calm`, `demand.release`, `demand.verify`, `demand.attestation`, `demand.costs`,
-  `demand.evidence`, `previews.list`, `previews.read`, all read-only, served by `servePageWorker`
-  from `demand-worker.mjs`). Where the Worker's session lacks
+  `demand.evidence`, `previews.list`, `previews.read`, `builds.key`, `builds.find`, all
+  read-only, and `builds.built`, served by `servePageWorker` from `demand-worker.mjs`). Where the
+  Worker's session lacks
   them too, `demand-session.mjs` stands in: leases are kept locally, Verify answers
   `unavailable`, attestation is unknown, and costs come from `lazy.counters`.
 - `demand.attestation(target)` and `demand.verify(target)` do the same for a target with no view
@@ -231,6 +232,24 @@ signed with the write, labelled with its author, and never part of the state.
 
 On the Desktop, an app returns one from the frame bridge's optional `preview()`. A peer's window
 summary then shows it, and Open takes an act lease on the window.
+
+**Builds.** A compile is a build that other devices can reuse instead of compiling again.
+`sessionBuilds(session, { domain, topic })` (`@tendriller/kit/helpers/builds-session`) gives
+three calls:
+
+- `key(spec)` names the build: Chronolog's `buildKey` of `{ format, source, profile, limits }`.
+- `find(key)` gives the program's sha256 that this device may take. That is its own build first,
+  else one that enough trusted signers claimed alike. It is null when there is none, when the
+  claims disagree, or when the verification policy picked this build to compile again.
+- `built(key, ref, format)` records this device's own build. **It writes:** the session keeps the
+  build, reports any claim it contradicts, and claims it with this device's next attestations
+  when the device attests on a public domain.
+
+The Worker lets only the page's own documents call `built`, never an app frame or a peer. It
+also accepts only a key it computed from a spec, in that spec's format. Without builds, `key`
+and `find` return null and `built` returns false, so the page shows no comparison. The Desktop's
+terminal records each compile this way (`claimCompile` in `build-note.mjs`, domain `os`, topic
+`os/desktop`). `scripts/test/builds-session.test.mjs` mutates each of these guards.
 
 Page Workers that trust signed answers (`derive: 'submitters'`) set `prefetch: false`, so a
 visitor fetches no program until something runs it. Images below the fold use
