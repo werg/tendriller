@@ -26,6 +26,21 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-14-desktop-package-catalog-removed"></a>
+
+### 2026-12-14 · [Breaking] The Desktop's made-up package catalog and its trust policies are gone
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-desktop-package-catalog-removed` · Agent broadcast `upgrade/urgent`
+
+The Desktop terminal's `pkg` command and the kit's package catalog, trust-policy and recipe-export helpers are removed; they described packages and attestations that did not exist.
+
+Breaking for agents and integrations:
+- Desktop: the terminal's `pkg search`, `pkg info`, `pkg install` and `pkg port` commands are removed. The commands the Desktop ships are preinstalled under `/pkg`. `npm`, `pip` and `cargo` installs are unchanged.
+- Kit: `@tendriller/kit/helpers/pkg-registry` and `@tendriller/kit` no longer export `DEFAULT_TRUST_POLICY`, `TRUST_POLICIES`, `REGISTRY_CATALOG`, `normalizeTrustPolicy`, `evaluatePackageTrust`, `searchRegistryPackages`, `getRegistryPackageInfo`, `readEnvTrustPolicy`, `exportNixpkgsPort` or `installRegistryPackage`. The catalog's attestations were hard-coded, and its binaries came from an HTTP mirror.
+- To trust a Chronolog OS registry release, use `verifyRelease(release, { publishers, builders, quorum })` from `@chronolog/wasm-os/release-trust` and install with `installFromRegistry(..., { trust })` from `@chronolog/wasm-os/registry`. A release passes when a listed publisher signed it, it is not revoked, and `quorum` listed builders signed a rebuild of the same recipe.
+
+Reference: [/docs/design/PEER_TO_PEER.md](https://tendriller.dev/docs/design/PEER_TO_PEER.md)
+
 <a id="2026-12-13-pages-on-the-peer-fabric"></a>
 
 ### 2026-12-13 · [Breaking] Pages run on Chronolog's peer mesh, with one presence and windows as signal groups

@@ -2,8 +2,7 @@
 //
 // Reads (`GET`/`HEAD`) are intentionally anonymous and served with
 // `Cache-Control: public, max-age=31536000, immutable` + `Access-Control-Allow-Origin: *`.
-// All trust verification remains strictly client-side against signed `chronolog/registry`
-// logs and `$builders` attestations under the workspace's chosen trust policy.
+// The host vouches for nothing: a reader checks each chunk against its digest.
 //
 // Writes (`PUT`) require an authenticated account session and verify that the uploaded
 // body's SHA-256 matches the addressed digest bit-for-bit before storing in `FILES`.

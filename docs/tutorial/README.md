@@ -131,7 +131,7 @@ The same entry point provides `observePaths`, `observeRows`, `observeText`, `dif
 
 To wrap a trusted, self-contained form, use the Chronolog OS `scripts/desktop-apps/control-app.mjs` packer. Register the resulting asset in `gui-catalog.mjs` with `runtime:'controls'` and `project:'json'`. Public control values can be shared. The app must be able to reconstruct its state from those controls. The checkpoint merger independently recognizes plain text, JSON and fixed-size PNGs. A combined document must survive a fresh restore and save before publication.
 
-For builds, keep source, tool references and target package head in the dependency set. The kit's room build (`helpers/wasm-builder`) checks retained compiler output on a cache hit and revalidates the current source and staged package at installation. The `pkg port` command exports a recipe under its digest. It never schedules a host shell command. Reprovision existing Desktop logs to bind the updated OS process program and window manager before using these features.
+For builds, keep source, tool references and target package head in the dependency set. The kit's room build (`helpers/wasm-builder`) checks retained compiler output on a cache hit and revalidates the current source and staged package at installation. Reprovision existing Desktop logs to bind the updated OS process program and window manager before using these features.
 
 ## Connect a request worker or conversation
 

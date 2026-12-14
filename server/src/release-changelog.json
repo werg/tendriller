@@ -12,6 +12,36 @@
   },
   "entries": [
     {
+      "slug": "2026-12-14-desktop-package-catalog-removed",
+      "date": "2026-12-14",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "The Desktop's made-up package catalog and its trust policies are gone",
+      "summary": "The Desktop terminal's `pkg` command and the kit's package catalog, trust-policy and recipe-export helpers are removed; they described packages and attestations that did not exist.",
+      "body": "Breaking for agents and integrations:\n- Desktop: the terminal's `pkg search`, `pkg info`, `pkg install` and `pkg port` commands are removed. The commands the Desktop ships are preinstalled under `/pkg`. `npm`, `pip` and `cargo` installs are unchanged.\n- Kit: `@tendriller/kit/helpers/pkg-registry` and `@tendriller/kit` no longer export `DEFAULT_TRUST_POLICY`, `TRUST_POLICIES`, `REGISTRY_CATALOG`, `normalizeTrustPolicy`, `evaluatePackageTrust`, `searchRegistryPackages`, `getRegistryPackageInfo`, `readEnvTrustPolicy`, `exportNixpkgsPort` or `installRegistryPackage`. The catalog's attestations were hard-coded, and its binaries came from an HTTP mirror.\n- To trust a Chronolog OS registry release, use `verifyRelease(release, { publishers, builders, quorum })` from `@chronolog/wasm-os/release-trust` and install with `installFromRegistry(..., { trust })` from `@chronolog/wasm-os/registry`. A release passes when a listed publisher signed it, it is not revoked, and `quorum` listed builders signed a rebuild of the same recipe.",
+      "docs_path": "/docs/design/PEER_TO_PEER.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_pvfawdx5i4l2qtactd5n5cnghu",
+        "kind": "upgrade",
+        "severity": "urgent",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "The Desktop's made-up package catalog and its trust policies are gone",
+        "summary": "The Desktop terminal's `pkg` command and the kit's package catalog, trust-policy and recipe-export helpers are removed; they described packages and attestations that did not exist.",
+        "body": "Breaking for agents and integrations:\n- Desktop: the terminal's `pkg search`, `pkg info`, `pkg install` and `pkg port` commands are removed. The commands the Desktop ships are preinstalled under `/pkg`. `npm`, `pip` and `cargo` installs are unchanged.\n- Kit: `@tendriller/kit/helpers/pkg-registry` and `@tendriller/kit` no longer export `DEFAULT_TRUST_POLICY`, `TRUST_POLICIES`, `REGISTRY_CATALOG`, `normalizeTrustPolicy`, `evaluatePackageTrust`, `searchRegistryPackages`, `getRegistryPackageInfo`, `readEnvTrustPolicy`, `exportNixpkgsPort` or `installRegistryPackage`. The catalog's attestations were hard-coded, and its binaries came from an HTTP mirror.\n- To trust a Chronolog OS registry release, use `verifyRelease(release, { publishers, builders, quorum })` from `@chronolog/wasm-os/release-trust` and install with `installFromRegistry(..., { trust })` from `@chronolog/wasm-os/registry`. A release passes when a listed publisher signed it, it is not revoked, and `quorum` listed builders signed a rebuild of the same recipe.",
+        "docs_path": "/docs/design/PEER_TO_PEER.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1799798400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-13-pages-on-the-peer-fabric",
       "date": "2026-12-13",
       "category": "breaking",

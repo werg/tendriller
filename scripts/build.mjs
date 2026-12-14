@@ -247,13 +247,6 @@ export async function buildPublicArtifacts() {
   writeFileSync(interaction, readFileSync(interaction, 'utf8')
     .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
     .replace("'@chronolog/wasm-os/persistent-surface'", "'../wasm-os/src/persistent-surface.mjs'"));
-  const kitPkgRegistry = join(kit, 'helpers/pkg-registry.mjs');
-  if (existsSync(kitPkgRegistry)) {
-    writeFileSync(
-      kitPkgRegistry,
-      readFileSync(kitPkgRegistry, 'utf8').replace("'@chronolog/wasm-os/trust-policy'", "'../wasm-os/src/trust-policy.mjs'"),
-    );
-  }
   const kitNativeJets = join(kit, 'helpers/native-jets.mjs');
   if (existsSync(kitNativeJets)) {
     writeFileSync(

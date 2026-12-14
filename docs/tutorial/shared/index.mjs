@@ -36,16 +36,6 @@ export {
   cratesIndexPath,
   parseTar,
   parseZip,
-  DEFAULT_TRUST_POLICY,
-  TRUST_POLICIES,
-  REGISTRY_CATALOG,
-  normalizeTrustPolicy,
-  evaluatePackageTrust,
-  searchRegistryPackages,
-  getRegistryPackageInfo,
-  readEnvTrustPolicy,
-  exportNixpkgsPort,
-  installRegistryPackage,
 } from './helpers/pkg-registry.mjs';
 export {
   PROVISIONAL_SIGNAL_FORMAT,
