@@ -41,7 +41,8 @@ shared with other agents. The load at start and end is in each result's `environ
 | desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
 | desktop-int | `node scripts/bench/desktop-os.mjs --runs 3 --commands 5` | 5.9 -> 4.6 |
 | desktop-base | the same with `--root ~/tendriller-perf-base` | see the desktop A/B |
-| large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state, instead of the default) | queued, not run (disk full) |
+| large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state). The first attempt failed in setup on both builds (fixture notes above the app's 2,000-character limit; fixed in 68874ce9) | failed |
+| large-base2, large-int2 | the same after the fixture fix | 2.5 -> 6.2 (base), 3.4 -> 6.0 (int; its second warm reopen timed out) |
 | bench-os | chronolog-os `node scripts/bench-os.mjs --engines wasm,interp,jit --vm` (see chronolog-os `docs/PERFORMANCE.md`) | 18-50 |
 
 Compare with `npm run bench:compare -- A.json B.json` (Mann-Whitney U, p < 0.05). The result
@@ -94,12 +95,12 @@ warm and fresh-large load) shows the same shape with less noise:
 worker busy for 767 ms (188 ms of it signing). That is faster than base's 1657 ms in the full
 sequence. The full sequence leaves the converge, agent and owner browsers online, and the warm
 reload dials them during log open (7-18 POSTs in ab-int-2b). So the regression depends on how many
-peers are online when a device reopens, which is what finding 2 predicts. A base warm-only run
+peers are online when a device reopens, which is what finding 3 predicts. A base warm-only run
 (warm-base-3) is queued to make this a like-for-like comparison.
 
 The mesh does what it is for: writes reach other members 4x faster and before the writer's own
 CLI returns. Page opens pay for it: a warm reload is 1.3 s slower and makes twice the host
-requests. Most of that comes from WebRTC rendezvous sent as signed HTTP POSTs (finding 2).
+requests. Most of that comes from WebRTC rendezvous sent as signed HTTP POSTs (finding 3).
 
 ## Peer mesh: what members wait for and what the server pays (int)
 
@@ -156,7 +157,7 @@ At 6 members int and base see the same requests per member-minute (15) and cost 
 77-87 % of an active page's bill.** Every write's change notice is a push from the page object,
 and with about one write per member-minute the object never stays quiet for the 10 s it needs
 to hibernate. Two levers, both for Track R: (1) when a write reached the members over links
-(finding 3), send no notice at all, or one debounced notice per few seconds for members without
+(finding 4), send no notice at all, or one debounced notice per few seconds for members without
 links; (2) let members that hold links skip the object for change notices entirely, so the
 object wakes only for submits and for members that only reach it through the relay. Requests
 alone would never show this; only the push-aware model (e3758a6d) does.
@@ -204,7 +205,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   always fail ping-pongs hellos through the relay as fast as it carries them. The mesh's own
   dials do back off: in a 20 s in-process run with 3 unlinkable members, 13 dials failed against
   1,137 answers, for 1,200-1,300 rendezvous signals. In the browser each signal is a signed POST
-  (finding 2), so the worker spends its time signing and the object verifying, and the ordinary
+  (finding 3), so the worker spends its time signing and the object verifying, and the ordinary
   relay path (change notice -> pull) runs 10x slower than on base.
 - **Fixed in chronolog** (48a973ba, on chronolog's `perf-harness`, not in Tendriller's pin): a peer
   held after a failure is answered once per hold window. The first answer stays immediate, since
@@ -221,7 +222,41 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   ~0.7 s for those users, and the server loses its worst case. Pairs whose ICE never connects
   (strict NATs without TURN) hit the same loop, so this matters even where WebRTC exists.
 
-### 2. WebRTC rendezvous goes out as one signed HTTP POST per ICE candidate, during log open
+### 2. A large page's warm reopen refolds its whole history, and past the 30 s boot timeout it never opens
+
+- **Evidence** (`large-base2`, `large-int2`: a notes page with 2,000 operations, 1,220 notes and
+  2 MiB of text, opened by a fresh device and then reopened; load 2.5-6). Cold first visit:
+  ready in 2.8-2.9 s on both builds, list rendered after 28.2 s (base) / 25.0 s (int). **Warm
+  reopen: `worker:log-open` takes 24.8 s on base (ready 25.5 s); the same 4x-throttled "phone"
+  takes 25.8 s.** A reopen does more work than the cold visit: 2,000 reducer calls with 1,999
+  QuickJS image restores, 6,020 ML-DSA verifications (3 per op), 110 MB of CBOR decoded and
+  202 MB hashed, against 18 verifications and 6 MB hashed cold. On int the first reopen finished
+  in 24.6 s. **The second never finished:** in 300 s it booted the page 8 times (8 `log/boot`, 8
+  `log/page`, 8 sockets) and sent 345 rendezvous POSTs. The run fails with
+  `large-warm: 1 load(s) timed out`.
+- **Why** (from the code; the loop is visible in the routes). (1) The only fold state a device
+  persists is an installed published checkpoint (`checkpointBases`, `log-session-store.ts` `cb`
+  keys). `#rebuildDomainEngineNow` (`log-session.ts`) starts from that base, or from the genesis,
+  because `#settledEngines` lives in memory only. With no fresh published checkpoint (owners
+  publish every 256 facts but at most every 5 minutes, and nothing is final without anchors),
+  every reopen refolds and re-verifies the whole history. (2) The tab gives the worker 30 s to
+  open (`browser-tab-owner.ts`, `timeoutMs ?? 30_000`). `BOOT_TIMEOUT` counts as transient
+  (`session/browser.mjs` `TRANSIENT_CODES`), so `openBrowserOwner` starts a new worker, which
+  starts the fold again from zero and dials every peer again. Once a reopen needs more than 30 s
+  (int's rendezvous adds a few seconds to base's 25 s), the page loops forever. On base it
+  happens a little later, at roughly 2,400 operations.
+- **Fix.** (a) Persist the device's own fold as a local checkpoint base: the state root plus the
+  last folded fact, written after a fold settles or debounced. A reopen then extends it with the
+  tail, which is the reader-starts-from-checkpoint rule applied to the device's own work.
+  (b) Make the boot timeout a liveness timeout: the worker already streams its timeline to the
+  tab, so a fold in progress should extend the deadline. A retry must not restart a fold that
+  is progressing. (c) Skip re-verifying facts already held (chronolog finding 11), and fold a
+  batch per VM context instead of restoring the image per op (finding 5).
+- **Gain.** A large page opens at all on a warm device. With (a), the warm reopen goes from
+  25 s to about the cold visit's 2.8 s ready mark. The 3 verifications per op disappear from
+  every open.
+
+### 3. WebRTC rendezvous goes out as one signed HTTP POST per ICE candidate, during log open
 
 - **Evidence.** A/B warm reload: `sendSignal` POSTs 2 -> 17 per load (7-19), 431 KB uploaded,
   `worker:log-open` 2008 -> 3230 ms (+61 %, p 0.008), ML-DSA verifications 60 -> 105, SHA-256
@@ -248,7 +283,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
 - **Gain.** Warm reload back to ~2.8 s (-1.2 s, -15 requests); -13 to -29 object requests and
   -0.4 to -0.8 MB upload per page open; desktop sessions about -150 requests and -4 MB.
 
-### 3. Every change notice makes every receiver pull every domain, even when the link delivered it
+### 4. Every change notice makes every receiver pull every domain, even when the link delivered it
 
 - **Evidence.** Mesh: 86-96 % of active requests are `pullAfter`; 2.2-2.8 pulls per write per
   receiver; active requests per page 14 / 90 / 270 a minute at 2 / 6 / 12 members (N^2).
@@ -263,7 +298,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
 - **Gain.** Active requests per member-minute from 15 to ~2 at 6 members and from 22.5 to ~2 at 12;
   modelled cost at 12 members from $3.50 to under $0.40 per active page-month.
 
-### 4. Warm and cold opens still pay full log-open work, and a fresh device folds every op
+### 5. Warm and cold opens still pay full log-open work, and a fresh device folds every op
 
 - **Evidence.** fresh-large (200 notes): `dataRendered - tendrilReady` is 8-9 s on both builds
   under load; int runs the reducer 200 times with 199 QuickJS image restores (`vm.reduce`,
@@ -279,7 +314,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   provisional fact, and with no finality that is the whole history.
 - **Gain.** Fresh device on a 200-note page: several seconds; scales with page age.
 
-### 5. Normal flows that still wait for finality (13 call sites left)
+### 6. Normal flows that still wait for finality (13 call sites left)
 
 - **Evidence.** `npm run bench:finality`; `budgets.json` `finalityWaits` lists each. With no
   notary (the `chronolog-no-notary` candidate) each of these hangs forever.
@@ -294,7 +329,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   default slack) and `history()` lists final commands only (chronolog findings 5-6).
 - **Fix.** Resolve on `materialized()`; keep `finalized()` behind an explicit `settle` option.
 
-### 6. Two WebSockets per member, plus the wake channel's HTTP side traffic
+### 7. Two WebSockets per member, plus the wake channel's HTTP side traffic
 
 - **Evidence.** Every mesh size: 2 held sockets per member (`log/signals` and
   `publication-ready`; 2.08 at 12). Each page open makes 3 `log/signals` upgrades on a cold load.
@@ -302,7 +337,7 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   hibernating socket per page, the target architecture); reconnect it, don't re-upgrade.
 - **Gain.** Half the held sockets and one upgrade (one object request) less per open.
 
-### 7. Desktop: warm reloads re-upload content and redial everyone; private shells talk to the host
+### 8. Desktop: warm reloads re-upload content and redial everyone; private shells talk to the host
 
 - **Evidence** (`desktop-int`: 3 fresh devices, 5 commands each, load 5-10; per-step routes are
   per-sample averages). A visitor's private desktop is interactive in 0.20 s (p90 0.45 s) and
@@ -332,19 +367,19 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
 - **Why.** Content: `LogSession.publishContent` skips only what `#hostHolds` says this session
   already sent (`log-session.ts:1172`). Every reopened session therefore uploads again content the
   host already holds: 11.7 requests per warm reload. Rendezvous: the reload dials every online
-  device (finding 2), and the private shell's commands trigger rendezvous too (presence or
+  device (finding 3), and the private shell's commands trigger rendezvous too (presence or
   group signals as the window changes). The 400s were not explained. The front now records
   refusal bodies (9dff78c6) so the next run can say why.
 - **Fix.** Ask the host which hashes it lacks before uploading: one request returning the missing
   set, or `putContent` answering "held" from the hash before the body is sent. Persist
-  `#hostHolds` with the device's store so a reopen does not start empty. Findings 2 and 4 cover
+  `#hostHolds` with the device's store so a reopen does not start empty. Findings 3 and 5 cover
   rendezvous and log open. A private shell should send nothing to the host: make that the desktop
   budget's target (`budgets.desktop`, `local echo.hostRequests`, now 4).
 - **Gain.** Per warm reload: 12 `putContent` requests, and most of the 40 rendezvous POSTs
   (1.2 MB up, 80 signatures). Warm session-ready should move from 7.2 s towards the 0.24 s
   interactive mark.
 
-### 8. Chronolog OS (in-process; chronolog-os `docs/PERFORMANCE.md`)
+### 9. Chronolog OS (in-process; chronolog-os `docs/PERFORMANCE.md`)
 
 Measured with `scripts/bench-os.mjs` at load 18-50 (all wall times under load):
 
@@ -394,7 +429,7 @@ interp 10.0 s, JIT 11.4 s (452 compiles, 1.74 s compiling). `--check` now fails 
    (interpret first, compile blocks that stay hot), compile RAM access in M-mode and bare S-mode
    with an identity translation.
 
-### 9. Chronolog core (chronolog `docs/PERFORMANCE.md`, branch `perf-harness`)
+### 10. Chronolog core (chronolog `docs/PERFORMANCE.md`, branch `perf-harness`)
 
 Fixed there with tests and before/after counters: the service no longer refolds the whole
 authority twice per authority fact, and replicas extend their authority view instead of refolding
@@ -407,7 +442,7 @@ member-minute idle); every signed request costs a signature and 5.3 KB; repeated
 the same fact on one device; relay-only presence is up to 10 s late; the authority root is
 rehashed whole on each change.
 
-### 10. Signatures per operation (for Track P; no signing code changed)
+### 11. Signatures per operation (for Track P; no signing code changed)
 
 | Operation | Signs | Verifies | Bytes added |
 |---|---:|---:|---|
@@ -422,7 +457,7 @@ Per-call-site tables: chronolog `docs/PERFORMANCE.md` "Signature profile for Tra
 public counter `mldsa65.sign` misses `signMLDSA65Sync` (the path every fact, frame and request
 uses); add a counter there.
 
-### 11. Diagnostics gaps
+### 12. Diagnostics gaps
 
 - The tab's peer fact counters (`peers.list()`) read 0 on some members even when links carried
   every write; the mesh bench records them but does not trust them.
@@ -472,7 +507,7 @@ extensions".
 - **Gate status today.** `bench:gate` on ab-int-1 fails 3 counter budgets: warm
   `mldsa65.verify` 124 / 90 and fresh-large `mldsa65.verify` 646 / 387 and `mldsa65.memo` 130 / 113
   (maxima over runs),
-  the cost of finding 2; on the quiet pair it fails warm `mldsa65.verify` 114 / 90 and cold
+  the cost of finding 3; on the quiet pair it fails warm `mldsa65.verify` 114 / 90 and cold
   `cbor.decode` 165 / 164. The budgets were left as they are: the gate is right. On base the
   finality guard fails the three waits fixed here (base still has them).
 - Wall times are all from a loaded machine; budgets for times stay report-only until a quiet

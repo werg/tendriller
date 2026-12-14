@@ -359,6 +359,6 @@
       "shared echo seen by peer.visibleMs": 1295,
       "warm reload.desktop.session-ready": 14397
     },
-    "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 7."
+    "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 8."
   }
 }
