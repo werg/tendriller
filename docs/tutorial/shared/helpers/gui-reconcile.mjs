@@ -1,4 +1,6 @@
 
+import { keyedDescriptor, mergeKeyedDocument } from './format-lens.mjs';
+
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const encoder = new TextEncoder();
 const pngPrefix = 'data:image/png;base64,';
@@ -305,6 +307,14 @@ export async function reconcileGuiCheckpoint(base, mine, theirs, { pixels = guiP
     if (!format || !states.every(item => item?.format === format)) return {conflicts:['Unsupported or changed checkpoint format']};
     const values = states.map(item => item.value);
     if (format === 'json') {
+      // A format lens document names its keyed collections: merge items by id.
+      const lenses = values.map(keyedDescriptor);
+      if (lenses.some(Boolean)) {
+        if (!lenses.every(Boolean)) return {conflicts:['Keyed document description changed']};
+        const result = mergeKeyedDocument(...values,{ordered});
+        if (result.conflicts.length) return {conflicts:result.conflicts};
+        return {...pack(encoder.encode(spelling(result.value))),decision:result.decision};
+      }
       const result = await mergeStructure(...values,pixels,ordered);
       if (result.conflicts.length) return {conflicts:result.conflicts};
       return pack(encoder.encode(spelling(result.value)));
