@@ -99,7 +99,7 @@ export async function sessionMeasurement(session, config, sdk, { operationId, au
       settlement: proof.settlement,
       authorityTimeMs: proof.authorityTimeMs,
       inspectionSource: 'exportHistory',
-      proofScope: 'Signed operation fact (author, log, request id and author time) and the entry that holds it, whose finality the log's anchor statements decide (not a proof of historical write permission); a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
+      proofScope: 'Signed operation fact (author, log, request id and author time) and the entry that holds it, whose finality the log\'s anchor statements decide (not a proof of historical write permission); a sealed write is bound by its author\'s envelope signature, not decrypted; reducer execution and the revisable outcome remain session observations',
     };
     if (config.query.operationId === null) {
       const view = await session.readView(), events = [];

@@ -348,13 +348,14 @@ test('the proof hash is the signed fact: unchanged once the service settles the 
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /signed-operation-fact/);
 });
 
-test('the sequencer\'s signed settlement, not a peer retention record, makes the write durable, independently of finality', async t => {
+test('the log\'s signed entry, not a peer retention record, makes the write durable, independently of finality', async t => {
   const f = await fixture(t), options = { operationId: f.state.operationId, author: f.root.publicKey };
   const measured = await sessionMeasurement(f.session, f.loaded, p, options);
   assert.equal(measured.operation.state.finalized, false); assert.deepEqual(measured.operation.state.retained, []);
   assert.equal(measured.operation.settlement.domain, 'notes'); assert.match(measured.operation.settlement.entryId, /^[0-9a-f]{64}$/u);
   const forge = change => { f.session.exportHistory = async request => { const history = await f.log.session.exportHistory(request); change(history); return history; }; };
-  forge(history => { history.runs.find(run => run.domain === 'notes').entries[0].receipt.signature[3] ^= 1; });
+  // The entry the log holds is signed by its author: a changed signature is no entry of this log
+  forge(history => { history.runs.find(run => run.domain === 'notes').entries[0].encryptedEnvelope.authorSignature[3] ^= 1; });
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-entries/);
   forge(history => { history.facts[0].settled = { ...history.facts[0].settled, entryId: '0'.repeat(64) }; });
   await assert.rejects(sessionMeasurement(f.session, f.loaded, p, options), /operation-history-log-history-fact/);
