@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-worker.mjs';
-import { canPrefetch, costsSince, createDemand, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy, whileShown } from '../../docs/tutorial/shared/helpers/demand.mjs';
+import { trustBadge } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { canPrefetch, costsSince, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy, whileShown } from '../../docs/tutorial/shared/helpers/demand.mjs';
 
 const memoryStorage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
 const fakeDocument = () => {
@@ -82,7 +83,7 @@ test('this device runs others\' steps only when its user acts or the policy pick
   assert.deepEqual(await view.verify(), { session: { verified: 3, overturned: 0 }, apps: ['matched'] });
   assert.equal(replayed, 1);
   assert.deepEqual(session.log.filter(([kind]) => kind === 'verify'), [['verify', 'wm']]);
-  assert.deepEqual(view.attestation().claimers, ['ada']);
+  assert.deepEqual((await view.attestation()).claimers, ['ada']);
   const costs = await demand.costs();
   assert.equal(costs.trustedSteps, 3);
   assert.equal(costs.foldedFacts, null, 'a counter the session does not report is null, not zero');
@@ -240,4 +241,118 @@ test("the Worker prefers its session's attestation and evidence, keeps the newes
     assert.equal(await bare[method]({ topic: 'procs' }), null, `${method} without the session call is null`);
   }
   assert.deepEqual(bare['previews.list']('wm'), []);
+});
+
+// Chronolog's page client (lazy-replicas 0285adc0): every call a round trip, leases held by the owner
+function pageClient({ lacks = [] } = {}) {
+  const log = [];
+  const refuse = name => { if (lacks.includes(name)) throw Object.assign(new Error(`${name} is not available here`), { code: 'LOG_OWNER_METHOD_REFUSED' }); };
+  const facts = {
+    'fact-claimed': { factId: 'fact-claimed', domain: 'wm', basis: 'claimed', claimers: ['ada'], steps: [{ drvHash: 'd1', basis: 'claimed', claimers: ['ada'] }, { drvHash: 'd2', basis: 'executed', claimers: [] }] },
+    'fact-overturned': { factId: 'fact-overturned', domain: 'wm', basis: 'overturned', claimers: ['ada'], steps: [{ drvHash: 'd3', basis: 'overturned', claimers: ['ada'] }] },
+    'fact-proved': { factId: 'fact-proved', domain: 'wm', basis: 'proven', claimers: [], proofRef: 'cas:sha256-' + 'c'.repeat(64), steps: [{ drvHash: 'd4', basis: 'proven', claimers: [], proofRef: 'cas:sha256-' + 'c'.repeat(64) }] },
+    'fact-behind': { factId: 'fact-behind', domain: 'wm', basis: 'pending', claimers: [], steps: [] },
+  };
+  return { log,
+    demand: {
+      observe: async target => {
+        refuse('demand.observe');
+        log.push(['observe', target.topic]);
+        return { act: async () => { log.push(['lease.act', target.topic]); }, observe: async () => { log.push(['lease.observe', target.topic]); }, release: async () => { log.push(['lease.release', target.topic]); } };
+      },
+      verify: async target => { refuse('demand.verify'); log.push(['verify', target]); return { verified: 1, overturned: 0, fuel: 4200 }; },
+      checkProof: async target => { log.push(['checkProof', target]); return { checked: 1, failed: 0 }; },
+    },
+    attestation: async target => { refuse('attestation'); return target?.factId ? facts[target.factId] ?? null : { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, pending: 0, claimers: ['ada'] }; },
+    costs: async () => ({ fetches: 1, bytes: 10, fuel: 4200, since() {} }),
+    derivationEvidence: async () => [{ kind: 'overturn', topic: 'wm' }],
+    extensions: { call: async (method, args) => {
+      log.push(['ext', method]);
+      if (method === 'demand.observe') return 'lease-1';
+      if (method === 'demand.verify') return { verified: 0, overturned: 0, fuel: 0, from: 'worker' };
+      if (method === 'lazy.counters') return { fetches: 9 };
+      return null;
+    } },
+  };
+}
+
+test("a page uses its client's demand, attestation, Verify with fuel, checkProof, costs and evidence, each a round trip", async () => {
+  const session = pageClient();
+  assert.equal(sessionDemand(session).native, true);
+  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
+  const view = demand.view('chess', { target: { topic: 'wm' } });
+  view.set({ visible: true });
+  view.set({ interacting: true });
+  view.set({ interacting: false });
+  view.close();
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(session.log, [['observe', 'wm'], ['lease.act', 'wm'], ['lease.observe', 'wm'], ['lease.release', 'wm']], 'the lease the owner holds gets each change, in order, once it arrives');
+  assert.deepEqual(await demand.verify({ factId: 'fact-claimed' }), { verified: 1, overturned: 0, fuel: 4200 }, 'Verify says the fuel it used');
+  assert.deepEqual(await demand.checkProof({ topic: 'wm' }), { checked: 1, failed: 0 });
+  assert.equal((await demand.costs()).fuel, 4200);
+  assert.equal((await demand.evidence())[0].kind, 'overturn');
+  assert.deepEqual((await demand.attestation({ topic: 'wm' })).claimers, ['ada']);
+  assert.ok(!session.log.some(([kind]) => kind === 'ext'), 'the Worker facade is not asked');
+});
+
+test('each result gets its own badge from its fact: signed, overturned, proved, pending, or none under the checkpoint', async () => {
+  const demand = createDemand({ session: pageClient(), document: fakeDocument(), policy: () => 'never' });
+  const badge = async factId => trustBadge({ signer: 'Ada', attestation: await demand.factAttestation(factId) }).state;
+  assert.equal(await badge('fact-claimed'), 'signed', 'a claimed step keeps the result signed, not checked');
+  assert.equal(await badge('fact-overturned'), 'overturned');
+  assert.equal(await badge('fact-proved'), 'proved');
+  assert.equal(await badge('fact-behind'), 'pending', 'behind the step its fold stops at: pending with no step of its own');
+  assert.equal(await demand.factAttestation('fact-under-checkpoint'), null, 'not folded here: the checkpoint stands for it');
+  const counts = await demand.factAttestation('fact-proved');
+  assert.equal(counts.proofRef, 'cas:sha256-' + 'c'.repeat(64));
+  assert.deepEqual([counts.claimed, counts.executed, counts.proven], [0, 0, 1]);
+  assert.equal(factCounts({ factId: 'x', basis: 'executed', claimers: [], steps: [] }).executed, 0, 'a plain fact with no steps did not run anything here');
+  assert.equal(factCounts({ claimed: 2 }), null, "a topic's counts are no fact's badge");
+});
+
+test("a page client without the demand calls falls to the Worker's, then to the stand-in", async () => {
+  const session = pageClient({ lacks: ['demand.observe', 'demand.verify', 'attestation'] });
+  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
+  const view = demand.view('chess', { target: { topic: 'wm' } });
+  view.set({ visible: true });
+  view.set({ interacting: true });
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(session.log.filter(([kind]) => kind === 'ext').map(([, m]) => m), ['demand.observe', 'demand.act'], "the Worker's lease instead");
+  assert.equal((await demand.verify({ topic: 'wm' })).from, 'worker');
+  assert.equal(await demand.attestation({ topic: 'wm' }), null, 'the Worker knows nothing more: unknown');
+});
+
+test('the Worker fallback answers one fact\'s badge and checks proofs again', async () => {
+  const fact = { factId: 'f1', domain: 'wm', basis: 'claimed', claimers: ['ada'], steps: [{ drvHash: 'd', basis: 'claimed', claimers: ['ada'] }] };
+  const app = {
+    demand: { checkProof: async target => ({ checked: 2, failed: 1, target }) },
+    session: { factAttestation: id => (id === 'f1' ? fact : null), attestation: () => assert.fail('a fact is not a topic') },
+  };
+  const { methods } = demandExtensions(app);
+  assert.deepEqual(await methods['demand.attestation']({ factId: 'f1' }), fact);
+  assert.equal(await methods['demand.attestation']({ factId: 'f2' }), null);
+  assert.deepEqual(await methods['demand.checkProof']({ topic: 'wm' }), { checked: 2, failed: 1, target: { topic: 'wm' } });
+  assert.equal(await demandExtensions({ session: {} }).methods['demand.checkProof'](), null);
+});
+
+// Guard mutations on the per-fact badge: each must be caught by its designated assertion.
+test('each per-fact badge guard mutation is caught by its designated assertion', async () => {
+  const GUARDS = {
+    'a fact behind the fold stop is pending': fc => trustBadge({ signer: 'Ada', attestation: fc({ factId: 'b', basis: 'pending', claimers: [], steps: [] }) }).state === 'pending',
+    'a plain fact did not run here': fc => fc({ factId: 'p', basis: 'executed', claimers: [], steps: [] }).executed === 0,
+    'only a fact has a badge': fc => fc({ claimed: 2 }) === null,
+  };
+  const MUTANTS = [
+    ["fact.basis !== 'executed' && counts[fact.basis] === 0) counts[fact.basis] = 1;", "false) counts[fact.basis] = 1;", 'a fact behind the fold stop is pending'],
+    ["fact.basis !== 'executed' && counts[fact.basis] === 0)", 'counts[fact.basis] === 0)', 'a plain fact did not run here'],
+    ["|| !Array.isArray(fact.steps)) return null;", ') return null;', 'only a fact has a badge'],
+  ];
+  const failing = fc => Object.entries(GUARDS).filter(([, holds]) => { try { return !holds(fc); } catch { return true; } }).map(([label]) => label);
+  assert.deepEqual(failing(factCounts), []);
+  const source = await (await import('node:fs/promises')).readFile(new URL('../../docs/tutorial/shared/helpers/demand-session.mjs', import.meta.url), 'utf8');
+  for (const [from, to, designated] of MUTANTS) {
+    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
+    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
+    assert.ok(failing(mutant.factCounts).includes(designated), `"${designated}" catches: ${to}`);
+  }
 });

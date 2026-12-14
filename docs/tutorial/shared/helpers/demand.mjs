@@ -24,9 +24,9 @@
 //   if (view.executes(point)) await replay(point); else showSigned(point);
 //   verifyButton.onclick = () => view.verify();             // the session's check and the app's own
 //   prefetchOnIntent(button, () => loadApp(), { bytes: 180_000 });
-import { sessionDemand } from './demand-session.mjs';
+import { factCounts, sessionDemand } from './demand-session.mjs';
 
-export { costsSince, COST_COUNTERS, sessionDemand } from './demand-session.mjs';
+export { costsSince, COST_COUNTERS, factCounts, sessionDemand } from './demand-session.mjs';
 
 const VERIFY_KEY = 'tendril.verify.v1';
 /** A sampled audit re-runs about one step in this many. */
@@ -273,8 +273,16 @@ export function createDemand({
     costs: () => backend().costs(),
     /** How a target's value was obtained, without a view (no lease: a badge or panel reads it). May be a promise. */
     attestation: target => backend().attestation(target),
-    /** The user's Verify on a target with no view of its own (a terminal result, a file). */
+    /** The user's Verify on a target with no view of its own (a terminal result, a file, `{ factId }`). */
     verify: target => backend().verify(target),
+    /**
+     * One result's badge: what its fact's fold rests on, as the counts `trustBadge` reads, with its
+     * `basis`, `claimers` and any `proofRef`. Null when this session did not fold the fact (it lies
+     * under the checkpoint the replica started from, or the session cannot say yet).
+     */
+    factAttestation: async factId => (typeof factId === 'string' && factId ? factCounts(await backend().attestation({ factId })) : null),
+    /** The user's "check the proof": adopt every proof behind the target again here. */
+    checkProof: target => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true }),
     /** Overturns and disputes the session saw: what differed when a check failed. */
     evidence: async () => (await backend().evidence?.()) ?? [],
     /** `fn(view)` when any view changes. Returns `stop()`. */
