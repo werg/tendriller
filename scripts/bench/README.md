@@ -75,7 +75,15 @@ not comparable with a quiet run.
    - `converge`: the owner tab authors a note through the real form; times until
      its own list shows it (`localMs`) and until the warm profile renders it
      (`remoteMs`). Both clocks are the same machine's `Date.now()`.
-   - `fresh-large`: like `cold`, on the 200-note page; done when all notes render.
+   - `checkpoints` (before `fresh-large`): waits, bounded, until the owner tab's
+     `log.checkpointStatus` shows a checkpoint within one cadence step (`PAGE_CHECKPOINTS`,
+     `session/log-page-checkpoints.mjs`) of the large page's final facts, and records in
+     `result.checkpoints` what each seeded page's publications cost the service: accepted
+     `publishCheckpoint` requests, those plus the page's `putContent` requests (the bundle parts),
+     and the bytes uploaded, in total and per publication (host log items carry their `page`).
+     No checkpoint in time fails the run: a new device would replay the page from its genesis.
+   - `fresh-large`: like `cold`, on the 200-note page; done when all notes render. It starts
+     from the owner's checkpoint and folds only the facts after it.
    - `large` (opt-in, see "Large page"): a long-lived page, cold on desktop and phone, warm
      reopens, and one visit on a cold page object.
    - `agent`: starts `tendril agent run` (admitted by the owner browser), then
@@ -116,8 +124,17 @@ network requests to the page origin (path, status, TTFB, `Server-Timing`), `firs
 host's first logged requests after the restart. The owner tab comes back afterwards, so `agent`
 still finds a member online (the agent program also opens `bulk` and replays its history).
 
-The perf gate budgets `large`, `large-warm`, `large-phone` and `large-phone-warm` as optional
-scenarios pinned to their fixture (`options.large`); see `gate.mjs`.
+The perf gate budgets `large`, `large-warm`, `large-phone` and `large-phone-warm`, pinned to
+their fixture (`options.large`); see `gate.mjs`. A result without them fails the gate (a skipped
+scenario gives no evidence), so the release gate runs them: `--scenarios cold,warm,fresh-large,cold-agent,large
+--large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object`. Before its first
+visit the large page waits, as the small and large ones do, until its writes are final and the
+owner's checkpoint covers them within one cadence step.
+
+The gate also enforces `pinnedCounters` (ceilings no baseline rewrite changes: a warm reload of
+the unchanged small page runs no reducer and refolds nothing, and a fresh device's reducer calls
+and signature checks per kind stay within the checkpoint tail) and `checkpoints` (publications
+per seeded page, requests and bytes per publication).
 
 ## Load metrics (ms since navigation start)
 

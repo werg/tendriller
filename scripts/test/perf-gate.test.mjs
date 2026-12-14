@@ -2,7 +2,8 @@
 // and on a slower page only when time budgets are enforced.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetsFrom, check, counterKey, mergeBudgets } from '../bench/gate.mjs';
+import { budgetsFrom, check, checkCheckpointCost, counterKey, mergeBudgets } from '../bench/gate.mjs';
+import { readFileSync } from 'node:fs';
 
 const stat = (median, max = median, p90 = max) => ({ median, max, p90, min: median });
 const scenario = (counters, data = 3000) => ({
@@ -86,9 +87,9 @@ test('large-page budgets are optional, pinned to their fixture, and +20% with a 
   assert.equal(budgets.scenarios['large-warm'].times.dataRendered, 1_800);
   assert.equal(budgets.scenarios.large.counters['vm.native.call'], Math.ceil(400 * 1.35 + 15));
   assert.deepEqual(check(largeResult(), budgets).filter(row => !row.ok), []);
-  // A result without the large scenarios skips them; a slower large page only warns.
-  assert.ok(check(result(), budgets).every(row => row.ok));
-  assert.ok(check(result(), budgets).some(row => row.scenario === 'large' && row.metric === 'skipped'));
+  // A result without the large scenarios fails: a skipped scenario gives no evidence. A slower large page only warns.
+  const skipped = check(result(), budgets).filter(row => !row.ok && row.enforced);
+  assert.deepEqual(skipped.map(row => `${row.scenario} ${row.metric}`), ['large skipped', 'large-warm skipped']);
   assert.ok(check(largeResult(24_001), budgets).some(row => !row.ok && !row.enforced && row.scenario === 'large' && row.metric === 'dataRendered'));
   // Another number of runs is the same page; another page shape fails.
   assert.ok(check(largeResult(20_000, { ...fixture, runs: 1 }), budgets).every(row => row.ok));
@@ -130,4 +131,43 @@ test('hostRoutes ceilings catch endpoint storms (e.g. redundant GET _tendril/for
   stormy.scenarios.cold.runs = [{ hostRoutes: [{ endpoint: 'GET page /s/:id/_tendril/forks', count: 7 }] }];
   const failed = check(stormy, budgets).filter(row => !row.ok && row.enforced);
   assert.deepEqual(failed.map(row => `${row.scenario} ${row.kind} ${row.metric}`), ['cold route GET page /s/:id/_tendril/forks']);
+});
+
+test('pinned counters hold whatever the baseline: a warm open that refolds an unchanged page fails', () => {
+  // The 10-note page's warm reload ran its reducer 10 times while a device kept no fold below 32
+  // facts; a baseline written from that run would have allowed it (10 x 1.35 + 15).
+  const refolding = result({ 'cbor.encode': 464, 'vm.reduce': 10, 'session.live-fold.refolded': 10 });
+  const budgets = { ...budgetsFrom(refolding), pinnedCounters: { warm: { 'vm.reduce': 0, 'session.live-fold.refolded': 0 } } };
+  const failed = check(refolding, budgets).filter(row => !row.ok && row.enforced);
+  assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric}`), ['warm vm.reduce', 'warm session.live-fold.refolded']);
+  // Absent counters are 0: a warm open that restores its fold passes
+  assert.deepEqual(check(result({ 'cbor.encode': 464 }), budgets).filter(row => !row.ok), []);
+});
+
+test('the committed budgets pin warm opens at no reducer call and fresh devices at the checkpoint tail', () => {
+  const committed = JSON.parse(readFileSync(new URL('../bench/budgets.json', import.meta.url), 'utf8'));
+  assert.equal(committed.pinnedCounters.warm['vm.reduce'], 0);
+  assert.equal(committed.pinnedCounters.warm['session.live-fold.refolded'], 0);
+  // A fresh device on the 200-note page folds and checks no more than about one cadence step
+  for (const metric of ['vm.reduce', 'session.live-fold.refolded', 'mldsa65.verify:chronolog/enc-fact-outer/v1'])
+    assert.ok(committed.pinnedCounters['fresh-large'][metric] < 100, metric);
+  const replaying = result({ 'cbor.encode': 464, 'vm.reduce': 200, 'mldsa65.verify:chronolog/enc-fact-outer/v1': 200, 'mldsa65.verify:chronolog/fact/v1': 209 });
+  const failed = check(replaying, committed).filter(row => row.pinned && !row.ok).map(row => `${row.scenario} ${row.metric}`);
+  for (const metric of ['vm.reduce', 'mldsa65.verify:chronolog/enc-fact-outer/v1', 'mldsa65.verify:chronolog/fact/v1'])
+    assert.ok(failed.includes(`fresh-large ${metric}`), `fresh-large ${metric}`);
+});
+
+test('checkpoint publication cost: missing, absent or too eager publications fail', () => {
+  const budgets = { checkpoints: { large: { publications: [1, 4], requestsPerPublication: 4, bytesPerPublication: 200_000 } } };
+  const measured = (large) => ({ ...result(), ...(large ? { checkpoints: { large } } : {}) });
+  assert.deepEqual(checkCheckpointCost(measured({ publications: 2, requestsPerPublication: 2, bytesPerPublication: 60_000 }), budgets).filter(row => !row.ok), []);
+  assert.deepEqual(checkCheckpointCost(measured(null), budgets).map(row => `${row.metric} ${row.ok}`), ['present false']);
+  // None published: new devices replay the page from its genesis
+  assert.ok(checkCheckpointCost(measured({ publications: 0, requestsPerPublication: null, bytesPerPublication: null }), budgets).some(row => row.metric === 'publications' && !row.ok));
+  // A publication per write, or a bundle that grew
+  assert.ok(checkCheckpointCost(measured({ publications: 40, requestsPerPublication: 2, bytesPerPublication: 60_000 }), budgets).some(row => row.metric === 'publications' && !row.ok));
+  assert.ok(checkCheckpointCost(measured({ publications: 2, requestsPerPublication: 2, bytesPerPublication: 900_000 }), budgets).some(row => row.metric === 'bytesPerPublication' && !row.ok));
+  // Only results with the fresh-large scenario carry it
+  const noFresh = result(); delete noFresh.scenarios['fresh-large'];
+  assert.deepEqual(checkCheckpointCost(noFresh, budgets), []);
 });
