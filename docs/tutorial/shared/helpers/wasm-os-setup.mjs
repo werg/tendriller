@@ -202,6 +202,20 @@ export async function installWasiToolPackage(app, { topic, domain = 'os', pkgNam
 }
 
 /**
+ * Bring a bound `os/<name>` to the image this checkout ships (`upgradeOs` of `@chronolog/wasm-os`):
+ * the OS reducer, descriptors, job builds and program limits, in one binding that keeps the OS's
+ * state, its settings and the job builds running processes use. Needs the log's bind right (an
+ * owner or administrator device). Returns `{ upgraded: false }` when the OS is not bound or is
+ * already current, and submits nothing then.
+ */
+export async function upgradeWasmOsTopic(app, { name, domain = 'os', exceptions } = {}, { callerDir = null } = {}) {
+  const wasmOsDir = resolveWasmOsDir({ callerDir });
+  const { osTopic, upgradeOs } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  if (!app.session.authority?.latest().registers.bindings?.has(osTopic(name))) return { upgraded: false };
+  return upgradeOs(app, { name, domain, ...(exceptions ? { exceptions } : {}) });
+}
+
+/**
  * Bind an `os/<name>` topic on `app` (idempotent) and pre-install `/pkg/tendril-build`,
  * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages.
  */
@@ -224,6 +238,9 @@ export async function ensureWasmOsTopic(app, {
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc).
     await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}) });
+  } else {
+    // A log bound with an older image gets this one; its state and settings stay.
+    await upgradeWasmOsTopic(app, { name, domain, exceptions }, { callerDir });
   }
   if (installBuilder) {
     await installSandboxBuilder(app, {
