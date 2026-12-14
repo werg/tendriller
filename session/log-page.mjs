@@ -628,10 +628,13 @@ export async function openLogPage({
     // On a page that takes guest writes (`write`, `write-anonymous` access), a signed-in visitor the
     // page names nowhere writes as a guest under its account and never joins: no device record on the
     // log per visitor. Its credential is the host's short-lived sign-in attestation, renewed while open.
+    // The page's owner is never a guest: the host names it (`role: 'owner'`) even before the log does
+    // (a page claimed while its agent runs). It joins, and an administrator's device seeing a member
+    // without an account role gives the owner its role (`watchAccountRoles`).
     let guestRenewal = null;
     const writesAsGuest = () => {
       const regs = app.session.authority?.latest().registers;
-      return app.guestWrites() !== null && !regs?.accountRoles?.has(page.accountId) && !(regs?.orgGroupRoles?.size > 0);
+      return page.role !== 'owner' && app.guestWrites() !== null && !regs?.accountRoles?.has(page.accountId) && !(regs?.orgGroupRoles?.size > 0);
     };
     renewGuest = async () => {
       if (app.status.phase === 'closed' || app.isMember() || !writesAsGuest()) return;

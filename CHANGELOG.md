@@ -9,6 +9,11 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: the owner of a public page claimed while its agent runs joins at once.** On a `read`,
+  `write` or `write-anonymous` page an agent opened before anyone claimed it, the owner's browser
+  took the guest path (the log named no role for its account yet) and stayed outside, waiting for an
+  approval nobody could see, until the agent restarted. The host names the owner (`role: 'owner'`),
+  so its device now joins, and the agent's device gives the account its owner role.
 - **Security: a published release no longer names the owner's page link.** `configuration.json`
   carried the agent's keyed `/s/<key>/` link as `page_url`; it now carries the page's bare address.
   A browser opened at its own link still addresses the page through it (`pageApiBase`), so device
