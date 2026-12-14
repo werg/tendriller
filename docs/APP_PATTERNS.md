@@ -205,7 +205,7 @@ prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
 thing the same way:
 
 ```js
-import { trustBadge, runVerify, progressText, verifySummary, explainCosts } from '@tendriller/kit/helpers/trust';
+import { trustBadge, runVerify, progressText, verifySummary, explainCosts, runCheckProof, checkProofSummary } from '@tendriller/kit/helpers/trust';
 
 const b = trustBadge({ signer: 'Ada', signerKey, mine, attestation: await view.attestation() }, { name });
 const one = trustBadge({ signer: 'Ada', attestation: await demand.factAttestation(point.id) }, { name }); // one result
@@ -214,13 +214,17 @@ const one = trustBadge({ signer: 'Ada', attestation: await demand.factAttestatio
 // b.tone:  a design-system tone; b.detail: one sentence for a tooltip or screen reader
 const run = await runVerify({ verify: () => view.verify(), costs: () => demand.costs(), evidence: () => demand.evidence(),
   onProgress: p => { status.textContent = progressText(p); } });   // real counters, read while it runs
-status.textContent = verifySummary(run, { signer: 'Ada' });       // matches / overturned and what differed
+status.textContent = verifySummary(run, { signer: 'Ada' });       // matches / overturned, what differed, the fuel it used
+if (one.canCheckProof) status.textContent = checkProofSummary(await runCheckProof(() => demand.checkProof({ factId: point.id })));
 panel.textContent = explainCosts(await demand.costs()).sentence;   // "You downloaded 1.2 MB; you trusted 14 signed steps and checked 1."
 ```
 
 A badge says "checked" only when at least one answer ran again here and matched and none is
 still taken on trust alone, "proved" only with a checked proof and nothing taken on trust, and
-"overturned" whenever any answer did not match. A peer's preview (`app.previews`) is labelled as
+"overturned" whenever any answer did not match. One fact's badge follows its `basis` alone:
+"checked" only for `verified`, "proved" only for `proven`, and a plain fact with no step reads
+"Signed by Ada" with nothing to verify. "Check the proof again" says the proof holds only when it
+checked one and none failed. A peer's preview (`app.previews`) is labelled as
 that person's preview, never as checked. `scripts/test/trust.test.mjs` mutates each guard.
 
 **Previews.** A write may carry a small picture of what its author saw, at most 16 KiB. A

@@ -3,13 +3,17 @@
 // panel, and whether builds of one recipe agree. The words and guards are the kit's
 // (`@tendriller/kit/helpers/trust`); this module only renders them with the design system.
 //
+// A terminal command's result is one fact: its badge reads that fact's own attestation
+// (`demand.factAttestation(opId)`), Verify runs that fact's steps again (`demand.verify({ factId })`,
+// with the fuel it used), and a proved one offers "Check the proof again" (`demand.checkProof`).
+//
 // Lazy: nothing here reads anything until a surface is shown or clicked. The badge strip of a
 // terminal reads its window's attestation when the window shows a new result; provenance, a file's
 // history and the costs panel read only when opened, and the panel stops reading when it closes.
 // Display never waits on verification: a result shows at once, and its badge improves later.
 
 import { badge, button, openDialog, announce, toast } from './desktop-design.mjs';
-import { buildMatch, explainCosts, formatBytes, progressText, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
+import { buildMatch, checkProofSummary, explainCosts, formatBytes, progressText, runCheckProof, runVerify, trustBadge, verifySummary, windowWork } from '@tendriller/kit/helpers/trust';
 import { formatDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { guestName } from './guest-name.mjs';
 import { registerTourStep } from './tour.mjs';
@@ -121,16 +125,40 @@ export function verifyControl({ verify, costs, evidence, signer, name, onDone = 
 }
 
 /**
+ * "Check the proof again", hidden until the result's badge says it is proved: checks the proofs
+ * behind it once more in this browser (`checkProof()`) and says whether they hold.
+ */
+export function checkProofControl({ checkProof, onDone = () => {}, doc = document }) {
+  const progress = el(doc, 'p', { className: 'trust-progress', hidden: true });
+  progress.setAttribute('aria-live', 'polite');
+  const go = button('Check the proof again', { variant: 'secondary', size: 'sm', doc, title: 'Check the zero-knowledge proof behind this result once more in this browser', onClick: async () => {
+    go.disabled = true;
+    progress.hidden = false;
+    progress.textContent = 'Checking the proof in your browser…';
+    announce(progress.textContent);
+    const run = await runCheckProof(checkProof);
+    progress.textContent = checkProofSummary(run);
+    announce(progress.textContent, { assertive: run.outcome === 'failed' || run.outcome === 'error' });
+    go.disabled = false;
+    onDone(run);
+  } });
+  go.dataset.action = 'trust-check-proof';
+  go.hidden = true;
+  return { button: go, progress };
+}
+
+/**
  * The "Where from?" dialog for one result: what made it (a command, a save), who signed it, when,
  * its badge, Verify, a link to that moment, and, for a file, its history (read when asked).
  *
  * - `record`: `{ command, cwd, user, atMs, exitCode, opId, source, path, version }` (provenance.mjs)
  * - `badgeOf(checking)`: resolves the current `trustBadge` for the result
  * - `verify`, `costs`, `evidence`: the Verify backend (omit `verify` for none)
+ * - `checkProof()`: re-checks the proofs behind it, offered while its badge says proved (omit for none)
  * - `history()`: the file's earlier writes (provenance.mjs `fileHistory`), or null for none
  * - `window`: the window id for the moment link; `onJump(link)` opens it (else the link navigates)
  */
-export function openProvenance({ title = 'Where this came from', record, badgeOf, verify = null, costs, evidence, history = null,
+export function openProvenance({ title = 'Where this came from', record, badgeOf, verify = null, checkProof = null, costs, evidence, history = null,
   window: windowId = null, onJump = null, name, doc = document }) {
   installStyle(doc);
   const facts = el(doc, 'dl', { className: 'trust-facts' });
@@ -150,13 +178,20 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
 
   const badgeHost = el(doc, 'div');
   const detail = el(doc, 'p', { className: 'trust-detail' });
-  const show = b => { badgeHost.replaceChildren(trustBadgeNode(b, { doc })); detail.textContent = b.detail; return b; };
+  const proof = checkProof ? checkProofControl({ checkProof, doc, onDone: () => void refresh().catch(() => {}) }) : null;
+  const show = b => {
+    badgeHost.replaceChildren(trustBadgeNode(b, { doc }));
+    detail.textContent = b.detail;
+    if (proof) proof.button.hidden = !b.canCheckProof;
+    return b;
+  };
   const refresh = async (checking = false) => show(await badgeOf(checking));
   show(trustBadge({ signer: record?.user ?? null }, { name })); // At once; the real evidence replaces it.
   void refresh().catch(() => {});
 
   const actions = el(doc, 'div', { className: 'trust-actions' });
   let progressEl = null;
+  if (proof) actions.append(proof.button);
   if (verify) {
     const control = verifyControl({ verify: async () => { void refresh(true); return verify(); }, costs, evidence, signer: record?.user, name, doc,
       onDone: () => void refresh().catch(() => {}) });
@@ -183,7 +218,7 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
     open.dataset.action = 'trust-history';
     actions.append(open);
   }
-  const { dialog, closed } = openDialog({ title, body: [facts, badgeHost, detail, actions, ...(progressEl ? [progressEl] : []), historyHost], doc });
+  const { dialog, closed } = openDialog({ title, body: [facts, badgeHost, detail, actions, ...(progressEl ? [progressEl] : []), ...(proof ? [proof.progress] : []), historyHost], doc });
   dialog.dataset.trustDialog = 'provenance';
   return { dialog, closed };
 }
@@ -304,20 +339,27 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   const name = key => keyName(key, { me: me() });
   const submitted = new Set();
   const osTarget = { topic: OS_TOPIC };
-  const verifyOs = () => demand.verify(osTarget);
   const backend = { costs: () => demand.costs(), evidence: () => demand.evidence(), name, doc };
+  const isFact = id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id);
+  // A result's own fact when it names one and the session answers per fact; else its topic's counts
+  const perFact = id => isFact(id) && typeof demand.factAttestation === 'function';
+  const evidenceOf = id => Promise.resolve(perFact(id) ? demand.factAttestation(id) : demand.attestation(osTarget)).catch(() => null);
+  const targetOf = id => (perFact(id) ? { factId: id } : osTarget);
+  const verifyOf = id => () => demand.verify(targetOf(id));
+  const checkProofOf = id => (typeof demand.checkProof === 'function' ? () => demand.checkProof(targetOf(id)) : null);
 
-  /** A terminal row's badge: signed by its user; this tab's own runs ran here. */
+  /** A terminal row's badge: signed by its user, from its own fact's evidence; this tab's own runs ran here. */
   const rowBadge = async (row, checking = false) => trustBadge({
     signer: row.user ?? null, signerKey: row.by ?? null, mine: submitted.has(row.operationId), checking,
-    attestation: await Promise.resolve(demand.attestation(osTarget)).catch(() => null),
+    attestation: await evidenceOf(row.opId),
   }, { name });
 
   function openRow(row, windowId = null) {
     const record = { command: row.command?.cmd ?? null, cwd: row.command?.cwd ?? null, user: row.user ?? null, atMs: row.at ?? null,
       exitCode: row.result?.exitCode ?? null, opId: row.opId ?? null, source: 'command' };
+    const mine = submitted.has(row.operationId);
     return openProvenance({ title: 'Where this result came from', record, badgeOf: checking => rowBadge(row, checking),
-      verify: submitted.has(row.operationId) ? null : verifyOs, window: windowId, ...backend });
+      verify: mine ? null : verifyOf(row.opId), checkProof: mine ? null : checkProofOf(row.opId), window: windowId, ...backend });
   }
 
   return {
@@ -342,9 +384,11 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       const mine = record.author !== null && record.author === me();
       const byCommand = record.source === 'command';
       const badgeOf = async checking => trustBadge({ signer: record.user ?? (record.author ? name(record.author) : null), signerKey: record.author, mine, checking,
-        // A direct save is a signed write every replica folds; only a command's run is a step to check.
-        attestation: byCommand ? await Promise.resolve(demand.attestation(osTarget)).catch(() => null) : null }, { name });
-      return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOs : null,
+        // A direct save is a signed write every replica folds (its fact has no step: "Signed by");
+        // only a command's run has steps to check, and the topic's counts speak only for those.
+        attestation: byCommand || perFact(record.opId) ? await evidenceOf(record.opId) : null }, { name });
+      return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOf(record.opId) : null,
+        checkProof: byCommand && !mine ? checkProofOf(record.opId) : null,
         history: () => fileHistory(query, path, { os: OS_TOPIC }), ...backend });
     },
     /**
