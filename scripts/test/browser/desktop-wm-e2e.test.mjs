@@ -20,6 +20,7 @@ import { chromium, expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
+import { checkTrust } from './desktop-trust-scenario.mjs';
 import { checkOnboard } from './desktop-onboard-scenario.mjs';
 import { checkOffline } from './desktop-offline-scenario.mjs';
 import { checkA11y } from './desktop-a11y-scenario.mjs';
@@ -49,6 +50,8 @@ const chessTest = process.env.DESKTOP_CHESS === '1';
 const notebookTest = process.env.DESKTOP_NOTEBOOK === '1';
 // A visitor with Ada's windows closed folds her terminal and notebook without running or loading them
 const lazyTest = process.env.DESKTOP_LAZY === '1';
+// Bob sees Ada's command signed, not checked; Verify checks it; the file names its command
+const trustTest = process.env.DESKTOP_TRUST === '1';
 // Alone: the invitation; then a second device joins and presence shows in the Shared Terminal
 const onboardTest = process.env.DESKTOP_ONBOARD === '1';
 // Edits made offline wait on the device and sync on reconnect
@@ -56,7 +59,7 @@ const offlineTest = process.env.DESKTOP_OFFLINE === '1';
 const a11yTest = process.env.DESKTOP_A11Y === '1';
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || onboardTest || offlineTest || a11yTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || a11yTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -270,6 +273,7 @@ const scenarioName = [
   [chessTest, 'Desktop Chess: shared moves, a refused concurrent move, a verified engine move and a fork'],
   [notebookTest, 'Desktop Notebook: merged cell edits, one shared kernel, and a forked kernel that diverges'],
   [lazyTest, 'Desktop lazy replicas: closed windows fold without running, opening renders, acting runs'],
+  [trustTest, 'Desktop trust: a peer result shows signed, Verify checks it, a file names its command'],
   [onboardTest, 'Desktop onboarding: alone invitation, a second device joins, live presence and the tour'],
   [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
   [a11yTest, 'Desktop keyboard only: windows, terminal, help, panes, minimise, close and theme'],
@@ -889,6 +893,7 @@ async function exercisePeers(owner,visitor) {
   if(chessTest)return await checkChess(owner,visitor,{launch});
   if(notebookTest)return await checkNotebook(owner,visitor,{launch});
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
+  if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(packageFile)return await checkPackage(owner,visitor);
   return await checkCoop(owner, visitor);

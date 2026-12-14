@@ -967,7 +967,7 @@ test('command journals survive unrelated runs, reject forged output and fence st
   const source=`export default {reduce(state,tx){
     const command=tx.payload.command;
     return {ok:true,state:{driveOutput:{opId:tx.opId,commands:[]},results:[
-      {operationId:tx.operationId,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
+      {operationId:tx.operationId,opId:tx.opId,timeMs:tx.authorTimestampMs,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}
     ]}};
   },query(state){return state}};`;
   const hash=await owner.cas.put(new TextEncoder().encode(source),[],'public');
@@ -984,6 +984,11 @@ test('command journals survive unrelated runs, reject forged output and fence st
   const rows=await cold.query('os/journals',{stream:'a'});
   assert.deepEqual(rows.map(row=>[row.result.stdout,row.result.cwd]),[['cd ..','/mnt']]);
   assert.deepEqual(await cold.query('os/journals',{stream:'b'}),[]);
+  // Each line names its fact and time, so the Desktop can say where it came from and link that moment.
+  const facts=(await cold.history({topics:['os/journals']})).commands.filter(c=>c.parts.every(p=>p.outcome==='accepted'));
+  assert.equal(rows[0].opId,facts[0].factId,'a journal line names the fact that ran it');
+  assert.equal(rows[0].at,facts[0].authorTimeMs,'and its time');
+  assert.equal(rows[0].by,facts[0].authorHex,'and the device that signed it');
 });
 
 test('split-domain GUI saves stage bytes before the conditional pointer and never retry ambiguous failures', async () => {

@@ -26,6 +26,7 @@ import { offerSeat } from './seat-invites.mjs';
 import './games-tour.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
+import { createDesktopTrust } from './trust-ui.mjs';
 import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
@@ -604,6 +605,12 @@ const boot = async () => {
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.mjs).
   const demand = createDemand({ session: () => session });
+  // Trust and provenance (trust-ui.mjs): badges, Verify, "Where from?", "What my browser did"
+  const desktopTrust = createDesktopTrust({ session: () => session, demand, windows: () => [
+    { id: 'os', title: 'Shared terminal commands', target: { topic: 'os/desktop' } },
+    ...demand.views(v => v.visible && v.target).map(v => ({ id: v.id, title: mounted.get(v.id)?.titleSpan?.textContent || v.id, target: v.target })),
+  ] });
+  document.getElementById('sb-settings')?.before(desktopTrust.trayButton());
   const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
     target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
   function focusAnyWindow(win) {
@@ -642,11 +649,13 @@ const boot = async () => {
         term.appendBlock({ text: line + '\n' + (output || (result.exitCode ? 'exit ' + result.exitCode : '(ok)')), error: !!result.exitCode });
       }
       displayed = retained;
+      trustStrip?.update();
     }
     async function runShell(cmd, options) {
       if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch });
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
+      desktopTrust.submitted(operationId);
       try {
         const res = await os.run(cmd, { ...options, operationId, mode: 'commit', journal:{topic:'os/journals',stream} });
         if (res.accepted) {
@@ -674,6 +683,9 @@ const boot = async () => {
     jobHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     jobHost.hidden = true;
     body.replaceChildren(quickBar, termHost, jobHost);
+    // The latest result's badge and "Who ran what", read only while shown (trust-ui.mjs)
+    const trustStrip = win.isLocal ? null : desktopTrust.shellStrip(body, { windowId: win.id, visible: () => !document.hidden,
+      rows: () => snapshot.journals?.find(s => s.id === stream)?.rows ?? [] });
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
@@ -1492,7 +1504,7 @@ const boot = async () => {
         }, 'Loading…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
-          return createFileExplorer(body, { os, session, canWrite });
+          return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path) });
         }, 'Loading File Explorer…');
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
