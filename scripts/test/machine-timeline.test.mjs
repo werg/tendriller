@@ -179,4 +179,6 @@ test('the guarded session refuses every shared write while the past is shown, ex
   assert.equal(await session.submit({ operationId: 'restore.1' }), 'op');
   assert.deepEqual(calls, [['submit', null], ['submit', 'wake.abc'], ['query', 'vfs'], ['submit', 'restore.1']]);
   assert.equal(backgroundWrite({ operationId: 'wm.wake.1' }), false);
+  assert.equal(backgroundWrite({ operationId: 'sim.win-1.0.12.abcdef' }), true, 'a shared game keeps its clock');
+  assert.equal(backgroundWrite({ operationId: 'gui.abc' }), false);
 });

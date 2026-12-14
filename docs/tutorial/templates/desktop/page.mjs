@@ -29,6 +29,9 @@ import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { createDesktopTrust } from './trust-ui.mjs';
 import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
+// Time travel (UX1): the machine timeline, its write guard and deep links
+import { createTimeTravel } from './time-travel.mjs';
+import { parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
 
@@ -106,6 +109,8 @@ const boot = async () => {
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
+  // While an earlier moment is shown, the session the page writes through refuses shared writes
+  const timeTravel = createTimeTravel();
   const applicationId = globalThis.__TENDRIL__?.application?.id;
   const index = desktopIndex(/^[a-f0-9]{64}$/.test(applicationId ?? '') ?
     openPageStorage({profileId:browserProfileId(applicationId)}).storage : null);
@@ -1514,7 +1519,8 @@ const boot = async () => {
         }, 'Loading…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
-          return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path) });
+          return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
+            copyLink: path => timeTravel.copyLink({ file: path }, path) });
         }, 'Loading File Explorer…');
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
@@ -1919,6 +1925,10 @@ const boot = async () => {
       }
     } catch (error) { reportError(error); }
   }
+  // A deep link (#/?t=…&w=…&f=…) stays in the address while it is shown, so a reload shows it again
+  const readDeepLink = () => parseDeepLink(parseRouteHash(location.hash, { defaultPath: '/' }));
+  void timeTravel.follow(readDeepLink());
+  addEventListener('hashchange', () => void timeTravel.follow(readDeepLink()));
   let arrivingLink = readLink();
   if (arrivalPlan(arrivingLink).when === 'now') { autoDemoStarted = true; void followLink(arrivingLink); arrivingLink = null; }
   else if (arrivalPlan(arrivingLink).when !== 'workspace') arrivingLink = null;
@@ -2099,7 +2109,7 @@ const boot = async () => {
       onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
     });
     await untilLocalOpen();
-    session = attachment.session;
+    session = timeTravel.guard(attachment.session);
     ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, IPYTHON_LIBS, pythonEnv} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
@@ -2235,6 +2245,11 @@ const boot = async () => {
           $('open-room-chat').disabled = !window.tendril?.chat?.hasProvider;
           performance.mark('desktop.session-ready');
           startPresence();
+          timeTravel.attach({
+            session: attachment.session, windows: allWindows, procOf,
+            focusWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); return Boolean(win); },
+            openFile: path => openFileInWorkspace(path), signedIn, openForks: () => $('open-forks')?.click(),
+          });
           dock.updateConfiguration(configuration);
           document.removeEventListener('click', queueLaunch, true);
           // Launches asked for before the workspace opened stay private across the handoff;
