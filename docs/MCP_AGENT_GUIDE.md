@@ -330,7 +330,7 @@ page devices and open it from one process at a time.
 To verify, reopen it with `NativeBytesStore.open` and `ContentAddressedStore`
 from `@chronolog/peer-session/native`. Call `evaluateDerivation` from
 `@chronolog/peer-session/kernel` with that `cas`, `drvRefOrHash: drvRef` and
-`wasiRunners: { [builderRef]: createRuntimePageRunner({ wasm }) }`. For Oxc,
+`runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner({ wasm }) } }`. For Oxc,
 use an approved `createWasmPageExecutor()` from `@tendriller/tools/runtime-bundle`
 and close it after replay. Omit `wasm` for the pinned SDK runner. Compare
 `outputRef` to the reviewed `treeRoot`. The page log currently signs the release

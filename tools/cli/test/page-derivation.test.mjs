@@ -164,7 +164,7 @@ test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone 
     const { evaluateDerivation } = await import('@chronolog/peer-session/kernel');
     const { putOutputTree } = await import('../lib/page-derivation.mjs');
     const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
-    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+    const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner() } } });
     assert.equal(replay.outputRef, await putOutputTree(scratchCas(), page));
     await assert.rejects(readRuntimeBundle(scratchCas(), sdk.treeRoot), { code: 'runtime_tree_mismatch' });
   } finally {
@@ -203,7 +203,7 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
   assert.equal(built.has(manifest.html), false);
   assert.equal(inputs.files.get('page/index.html').toString(), 'unused');
   const { drvRef, builderRef } = await recordRuntimeBuild(cas, inputs);
-  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, wasiRunners: { [builderRef]: createRuntimePageRunner() } });
+  const replay = await evaluateDerivation({ cas, drvRefOrHash: drvRef, runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner() } } });
   assert.equal(replay.outputRef, await putOutputTree(scratchCas(), built));
   await assert.rejects(buildPublicSnapshot({ ...snapshot, wasm: {} }), { code: 'page_build_unsupported' });
   for (const [key, path, code] of [

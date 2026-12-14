@@ -151,7 +151,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   try {
     const cas = new ContentAddressedStore({ store });
     const evaluate = runner => evaluateDerivation({ cas, drvRefOrHash: recorded.drvRef,
-      wasiRunners: { [recorded.builderRef]: runner } });
+      runners: { 'wasi-cas-v1': { [recorded.builderRef]: runner } } });
     await assert.rejects(evaluate(createRuntimePageRunner({ wasm: {
       compiler: async () => ({ ref: 'cas:sha256-' + '0'.repeat(64) }),
     } })), { code: 'compiler_pin_mismatch' });

@@ -251,7 +251,7 @@ export async function recordRuntimeBuild(cas, { files, runtime, params, wasm }) 
   return { drvRef: ref, builderRef: fn, sourceRoot: source.ref };
 }
 
-/** Register under wasiRunners[builderRef]. Load the entire source and SDK from public CAS. */
+/** Register under `runners: { 'wasi-cas-v1': { [builderRef]: runner } }`. Loads the entire source and SDK from public CAS. */
 export function createRuntimePageRunner({ wasm } = {}) {
   return async (drv, inputs, cas, partition) => {
     const { params } = drv;
