@@ -6,7 +6,6 @@ import type { BytesStore } from '@chronolog/peer-session/kernel';
 import { forSignalSocket } from '../../contract/signal-delivery.mjs';
 // Page-owner, attestation and ephemeral relay operations beside the Worker/R2 log service.
 
-import { PAGE, SIGNED_IN, type AuthorityRegisters } from '@chronolog/peer-session';
 import {
   createLog,
   createLogIdentity,
@@ -56,7 +55,7 @@ import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentr
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, openReads, openRolesOf, openWrites, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole } from './log-authority';
+import { PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, openReads, openRolesOf, openWrites, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {

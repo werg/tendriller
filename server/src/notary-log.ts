@@ -1,4 +1,3 @@
-import { guestContentStanding, isJoined } from '@chronolog/peer-session';
 import {
   guestLimitsOf,
   opensWrites,
@@ -245,7 +244,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
 
 import { createLogServiceHandler, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
 import { anchorDutyAfterWrite } from './log-anchors';
-import { openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
+import { guestContentStanding, isJoined, openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';

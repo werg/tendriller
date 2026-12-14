@@ -12,6 +12,10 @@ import {
 } from '@chronolog/peer-session';
 import type { DomainLogGenesis } from '@chronolog/peer-session/log-service';
 
+// The rest of the host takes Chronolog's grant vocabulary from here: the dev line exports it only
+// from the package root, and this module is the host's one reader of page authority.
+export { PAGE, SIGNED_IN, guestContentStanding, isJoined, type AuthorityRegisters } from '@chronolog/peer-session';
+
 type Grants = Pick<AuthorityRegisters, 'grants' | 'timeMs'>;
 
 /** Whether a grant still holds at the registers' authority time. */

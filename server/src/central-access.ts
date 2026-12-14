@@ -16,8 +16,7 @@
 import { HttpError, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { deliverKeyringKeys, keyringPublicKeys, logServiceHost, pageLogId } from './log-service';
-import { holdsPageGrant } from './log-authority';
-import type { AuthorityRegisters } from '@chronolog/peer-session';
+import { holdsPageGrant, type AuthorityRegisters } from './log-authority';
 import type { Tendril } from './tendril';
 
 /** The scope a central-access keyring is admitted under (`keyring:central` names its keyrings). */
