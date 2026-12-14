@@ -30,7 +30,8 @@ const STARTER_NOTES = [
   '',
   '## Included Tools',
   '- `/pkg/tendril-build` — Oxc Wasm TypeScript/JSX compiler',
-  '- `/pkg/sqlite3` — SQLite 3 CLI over demand-paged `/mnt`',
+  '- `/pkg/nano`, `/pkg/sqlite3`, `/pkg/bc` — run in the terminal: try `nano notes.txt`',
+  '- `/pkg/less`, `/pkg/lua`, `/pkg/gawk`, `/pkg/sed`, `/pkg/diff`, `/pkg/xz` and more from nixpkgs',
   '- `/pkg/jq`, `/pkg/rg`, `/pkg/fd` — fast data & code search',
   '- CAS-native `git` — commit, log, and diff without a server',
   '',
@@ -47,6 +48,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
   writes: ['procs', 'source/desktop', 'mail', 'sudo'],
   installBuilder: true,
   installSdk: true,
+  // The preinstalled /pkg image includes the programs built with Wasm exceptions (less, lua, diff).
+  exceptions: 'wasm-eh-v1',
   dirs: [
     '/shared', '/shared/app', '/shared/assets', '/shared/packages', '/shared/builds',
     '/shared/apps', '/shared/apps/plasma-c', '/shared/apps/mandelbrot-wat',
@@ -69,7 +72,6 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { name: 'js', description: 'JavaScript (QuickJS)' },
     { name: 'py', description: 'Python (RustPython)' },
     { name: 'jq', description: 'jaq JSON processor (wasm32-wasip1)' },
-    { name: 'sqlite3', description: 'SQLite 3 CLI over /mnt VFS (wasm32-wasip1)' },
     { name: 'rg', description: 'ripgrep fast recursive search (wasm32-wasip1)' },
     { name: 'fd', description: 'fd fast file finder (wasm32-wasip1)' },
     { name: 'tree-sitter', description: 'tree-sitter AST parser CLI (wasm32-wasip1)' },

@@ -90,7 +90,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let roomProcessPermissions, submitProcessWindow, shellQuote, createTerminalWidget, createChronologView, mountTuiBody, mountCanvasBody, mountViewBody;
+  let roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -288,18 +288,19 @@ const boot = async () => {
   const presenceEl = $('presence-list');
 
   async function derive(view) {
-    const [wmRaw, osState, procState, mail, db, journals] = await Promise.all([
+    const [wmRaw, osState, procState, mail, db, journals, jobs] = await Promise.all([
       view.query('wm', { query: 'wm', arguments: {} }),
       view.query(OS_TOPIC, null),
       view.query(PROCS_TOPIC, { query: 'list', arguments: {} }),
       view.query('mail', null).catch(() => null),
       view.query('db', null).catch(() => null),
       view.query('os/journals',null),
+      view.query(OS_TOPIC, { query: 'jobs' }).catch(() => []),
     ]);
     const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
     const allMail = Array.isArray(mail?.messages) ? mail.messages : [];
     const roomChat = allMail.filter(m => m.to === 'room').slice(-300);
-    return { wm, journals, os: osState, procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
+    return { wm, journals, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
   }
 
   const reportError = error => { $('status').textContent = error?.message ?? String(error); };
@@ -590,13 +591,17 @@ const boot = async () => {
     quickBar.append(quickLabel);
     const termHost = document.createElement('div');
     termHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
-    body.replaceChildren(quickBar, termHost);
-    let python = false, block = null;
+    // A terminal program (nano, sqlite3, bc) runs as a foreground job: a process on this
+    // window's tty. Its view replaces the shell until it exits or you detach.
+    const jobHost = document.createElement('div');
+    jobHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+    jobHost.hidden = true;
+    body.replaceChildren(quickBar, termHost, jobHost);
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       placeholder: win.isLocal ? 'Type a command (private to this browser)…' : 'Type a command (everyone here sees it)…',
-      prompt: () => python ? (block ? '...' : '>>>') : `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
+      prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onOpenPath: path => void openFileInWorkspace(path),
       onDropFiles: async files => {
         for (const f of files) {
@@ -616,6 +621,7 @@ const boot = async () => {
         const token = prefix.slice(lastSpace + 1);
         const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'pip', 'node', 'js', 'py', 'python', 'python3', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'clear', 'help']);
         for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
+        for (const name of snapshot.jobs ?? []) candidates.add(name);
         try {
           const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
           const entries = branch ? await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } }) : await os.tree(vfsPath).list();
@@ -625,36 +631,21 @@ const boot = async () => {
       },
       onSubmit: raw => progress('Terminal', async report => {
         report(win.isLocal ? 'Running…' : 'Running in the shared shell…');
-        let cmd = raw.trim();
-        const beforePrompt = python ? (block ? '...' : '>>>') : `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
+        const cmd = raw.trim();
+        const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
         const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
-        if (python) {
-          if (['.exit','exit()','quit()'].includes(cmd)) {
-            python = false;
-            block = null;
-            return say('Back in the shell.');
-          }
-          if (cmd === '.cancel') {
-            block = null;
-            return say('Draft discarded.');
-          }
-          if (!block && cmd === '.block') {
-            block = [];
-            return say('Enter a script. Type .run to execute or .cancel to discard.');
-          }
-          if (block && cmd !== '.run') {
-            block.push(raw);
-            return;
-          }
-          if (cmd === '.run' && !block?.length) return say('Use .block to start a script.');
-          const code = block ? block.join('\n') : `exec(compile(${JSON.stringify(cmd)}, "<input>", "single"))`;
-          block = null;
-          cmd = 'py -c ' + shellQuote(code);
-          report('Running Python…');
-        } else if (/^(?:py|python3?)(?:\s+-i)?$/u.test(cmd)) {
-          python = true;
-          return say('Python · Each line runs in a fresh interpreter. Try 6 * 7. Use .block for a script with variables, .exit to leave.');
-        } else if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
+        const argv = foregroundArgv(cmd);
+        if (cmd === 'fg') {
+          const pid = jobPid();
+          if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
+          detached.delete(pid);
+          return followJob();
+        }
+        if (argv && (snapshot.jobs ?? []).includes(argv[0].replace(/^\/pkg\//u, ''))) {
+          report(win.isLocal ? 'Starting…' : 'Starting in the shared terminal…');
+          return startJob(argv, raw, beforePrompt);
+        }
+        if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
           const existing = allWindows().find(w=>w.isLocal===win.isLocal && w.appName===cmd && w.kind==='tui');
           if (existing) return focusAnyWindow(existing);
           const launched = await startProcApp(cmd, {kind:'tui', tty:{cols:72,rows:16,raw:true},
@@ -818,7 +809,7 @@ const boot = async () => {
           const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch });
           if (res.cwd) cwd = res.cwd;
           term.appendBlock({
-            command: python ? raw : cmd,
+            command: cmd,
             text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
             error: !res.ok,
             meta: 'private',
@@ -830,7 +821,7 @@ const boot = async () => {
         if (res.cwd) cwd = res.cwd;
 
         term.appendBlock({
-          command: python ? raw : cmd,
+          command: cmd,
           text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
           error: !res.ok,
           meta: res.accepted ? 'shared' : 'refused',
@@ -854,15 +845,112 @@ const boot = async () => {
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it. Try python, rg or sqlite3.\x1b[0m'
+          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it. Try nano notes.txt, sqlite3 or rg.\x1b[0m'
           : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
     });
+
+    // The window's foreground job: a shared window records it in its `pid`, so every peer sees
+    // the same screen; a private window keeps it here.
+    let job = null;
+    let jobPidHere = win.isLocal ? null : win.pid ?? null;
+    const detached = new Set();
+    const jobPid = () => jobPidHere;
+    const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid }) : null;
+    const jobRunning = pid => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
+    function closeJobView() {
+      if (!job) return;
+      job.view.destroy();
+      job = null;
+      jobHost.hidden = true;
+      jobHost.replaceChildren();
+      quickBar.hidden = termHost.hidden = false;
+      term.fit();
+      term.focus();
+    }
+    function openJobView(pid) {
+      closeJobView();
+      const bar = document.createElement('div');
+      bar.className = 'shell-quickbar';
+      const label = document.createElement('span');
+      label.textContent = `${pid} is running in this terminal.`;
+      const detach = document.createElement('button');
+      detach.type = 'button';
+      detach.textContent = 'Back to shell';
+      detach.title = 'The program keeps running. Type fg to return to it.';
+      detach.onclick = () => {
+        detached.add(pid);
+        closeJobView();
+        term.appendBlock({ text: `[${pid}] keeps running. Type fg to return to it.`, meta: 'job' });
+      };
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.onclick = () => void jobFor(win).kill(pid).then(() => (win.isLocal ? null : live.refresh())).catch(reportError);
+      bar.append(label, detach, stop);
+      const inner = document.createElement('div');
+      inner.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+      jobHost.replaceChildren(bar, inner);
+      quickBar.hidden = termHost.hidden = true;
+      jobHost.hidden = false;
+      const proc = jobProc(pid);
+      const view = mountTuiBody({ id: win.id, isLocal: win.isLocal, pid, kind: 'tui', job: true,
+        appName: proc?.argv?.[0] ?? null, title: win.title }, inner, {});
+      job = { pid, view };
+      view.fit?.();
+    }
+    function followJob() {
+      const pid = jobPid();
+      if (pid && jobRunning(pid) && !detached.has(pid)) {
+        if (job?.pid !== pid) openJobView(pid);
+        job.view.update();
+        return;
+      }
+      if (!job) return;
+      const proc = jobProc(job.pid);
+      const ended = job.pid;
+      closeJobView();
+      if (proc && !jobRunning(ended)) {
+        term.appendBlock({ text: proc.status === 'killed' ? `[${ended}] stopped` : `[${ended}] exited with status ${proc.exitCode ?? 0}`,
+          error: Boolean(proc.exitCode), meta: 'job' });
+      }
+    }
+    // `os/<name> exec` picks the program's job build and the account's environment and spawns it
+    // in the same operation; a shared window also records the job so peers attach to it.
+    async function startJob(argv, raw, promptLabel) {
+      const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID().slice(0, 5)}`;
+      const size = term.getSize();
+      const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
+      const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd }, pid, tty } };
+      const spawn = command(PROCS_TOPIC, 'applyFrom', { topic: OS_TOPIC });
+      term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
+      if (win.isLocal) {
+        await submitLocalProcBatch([exec, spawn]);
+        jobPidHere = pid;
+      } else {
+        exec.input.permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
+        const op = await session.submit({ domain: 'os', operationId: `job.${win.id}.${pid}`, attest: true, updates: [exec, spawn,
+          command('wm', 'openWindow', { id: win.id, title: win.title, kind: 'terminal', pid, appName: argv[0].slice(0, 64) })] });
+        const done = await op.materialized();
+        if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'The program could not start.');
+        jobPidHere = pid;
+        await live.refresh();
+      }
+      followJob();
+    }
+    followJob();
+
     return {
-      focus: () => term.focus(),
+      focus: () => (job ? null : term.focus()),
       runCommand: cmd => void term.runCommand(cmd),
       note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
-      update: receive,
+      update(next) {
+        if (!win.isLocal && next && next.pid !== jobPidHere) jobPidHere = next.pid ?? null;
+        receive();
+        followJob();
+      },
+      fit: () => job?.view.fit?.(),
       destroy() {
+        job?.view.destroy();
         term.destroy();
       },
     };
@@ -1836,7 +1924,7 @@ const boot = async () => {
     });
     await untilLocalOpen();
     session = attachment.session;
-    ({roomProcessPermissions, submitProcessWindow, shellQuote, createTerminalWidget, createChronologView} = runtime);
+    ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode'), $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);

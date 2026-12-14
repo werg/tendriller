@@ -214,6 +214,7 @@ export async function ensureWasmOsTopic(app, {
   installBuilder = true,
   installSdk = true,
   tools = [],
+  exceptions,
   callerDir = null,
 }) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
@@ -221,7 +222,8 @@ export async function ensureWasmOsTopic(app, {
   const topic = osTopic(name);
 
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
-    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames });
+    // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc).
+    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}) });
   }
   if (installBuilder) {
     await installSandboxBuilder(app, {
@@ -309,6 +311,8 @@ export async function ensureProcTreeTopic(app, {
   allowPublicWrite = true,
   maxMemoryBytes = 4 * 1024 * 1024,
   maxFuel = 5_000_000,
+  // Descriptors already stored that processes may run, such as an OS's job builds.
+  extraDescriptors = [],
 } = {}) {
   const [std, putApps] = await Promise.all([
     seedStandardModules(app.cas),
@@ -328,7 +332,7 @@ export async function ensureProcTreeTopic(app, {
         }))
       : [],
   ]);
-  const descriptors = [];
+  const descriptors = [...extraDescriptors];
   const registeredApps = [];
   for (const item of putApps) {
     if (!item) continue;
@@ -443,6 +447,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
     installBuilder: spec.installBuilder !== false,
     installSdk: spec.installSdk !== false,
     tools: Array.isArray(spec.tools) ? spec.tools : [],
+    ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     callerDir,
   });
 
@@ -474,11 +479,14 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null 
   // 6. Bind `procs` (`chronolog/proc-tree`) if requested via `topics` or `apps`.
   const apps = Array.isArray(spec.apps) ? spec.apps : [];
   let registeredApps = [];
-  if (apps.length > 0 || declaredTopics.includes('procs')) {
+  const { jobDescriptors } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const jobs = jobDescriptors(app.session.authority?.latest().registers.bindings?.get(topic)?.config);
+  if (apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs')) {
     registeredApps = await ensureProcTreeTopic(app, {
       topic: 'procs',
       domain,
       apps,
+      extraDescriptors: jobs,
       wasmOsDir,
       allowPublicWrite: spec.allowPublicWrite !== false,
       ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
