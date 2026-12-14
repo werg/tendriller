@@ -274,7 +274,7 @@ test('sync-template binds changed reducers through the owner\'s log.bind in one 
       submit: async () => { throw Error('bytes and bindings travel in one log.bind call'); },
       extensions: {
         call: async (name, args) => {
-          if (name === 'log.bindings') return { logId: 'l', domains: [{ domain: 'app', label: 'group', topics: ['agent/message'] }], topics: {runs:{module:'cas:sha256-'+ 'a'.repeat(64),config:{grants:{pinned:true}}}}, sealed: [] };
+          if (name === 'log.bindings') return { logId: 'l', domains: [{ domain: 'app', privacy: { content: { group: 'default' } }, topics: ['agent/message'] }], topics: {runs:{module:'cas:sha256-'+ 'a'.repeat(64),config:{grants:{pinned:true}}}}, sealed: [] };
           if (name === 'log.bind' && refuse) throw Error('upgrade denied');
           if (name === 'log.bind') { seen.push(args[0]); return { bound: 1, topics: {} }; }
           throw Error(`unexpected ${name}`);
