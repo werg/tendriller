@@ -32,20 +32,27 @@ In a browser the page's Worker holds the session and signs the rendezvous, and t
 `RTCPeerConnection`s (`createWorkerRtcEndpoint` and `tabLogPeers` in `session/browser-rtc.mjs`,
 [multi-tab](MULTI_TAB.md)); a native page holds both (`nativePeerHandles` in
 `@tendriller/core/log-peers`, Werift). Tabs of one browser profile are one device: they share its
-key, so they never link to each other.
+key, so they never link to each other. Each tab still runs its own session (`session.signals.session`)
+with its own links: another member links every tab on its own (one `peers.list()` entry and one handle
+per session, `peerSession`), and presence shows the device once (`presence.entries()`) with each
+session apart (`presence.members()`).
 
 ## Asking for a link: `attachment.rtc`
 
 Tab code sees the page's links as `attachment.rtc` (`owner.rtc` natively):
 
-- `peers()`, `getPeer(peerKey)`, `onPeer(listener)`: the open links, with their `media` and `streams`;
-- `connect(peerKey)`: hold a link to a member (resolves once it is open; rejects when it could not be
-  made even through TURN, or `LOG_PEERS_DISABLED` without a mesh) and `release(peerKey)` to let it go;
+- `peers()`, `getPeer(peerKey, peerSession?)`, `onPeer(listener)`: the open links (one per linked
+  session of a device, each with `peerSession`), with their `media` and `streams`; without a session,
+  `getPeer` returns the device's first listed link;
+- `connect(peerKey, peerSession?)`: hold a link to a member, or to that session of it (resolves once
+  it is open; rejects when it could not be made even through TURN, or `LOG_PEERS_DISABLED` without a
+  mesh) and `release(peerKey, peerSession?)` to let it go;
 - `ice()`, `onIce(listener)`, `iceConfiguration()`: the page's ICE policy status
   (`{ turn, sfuAvailable, expiresAtMs, mediaQuota, error }`) and its current `RTCConfiguration`.
 
 The call room holds a link to each participant it exchanges media with
-([WebRTC media](WEBRTC_MEDIA.md)). A selected `direct` or `relay` candidate is diagnostic metadata,
+([WebRTC media](WEBRTC_MEDIA.md)): to the session whose presence is in the call (`callParticipants`
+over `presence.members()` names it), never to another tab of the participant's device. A selected `direct` or `relay` candidate is diagnostic metadata,
 not evidence that a peer authenticated or that bytes moved; verify actual transfer.
 
 ## The one ICE policy: `peers/ice`

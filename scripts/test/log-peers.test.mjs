@@ -70,6 +70,7 @@ test('a held link is to members only, never this device; native handles carry me
   await assert.rejects(ownerPeers.connect(createLogIdentity().publicKeyHex), /LOG_RTC_NOT_A_MEMBER|LOG_PEERS?_/);
   await assert.rejects(ownerPeers.connect(owner.app.publicKeyHex), /LOG_RTC_SELF|LOG_PEERS?_/);
   await assert.rejects(ownerPeers.connect('not-a-key'), /Expected a peer device key/);
+  await assert.rejects(ownerPeers.connect(agent.app.publicKeyHex, 'not-a-session'), /Expected a peer session id/);
 
   await Promise.all([ownerPeers.connect(agent.app.publicKeyHex), agentPeers.connect(owner.app.publicKeyHex)]);
   const mine = ownerPeers.getPeer(agent.app.publicKeyHex), theirs = agentPeers.getPeer(owner.app.publicKeyHex);
@@ -77,9 +78,15 @@ test('a held link is to members only, never this device; native handles carry me
   assert.equal(mine.media.available, true);
   assert.equal(theirs.streams.available, true);
   assert.ok(owner.app.peers.list().find(info => info.peer === agent.app.publicKeyHex).reasons.includes('requested'));
-  // Asking again while linked is a no-op
+  // A handle names the session it links (a device's tabs and processes each link on their own)
+  assert.equal(mine.peerSession, agent.app.signals.session);
+  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, agent.app.signals.session), mine);
+  assert.equal(ownerPeers.getPeer(agent.app.publicKeyHex, 'f'.repeat(32)), undefined);
+  // Asking again while linked is a no-op, for the device or for that session of it
   await ownerPeers.connect(agent.app.publicKeyHex);
+  await ownerPeers.connect(agent.app.publicKeyHex, agent.app.signals.session);
   assert.equal(ownerPeers.peers().length, 1);
+  ownerPeers.release(agent.app.publicKeyHex, agent.app.signals.session);
 });
 
 test('two members with a shared window open are each other\'s viewers, linked by its group, and its drafts cross', { timeout: 120_000 }, async t => {

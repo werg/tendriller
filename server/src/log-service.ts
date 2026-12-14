@@ -1,5 +1,5 @@
 import { NotarySignalRoom } from './notary-signals';
-import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage } from './notary-log';
+import { openStatelessLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue } from './log-anchors';
 import { createPureR2LogStore, notaryLogBytes } from './log-r2-store';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
@@ -365,9 +365,13 @@ export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 100
   try { ws.close(code, reason); } catch { /* gone */ }
 }
 
-/** A signal socket's one inbound frame: the listener's signed `signal_poll` request. */
+/**
+ * A signal socket's inbound frames: first the listener's signed `signal_poll` request; then the
+ * session's relayed frames (`{ relay, args }`, answered `{ relayed, result | error }`), each checked
+ * as a `relaySignalFrame` request is (`relayOverSocket`).
+ */
 export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-  if (signalSocketState(tendril, ws) !== null) { closeLogSignalSocket(tendril, ws, 1008, 'Signal sockets are receive-only'); return; }
+  if (signalSocketState(tendril, ws) !== null) { await relayOverSocket(tendril, ws, message); return; }
   try {
     const request = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
@@ -382,32 +386,62 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
 }
 
 /**
+ * A relayed frame from a listening signal socket, authorized as a `relaySignalFrame` request: the
+ * page's traffic budget and the service's write switch, then the authority mark the Worker last
+ * committed (read here, as the router reads it for a request), so a member removed since the
+ * socket connected is refused on its next frame. Anything else on the socket closes it.
+ */
+async function relayOverSocket(tendril: Tendril, ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+  let relay: unknown;
+  try {
+    const decoded = decodeLogWire(typeof message === 'string' ? message : new TextDecoder().decode(message)) as { relay?: unknown; args?: unknown };
+    relay = decoded.relay;
+    if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(decoded.args)) throw Error('not a relay');
+    const args = decoded.args as unknown[];
+    await admitPageTraffic(tendril.env, tendril.tid, null);
+    await requireWritesOpen(tendril.env);
+    noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
+    if (!signalHostWarm(tendril)) await refreshNotaryProjection(tendril);
+    const result = await relayFrame(tendril, args);
+    ws.send(encodeLogWire({ relayed: relay, result }));
+  } catch (err) {
+    if (typeof relay !== 'number') { closeLogSignalSocket(tendril, ws, 1008, 'Signal sockets take relayed frames only'); return; }
+    const error = err instanceof HttpError ? `LOG_SERVICE_${err.code.toUpperCase()}: ${err.message}` : err instanceof Error ? err.message : String(err);
+    try { ws.send(encodeLogWire({ relayed: relay, error })); } catch { /* closing */ }
+  }
+}
+
+/** `relaySignalFrame` by the relay host: the frame goes to the page's ring and the sockets it is for. */
+async function relayFrame(tendril: Tendril, args: readonly unknown[]): Promise<{ ring: string; seq: number }> {
+  const { host, appended } = signalHost(tendril);
+  const logId = pageLogId(tendril);
+  if (logId === null || args[0] !== logId) throw new Error('SIGNAL_UNAUTHORIZED: not the page log');
+  const frame = args[1];
+  await host.call('relaySignalFrame', args);
+  const item = frame instanceof Uint8Array ? appended.get(frame) : undefined;
+  if (item === undefined) throw new Error('SIGNAL_RELAY_FAILED');
+  return { ring: signalRoom(tendril).id, seq: item.seq };
+}
+
+/**
  * `relaySignalFrame` and `readSignals` on the page's log: checked by the relay host (no log
  * transaction) against the page's ring. A frame goes to the ring and the sockets it is for; a read is
- * answered at once from the ring.
+ * answered at once from the ring. A session with an open signal socket sends its frames over it.
  */
 async function serveRelay(tendril: Tendril, req: Request): Promise<Response> {
-  const { host, appended } = signalHost(tendril);
+  const { host } = signalHost(tendril);
   const room = signalRoom(tendril);
   const logId = pageLogId(tendril);
   const handler = createLogServiceHandler({
     call: async (m, args) => {
-      const first = args[0] as { logId?: unknown } | string | null;
-      const id = typeof first === 'string' ? first : first?.logId;
-      if (logId === null || id !== logId) throw new Error('SIGNAL_UNAUTHORIZED: not the page log');
-      if (m === 'readSignals') {
-        const request = args[0] as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
-        const { signerHex } = await host.service.authorizeSignalWatch(request);
-        room.readersUntil = Date.now() + SIGNAL_READER_MS;
-        // A plain reader hears `$log` notices too: the Worker pushes them while the lease holds
-        await holdSignalLease(tendril);
-        return room.read(signerHex, request.body);
-      }
-      const frame = args[1];
-      await host.call('relaySignalFrame', args);
-      const item = frame instanceof Uint8Array ? appended.get(frame) : undefined;
-      if (item === undefined) throw new Error('SIGNAL_RELAY_FAILED');
-      return { ring: room.id, seq: item.seq };
+      if (m !== 'readSignals') return relayFrame(tendril, args);
+      const request = args[0] as Parameters<LogServiceHost['service']['authorizeSignalWatch']>[0];
+      if (logId === null || request?.logId !== logId) throw new Error('SIGNAL_UNAUTHORIZED: not the page log');
+      const { signerHex } = await host.service.authorizeSignalWatch(request);
+      room.readersUntil = Date.now() + SIGNAL_READER_MS;
+      // A plain reader hears `$log` notices too: the Worker pushes them while the lease holds
+      await holdSignalLease(tendril);
+      return room.read(signerHex, request.body);
     },
   }, { prefix: '/log', methods: ['relaySignalFrame', 'readSignals'] });
   return (await handler(req))!;

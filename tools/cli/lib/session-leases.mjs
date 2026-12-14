@@ -9,12 +9,30 @@
 // A standing (non-on-demand) `tendril agent run` is always reused and never stopped.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { connect as connectNet } from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { open as openFd } from 'node:fs/promises';
 import { join } from 'node:path';
+
+/**
+ * The agent program's recorded attach endpoint (`<owner>/endpoint.json`, as `listenLocalIpc`
+ * writes it), or null. The same checks as an attach (a regular private file of this user), read
+ * here with node: modules only: the tools archive loads this module at startup and bundles no
+ * `@tendriller/core`.
+ */
+async function readEndpoint(ownerDir) {
+  const path = join(ownerDir, 'endpoint.json');
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > 4096) return null;
+    if (process.platform !== 'win32' && ((process.getuid && stat.uid !== process.getuid()) || (stat.mode & 0o777) !== 0o600)) return null;
+    return JSON.parse(await readFile(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
 
 const sha32 = text => createHash('sha256').update(String(text)).digest('hex').slice(0, 32);
 
@@ -183,10 +201,18 @@ export async function readDaemonState(workspace) {
   return { ...state, alive };
 }
 
-/** Fast non-destructive probe: is the workspace's `tendril agent run` attach socket listening? */
-export function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
-  const socketPath = join(workspace.paths.owner, 'owner.sock');
-  if (!existsSync(socketPath)) return Promise.resolve(false);
+/**
+ * Fast non-destructive probe: is the workspace's `tendril agent run` attach endpoint listening?
+ * It connects where the agent program recorded it (`endpoint.json`, as an attach does): a socket
+ * path past 100 bytes lives in the runtime directory instead of `owner/owner.sock`, and a
+ * restricted container listens on loopback TCP.
+ */
+export async function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
+  const descriptor = await readEndpoint(workspace.paths.owner);
+  const target = descriptor?.transport === 'loopback-tcp' && Number.isInteger(descriptor.port)
+    ? { host: '127.0.0.1', port: descriptor.port }
+    : typeof descriptor?.address === 'string' && existsSync(descriptor.address) ? descriptor.address : null;
+  if (!target) return false;
   return new Promise(resolve => {
     let settled = false;
     const finish = ok => {
@@ -196,7 +222,7 @@ export function isAgentSocketReachable(workspace, { timeoutMs = 400 } = {}) {
       socket.destroy();
       resolve(ok);
     };
-    const socket = connectNet(socketPath);
+    const socket = connectNet(target);
     const timer = setTimeout(() => finish(false), timeoutMs);
     socket.once('connect', () => finish(true));
     socket.once('error', () => finish(false));

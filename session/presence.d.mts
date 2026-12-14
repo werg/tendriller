@@ -2,6 +2,8 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 
 /** One device's latest presence, as Chronolog's `app.presence` lists it. */
 export type LogPresenceEntry = ReturnType<LogApplicationSession['presence']['list']>[number];
+/** One session's latest presence (a device's tabs and processes each publish their own). */
+export type LogPresenceMember = ReturnType<LogApplicationSession['presence']['members']>[number];
 
 export declare const PRESENCE_SECTIONS: readonly ['who', 'activity', 'call', 'agent'];
 export type PresenceSection = typeof PRESENCE_SECTIONS[number];
@@ -24,6 +26,11 @@ export interface PagePresence {
   /** Online devices other than this one. */
   online(): readonly LogPresenceEntry[];
   get(device: string): LogPresenceEntry | undefined;
+  /**
+   * Each online session of the other devices: what a call or a transfer addresses (its `session`).
+   * A view shows a device once (`entries`, whose state is the device's latest session's).
+   */
+  members(): readonly LogPresenceMember[];
   onChange(listener: (entries: readonly LogPresenceEntry[]) => void): () => void;
 }
 export declare function pagePresence(session: unknown): PagePresence;

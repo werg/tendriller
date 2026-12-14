@@ -1392,7 +1392,8 @@ export async function main(argv, { attach } = {}) {
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start');
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds
-  const builds = (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export'].includes(args[0]))
+  // `page restore` waits for the running agent to re-seed a deleted host copy (uploads too)
+  const builds = (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
     || (cmd === 'source' && args[0] === 'publish')
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));

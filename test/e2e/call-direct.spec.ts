@@ -3,12 +3,21 @@
 // - two browser devices of the owner's account (the second is let in by the first);
 // - both join the call: each page's Worker signs the rendezvous over the page log's signals, each
 //   tab holds its RTCPeerConnection, and each sees the other's camera, not "Relay (no video)";
-// - the page's transport report lists the other device among its direct mesh links.
+// - the page's transport report lists the other device among its direct mesh links;
+// - a warm reload links again with every signal frame on the page's open signal socket: no
+//   `relaySignalFrame` request from either device (on a Chronolog without the socket relay, the
+//   reload links by request).
 import { test, expect, type Page } from '@playwright/test';
 import { cp } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createAgentWorkspace } from './agent-workspace';
 import { claim, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpers';
+
+// Whether the pinned Chronolog sends relayed frames over the page's open signal socket (Chronolog
+// batch5). Chronolog a20f857a relays every frame by request. Drop this once the pin includes batch5.
+const socketRelay = readFileSync(resolve('node_modules/@chronolog/peer-session/types/packages/peer-session/src/log-service.d.ts'), 'utf8')
+  .includes('send relayed signal frames over one');
 
 /** The other participant's tile as this page shows it, with what its video element plays. */
 const remoteTile = (page: Page) => page.evaluate(() => {
@@ -74,6 +83,23 @@ test('two devices in a call connect directly and show each other\'s video, not t
       // The call asked for it, from this side or the other
       expect(devices[0].via.filter((why: string) => why === 'requested' || why === 'accepted')).not.toHaveLength(0);
     }
+
+    // A warm reload of the first device links again by rendezvous over the page log's signals, each
+    // frame sent on the page's open signal socket: neither device relays a frame by request
+    const relayPosts: string[] = [];
+    for (const context of [first, second]) {
+      context.on('request', request => { if (/\/_tendril\/log\/relaySignalFrame$/.test(new URL(request.url()).pathname)) relayPosts.push(request.url()); });
+    }
+    const linkedDevices = (tab: Page) => tab.evaluate(async () => {
+      const report = await (window as any).tendril.transport.refresh();
+      return report.phase === 'connected' ? report.connections.filter((link: { peer: { role: string } }) => link.peer.role === 'own-device').length : 0;
+    }).catch(() => 0);
+    await tabs[0].reload();
+    await expect.poll(() => linkedDevices(tabs[0]), { timeout: 90_000, intervals: [500] }).toBe(1);
+    await expect.poll(() => linkedDevices(tabs[1]), { timeout: 30_000, intervals: [500] }).toBe(1);
+    // Without the socket relay (Chronolog a20f857a) the same rendezvous goes by request
+    if (socketRelay) expect(relayPosts).toEqual([]);
+    else expect(relayPosts.length).toBeGreaterThan(0);
   } finally {
     await first.close().catch(() => {});
     await second.close().catch(() => {});

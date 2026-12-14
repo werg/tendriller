@@ -5,11 +5,11 @@ import type { IcePolicy, IcePolicyStatus } from './ice-policy.mjs';
 export { createIcePolicy, pageIceFetch, parseIceAnswer, ICE_REFRESH_MARGIN_MS, ICE_RETRY_MS } from './ice-policy.mjs';
 export type { IcePolicy, IcePolicyStatus, IceAnswer } from './ice-policy.mjs';
 
-/** Links held beside the mesh's neighbourhood until released (each hold counts). */
+/** Links held beside the mesh's neighbourhood until released (each hold counts); `session`: that session of `peer` only. */
 export interface PeerHolds {
-  hold(peer: string): Promise<void>;
-  release(peer: string): void;
-  held(): readonly string[];
+  hold(peer: string, session?: string | null): Promise<void>;
+  release(peer: string, session?: string | null): void;
+  held(): readonly { readonly peer: string; readonly session: string | null }[];
   close(): void;
 }
 export declare function peerHolds(app: LogApplicationSession): PeerHolds;
@@ -25,6 +25,8 @@ export declare function logPeerExtensions(app: LogApplicationSession, options: {
 /** A link held natively: Werift media, `app:*` data channels and the live lane. */
 export interface NativeLogPeerHandle {
   readonly peerId: string;
+  /** The session of `peerId` this link goes to (a device's tabs and processes are linked each on its own). */
+  readonly peerSession: string;
   readonly connectionId: string;
   readonly transportKind: 'direct';
   readonly media: PeerMediaController;
@@ -36,10 +38,11 @@ export interface NativeLogPeerHandle {
 /** The page's direct peers for a native session (`owner.rtc` of `openNativePage`). */
 export interface NativePeerHandles {
   peers(): readonly NativeLogPeerHandle[];
-  getPeer(peerId: string): NativeLogPeerHandle | undefined;
+  /** The link to `peerSession` of `peerId`; without a session, the one of its sessions linked first. */
+  getPeer(peerId: string, peerSession?: string | null): NativeLogPeerHandle | undefined;
   onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: NativeLogPeerHandle }) => void): () => void;
-  connect(peerId: string): Promise<void>;
-  release(peerId: string): void;
+  connect(peerId: string, peerSession?: string | null): Promise<void>;
+  release(peerId: string, peerSession?: string | null): void;
   ice(): Promise<IcePolicyStatus | null>;
   iceConfiguration(): Promise<RTCConfiguration>;
   onIce(listener: (status: IcePolicyStatus) => void): () => void;
