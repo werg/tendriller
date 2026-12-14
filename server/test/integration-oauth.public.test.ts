@@ -105,6 +105,8 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     fetch: ownerFetch,
     syncIntervalMs: 0,
   });
+  // The open states the definition to the host and keeps central access in step once open
+  await owner.background;
   const grants = await (await request(f.page.page_url + '_tendril/mcp/grants', f.settings, { headers: pageOwner })).json() as {
     grants: Array<{ id: string; wrap_public_key: string }>;
   };
@@ -1130,6 +1132,7 @@ it('wait_for_owner works even before the page owner first opens a new page log',
     privateLog: true, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, fetch: ownerFetch, syncIntervalMs: 0,
   });
   t.onTestFinished(() => owner.app.close());
+  await owner.background;
   await owner.app.submit({ operationId: 'first-open-write', updates: [{ topic: 'notes', command: 'putNote', input: { command: 'putNote', arguments: { id: 'o1', text: 'hello' } } }] });
   await owner.app.sync();
 

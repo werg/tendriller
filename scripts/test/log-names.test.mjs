@@ -60,8 +60,9 @@ function namesHost({ owner = 'acct:owner' } = {}) {
   const builtins = createBuiltinRuntime();
   return {
     accounts, choices,
+    // The name reaches the log in the open's background housekeeping: each open waits for it
     async open(account, { store = new MemoryBytesStore(), privateLog = false } = {}) {
-      return openLogPage({
+      const opened = await openLogPage({
         base: BASE, store, imports: book, topics, privateLog, fetch, signals: false, syncIntervalMs: 0, settlement: FAST_SETTLEMENT,
         builtins,
         pageInfo: async () => ({ logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
@@ -70,6 +71,8 @@ function namesHost({ owner = 'acct:owner' } = {}) {
         fetchName: account ? nameRoute(account) : async () => { throw Error('no account'); },
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},
       });
+      await opened.background;
+      return opened;
     },
   };
 }

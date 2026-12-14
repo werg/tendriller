@@ -197,6 +197,8 @@ export async function openNativePage(context, { definition, imports, topics, pri
       rtc.close();
       links.close();
       await owned.close?.().catch(() => {});
+      // The open's housekeeping (roles, Home, central access) lands before the agent lets go
+      await opened.background;
       try { await app.close(); } finally { await store.close?.(); }
     })(),
   };

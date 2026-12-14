@@ -10,7 +10,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LogService, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, defaultJoinRoleOf, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
-import { openLogPage } from '../../session/log-page.mjs';
+import { openLogPage as openPageLog } from '../../session/log-page.mjs';
+// These tests follow Home as each open keeps the page in step: wait for that housekeeping
+const openLogPage = async options => { const opened = await openPageLog(options); await opened.background; return opened; };
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { homeFollowing } from '../../session/log-home-delegation.mjs';

@@ -5,7 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, createBuiltinRuntime, effectiveRole } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '@chronolog/peer-session';
-import { openLogPage } from '../../session/log-page.mjs';
+import { openLogPage as openPageLog } from '../../session/log-page.mjs';
+// Each open keeps the page's central access and Home link in step once the device is open: wait for it
+const openLogPage = async options => { const opened = await openPageLog(options); await opened.background; return opened; };
 import { admissionExtensions } from '../../session/log-admission.mjs';
 import { homeExtensions, homePageRoutes } from '../../session/log-home.mjs';
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
