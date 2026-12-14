@@ -414,14 +414,14 @@ test('a quiet process waits for finality once without resending the signed input
   assert.equal(outbox.status().pending,0);
 });
 
-test('room controls follow process input admission while signals and forks stay with writers', async () => {
+test('room controls follow process input admission: guests type and fork, and end only their own processes', async () => {
   const {roomProcessPermissions} = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
   const writers = {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'};
   for (const guests of [null,{who:'signed-in',topics:['wm']},{who:'anyone',topics:[]}])
     assert.deepEqual(roomProcessPermissions(guests),writers);
   for (const guests of [{who:'signed-in',topics:['procs']},{who:'anyone',topics:null}]) {
-    assert.deepEqual(roomProcessPermissions(guests),{...writers,compute:'anyone',deliver:'anyone'});
-    const restricted={...writers,compute:'admins',deliver:{principals:['one']}};
+    assert.deepEqual(roomProcessPermissions(guests),{compute:'anyone',deliver:'anyone',signal:'owner',fork:'anyone'});
+    const restricted={compute:'admins',deliver:{principals:['one']},signal:'admins',fork:'owner'};
     assert.deepEqual(roomProcessPermissions(guests,restricted),restricted);
   }
 });

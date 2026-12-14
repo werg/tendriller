@@ -443,7 +443,7 @@ export function createFileExplorer(container, {
       const binBox = document.createElement('div');
       binBox.className = 'fe-binary';
       const msg = document.createElement('p');
-      msg.textContent = `Binary CAS file (${formatBytes(stat?.size ?? 0)})`;
+      msg.textContent = `Binary file (${formatBytes(stat?.size ?? 0)}). It cannot be shown here.`;
       const dl = document.createElement('a');
       dl.className = 'fe-download';
       dl.textContent = `Download ${path.split('/').pop()}`;
@@ -489,7 +489,7 @@ export function createFileExplorer(container, {
       if (read.observed) {
         treeComparison = workspaceComparison(observedTree, read.observed, treeComparison);
         observedTree = read.observed;
-        overview.render(treeComparison, 'File tree captured. Refresh to compare.');
+        overview.render(treeComparison, 'No changes since you opened Files.');
       }
       entries = read.entries;
       renderCrumbs();

@@ -13,6 +13,13 @@ import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { mountDesktopShell } from './desktop-shell.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
+import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
+import { arrivalPlan, desktopLink, desktopLinkPath } from './desktop-links.mjs';
+import {
+  FIFTEEN_SEED, FORK_HINT, PRIMARY_SCENE, REPORT_COMMAND, REPORT_PATH, REPORT_SCRIPT, availableScene, resolveLauncher,
+} from './desktop-scenes.mjs';
+import { catalog as guiCatalog } from './gui-catalog.mjs';
+import { showInvite } from './invite.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -129,6 +136,9 @@ const boot = async () => {
   let administrator = false;
   let publicWorkspace = false;
   let anonymousWrite = false;
+  let pageAccess = null;
+  let accessReady;
+  const accessKnown = new Promise(resolve => { accessReady = resolve; });
   let member = false;
   let snapshot = {
     wm: { windows: {}, list: [], apps: {} },
@@ -140,7 +150,11 @@ const boot = async () => {
   };
   const signedIn = () => member || Boolean(names?.signedIn);
   const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
-  const shortWho = () => (names?.name || names?.account || (anonymousWrite ? `guest-${tabId.slice(0, 4)}` : tabId)).slice(0, 14);
+  // A visitor without a name shows as guest-<first hex of its device key>: the same on every visit
+  const shortWho = () => (names?.name || names?.account || `guest-${names?.alias || tabId.slice(0, 4)}`).slice(0, 14);
+  // Queued launches replay privately: they were asked for before the workspace opened
+  let replayingQueue = false;
+  const sharedScope = () => canWrite() && !replayingQueue && $('app-scope').value === 'shared';
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
   const localWindows = new Map();
@@ -149,7 +163,6 @@ const boot = async () => {
   let localFocusedId = null;
   let forceTour = false;
   let autoDemoStarted = false;
-  let demoLaunching = false;
   let resolveInitialSnapshot = null;
   const initialSnapshotReady = new Promise(resolve => { resolveInitialSnapshot = resolve; });
   const mounted = new Map();
@@ -331,6 +344,44 @@ const boot = async () => {
       await submitProcAndWindow(command('procs', 'fork', args), window);
     }
   }
+
+  // A window and the process it shows share one fate (as they open together, submitProcessWindow):
+  // closing the window ends its process unless another window still shows it, so Process Manager
+  // lists only what still runs. A shared window closes for everyone, so its process ends with it in
+  // the same operation; only its opener or an administrator may close it.
+  const procRunning = proc => Boolean(proc) && !['exited', 'killed'].includes(proc.status);
+  async function closeWindowAndProcess(win) {
+    const ends = Boolean(win.pid) && procRunning(procOf(win)) &&
+      !allWindows().some(w => w.id !== win.id && w.pid === win.pid && w.isLocal === win.isLocal);
+    if (win.isLocal) {
+      localWindows.delete(win.id);
+      if (localFocusedId === win.id) localFocusedId = null;
+      if (ends) await localJob.kill(win.pid);
+      return;
+    }
+    if (!ends) return wmCommand('closeWindow', { id: win.id });
+    try {
+      await submitShared([command('wm', 'closeWindow', { id: win.id }), command(PROCS_TOPIC, 'signal', { pid: win.pid, signal: 'SIGKILL' })]);
+    } catch (error) {
+      // Someone else's process: close the window only. Process Manager lists the process without one.
+      if (!/denied|permission|unauthori[sz]ed/i.test(error.message)) throw error;
+      await wmCommand('closeWindow', { id: win.id });
+    }
+  }
+
+  // The link that opens shared window `id` (desktop-links.mjs), on this page and branch
+  function windowLinkUrl(id) {
+    const url = new URL(location.href);
+    url.searchParams.delete('demo');
+    const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
+    url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id }), { branch, defaultPath: '/' });
+    return url.href;
+  }
+  const inviteNote = () => ({
+    'write-anonymous': 'Anyone with this link opens this window and can use it with you. No account needed.',
+    write: 'Anyone with this link can watch. People who sign in can use it with you.',
+    read: 'Anyone with this link can watch this window. Only members of this page can change it.',
+  })[pageAccess] ?? 'Only people with access to this page can open this link.';
 
   async function shareProcWindow(win) {
     await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
@@ -543,7 +594,7 @@ const boot = async () => {
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
-      placeholder: win.isLocal ? 'Private Sandbox shell…' : 'Shared Workspace shell…',
+      placeholder: win.isLocal ? 'Type a command (private to this browser)…' : 'Type a command (everyone here sees it)…',
       prompt: () => python ? (block ? '...' : '>>>') : `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onOpenPath: path => void openFileInWorkspace(path),
       onDropFiles: async files => {
@@ -853,7 +904,7 @@ const boot = async () => {
             command: python ? raw : cmd,
             text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
             error: !res.ok,
-            meta: 'Private Sandbox',
+            meta: 'private',
             promptLabel: beforePrompt,
           });
           return;
@@ -865,7 +916,7 @@ const boot = async () => {
           command: python ? raw : cmd,
           text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
           error: !res.ok,
-          meta: res.accepted ? 'shared fact' : 'refused',
+          meta: res.accepted ? 'shared' : 'refused',
           promptLabel: beforePrompt,
         });
       }),
@@ -886,12 +937,13 @@ const boot = async () => {
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate Sandbox · runs locally in Wasm (~15 ms). Try npm install, pip install, node, py, rg, sqlite3.\x1b[0m'
-          : '\x1b[33mCommands, output and the working directory are shared. Drafts and installer messages stay in this tab.\x1b[0m',
+          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it. Try python, rg or sqlite3.\x1b[0m'
+          : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
     });
     return {
       focus: () => term.focus(),
       runCommand: cmd => void term.runCommand(cmd),
+      note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
       update: receive,
       destroy() {
         term.destroy();
@@ -904,19 +956,29 @@ const boot = async () => {
     pad.className = 'pane-pad';
     const table = document.createElement('table');
     table.className = 'proc-table';
-    table.innerHTML = '<thead><tr><th>PID</th><th>Status</th><th>Step</th><th>Wait</th><th>Actions</th></tr></thead><tbody></tbody>';
+    table.innerHTML = '<thead><tr><th>Process</th><th>Where</th><th>Status</th><th>Step</th><th>Waiting for</th><th>Window</th><th>Actions</th></tr></thead><tbody></tbody>';
     const tbody = table.querySelector('tbody');
-    pad.append(table);
+    const ended = document.createElement('p');
+    ended.className = 'cterm-meta';
+    pad.append(table, ended);
     body.replaceChildren(pad);
     return {
       update() {
-        const procs = [
+        const all = [
           ...Object.values(snapshot.procs ?? {}).map(p => ({ ...p, isLocal: false })),
           ...Object.values(localProcs).map(p => ({ ...p, isLocal: true })),
         ];
+        // Ended processes keep their history for forks, but are no longer running
+        const procs = all.filter(procRunning);
+        const done = all.length - procs.length;
+        ended.textContent = done ? `${done} ended ${done === 1 ? 'process is' : 'processes are'} not listed.` : '';
+        ended.hidden = !done;
+        const windows = allWindows();
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
-          for (const val of [String(p.pid ?? '') + (p.isLocal ? ' (local)' : ''), String(p.status ?? ''), String(p.step ?? 0), String(p.waitReason ?? '—')]) {
+          const shown = windows.find(w => w.pid === p.pid && w.isLocal === p.isLocal);
+          for (const val of [String(p.pid ?? ''), p.isLocal ? 'Private' : 'Shared', String(p.status ?? ''), String(p.step ?? 0),
+            String(p.waitReason ?? '—'), shown ? displayTitle(shown) : 'None']) {
             const td = document.createElement('td');
             td.textContent = val;
             tr.appendChild(td);
@@ -929,7 +991,8 @@ const boot = async () => {
             const kind = p.frame?.format === 'chronolog-view/v1' ? 'view' : p.frame ? 'canvas' : 'tui';
             forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, kind, isLocal: p.isLocal });
             const killBtn = document.createElement('button');
-            killBtn.type = 'button'; killBtn.textContent = 'Kill';
+            killBtn.type = 'button'; killBtn.textContent = 'End';
+            killBtn.title = 'Stop this process now';
             killBtn.onclick = () => void (p.isLocal ? localJob : os.job).kill(p.pid).then(() => (p.isLocal ? null : live.refresh()));
             cell.append(forkBtn, ' ', killBtn);
           }
@@ -1269,13 +1332,8 @@ const boot = async () => {
           closeBtn.title = 'Waiting for saves before closing';
           try {
             await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
-            if (win.isLocal) {
-              localWindows.delete(win.id);
-              if (localFocusedId === win.id) localFocusedId = null;
-              renderStatus();
-            } else {
-              await wmCommand('closeWindow', { id: win.id });
-            }
+            await closeWindowAndProcess(win);
+            if (win.isLocal) renderStatus();
           } catch (error) { reportError(error); }
           finally {
             entry.closing = false;
@@ -1284,7 +1342,18 @@ const boot = async () => {
           }
         };
 
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
+        // A shared window's link lands a friend in it: copy it, or scan its QR code on a phone
+        let inviteBtn = null;
+        if (!win.isLocal && !tool) {
+          inviteBtn = document.createElement('button');
+          inviteBtn.type = 'button';
+          inviteBtn.textContent = 'Invite';
+          inviteBtn.dataset.action = 'invite';
+          inviteBtn.title = 'Copy a link that opens this window';
+          inviteBtn.onclick = () => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() });
+        }
+
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1391,15 +1460,19 @@ const boot = async () => {
     const scope = $('app-scope');
     renderPackages?.();
     const isShared = scope.value === 'shared';
-    $('gui-scope').textContent = isShared
-      ? 'Shared · Everyone in this room can see the window. Switch to Private for your own copy.'
-      : 'Private · Runs in this browser. Choose Shared on the desktop to work together.';
     const privBtn = $('scope-btn-private');
     const sharedBtn = $('scope-btn-shared');
-    if (privBtn) privBtn.classList.toggle('active', !isShared);
+    if (privBtn) {
+      privBtn.classList.toggle('active', !isShared);
+      privBtn.title = 'New windows stay in this browser';
+    }
     if (sharedBtn) {
       sharedBtn.disabled = !canWrite();
       sharedBtn.classList.toggle('active', isShared);
+      sharedBtn.title = canWrite() ? 'Everyone on this page sees new windows and can use them with you'
+        : !workspaceReady ? 'Shared windows open once the workspace connects'
+          : signInUrl && !signedIn() ? 'Sign in to open shared windows here'
+            : 'You can watch this workspace, but not change it';
     }
   };
   $('app-scope').onchange = () => { scopeChosen = true; syncScopeButtons(); };
@@ -1447,7 +1520,7 @@ const boot = async () => {
     } else if (!signed && anonymousWrite && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren('Guest · ', a);
+      statusEl.replaceChildren(shortWho() + ' · ', a);
     } else {
       statusEl.textContent = shortWho();
     }
@@ -1469,6 +1542,7 @@ const boot = async () => {
     if (!scopeChosen || !canWrite()) scope.value = canWrite() ? 'shared' : 'private';
     syncScopeButtons();
     updateRoomPills();
+    renderScenes();
   }
 
   async function progress(title, task) {
@@ -1505,7 +1579,7 @@ const boot = async () => {
     closeDesktopDock();
     const prefix = appName.split('-')[0];
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
-    const isLocal = forceLocal || (!forceShared && (!canWrite() || $('app-scope').value === 'private'));
+    const isLocal = forceLocal || (!forceShared && !sharedScope());
     report(isLocal ? 'Starting private process…' : 'Starting shared process…');
     if (isLocal) {
       const id = `local-${pid}`;
@@ -1515,7 +1589,7 @@ const boot = async () => {
         return { pid, isLocal: true };
       } catch (err) {
         console.error('[sandbox launch failed]', appName, err);
-        $('status').textContent = `Sandbox error: ${err?.message ?? err}`;
+        $('status').textContent = `Could not start ${appName}: ${err?.message ?? err}`;
         throw err;
       }
     }
@@ -1545,43 +1619,99 @@ const boot = async () => {
     }
   }
 
-  async function launchDemoWorkspace() {
-    if (demoLaunching) return;
-    demoLaunching = true;
-    const btn = $('launch-demo');
-    const prevLabel = btn?.textContent ?? 'Try the demo';
-    if (btn) { btn.disabled = true; btn.textContent = 'Launching…'; }
-    try {
-      forceTour = false;
-      if (Object.keys(snapshot.wm?.apps ?? {}).length === 0) {
-        await Promise.race([initialSnapshotReady, new Promise(r => setTimeout(r, 15_000))]);
-      }
-      const apps = snapshot.wm?.apps ?? {};
-      const existing = allWindows();
-      if (!existing.some(w => w.kind === 'terminal')) {
-        openLocalWorkspaceApp(`local-sh-${crypto.randomUUID().slice(0, 6)}`, 'Private Shell', 'terminal');
-      }
-      let needsRefresh = false;
-      const tasks = [];
-      if (apps['life-sim'] && !existing.some(w => w.appName === 'life-sim')) {
-        tasks.push((async () => {
-          const launched = await launchProcApp('life-sim', { kind: 'canvas' });
-          if (launched?.pid) {
-            const job = launched.isLocal ? localJob : os.job;
-            await job.deliver(launched.pid, { kind: 'message', data: { type: 'pulsar' }, step: true }).catch(() => {});
-            if (!launched.isLocal) needsRefresh = true;
-          }
-        })());
-      }
-      await Promise.all(tasks);
-      if (needsRefresh) await live.refresh();
-    } catch (err) {
-      console.error('[launchDemoWorkspace failed]', err);
-      reportError(err);
-    } finally {
-      demoLaunching = false;
-      if (btn) { btn.disabled = false; btn.textContent = prevLabel; }
+  // One launcher by id (desktop-scenes.mjs): the desktop's own windows, bundled GUI apps and the
+  // programs the machine registered. Scenes and app links go through it.
+  function launcherContext() { return { gui: new Set(guiCatalog.map(app => app.id)), procs: snapshot.wm?.apps ?? {} }; }
+  async function openAppById(id, options = {}) {
+    const target = resolveLauncher(id, launcherContext());
+    if (!target) throw Error('This app is not on this desktop.');
+    forceTour = false;
+    closeDesktopDock();
+    if (target.type === 'builtin') return openTerminal();
+    if (target.type === 'gui') return localApps.open(id, options);
+    return launchProcApp(id, { kind: target.kind, ...(target.kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true }, args: [id] } : {}) });
+  }
+
+  // A terminal in the default scope: shared with everyone on the page, or private to this browser
+  async function openTerminal({ shared = sharedScope() } = {}) {
+    forceTour = false;
+    closeDesktopDock();
+    if (!shared) {
+      const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
+      openLocalWorkspaceApp(id, 'Terminal', 'terminal');
+      return id;
     }
+    const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
+    localFocusedId = id;
+    await wmCommand('openWindow', { id, title: 'Terminal', kind: 'terminal' });
+    return id;
+  }
+
+  async function untilMounted(id, timeoutMs = 15_000) {
+    for (const end = Date.now() + timeoutMs; Date.now() < end;) {
+      const controller = mounted.get(id)?.controller;
+      if (controller) return controller;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error('The window did not open in time.');
+  }
+
+  // The fork scene's program on the drive it runs from: this browser's copy for a private terminal
+  async function ensureReportScript(shared) {
+    if (!shared) {
+      const result = await ensureLocalSandboxBranch().submit({ updates: [
+        command('vfs', 'writeFile', { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' }),
+      ] });
+      if (!result.accepted) throw Error('Could not copy the example program into this browser.');
+      return;
+    }
+    const file = os.file(REPORT_PATH);
+    if (await file.stat() !== null) return;
+    try { await file.writeText(REPORT_SCRIPT, { expectedVersion: 0, mediaType: 'text/x-python' }); }
+    catch (error) { if (await file.stat() === null) throw error; } // Someone else put it there first
+  }
+
+  // "Two answers to one prompt": a terminal runs a program that stops at a question; forking
+  // the waiting program gives two copies that each take their own answer
+  async function startForkScene() {
+    const shared = sharedScope();
+    await ensureReportScript(shared);
+    const id = await openTerminal({ shared });
+    const terminal = await untilMounted(id);
+    terminal.note?.(FORK_HINT);
+    terminal.runCommand(REPORT_COMMAND);
+  }
+
+  async function startScene(id) {
+    const scene = availableScene(id, launcherContext());
+    if (!scene) throw Error('This scene needs an app that is not on this desktop.');
+    if (scene.run === 'fork') return startForkScene();
+    if (scene.run === 'terminal') return openTerminal();
+    if (scene.run === 'rewind') return localApps.open('fifteen', { seed: FIFTEEN_SEED });
+    return openAppById(scene.app);
+  }
+  let sceneRunning = false;
+  function runScene(id, button = null) {
+    if (sceneRunning) return;
+    sceneRunning = true;
+    button?.setAttribute('aria-busy', 'true');
+    void startScene(id).catch(reportError).finally(() => {
+      sceneRunning = false;
+      button?.removeAttribute('aria-busy');
+    });
+  }
+  const startPrimaryScene = () => runScene(PRIMARY_SCENE, $('launch-demo'));
+  // A scene card shows while its app is on this desktop
+  function renderScenes() {
+    const context = launcherContext();
+    for (const card of document.querySelectorAll('[data-scene]')) {
+      const available = Boolean(availableScene(card.dataset.scene, context));
+      if (card.hidden === available) card.hidden = !available;
+    }
+  }
+  for (const card of document.querySelectorAll('[data-scene]')) {
+    card.onclick = () => runScene(card.dataset.scene, card);
+    queuedControls.add(card.id);
   }
 
   function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
@@ -1614,7 +1744,8 @@ const boot = async () => {
   // The host injects the page ID in the HTML, before the configuration or owner is needed.
   const pageId = globalThis.__TENDRIL__?.id || configurationReady.then(value => value.pageId || value.applicationId);
   const localApps = connectLocalApps({progress,
-    shared:()=>canWrite() && $('app-scope').value==='shared' ? gui : null,
+    // A game with seats opens shared whenever this visitor may write: it has no private mode
+    shared: ({ force = false } = {}) => (force ? canWrite() : sharedScope()) ? gui : null,
     page: pageId,
     open(...args) {
       forceTour = false;
@@ -1630,7 +1761,43 @@ const boot = async () => {
     },
     windows: allWindows, focus: focusAnyWindow,
   });
-  const demoKind = new URLSearchParams(location.search).get('demo');
+  // Links (desktop-links.mjs): a replay plays at once in this browser, privately. Windows, apps
+  // and scenes wait for the workspace, then open in the visitor's default scope. desktop-shell.mjs
+  // opens Welcome sections. A followed link leaves the address bar, so a reload does not repeat it.
+  const readLink = () => desktopLink({ route: parseRouteHash(location.hash, { defaultPath: '/' }), search: location.search });
+  function clearLink() {
+    const url = new URL(location.href);
+    url.searchParams.delete('demo');
+    const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
+    url.hash = branch ? formatRouteHash('/', { branch, defaultPath: '/' }) : '';
+    history.replaceState(history.state, '', url);
+  }
+  async function followLink(link) {
+    clearLink();
+    try {
+      // The default scope depends on whether this visitor may write
+      if (link.kind !== 'replay') await accessKnown;
+      if (link.kind === 'replay') await localApps.watch(link.moves, { privately: true });
+      else if (link.kind === 'demo') await startScene(PRIMARY_SCENE);
+      else if (link.kind === 'scene') await startScene(link.id);
+      else if (link.kind === 'app') await openAppById(link.id);
+      else if (link.kind === 'window') {
+        const win = allWindows().find(w => w.id === link.id);
+        if (!win) throw Error('That shared window has been closed. Its apps are still on the desktop.');
+        focusAnyWindow(win);
+      }
+    } catch (error) { reportError(error); }
+  }
+  let arrivingLink = readLink();
+  if (arrivalPlan(arrivingLink).when === 'now') { autoDemoStarted = true; void followLink(arrivingLink); arrivingLink = null; }
+  else if (arrivalPlan(arrivingLink).when !== 'workspace') arrivingLink = null;
+  addEventListener('hashchange', () => {
+    const link = readLink();
+    const { when } = arrivalPlan(link);
+    if (when === 'now' || (when === 'workspace' && workspaceReady)) void followLink(link);
+    else if (when === 'workspace') arrivingLink = link;
+  });
+  renderScenes();
   desktop.addEventListener('pointerdown', () => closeDesktopDock());
   // Draggable split divider between the two visible panes
   const splitResizer = $('split-resizer');
@@ -1711,7 +1878,7 @@ const boot = async () => {
     openLocalWorkspaceApp('local-connect-agent', 'Connect an agent', 'connect-agent');
   }
 
-  const dock = mountDesktopDock({ getOs: () => os, canWrite, launchProcApp, launchDemoWorkspace,
+  const dock = mountDesktopDock({ getOs: () => os, canWrite, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
     openConnectAgent,
     getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
@@ -1788,7 +1955,7 @@ const boot = async () => {
       });
     };
     renderPackages=packageShelf({os,session,launch:launchRoomPackage,command:wmCommand,admin:()=>administrator,
-      shared:()=>canWrite() && $('app-scope').value==='shared',packages:()=>snapshot.wm?.packages??{}});
+      shared:sharedScope,packages:()=>snapshot.wm?.packages??{}});
     $('package-install').onclick=()=>$('package-file').click();
     roomAgent = roomAgents({ configuration, onChange(group) {
       window.tendril?.chat?.setGroup?.(group);
@@ -1855,17 +2022,23 @@ const boot = async () => {
           startPresence();
           dock.updateConfiguration(configuration);
           document.removeEventListener('click', queueLaunch, true);
-          // Keep launches requested in the private shell private across handoff.
-          if (startup.size) {
-            scopeChosen = true;
-            autoDemoStarted = true;
-          }
+          // Launches asked for before the workspace opened stay private across the handoff;
+          // later ones open in the default scope. A link or a queued launch decides what opens.
+          if (startup.size || arrivingLink) autoDemoStarted = true;
           const launches = [...startup.values()];
           startup.clear();
           queueMicrotask(() => {
-            for (const button of launches) {
-              if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
-              else button.click();
+            replayingQueue = true;
+            try {
+              for (const button of launches) {
+                if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
+                else button.click();
+              }
+            } finally { replayingQueue = false; }
+            if (arrivingLink) {
+              const link = arrivingLink;
+              arrivingLink = null;
+              void followLink(link);
             }
           });
         }
@@ -1883,10 +2056,10 @@ const boot = async () => {
         syncWindows();
         syncRoomChat();
         renderStatus();
-        const wantAutoDemo = Boolean(configuration.params?.demoMode) || demoKind === '1';
-        if (wantAutoDemo && !autoDemoStarted && Object.keys(snapshot.wm?.apps ?? {}).length > 0 && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
+        // The template's demoMode starts the primary scene for whoever arrives at an empty desktop
+        if (configuration.params?.demoMode && !autoDemoStarted && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
           autoDemoStarted = true;
-          void launchDemoWorkspace();
+          startPrimaryScene();
         }
       }
     });
@@ -1907,10 +2080,12 @@ const boot = async () => {
         cloudChecked = true;
         void roomAgent.checkCloud();
       }
+      pageAccess = admission?.access ?? null;
       anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
       syncWindows();
       syncRoomChat();
       renderStatus();
+      accessReady();
       if (announcedLabel !== shortWho()) {
         announcedLabel = shortWho();
         announceSelf('online', { summary: 'in workspace' });

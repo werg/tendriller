@@ -1,4 +1,6 @@
+import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
 import { tilePath } from './app-actions.mjs';
+import { desktopLinkPath } from './desktop-links.mjs';
 
 const bytes = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
 const names = {matched:'Replay matched', exact:'Edit matched', pending:'Checking…', saved:'Checkpoint',
@@ -61,9 +63,10 @@ export function mountJournal(panel, app, seek, play) {
       link.hidden = !tiles || playing;
       link.disabled = locked;
       if (tiles) {
+        // The replay link (desktop-links.mjs) on this page and confidential branch
         const next = new URL(location.pathname, location.origin);
-        next.searchParams.set('demo', 'replay');
-        next.hash = 'fifteen=' + tiles.join('.');
+        const { branch } = parseRouteHash(location.hash, { defaultPath: '/' });
+        next.hash = formatRouteHash(desktopLinkPath({ kind: 'replay', moves: tiles }), { branch, defaultPath: '/' });
         if (next.href !== url) link.textContent = 'Copy replay link';
         url = next.href;
       }
@@ -114,7 +117,7 @@ export function mountJournal(panel, app, seek, play) {
         pending:'Trying this action in a separate copy…',
         exact:'The edit rebuilt identical saved bytes.',
         fallback:'No confirmed match. The full checkpoint is available.',
-        saved:'Choose a step to rewind. Fork here keeps both versions.',
+        saved:'Choose a step to rewind it. Fork keeps both versions.',
       }[action?.verdict || 'saved'];
       const sizes = el('.journal-sizes');
       sizes.hidden = !entry;

@@ -39,6 +39,9 @@ export function mountLocalApp(body, win, focus) {
     range.setAttribute('aria-label','Shared history');
   }
   let playing = false, tour = !!win.tour, sequence = 0, checking;
+  // Steps recorded on open (desktop-scenes.mjs `seed`): performed and saved one by one after the
+  // first point, while the frame takes no input
+  let seed = Array.isArray(win.seed) && win.seed.length ? win.seed : null, seeding = false;
   const queue = [];
   const validations = new Set();
   const journal = mountJournal(panel, app, index => seek(branch, index), play);
@@ -76,7 +79,7 @@ export function mountLocalApp(body, win, focus) {
     const count = branch.entries.length;
     const position = previewIndex < 0 ? selected : previewIndex;
     const entry = branch.entries[position];
-    const locked = busy || !!candidate || playing;
+    const locked = busy || !!candidate || playing || seeding;
     journal.render(branch.entries, position, locked, playing);
     bar.hidden = !ready && !count;
     const readOnly = win.shared && !win.canWrite();
@@ -104,7 +107,7 @@ export function mountLocalApp(body, win, focus) {
     counter.textContent = count ? (position+1) + ' / ' + count : '0';
     detail.classList.toggle('is-error', !!(warning || recovery));
     const label = entry ? (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
-    detail.textContent = warning || (playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
+    detail.textContent = warning || (seeding ? 'Recording the first steps…' : playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
       !ready && !candidate ? 'Waiting for the app' :
       candidate ? 'Restoring into a fresh window…' :
       busy ? (win.shared ? 'Sharing checkpoint…' : 'Saving on this device…') :
@@ -156,6 +159,7 @@ export function mountLocalApp(body, win, focus) {
       render();
       if (waiting) { waiting = false; void capture(manual && win.shared); }
       else if (tour && !playing && !disposed && selected === 0 && !warning) void play();
+      else if (seed && !playing && !disposed && selected === 0 && !warning) void applySeed();
     }
   }
   function failed(view, error) {
@@ -186,7 +190,7 @@ export function mountLocalApp(body, win, focus) {
         }
       } : undefined,
       changed() {
-        if (current === view && ready && !playing) { unsaved = true; void capture(); }
+        if (current === view && ready && !playing && !seeding) { unsaved = true; void capture(); }
       },
       async ready(info) {
         if (disposed || (current !== view && candidate !== view)) return;
@@ -254,6 +258,27 @@ export function mountLocalApp(body, win, focus) {
       warning = error.message;
       if (!current) notice.textContent = 'Could not restore this copy.';
     } finally { busy = false; render(); }
+  }
+  async function applySeed() {
+    const commands = seed;
+    seed = null;
+    seeding = true;
+    current.frame.inert = true;
+    render();
+    try {
+      for (const command of commands) {
+        if (disposed) return;
+        await current.request('perform', null, null, command);
+        if (disposed) return;
+        await capture(true);
+        if (warning) break;
+      }
+    } catch (error) {
+      if (!disposed) warning = error.message;
+    } finally {
+      seeding = false;
+      if (!disposed) { current.frame.inert = false; render(); }
+    }
   }
   // Playback runs in a disposable copy. The live app stays mounted throughout.
   let preview, abortOpen, previewIndex = -1;
