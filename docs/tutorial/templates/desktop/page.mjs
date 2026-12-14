@@ -30,6 +30,7 @@ import { createDesktopTrust } from './trust-ui.mjs';
 import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
+import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -883,7 +884,7 @@ const boot = async () => {
         // `node` runs /pkg/js; `python`, `python3` and `py` are the image's CPython. Each finds its installed modules.
         let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
         if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-        const extraEnv = {};
+        const extraEnv = { ...buildEnv(cmd) };
         if (/\b(?:js|node)\b/u.test(cmd)) {
           const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
           if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
@@ -892,6 +893,11 @@ const boot = async () => {
           extraEnv.PYTHONPATH = PYTHON_VENV;
         }
         const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
+        // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
+        const runCwd = cwd, started = performance.now();
+        const noteBuild = res => void compileNote({ line: cmd, cwd: runCwd, ms: performance.now() - started, result: res,
+          readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes() })
+          .then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
 
         if (win.isLocal) {
           const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch });
@@ -903,6 +909,7 @@ const boot = async () => {
             meta: 'private',
             promptLabel: beforePrompt,
           });
+          noteBuild(res);
           return;
         }
         const res = await runShell(execCmd, { cwd, env: envOpt });
@@ -915,6 +922,7 @@ const boot = async () => {
           meta: res.accepted ? 'shared' : 'refused',
           promptLabel: beforePrompt,
         });
+        noteBuild(res);
       }),
     });
     const starterCmds = win.title.includes('QuickJS')
@@ -1000,6 +1008,8 @@ const boot = async () => {
       if (proc && !jobRunning(ended)) {
         term.appendBlock({ text: proc.status === 'killed' ? `[${ended}] stopped` : `[${ended}] exited with status ${proc.exitCode ?? 0}`,
           error: Boolean(proc.exitCode), meta: 'job' });
+        const built = pipNote(proc.argv, proc); // the wheels pip built from source, with their sha256
+        if (built) term.appendBlock({ text: built, meta: 'build' });
       }
     }
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
