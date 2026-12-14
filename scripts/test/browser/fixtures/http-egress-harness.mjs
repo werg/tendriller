@@ -1,5 +1,5 @@
 // In-page stand-in for the desktop's page session (desktop-http-egress.test.mjs): a process
-// table, content store and submit/finality surface. The gateway and helper are the real ones.
+// table, content store and submit surface (a write is done when it folds here). The gateway and helper are the real ones.
 import { startHttpEgress, httpPrompter, rememberedOrigins } from '/http-egress.mjs';
 
 const procs = {};
@@ -25,14 +25,14 @@ const session = {
       const { pid, kind, data, fence } = input.arguments;
       const proc = procs[pid];
       if (input.command !== 'deliver' || kind !== 'http' || !proc || proc.status !== 'waiting' || fence.consumedStepId !== proc.pendingContinuation.stepId) {
-        return { finalized: async () => ({ outcome: 'rejected', rejectionCode: 'proc:continuation_fenced' }) };
+        return { materialized: async () => ({ outcome: 'rejected', rejectionCode: 'proc:continuation_fenced' }) };
       }
       proc.status = 'running';
       delete proc.httpRequest;
       delivered[pid] = data;
     }
     queueMicrotask(changed);
-    return { finalized: async () => ({ outcome: 'accepted' }) };
+    return { materialized: async () => ({ outcome: 'accepted' }) };
   },
   content: {
     async put(bytes) { const ref = hex(await crypto.subtle.digest('SHA-256', bytes)); blobs.set(ref, bytes); return ref; },
