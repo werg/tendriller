@@ -8,12 +8,15 @@
 // that directory is listed and the run fails, even when the command itself passed: every test
 // removes what it makes. The directory goes either way. A run killed outright (SIGKILL, a crashed
 // shell) cannot clean up after itself, so each run first removes the directories of runs whose
-// process is gone.
+// process is gone. Playwright's transform cache, which `@playwright/test` writes on import, goes to a
+// second directory of the run that is removed without being reported: it is a tool's cache, not a
+// test's leftover.
 import { spawn } from 'node:child_process';
 import { readdirSync, rmSync } from 'node:fs';
 import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 export const RUN_PREFIX = 'tendriller-run-';
+export const CACHE_PREFIX = 'tendriller-run-cache-';
 
 async function main(argv) {
   if (argv.length === 0) {
@@ -22,7 +25,9 @@ async function main(argv) {
   }
   // (removed when this process ends; directories of earlier runs that were killed outright go first)
   const dir = ownedTempDir(RUN_PREFIX);
-  const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', env: { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir } });
+  const cache = process.env.PLAYWRIGHT_TRANSFORM_CACHE_DIR ? null : ownedTempDir(CACHE_PREFIX);
+  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, ...(cache ? { PLAYWRIGHT_TRANSFORM_CACHE_DIR: cache } : {}) };
+  const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', env });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
   const code = await new Promise(resolve => {
     child.once('error', error => { console.error(error.message); resolve(127); });
@@ -30,6 +35,7 @@ async function main(argv) {
   });
   const left = readdirSync(dir);
   rmSync(dir, { recursive: true, force: true });
+  if (cache) rmSync(cache, { recursive: true, force: true });
   if (left.length > 0) {
     console.error(`\n${argv.join(' ')} left ${left.length} entr${left.length === 1 ? 'y' : 'ies'} in its temporary directory (each test must remove what it makes):`);
     for (const name of left.sort()) console.error(`  ${name}`);
