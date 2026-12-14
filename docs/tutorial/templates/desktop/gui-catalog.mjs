@@ -13,7 +13,8 @@ export const puzzleGames = puzzles.map(({ id, title, description }) => id === 'p
 export const catalog = [
   ...simulations,
   { id: 'nethack', title: 'NetHack' },
-  { id: 'chess', title: 'Chess' },
+  // White and Black are seats: only a side's holder moves it (turn-seats.mjs)
+  { id: 'chess', title: 'Chess', seats: 2 },
   // Runs cells in the window's kernel process (notebook-host.mjs)
   { id: 'notebook', title: 'Notebook', kernel: true },
   ...puzzleGames,

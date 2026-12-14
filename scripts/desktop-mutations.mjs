@@ -85,9 +85,16 @@ export const sites = [
   ['scripts/test/desktop-engine.test.mjs', 'no WebAssembly (Lockdown Mode) and no HTTPS get their own words', 'docs/tutorial/templates/desktop/engine-support.mjs', [
     ["  if (typeof validate !== 'function') missing.push({ id: 'webassembly', name: 'WebAssembly', why: 'every program here is WebAssembly' });", '', 'no WebAssembly is named as such'],
   ]],
+  ['scripts/test/turn-seats.test.mjs', "a side's holder saves its move; the other holder and a watcher cannot", 'docs/tutorial/templates/desktop/turn-seats.mjs', [
+    ["      if (slot < 0 || w.seats[slot]?.author !== author) return 'wm:not_your_seat';", "      if (slot < 0) return 'wm:not_your_seat';",
+      'Black may not move for White'],
+  ]],
+  ['scripts/test/turn-seats.test.mjs', 'either holder asks the engine, changes the settings or starts a new game; a watcher does none', 'docs/tutorial/templates/desktop/turn-seats.mjs', [
+    ["    } else if (!seated) return 'wm:not_seated';", '    }', 'e:e2e4:20000:16 by a watcher'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 20;
+const EXPECTED = 22;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
