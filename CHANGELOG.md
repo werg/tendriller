@@ -9,6 +9,12 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Security: a published release no longer names the owner's page link.** `configuration.json`
+  carried the agent's keyed `/s/<key>/` link as `page_url`; it now carries the page's bare address.
+  A browser opened at its own link still addresses the page through it (`pageApiBase`), so device
+  invitations and fork calls from the owner's browser are unchanged. The build refuses a public
+  configuration that names any keyed page link (`public_owner_link`), and `publishPage` refuses a
+  release in which any file contains the page's link key.
 - **Breaking: the page relay is `relaySignalFrame` and `readSignals`.** `pollSignals` (the long
   poll) and `sendSignal` are gone with Chronolog's one relay path. A session holds the page's
   hibernating signal socket and reads `readSignals` (answered at once) only while it cannot. The

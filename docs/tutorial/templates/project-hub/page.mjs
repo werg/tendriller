@@ -19,6 +19,7 @@ import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers
 import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendriller/kit/helpers/hub-tools';
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
+import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 
 const $ = sel => pageElement(sel);
 document.head.append(Object.assign(document.createElement('style'), { textContent: `${MARKDOWN_STYLE}\n${CHART_STYLE}` }));
@@ -1991,7 +1992,7 @@ async function connect() {
         node.textContent = label;
       }
     });
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
     branchSwitcher = mountBranchSwitcher($('#branch-switcher-slot'), { label: 'UI Branch' });
     mobileBranchSwitcher = mountBranchSwitcher($('#mobile-branch-slot'), { label: 'UI Branch' });

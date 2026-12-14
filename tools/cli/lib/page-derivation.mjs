@@ -425,23 +425,59 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
   return { files, root: vroot, lock: { format: PAGE_LOCK_FORMAT, resolutions: sorted } };
 }
 
-/** The page's public `configuration.json`: its identity, passkey offer, template and params (after `prepared.json` proves this agent prepared this exact page). */
+/** A keyed page link's `/s/<key>/` segment: the link is the owner's or a guest's, never public. */
+const KEYED_PAGE_LINK = /\/s\/[A-Za-z0-9_-]{8,}(?:\/|$)/u;
+
+/**
+ * Refuse a public artifact that names a keyed page link (`/s/<key>/`) or the page's own link key:
+ * the published release is readable by anyone the page serves, so only the page's bare address
+ * may appear. `secrets` are further strings (the page key) that may never appear anywhere.
+ */
+export function assertNoOwnerLinks(value, { secrets = [], where = 'configuration.json' } = {}) {
+  const keys = secrets.filter(secret => typeof secret === 'string' && secret.length >= 8);
+  const visit = (item, path) => {
+    if (typeof item === 'string') {
+      if (KEYED_PAGE_LINK.test(item) || keys.some(key => item.includes(key))) {
+        throw failure('public_owner_link', `${where} ${path || 'value'} names a keyed page link; a public artifact may name only the page's bare address.`);
+      }
+    } else if (Array.isArray(item)) item.forEach((entry, index) => visit(entry, `${path}[${index}]`));
+    else if (item && typeof item === 'object') for (const [name, entry] of Object.entries(item)) { visit(name, path); visit(entry, path ? `${path}.${name}` : name); }
+  };
+  visit(value, '');
+  return value;
+}
+
+/** The page's public address: its origin, without the `/s/<key>/` link the agent holds. */
+function barePageAddress(pageUrl) {
+  return typeof pageUrl === 'string' && pageUrl ? `${new URL(pageUrl).origin}/` : pageUrl;
+}
+
+/** The page link key in `pageUrl`, if it is a keyed link. */
+function pageLinkKey(pageUrl) {
+  try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(pageUrl).pathname)?.[1] ?? null; } catch { return null; }
+}
+
+/**
+ * The page's public `configuration.json`: its identity (the bare address, never the agent's keyed
+ * link), passkey offer, template and params (after `prepared.json` proves this agent prepared this
+ * exact page). Refuses a configuration that names a keyed page link.
+ */
 export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
   const prepared = await context.readPrivate('prepared.json');
   if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
     throw failure('page_not_prepared', 'Resume preparation for this exact workspace page first.');
   }
   const passkey = (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
-  return {
+  return assertNoOwnerLinks({
     applicationId: context.page.applicationId,
-    page_url: context.page.pageUrl,
+    page_url: barePageAddress(context.page.pageUrl),
     serviceOrigin: context.service,
     pageId: context.page.id,
     ...(['page', 'off'].includes(passkey) ? { passkey } : {}),
     ...configuration,
     ...(template ? { template: { name: template.name, version: template.version } } : {}),
     ...(Object.keys(params).length ? { params } : {}),
-  };
+  }, { secrets: [pageLinkKey(context.page.pageUrl)] });
 }
 
 let natives;
@@ -688,14 +724,14 @@ async function start() {
     }
     unlockRequested = true;
     if (unlockDevicesHandle || unlockDevicesLoading) return;
-    unlockDevicesLoading = import('@tendriller/kit/helpers/devices-view').then(({mountDevices}) => {
+    unlockDevicesLoading = Promise.all([import('@tendriller/kit/helpers/devices-view'), import('@tendriller/kit/helpers/page-api')]).then(([{mountDevices}, {pageApiBase}]) => {
       if (!unlockRequested || attachment.session.signal?.aborted) return;
       const shell = root.querySelector('#tendril-private-shell') || root;
       unlockDevicesHost = document.createElement('div');
       // The view's cards are light: keep their text dark on the shell's dark page
       unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left;color-scheme:light;color:#1d2330';
       shell.append(unlockDevicesHost);
-      unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url || location.href, configuration});
+      unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url ? pageApiBase(configuration) : location.href, configuration});
     }).catch(() => {
       if (!unlockRequested) return;
       setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');
