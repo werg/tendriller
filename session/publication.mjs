@@ -114,22 +114,6 @@ export async function publishPageRelease({ request, session, files, assets, tree
   return { branch: branch ?? 'main', treeRoot, uploaded };
 }
 
-/**
- * Sign a host-seeded version (a browser-first page's deploy, a fork's copied app) on-log as a
- * `release`. Every release names its treeRoot; the host keeps a seeded version's
- * (the deploy's signed one, or the tree it computed over a copy). `seeded` is
- * `{ version, entry, files, treeRoot }`.
- */
-export async function publishSeededRelease(session, seeded, { operationId } = {}) {
-  if (typeof seeded?.treeRoot !== 'string') throw Object.assign(Error('The seeded version names no treeRoot.'), { code: 'PUBLICATION_TREE_ROOT_REQUIRED' });
-  return session.publishRelease({
-    entry: seeded.entry || 'index.html',
-    files: seeded.files.map(({ path, hash, size, type }) => ({ path, hash, size, type })),
-    treeRoot: seeded.treeRoot,
-    ...(operationId ? { operationId } : {}),
-  });
-}
-
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const ROUTE_KEY = /^(?:account:.{1,256}|pk:[0-9a-f]{64,4096}|invite:[0-9a-f]{32,64}|link:.{1,256})$/u;
 const branchFailure = (code, message = code) => Object.assign(Error(message), { code });
