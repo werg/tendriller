@@ -12,9 +12,10 @@ test('a peer\'s signed picture costs a hidden visitor nothing and a shown one ex
   const { definition, imports, topics } = await import('../../docs/tutorial/templates/session/domain.mjs');
   const host = pageLogHost();
   try {
-    const actorPage = await host.open({ imports, topics, definition });
+    // A preview is readable by anyone, so only a public domain's writes carry one
+    const actorPage = await host.open({ imports, topics, definition, privateLog: false });
     let logFetch = null;
-    const visitorPage = await host.open({ account: 'acct:bob', imports, topics, definition, wrapFetch: f => (logFetch = countingFetch(f)) });
+    const visitorPage = await host.open({ account: 'acct:bob', imports, topics, definition, privateLog: false, wrapFetch: f => (logFetch = countingFetch(f)) });
     await host.syncAll();
     const counters = lazyCounters(visitorPage.app, { fetch: logFetch });
     const start = await counters.measure();

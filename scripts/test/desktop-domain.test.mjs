@@ -1087,6 +1087,36 @@ test('command journals survive unrelated runs, reject forged output and fence st
   assert.equal(rows[0].by,facts[0].authorHex,'and the device that signed it');
 });
 
+test('a window picture rides on a save, and where Chronolog refuses it the same operation saves without it', async () => {
+  const { writePoint } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
+  const preview = { bytes: new Uint8Array([1, 2, 3]), mediaType: 'image/webp' };
+  const save = async (session) => writePoint({ os: { writeFiles: async () => {} }, session, id: 'turn', win: { id: 'game', build: 'b' },
+    branch: { head: 'old', entries: [] }, bytes: new Uint8Array([42]), closed: () => false, preview });
+  const sent = [];
+  const accepted = { materialized: async () => ({ outcome: 'accepted' }) };
+  // Public: the picture is signed into the wm write
+  await save({ submit: async submission => { sent.push(submission); return accepted; } });
+  assert.deepEqual(sent.map(s => [s.operationId, s.preview?.topic ?? null]), [['gui.turn', 'wm']]);
+  // Private: Chronolog refuses a preview before signing; the same operation goes on without one
+  sent.length = 0;
+  await save({ submit: async submission => {
+    sent.push(submission);
+    if (submission.preview) throw Object.assign(new Error('PREVIEW_PRIVATE_DOMAIN:app'), { code: 'PREVIEW_PRIVATE_DOMAIN' });
+    return accepted;
+  } });
+  assert.deepEqual(sent.map(s => [s.operationId, s.preview?.topic ?? null]), [['gui.turn', 'wm'], ['gui.turn', null]]);
+  // Public, as Chronolog 1d06fb8c signs a family-targeted write: it refuses the preview assertion
+  sent.length = 0;
+  await save({ submit: async submission => {
+    sent.push(submission);
+    if (submission.preview) throw Object.assign(new Error('CODEC_ASSERTION_NON_LOG_TARGET'), { code: 'CODEC_ASSERTION_NON_LOG_TARGET' });
+    return accepted;
+  } });
+  assert.deepEqual(sent.map(s => [s.operationId, s.preview?.topic ?? null]), [['gui.turn', 'wm'], ['gui.turn', null]]);
+  // Any other refusal is the save's own
+  await assert.rejects(save({ submit: async () => { throw Object.assign(new Error('GROUP_NOT_HELD:wm'), { code: 'GROUP_NOT_HELD' }); } }), /GROUP_NOT_HELD/);
+});
+
 test('split-domain GUI saves stage bytes before the conditional pointer and never retry ambiguous failures', async () => {
   const { writePoint } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
   const calls = [];
