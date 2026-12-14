@@ -169,8 +169,9 @@ export function servePageWorker({
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
-              // The peer mesh: links signed and signalled here, connected by the tab
-              peers: { endpoint: rtcEndpoint },
+              // The peer mesh: links signed and signalled here, connected by the tab (none when
+              // the tab has no WebRTC: `rtc: false` in the configuration it hands over)
+              peers: configuration.rtc === false ? false : { endpoint: rtcEndpoint },
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
