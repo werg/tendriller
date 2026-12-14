@@ -88,29 +88,49 @@ test('this device runs others\' steps only when its user acts or the policy pick
   assert.equal(costs.foldedFacts, null, 'a counter the session does not report is null, not zero');
 });
 
-test('without the session API the stand-in keeps leases here and reads costs from the page Worker', async () => {
+test('a page Worker without the demand methods leaves the stand-in: leases kept here, Verify says unavailable, costs from lazy counters', async () => {
   const calls = [];
-  // A page Worker whose Chronolog has no demand model
-  const session = { extensions: { call: async (method, args) => {
+  // An older page Worker: it serves `lazy.counters` and refuses the rest by name, as the log owner does
+  const session = { extensions: { call: async method => {
     calls.push(method);
-    if (method.startsWith('demand.')) throw Object.assign(new Error('DEMAND_UNAVAILABLE'), { code: 'DEMAND_UNAVAILABLE' });
-    return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null };
+    if (method === 'lazy.counters') return { instantiations: 1, fetches: 4, bytes: 10, nodes: 2, checkpointBytes: 0, executedSteps: null, trustedSteps: null };
+    throw Object.assign(new Error(`ext:${method} is not available here`), { code: 'LOG_OWNER_METHOD_REFUSED' });
   } } };
   const backend = sessionDemand(session);
   assert.equal(backend.native, 'worker', 'it asks the Worker first');
   const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
   const view = demand.view('term', { target: { topic: 'procs' } });
   view.set({ visible: true, interacting: true });
-  assert.deepEqual(await view.verify(), { session: { verified: 0, overturned: 0 }, apps: [] });
+  assert.deepEqual(await view.verify(), { session: { verified: 0, overturned: 0, unavailable: true }, apps: [] }, 'nothing re-ran, and it says so');
   assert.equal(await view.attestation(), null, 'unknown until the session tells');
+  assert.deepEqual(await demand.evidence(), []);
   await new Promise(r => setTimeout(r, 0));
   const before = await demand.costs();
-  assert.deepEqual(calls.filter(m => m === 'lazy.counters'), ['lazy.counters'], 'costs fall back to the Worker\'s lazy counters');
+  assert.equal(calls[0], 'demand.observe');
+  assert.deepEqual(calls.filter(m => !m.startsWith('demand.')), ['lazy.counters'], "costs fall back to the Worker's lazy counters, and nothing else is asked");
   assert.equal(before.fetches, 4);
   assert.equal(before.verifiedSteps, null);
   assert.deepEqual(costsSince({ fetches: 1, bytes: 4 }, { fetches: 4, bytes: 10 }).fetches, 3);
   assert.equal(costsSince({ fetches: 1 }, { fetches: 4 }).bytes, null);
   assert.equal((await sessionDemand(null).costs()).fetches, null, 'no session: nothing counted');
+});
+
+test("a page answers with its Worker's attestation, Verify, costs and evidence", async () => {
+  const asked = [];
+  const answers = {
+    'demand.attestation': { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, claimers: ['ada'] },
+    'demand.verify': { verified: 2, overturned: 1 },
+    'demand.costs': { fetches: 3, bytes: 2048, executedSteps: 2, trustedSteps: 5, verifiedSteps: 2, overturnedSteps: 1 },
+    'demand.evidence': [{ kind: 'overturn', topic: 'procs', claimedOutputRoot: 'cas:sha256-' + 'a'.repeat(64), executedOutputRoot: 'cas:sha256-' + 'b'.repeat(64), claimers: ['ada'] }],
+  };
+  const session = { extensions: { call: async (method, args) => { asked.push([method, ...args]); return answers[method]; } } };
+  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
+  const view = demand.view('term', { target: { topic: 'procs' } });
+  assert.deepEqual(await view.attestation(), answers['demand.attestation']);
+  assert.deepEqual((await view.verify()).session, { verified: 2, overturned: 1 });
+  assert.equal((await demand.costs()).trustedSteps, 5);
+  assert.equal((await demand.evidence())[0].kind, 'overturn');
+  assert.deepEqual(asked.slice(0, 2), [['demand.attestation', { topic: 'procs' }], ['demand.verify', { topic: 'procs' }]], 'each call names the view target');
 });
 
 test('a prefetch needs intent, a known size within the bound, and no data saver', async () => {
@@ -190,4 +210,34 @@ test('a page reaches the leases, Verify and costs of the session in its Worker',
   assert.equal((await demand.costs()).instantiations, null);
   assert.deepEqual((await demand.get('again').attestation()).claimers, ['ada']);
   await assert.rejects(() => worker.methods['demand.act']('lease-99'), /DEMAND_LEASE_UNKNOWN/);
+  await assert.rejects(async () => worker.methods['demand.attestation']({ topic: 7 }), /DEMAND_TARGET/, 'a malformed target is refused');
+  await assert.rejects(async () => worker.methods['demand.verify']({ topic: 'x'.repeat(201) }), /DEMAND_TARGET/);
+  assert.throws(() => worker.methods['demand.observe']({}), /DEMAND_TARGET/, 'a lease names its target');
+  assert.deepEqual(log.filter(([kind]) => kind === 'verify'), [['verify', 'wm']], 'Verify runs only when asked');
+});
+
+test("the Worker prefers its session's attestation and evidence, keeps the newest 64, and answers null where the session has none", async () => {
+  const seen = [];
+  const app = {
+    attestation: () => assert.fail('the session, which takes a target, answers first'),
+    costs: () => ({ fetches: 2, bytes: 9, label: 'x', since: () => ({}) }),
+    session: {
+      attestation: target => { seen.push(target); return { claimed: 1, claimers: ['ada'] }; },
+      derivationEvidence: Object.freeze(Array.from({ length: 70 }, (_, i) => ({ kind: 'overturn', i }))),
+      verify: async target => { seen.push(['verify', target]); return { verified: 1, overturned: 0 }; },
+    },
+  };
+  const { methods } = demandExtensions(app);
+  assert.deepEqual(await methods['demand.attestation']({ domain: 'os' }), { claimed: 1, claimers: ['ada'] });
+  assert.deepEqual(await methods['demand.verify'](), { verified: 1, overturned: 0 }, 'no target: the whole log');
+  assert.deepEqual(seen, [{ domain: 'os' }, ['verify', {}]]);
+  assert.deepEqual(methods['demand.costs'](), { fetches: 2, bytes: 9 }, 'only numbers cross the port');
+  const evidence = methods['demand.evidence']();
+  assert.equal(evidence.length, 64);
+  assert.equal(evidence.at(-1).i, 69, 'newest last');
+  const bare = demandExtensions({ session: {} }).methods;
+  for (const method of ['demand.observe', 'demand.verify', 'demand.attestation', 'demand.costs', 'demand.evidence', 'previews.read']) {
+    assert.equal(await bare[method]({ topic: 'procs' }), null, `${method} without the session call is null`);
+  }
+  assert.deepEqual(bare['previews.list']('wm'), []);
 });

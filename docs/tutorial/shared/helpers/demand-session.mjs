@@ -7,16 +7,19 @@
 //   session.demand.verify(target)             the user pressed Verify
 //   session.attestation(target)               { executed, claimed, proven, pending, verified, overturned, claimers }
 //   session.costs()                           counters since open; `.since(mark)` the difference
+//   session.derivationEvidence                overturns and disputes this session saw
 //
 // A session in this thread is used as is. A page's session lives in its Worker, which serves the
-// same as `demand.*` methods (demand-worker.mjs). Where neither has them, this file stands in:
-// leases kept here change no work, Verify re-runs nothing in the session (apps still run their own
-// check), attestation is unknown, and costs come from the page Worker's `lazy.counters`. Delete
-// the stand-in when every pinned session has `demand`; nothing else changes.
+// same as `demand.*` methods (demand-worker.mjs, the page's one bridge for demand, Verify,
+// attestation, costs, evidence and previews). Where neither has them, this file stands in: leases
+// kept here change no work, Verify answers `unavailable` (apps still run their own check),
+// attestation is unknown (null), evidence is empty, and costs come from the Worker's
+// `lazy.counters`. Every answer may be a promise. Delete the stand-in when every pinned session
+// has `demand`; nothing else changes.
 
 /** Every counter a cost snapshot has. Null: not counted by this session. */
 export const COST_COUNTERS = Object.freeze(['instantiations', 'fetches', 'bytes', 'nodes', 'checkpointBytes', 'executedSteps', 'trustedSteps',
-  'provenSteps', 'pendingSteps', 'verifiedSteps', 'overturnedSteps', 'reducerCalls', 'foldedFacts']);
+  'provenSteps', 'pendingSteps', 'verifiedSteps', 'overturnedSteps', 'reducerCalls', 'foldedFacts', 'fuel']);
 
 const costsOf = raw => Object.freeze(Object.fromEntries(COST_COUNTERS.map(name => [name, Number.isFinite(raw?.[name]) ? raw[name] : null])));
 
@@ -28,24 +31,29 @@ export function costsSince(before, after) {
 /**
  * The demand interface of `session`: its own (`session.demand`, a session opened in this thread),
  * else its page Worker's (`demand.*` methods, demand-worker.mjs), else the stand-in. A Worker
- * whose Chronolog has no demand model answers `DEMAND_UNAVAILABLE`, and the stand-in takes over.
+ * whose session lacks a call answers null (or has no such method), and the stand-in answers.
  */
 export function sessionDemand(session) {
   if (typeof session?.demand?.observe === 'function') {
+    // A LogApplication takes a topic name and holds its session; a LogSession takes the target
+    const inner = typeof session.session?.attestation === 'function' ? session.session : null;
     return Object.freeze({
       native: true,
       observe: target => session.demand.observe(target),
       verify: target => session.demand.verify(target),
-      attestation: target => session.attestation?.(target?.topic) ?? null,
+      attestation: target => (inner ? inner.attestation(target ?? {}) : session.attestation?.(target?.topic)) ?? null,
       costs: async () => costsOf(await session.costs()),
+      evidence: async () => [...(session.derivationEvidence ?? inner?.derivationEvidence ?? session.session?.derivationEvidence ?? [])],
     });
   }
-  const call = session?.extensions?.call?.bind(session.extensions);
+  if (typeof session?.extensions?.call !== 'function') return standIn(session);
+  const call = (method, args) => Promise.resolve().then(() => session.extensions.call(method, args));
   const local = standIn(session);
-  if (!call) return local;
   let workerHas = null; // unknown until the first answer
+  // A Worker without the method (an older page Worker): the owner refuses it by name
   const absent = error => {
-    if (error?.code === 'DEMAND_UNAVAILABLE' || /DEMAND_UNAVAILABLE|unknown method|not found/iu.test(String(error?.message ?? ''))) { workerHas = false; return true; }
+    const said = `${error?.code ?? ''} ${error?.message ?? ''}`;
+    if (/LOG_OWNER_METHOD_REFUSED|ENDPOINT_METHOD_UNKNOWN|DEMAND_UNAVAILABLE|not available here|unknown method/iu.test(said)) { workerHas = false; return true; }
     return false;
   };
   return Object.freeze({
@@ -54,7 +62,8 @@ export function sessionDemand(session) {
       if (workerHas === false) return local.observe(target);
       const fallback = local.observe(target);
       let acting = false, released = false;
-      const id = call('demand.observe', [target]).then(value => { workerHas = true; return value; }, error => { absent(error); return null; });
+      // null: the Worker's session has no demand model; an error naming no method: this target only
+      const id = call('demand.observe', [target]).then(value => { workerHas = value != null; return value ?? null; }, error => { absent(error); return null; });
       const send = (method) => void id.then(lease => lease && call(method, [lease])).catch(() => {});
       return {
         target,
@@ -65,12 +74,15 @@ export function sessionDemand(session) {
         release() { if (released) return; released = true; fallback.release(); send('demand.release'); },
       };
     },
-    verify: target => call('demand.verify', [target]).catch(error => (absent(error) ? local.verify(target) : Promise.reject(error))),
-    attestation: target => call('demand.attestation', [target]).catch(() => null),
+    // null from the Worker or a Worker without the method: the stand-in's answer
+    verify: target => (workerHas === false ? local.verify(target)
+      : call('demand.verify', [target]).then(value => value ?? local.verify(target), error => (absent(error) ? local.verify(target) : Promise.reject(error)))),
+    attestation: target => (workerHas === false ? local.attestation(target) : call('demand.attestation', [target]).then(value => value ?? null, () => null)),
     costs: async () => {
       const own = workerHas === false ? null : await call('demand.costs', []).catch(error => { absent(error); return null; });
       return own ? costsOf(own) : local.costs();
     },
+    evidence: () => (workerHas === false ? local.evidence() : call('demand.evidence', []).then(value => (Array.isArray(value) ? value : []), () => [])),
     leases: local.leases,
   });
 }
@@ -90,10 +102,11 @@ function standIn(session) {
       leases.add(lease);
       return lease;
     },
-    /** Nothing in the session re-runs: the app's own Verify does the work. */
-    verify: async () => ({ verified: 0, overturned: 0 }),
-    attestation: () => null,
-    costs: async () => costsOf(await session?.extensions?.call?.('lazy.counters', []).catch?.(() => null)),
+    /** Nothing in the session re-runs, and it says so: the app's own Verify does the work. */
+    verify: async () => ({ verified: 0, overturned: 0, unavailable: true }),
+    attestation: async () => null,
+    costs: async () => costsOf(await Promise.resolve().then(() => session?.extensions?.call?.('lazy.counters', [])).catch(() => null)),
+    evidence: async () => [],
     /** The leases held now (the stand-in only, for diagnostics and tests). */
     leases: () => [...leases].map(l => ({ target: l.target, acting: l.acting })),
   });

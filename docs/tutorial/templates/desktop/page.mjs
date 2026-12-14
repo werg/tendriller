@@ -2,6 +2,8 @@ import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
+import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
+import { reducedMotion, sound } from './desktop-design.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -21,9 +23,11 @@ import {
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
 import { offerSeat } from './seat-invites.mjs';
+import './games-tour.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
+import { createDesktopTrust } from './trust-ui.mjs';
 import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
@@ -318,7 +322,7 @@ const boot = async () => {
     return { wm, journals, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
   }
 
-  const reportError = error => { $('status').textContent = error?.message ?? String(error); };
+  const reportError = error => { $('status').textContent = error?.message ?? String(error); sound('error'); };
 
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
@@ -583,19 +587,20 @@ const boot = async () => {
 
   function activeWindowId(all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
-    return all.length ? all[all.length - 1].id : null;
+    return all.findLast(w => !minimized.has(w.id))?.id ?? null;
   }
 
   function revealWindow(id, { focusInput = false } = {}) {
     const entry = mounted.get(id);
     if (!entry?.el) return;
-    entry.el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    entry.el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
     if (focusInput) entry.controller?.focus?.();
   }
 
   // Shared app windows this visitor chose to open here (a tab, Open, a link). Others show their
   // latest signed step without loading the app (observed-window.mjs).
   const openedHere = new Set();
+  const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   const partHere = win => partOfWindow(win, { opened: openedHere,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
@@ -603,10 +608,17 @@ const boot = async () => {
   const demand = createDemand({ session: () => session });
   // Pictures signed into others' writes, read only while a summary shows one (previews.mjs)
   const signedPictures = { list: (topic, options) => sessionPreviews(session).list(topic, options), read: preview => sessionPreviews(session).read(preview) };
+  // Trust and provenance (trust-ui.mjs): badges, Verify, "Where from?", "What my browser did"
+  const desktopTrust = createDesktopTrust({ session: () => session, demand, windows: () => [
+    { id: 'os', title: 'Shared terminal commands', target: { topic: 'os/desktop' } },
+    ...demand.views(v => v.visible && v.target).map(v => ({ id: v.id, title: mounted.get(v.id)?.titleSpan?.textContent || v.id, target: v.target })),
+  ] });
+  document.getElementById('sb-settings')?.before(desktopTrust.trayButton());
   const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
     target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
   function focusAnyWindow(win) {
     if (win.kind === 'gui') openedHere.add(win.id);
+    minimized.delete(win.id);
     localFocusedId = win.id;
     announceSelf('focused', { path: win.id, summary: win.title });
     syncWindows();
@@ -640,11 +652,13 @@ const boot = async () => {
         term.appendBlock({ text: line + '\n' + (output || (result.exitCode ? 'exit ' + result.exitCode : '(ok)')), error: !!result.exitCode });
       }
       displayed = retained;
+      trustStrip?.update();
     }
     async function runShell(cmd, options) {
       if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch });
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
+      desktopTrust.submitted(operationId);
       try {
         const res = await os.run(cmd, { ...options, operationId, mode: 'commit', journal:{topic:'os/journals',stream} });
         if (res.accepted) {
@@ -672,6 +686,9 @@ const boot = async () => {
     jobHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     jobHost.hidden = true;
     body.replaceChildren(quickBar, termHost, jobHost);
+    // The latest result's badge and "Who ran what", read only while shown (trust-ui.mjs)
+    const trustStrip = win.isLocal ? null : desktopTrust.shellStrip(body, { windowId: win.id, visible: () => !document.hidden,
+      rows: () => snapshot.journals?.find(s => s.id === stream)?.rows ?? [] });
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
@@ -1141,6 +1158,8 @@ const boot = async () => {
         newlyArrived.push(w.id);
       }
     }
+    // A window this visitor just opened (a click or key moments ago), not a room loading or a peer's window.
+    if (newlyArrived.length && lastNavSig && navigator.userActivation?.isActive) sound('open');
     for (const id of [...knownWinIds]) {
       if (!activeIds.has(id)) knownWinIds.delete(id);
     }
@@ -1168,7 +1187,7 @@ const boot = async () => {
       stageOrder.push(...stageSlots);
     } else {
       for (const id of [focused, ...stageSlots, ...mruWindowIds, ...all.map(w => w.id).reverse()]) {
-        if (id && activeIds.has(id) && !stageOrder.includes(id)) {
+        if (id && activeIds.has(id) && !stageOrder.includes(id) && (id === focused || !minimized.has(id))) {
           stageOrder.push(id);
           if (stageOrder.length >= maxVisible) break;
         }
@@ -1236,6 +1255,8 @@ const boot = async () => {
             const label = document.createElement('span');
             label.textContent = displayTitle(win);
             tab.title = `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'}`;
+            tab.setAttribute('aria-label', tab.title + (minimized.has(win.id) ? ' · minimized' : ''));
+            if (isActive) tab.setAttribute('aria-current', 'true');
             tab.append(createIcon(iconKey(win), label.textContent), label);
             tab.onclick = () => focusAnyWindow(win);
             return tab;
@@ -1250,7 +1271,7 @@ const boot = async () => {
         entry.controller.destroy?.();
         entry.presenceUi?.destroy();
         entry.group?.close();
-        entry.el.remove();
+        removeWindowAnimated(entry.el);
         mounted.delete(id);
       }
     }
@@ -1265,6 +1286,7 @@ const boot = async () => {
         const el = document.createElement('section');
         el.className = `wm-window ${win.isLocal ? 'local' : 'shared'}`;
         el.dataset.winId = win.id;
+        el.tabIndex = -1;
         el.dataset.winKind = win.kind;
         if (win.appName) el.dataset.appName = win.appName;
         if (win.pid) el.dataset.pid = win.pid;
@@ -1485,7 +1507,7 @@ const boot = async () => {
         }, 'Loading…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
-          return createFileExplorer(body, { os, session, canWrite });
+          return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path) });
         }, 'Loading File Explorer…');
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
@@ -1532,6 +1554,7 @@ const boot = async () => {
         entry.maxBtn.setAttribute('aria-label', entry.maxBtn.title);
       }
       entry.titleSpan.textContent = displayTitle(win);
+      entry.el.setAttribute('aria-label', `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'} window`);
       const proc = procOf(win);
       if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot ||
         Boolean(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
@@ -1988,6 +2011,56 @@ const boot = async () => {
     toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
   });
+  // Keyboard access to the window manager: Alt+Shift keys, help, split divider (desktop-a11y.mjs)
+  const narrow = () => matchMedia('(max-width: 860px)').matches;
+  const wmFocus = id => {
+    const win = allWindows().find(w => w.id === id);
+    if (!win) return;
+    focusAnyWindow(win);
+    const entry = mounted.get(id);
+    if (!entry) return;
+    entry.controller?.focus?.();
+    if (!entry.el.contains(document.activeElement)) entry.el.focus({ preventScroll: true });
+  };
+  mountDesktopA11y({
+    list: () => allWindows().map(w => ({ id: w.id, title: displayTitle(w) })),
+    focusedId: () => activeWindowId(allWindows()),
+    focus: wmFocus,
+    fit: fitVisibleWindows,
+    openPalette: () => dock.togglePalette(),
+    maximize(id) {
+      localFocusedId = id;
+      localLayout = localLayout === 'focus' ? 'grid' : 'focus';
+      syncWindows();
+      fitVisibleWindows();
+    },
+    minimize(id) {
+      animateMinimize(mounted.get(id)?.el, document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
+      minimized.add(id);
+      stageSlots = stageSlots.filter(x => x !== id);
+      const ids = new Set(allWindows().map(w => w.id));
+      localFocusedId = mruWindowIds.find(x => x !== id && ids.has(x) && !minimized.has(x)) ?? null;
+      syncWindows();
+      if (localFocusedId) wmFocus(localFocusedId);
+      else document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`)?.focus();
+    },
+    move(id, side) {
+      const other = stageSlots.find(x => x !== id);
+      if (!other || narrow()) return false;
+      stageSlots = side === 'left' ? [id, other] : [other, id];
+      localFocusedId = id;
+      localLayout = 'grid';
+      syncWindows();
+      fitVisibleWindows();
+      return true;
+    },
+    close(id) {
+      const button = mounted.get(id)?.closeBtn;
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    },
+  });
 
   for (const id of queuedControls) {
     const button = $(id);
@@ -2040,6 +2113,13 @@ const boot = async () => {
       simulate: simulateSubmission,
       submit: (mode, updates, options) => mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options),
       permissions: async () => roomProcessPermissions((await session.extensions.call('admission.state', [])).guests),
+      // Plots: files on the shared drive named by their sha256, read when a cell shows them.
+      writeFiles: (mode, files) => os.writeFiles(files.map(({path, bytes, mediaType}) => ({path, bytes, mediaType})), {settle:true}),
+      readFile: async (mode, path) => mode === 'shared' ? os.file(path).readBytes() : null,
+      who: () => shortWho(),
+      // Comparison forks left running are found among this device's forks (notebook-host.mjs).
+      list: async mode => (mode === 'private' ? localProcs : snapshot.procs) ?? {},
+      deviceKey: () => session?.publicKeyHex ?? null,
       async read(mode, pid) {
         if (mode === 'private') return { proc: localProcs[pid] ?? null, reads: {} };
         const view = await session.readView();

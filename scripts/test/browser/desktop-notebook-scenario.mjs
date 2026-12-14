@@ -2,7 +2,10 @@
 // cells and both edits merge; cells run as operations of one CPython kernel
 // process, whoever runs them, and both peers see the recorded outputs; a fork
 // of the window forks the kernel with its variables, and the two kernels
-// diverge. Needs the `python-kernel` program registered in the machine's apps.
+// diverge. Each run cell names who ran it; a missing library names its %pip
+// command; "As of 5 min ago" shows a fork's run beside the present without
+// touching it; Publish page downloads a page that runs nothing.
+// Needs the `python-kernel` program registered in the machine's apps.
 // Wired into desktop-wm-e2e.test.mjs as checkNotebook(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
 
@@ -70,6 +73,41 @@ export async function checkNotebook(a, b, { launch }) {
   await run(original(b), 'walk');
   await expect(output(original(b), 'walk')).toContainText('50 steps', { timeout: 120_000 });
   await expect(output(original(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
+
+  // Each run cell says who ran it; the window that ran it says so, a peer's badge says what it checked.
+  await expect(cell(original(a), 'walk').locator('.ran')).toContainText('Ran by', { timeout: 45_000 });
+  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveText('Run in this window');
+  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveText(/Not checked here|checked|proved/, { timeout: 45_000 });
+
+  // A library this OS does not have says so and names the command that would install it.
+  // When the image ships matplotlib (DX12), this cell draws a plot instead: see the CHECK REQUEST.
+  await book(original(a)).getByRole('button', { name: '+ Code' }).click();
+  await book(original(a)).locator('.cell.selected .cm-content').pressSequentially('import matplotlib');
+  await book(original(a)).locator('.cell.selected .cm-content').press('Shift+Enter');
+  await expect(book(original(a)).locator('.outputs').filter({ hasText: 'matplotlib is not installed in this OS. Run %pip install matplotlib' }))
+    .toHaveCount(1, { timeout: 120_000 });
+
+  // As of 5 minutes ago: a fork of the kernel beside the present, which stays as it is.
+  await cell(original(b), 'walk').locator('.cm-content').click();
+  await book(original(b)).getByRole('button', { name: 'As of 5 min ago' }).click();
+  await expect(cell(original(b), 'walk').locator('.compare')).toContainText(
+    /kept no state from that long ago|a fork\)[\s\S]*steps/, { timeout: 180_000 });
+  await expect(cell(original(b), 'walk').locator('.compare h4').first()).toHaveText('Now');
+  await cell(original(b), 'walk').getByRole('button', { name: 'Close comparison' }).click();
+  await expect(cell(original(b), 'walk').locator('.compare')).toBeEmpty();
+  // Closing it ends the fork's process (a signed SIGKILL); a refused end would say so here.
+  await b.waitForTimeout(2_000);
+  await expect(cell(original(b), 'walk').locator('.note')).not.toContainText('could not be ended');
+  for (const page of [a, b]) await expect(output(original(page), 'walk')).toContainText('50 steps');
+
+  // Publish page: one HTML file of the cells and outputs that loads and runs nothing.
+  const [file] = await Promise.all([a.waitForEvent('download'), book(original(a)).getByRole('button', { name: 'Publish page' }).click()]);
+  expect(file.suggestedFilename()).toBe('explore.html');
+  const page = await (await import('node:fs/promises')).readFile(await file.path(), 'utf8');
+  expect(page).toContain("default-src 'none'");
+  expect(page).toContain('nothing on this page runs');
+  expect(page).toContain('50 steps');
+  expect(page).not.toContain('<script');
 
   // Fork the window: its first run forks the kernel, variables and all.
   await original(a).locator('.wm-titlebar [data-action="fork"]').click();

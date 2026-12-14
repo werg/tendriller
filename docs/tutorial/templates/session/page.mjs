@@ -196,10 +196,12 @@ async function connect() {
       const historyChanged = reads.updateHistory(status.extensions?.history ?? null);
       if (historyChanged && status.extensions?.history === 'current' && live) void reads.refresh(live).then(renderSync).catch(() => {});
       if (syncChanged || historyChanged) renderSync();
-      const state = status.canAuthor ? (status.connectedPeers > 0 ? 'online' : 'offline') : 'unknown';
+      // Reached: the host (`online`) or a device linked directly (`connectedPeers`)
+      const reached = status.online === true || status.connectedPeers > 0;
+      const state = status.canAuthor ? (reached ? 'online' : 'offline') : 'unknown';
       $('#connection').dataset.state = state;
-      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : status.connectedPeers > 0 ? 'Synced live' : 'Saved on this device';
-      $('#connection').title = `${status.connectedPeers} connected peers. Saving never waits for the network.`;
+      $('#connection').textContent = !status.canAuthor ? 'Not admitted yet' : reached ? 'Synced live' : 'Saved on this device';
+      $('#connection').title = `${status.online ? 'Host reached' : 'Host not reached'} · ${status.connectedPeers} direct link${status.connectedPeers === 1 ? '' : 's'}. Saving never waits for the network.`;
     });
     devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } } });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });

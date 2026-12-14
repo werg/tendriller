@@ -58,8 +58,9 @@ opening the log.
 The session reads and writes through the page's log service (`_tendril/log/<method>` on the page
 origin), which sequences and settles every write. It keeps one watch open on `_tendril/log/signals`
 and syncs on each pushed notice and on reconnect, polling only while no watch is up. Live signals
-go through the same service. The service is the page's only peer: the page session counts
-`connectedPeers` as 1 while it reaches it.
+go through the same service when no direct link reaches a member. `status.online` says whether the
+session reaches the service; `connectedPeers` counts the devices it is linked to directly (Chronolog's
+peer mesh), one per device.
 
 Read `session.status` for the data state (`phase`, `online`, `pendingOperations`, `lastSyncAtMs`,
 `syncError`, `canAuthor`, `awaitingKeys`) and observe it with `session.onStatus`. The page session

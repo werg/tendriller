@@ -104,7 +104,10 @@ async function setUpDesktop(context) {
     const bindings = app.session.authority.latest().registers.bindings;
     const mail = bindings.has('mail') ? null : 'mail';
     const sudo = bindings.has('sudo') ? null : 'sudo';
-    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo });
+    // Root by consensus counts members only, at least two of them: anyone may write on the public
+    // demo, and an anonymous identity costs nothing, so guests' ballots would let one person vote
+    // root through alone
+    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo, voters: 'members', minQuorum: 2 });
     const guestWho = app.guestWrites?.()?.who ?? null;
     if ((guestWho === 'anyone' || guestWho === 'signed-in') && typeof app.setDerivationDeciders === 'function') {
       await app.setDerivationDeciders({ roles: ['writer'], guests: guestWho });

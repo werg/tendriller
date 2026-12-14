@@ -20,8 +20,10 @@ import { chromium, expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
+import { checkTrust } from './desktop-trust-scenario.mjs';
 import { checkOnboard } from './desktop-onboard-scenario.mjs';
 import { checkOffline } from './desktop-offline-scenario.mjs';
+import { checkA11y } from './desktop-a11y-scenario.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -48,13 +50,16 @@ const chessTest = process.env.DESKTOP_CHESS === '1';
 const notebookTest = process.env.DESKTOP_NOTEBOOK === '1';
 // A visitor with Ada's windows closed folds her terminal and notebook without running or loading them
 const lazyTest = process.env.DESKTOP_LAZY === '1';
+// Bob sees Ada's command signed, not checked; Verify checks it; the file names its command
+const trustTest = process.env.DESKTOP_TRUST === '1';
 // Alone: the invitation; then a second device joins and presence shows in the Shared Terminal
 const onboardTest = process.env.DESKTOP_ONBOARD === '1';
 // Edits made offline wait on the device and sync on reconnect
 const offlineTest = process.env.DESKTOP_OFFLINE === '1';
+const a11yTest = process.env.DESKTOP_A11Y === '1';
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || onboardTest || offlineTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || a11yTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -268,8 +273,10 @@ const scenarioName = [
   [chessTest, 'Desktop Chess: shared moves, a refused concurrent move, a verified engine move and a fork'],
   [notebookTest, 'Desktop Notebook: merged cell edits, one shared kernel, and a forked kernel that diverges'],
   [lazyTest, 'Desktop lazy replicas: closed windows fold without running, opening renders, acting runs'],
+  [trustTest, 'Desktop trust: a peer result shows signed, Verify checks it, a file names its command'],
   [onboardTest, 'Desktop onboarding: alone invitation, a second device joins, live presence and the tour'],
   [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
+  [a11yTest, 'Desktop keyboard only: windows, terminal, help, panes, minimise, close and theme'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -347,6 +354,11 @@ test(scenarioName, { timeout: 420_000 }, async () => {
       if (onboardTest) {
         // Bob opens the link Ada's invitation shows
         await checkOnboard(owner, link => openUser('bob', BOB.token, link), { launch });
+        assertHealthy();
+        return;
+      }
+      if (a11yTest) {
+        await checkA11y(owner);
         assertHealthy();
         return;
       }
@@ -881,6 +893,7 @@ async function exercisePeers(owner,visitor) {
   if(chessTest)return await checkChess(owner,visitor,{launch});
   if(notebookTest)return await checkNotebook(owner,visitor,{launch});
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
+  if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(packageFile)return await checkPackage(owner,visitor);
   return await checkCoop(owner, visitor);
@@ -938,9 +951,25 @@ async function checkCoop(a, b) {
   await b.waitForFunction(() => window.fixtureReader());
   await checkFabric(a, b);
   await checkDirectApps(a, b);
+  // The lobby: B watches until it sits; A's seat is not B's to take; a free seat has an invite link
+  const at0 = simSelector(app);
+  await b.waitForFunction((at) => document.querySelector(at)?.dataset.role === 'spectator', at0, { timeout: 30000 });
+  await view(b).locator('.sim-role', { hasText: 'Watching' }).waitFor();
+  assert.ok(await seat(b, 0).isDisabled(), "a spectator cannot take a held seat");
+  await expect(seat(b, 0)).toHaveText('● P1');
+  await expect(view(b).locator('.sim-seat[data-slot="1"] [data-invite-seat]')).toHaveCount(1);
   await seat(b, 1).click();
   await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
   console.log('Seats OK');
+  // A new match waits until both are ready; nothing advances before that
+  await view(a).locator('.sim-role', { hasText: 'Waiting for' }).waitFor({ timeout: 30000 });
+  const heldAt = Number((await simData(a, app)).tick ?? 0);
+  await a.waitForTimeout(1500);
+  assert.equal(Number((await simData(a, app)).tick ?? 0), heldAt, 'the clock holds before everyone is ready');
+  for (const t of [a, b]) await control(t, 'ready').click();
+  for (const t of [a, b]) await t.waitForFunction((at) => Number(document.querySelector(at)?.dataset.tick) > 35, at0, { timeout: 30000 });
+  await expect(control(a, 'ready')).toBeHidden({ timeout: 30000 });
+  console.log('Ready OK');
   // Both play at once; nobody starts the match
   await view(b).locator('canvas.sim-live').click();
   await b.keyboard.down('ArrowLeft');
@@ -955,6 +984,12 @@ async function checkCoop(a, b) {
   await states();
   const agreed = await agreeOnFinal(a, b, app, 280);
   console.log('Freedoom final digests agree', JSON.stringify(agreed));
+  // The connection readout shows the engine's own numbers
+  const net = await view(a).locator('.sim-net').evaluate(n => ({ ...n.dataset, text: n.textContent }));
+  assert.equal(net.delay, String(Math.round(2000 / 35)));
+  assert.match(net.text, /input delay 57 ms/);
+  assert.ok(['good', 'fair', 'poor'].includes(net.level), JSON.stringify(net));
+  console.log('Connection readout', JSON.stringify(net));
   const p = await simData(a, app);
   assert.ok(JSON.parse(p.players)[0].x !== -192, 'P1 moved');
   assert.ok(JSON.parse(p.players)[1].angle !== 0, 'P2 turned');
@@ -973,7 +1008,12 @@ async function checkCoop(a, b) {
   await control(a, 'live').click();
   console.log('Take over OK');
   await checkLifeTogether(a, b);
-  // No host: when P2 leaves, P1's match keeps running
+  // P2 leaves its seat mid-match: P1 is told, and the seat is free again
+  await seat(b, 1).click();
+  await view(a).locator('.sim-feed li', { hasText: /left P2/ }).waitFor({ timeout: 30000 });
+  await seat(a, 1).filter({ hasText: 'Join P2' }).waitFor({ timeout: 30000 });
+  console.log('Leave mid-match OK');
+  // No host: when P2's browser goes, P1's match keeps running
   const before = Number((await simData(a, app)).tick);
   await b.close();
   await a.waitForFunction(([at, t]) => Number(document.querySelector(at).dataset.tick) > t + 70, [at, before], { timeout: 20000 });
@@ -1005,6 +1045,11 @@ async function checkLifeTogether(a, b) {
   const target = await view(b).locator('canvas.sim-live').boundingBox();
   await b.mouse.click(target.x + target.width * 0.7, target.y + target.height * 0.3);
   await view(b).locator('[data-sim="step"]').click();
+  // B's pointer shows on A's board (window presence), and A's feed says who paused and stamped
+  await b.mouse.move(target.x + target.width * 0.4, target.y + target.height * 0.6);
+  await a.locator('.wm-window.shared[data-app-name="life"] .live-cursor').first().waitFor({ timeout: 20000 });
+  await view(a).locator('.sim-feed li', { hasText: 'stamped a glider' }).waitFor({ timeout: 20000 });
+  await view(b).locator('.sim-board-by', { hasText: 'paused it' }).waitFor({ timeout: 20000 });
   const sealed = Number((await simData(a, app)).tick);
   await expect.poll(async () => JSON.parse((await simData(b, app)).players ?? '[{}]')[0].alive, { timeout: 20000 }).toBeGreaterThan(5);
   const agreed = await agreeOnFinal(a, b, app, sealed + 48);
@@ -1023,6 +1068,18 @@ async function checkLife(a, b) {
   const view = tab => tab.locator(life);
   if (await view(a).evaluate(v => v.dataset.paused) !== 'true') await view(a).locator('[data-sim="pause"]').click();
   for (const tab of [a, b]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 20000 });
+  // A glider gun stamped by B: both boards hold exactly its 36 cells, and A's feed names B
+  await view(b).locator('[data-sim="clear"]').click();
+  for (const tab of [a, b]) await expect.poll(async () => (await lifeState(tab, life).catch(() => ({}))).alive, { timeout: 30000 }).toBe(0);
+  await view(b).locator('[data-tool="gun"]').click();
+  const board = await view(b).locator('canvas.sim-live').boundingBox();
+  await b.mouse.move(board.x + board.width / 2, board.y + board.height / 2);
+  await expect(view(b).locator('canvas.sim-ghost')).toBeVisible();
+  await b.mouse.click(board.x + board.width / 2, board.y + board.height / 2);
+  for (const tab of [a, b]) await expect.poll(async () => (await lifeState(tab, life).catch(() => ({}))).alive, { timeout: 30000 }).toBe(36);
+  await view(a).locator('.sim-feed li', { hasText: 'stamped a glider gun' }).waitFor({ timeout: 30000 });
+  await view(b).locator('[data-tool="draw"]').click();
+  console.log('Life gun stamp OK');
   const start = (await lifeState(a, life)).generation;
   await lifeGeneration(b, life, start);
   await b.context().setOffline(true);

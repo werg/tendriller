@@ -109,6 +109,8 @@ export function createFileExplorer(container, {
   os,
   session,
   canWrite = () => true,
+  // "Where from?": the command or save that made the selected file (trust-ui.mjs)
+  whereFrom = null,
 } = {}) {
   const root = document.createElement('div');
   root.className = 'fe-wrap';
@@ -197,7 +199,10 @@ export function createFileExplorer(container, {
   saveBtn.hidden = true;
   svgToggleBtn.hidden = true;
   delBtn.hidden = true;
-  fileBtns.append(saveBtn, svgToggleBtn, delBtn);
+  const whereBtn = makeBtn('Where from?', 'Which command made this file, who ran it, when, and whether your browser checked it', 'where-from');
+  whereBtn.hidden = true;
+  if (whereFrom) whereBtn.onclick = () => { if (selectedPath) void whereFrom(selectedPath); };
+  fileBtns.append(whereBtn, saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
 
   const viewerBody = document.createElement('div');
@@ -415,6 +420,7 @@ export function createFileExplorer(container, {
     svgToggleBtn.hidden = !isSvg;
     svgToggleBtn.textContent = svgSourceMode ? 'Preview' : 'Source';
     delBtn.hidden = false;
+    whereBtn.hidden = !whereFrom;
 
     if (isImg && (!isSvg || !svgSourceMode)) {
       saveBtn.hidden = true;

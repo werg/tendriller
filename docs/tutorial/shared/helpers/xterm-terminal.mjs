@@ -10,6 +10,7 @@
 
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { createOutputAnnouncer } from './terminal-announcer.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -143,13 +144,20 @@ export function createXtermTerminal(container, {
   // can inspect rendered terminal text even when xterm draws on <canvas>.
   const srScreen = doc.createElement('pre');
   srScreen.className = 'xt-sr-screen cterm-screen';
-  srScreen.setAttribute('aria-live', 'polite');
+  // The screen is read on request; new output is spoken through srLog, line by line.
+  srScreen.setAttribute('aria-label', 'Terminal screen');
+  const srLog = doc.createElement('div');
+  srLog.className = 'xt-sr-screen';
+  srLog.setAttribute('role', 'log');
+  srLog.setAttribute('aria-live', 'polite');
+  srLog.setAttribute('aria-label', 'Terminal output');
+  const sayOutput = createOutputAnnouncer(srLog, doc);
 
   const hintEl = doc.createElement('div');
   hintEl.className = 'xt-hint cterm-hint';
   hintEl.hidden = true;
 
-  host.appendChild(srScreen);
+  host.append(srScreen, srLog);
   wrap.append(host, hintEl);
   container.replaceChildren(wrap);
 
@@ -341,6 +349,7 @@ export function createXtermTerminal(container, {
     plainMirror += stripAnsi(delta);
     if (plainMirror.length > MAX_SR_CHARS) plainMirror = plainMirror.slice(-MAX_SR_CHARS);
     srScreen.textContent = plainMirror;
+    sayOutput(delta);
   };
 
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
