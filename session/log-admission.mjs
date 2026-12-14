@@ -251,7 +251,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       carriesKeys: members.some(m => inviteOfKeyring(m.keyringScope) === i.inviteId),
     })),
     // Devices that signed in while the page requires approval, or that nothing on the page names
-    pending: administrator ? requests.map(r => ({
+    pending: administrator ? requests.map(r => { const accountRole = accountRoleOf(registersOf(app), r.accountId); return {
       publicKey: r.principalHex,
       accountId: r.accountId,
       label: r.accountId,
@@ -260,14 +260,15 @@ export async function admissionState(app, { now = Date.now() } = {}) {
       // Paranoid mode holds every device back; a page that follows Home, accounts its list does not name
       reason: paranoid ? 'paranoid_mode' : 'not_on_home_list',
       requestedAtMs: r.requestedAtMs,
-      // A known account adding a device joins with its role; the view asks to compare the fingerprint
-      ...(accountRoleOf(registersOf(app), r.accountId) !== null && r.role ? { accountRole: VIEW_ROLE[r.role] ?? r.role } : {}),
+      // A known account adding a device joins with its account's role (approved, it holds what its
+      // account is granted); the view asks to compare the fingerprint
+      ...(accountRole !== null ? { accountRole: VIEW_ROLE[accountRole] ?? accountRole } : {}),
       // On a page that follows Home: an account Home lists joins with the role Home gives it
       ...(homeListsAccount(app, r.accountId) ? { throughHome: true } : {}),
       // The role it joins with when approved as is (null: nothing names its account; it needs one)
-      role: VIEW_ROLE[r.role] ?? r.role ?? null,
+      role: VIEW_ROLE[r.role ?? accountRole] ?? r.role ?? null,
       fingerprint: fingerprintOf(r.principalHex),
-    })) : [],
+    }; }) : [],
     // Nothing waits on a stuck update or a declined request on the log: the view's banners stay hidden
     stuck: null,
     denied: false,
