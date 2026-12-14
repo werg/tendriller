@@ -491,3 +491,39 @@ test('binding the same sources again writes nothing: the comparison ignores the 
 
 // Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to
 // replaying it from the genesis.
+
+test('another device\'s write settles in this device\'s history once the watermark passes it, with nothing else written', { timeout: 60_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  // A lag long enough to look at the history before the watermark passes the write
+  const options = { base: BASE, imports, topics, builtins, syncIntervalMs: 0, watermarkLagMs: 1_500 };
+  const first = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'before' } })).finalized();
+  const second = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
+  // The page key reaches the second device once its join settles
+  for (const until = Date.now() + 10_000; Date.now() < until && second.app.history({ topics: ['notes'] }).commands.length === 0;) {
+    await first.app.sync();
+    await second.app.sync();
+    await new Promise(r => setTimeout(r, 100));
+  }
+  const before = second.app.history({ topics: ['notes'] }).commands.length;
+  assert.equal(before, 1);
+
+  const op = await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } });
+  await op.materialized();
+  await first.app.sync();
+  await second.app.sync();
+  // The second device holds the write, unsettled: the notary's watermark has not passed it yet
+  assert.ok(second.app.topic('notes').some(n => n.text === 'later'));
+  assert.equal(second.app.history({ topics: ['notes'] }).commands.length, before);
+  const mark = second.app.session.watermarkOf(second.app.genesis.domains[0].domain);
+  assert.ok(mark.lastReceivedAtMs > mark.throughMs);
+
+  // No sync is asked for and nobody writes: the device pulls once the watermark has passed the write
+  const deadline = Date.now() + 6_000;
+  while (second.app.history({ topics: ['notes'] }).commands.length === before && Date.now() < deadline) await new Promise(r => setTimeout(r, 50));
+  assert.equal(second.app.history({ topics: ['notes'] }).commands.length, before + 1);
+  const settled = second.app.session.watermarkOf(second.app.genesis.domains[0].domain);
+  assert.ok(settled.throughMs >= settled.lastReceivedAtMs);
+  for (const s of [first, second]) await s.app.close();
+});
