@@ -33,6 +33,7 @@ import { guestName } from './guest-name.mjs';
 import { mountTogether } from './together.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
+import { windowMenuButton } from './window-menu.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { mountModeration } from './moderation.mjs';
@@ -1495,7 +1496,7 @@ const boot = async () => {
           inviteBtn.onclick = () => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() });
         }
 
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);

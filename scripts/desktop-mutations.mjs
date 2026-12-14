@@ -12,6 +12,8 @@ const runtimeTest = 'scripts/test/simulation-runtime.test.mjs';
 const lobby = 'docs/tutorial/templates/desktop/sim-lobby.mjs';
 const lobbyTest = 'scripts/test/sim-lobby.test.mjs';
 const timelineTest = 'scripts/test/machine-timeline.test.mjs';
+const forks = 'docs/tutorial/templates/desktop/machine-forks.mjs';
+const forksTest = 'scripts/test/machine-forks.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
@@ -29,6 +31,12 @@ export const sites = [
       '        return submission => value.call(target, submission);', 'a shared write from the past is refused'],
     ['        return (...args) => (timeline.canWrite() ? value.apply(target, args) : refuse());',
       '        return (...args) => value.apply(target, args);', 'a topic write from the past is refused'],
+  ]],
+  [forksTest, 'the fork shelf makes, lists and discards forks, and keeps a bounded number', forks, [
+    ['    if (forks.length >= max) throw', '    if (false) throw', 'a fork past the limit is refused'],
+  ]],
+  [forksTest, 'a fork discarded while it is being made closes its branch when it arrives', forks, [
+    ['    if (!forks.includes(entry)) {', '    if (false) {', 'a fork discarded while being made leaves no open branch'],
   ]],
   [runtimeTest, 'a seat holder marks itself ready; nobody else can, and a spectator never writes a seat\'s inputs', runtime, [
     ["    if (!holder || holder.author !== author) return fail('wm:sim_not_seated');", "    if (!holder) return fail('wm:sim_not_seated');",
@@ -73,7 +81,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 18;
+const EXPECTED = 20;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
