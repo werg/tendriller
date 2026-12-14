@@ -143,9 +143,11 @@ async function benchNodeLogService() {
     await writer.bootFromHost();
 
     const submitTimes = [];
+    // Writes are dated after the log's creation (the log refuses earlier author times).
+    const firstAuthorTimeMs = Math.max(Date.now(), genesis.createdAtMs) + 1;
     for (let i = 0; i < iters; i++) {
-      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
-      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: 1_700_000_000_000 + i });
+      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
+      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
       const t0 = performance.now();
       const synced = await writer.syncWithHost();
       submitTimes.push(performance.now() - t0);
