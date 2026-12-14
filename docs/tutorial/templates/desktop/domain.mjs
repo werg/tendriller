@@ -234,7 +234,7 @@ const implementation = {
       if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       const r = input.action === 'simInput' ? simLedger.input(w, input, tx.author)
         : input.action === 'simTape' ? simLedger.tape(w, input, tx.author)
-        : simLedger.snapshot(w, input, tx.author, at);
+        : simLedger.snapshot(w, input, tx.author, at, tx.opId);
       if (!r.ok) return r;
       cur.windows[w.id] = {...r.w,updatedAtMs:at};
       return {ok:true,state:cur};
