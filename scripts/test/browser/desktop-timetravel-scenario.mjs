@@ -80,25 +80,30 @@ export async function checkTimeTravel(a, b, { launch }) {
   if (past) await run('cat ~/project/notes.txt; echo restored-1', /hello-from-the-past\r?\nrestored-1\r?\n/);
   else await run('ls ~/project 2>&1 | head -1; echo still-gone', /No such file[\s\S]*still-gone\r?\n/);
 
-  await forkAndCompare(a, run);
   await windowLink(a);
+  await forkAndCompare(a, b, run);
 }
 
-// Fork this computer now, change main, and Compare: the fork has what main had, not the change
-async function forkAndCompare(a, run) {
+// Fork this computer now, change main, and Compare: the fork has what main had, not the change.
+// The fork is recorded on the page, so Bob opens it from its link.
+async function forkAndCompare(a, b, run) {
   await a.locator('#tt-toggle').click();
   await a.locator('#tt-bar [data-action="tt-forks"]').click();
   const dialog = a.locator('dialog[open]', { hasText: 'Forks of this computer' });
   await dialog.locator('[data-action="tt-fork-now"]').click();
-  const row = dialog.locator('.tt-fork', { hasText: 'Fork 1' });
+  const row = dialog.locator('.tt-fork').first();
   await expect(row.getByRole('button', { name: 'Compare with main' })).toBeVisible({ timeout: 60_000 });
+  const label = (await row.locator('strong').textContent()).trim();
+  await expect(a.locator('#tt-bar [data-action="tt-forks"]')).toHaveText('Forks (1)');
+  const link = await copied(a, () => row.getByRole('button', { name: 'Copy link' }).click());
+  assert.match(new URL(link).hash, /[?&]k=fork-[0-9a-f]{16}/u, 'the fork link names the recorded fork: ' + link);
   await dialog.getByRole('button', { name: 'Close' }).click();
   await a.locator('#tt-bar').getByRole('button', { name: 'Close history' }).click();
   await run('echo only-in-main > ~/after-fork.txt; echo wrote-2', /\nwrote-2\r?\n/);
   await a.locator('#tt-toggle').click();
   await a.locator('#tt-bar [data-action="tt-forks"]').click();
-  await a.locator('dialog[open] .tt-fork', { hasText: 'Fork 1' }).getByRole('button', { name: 'Compare with main' }).click();
-  const compare = a.locator('dialog[open][data-compare="Main|Fork 1"]');
+  await a.locator('dialog[open] .tt-fork', { hasText: label }).getByRole('button', { name: 'Compare with main' }).click();
+  const compare = a.locator(`dialog[open][data-compare="Main|${label}"]`);
   await expect(compare.locator('[data-summary]')).toBeVisible({ timeout: 60_000 });
   await expect(compare.locator('h3', { hasText: 'Files only in Main' })).toBeVisible();
   await expect(compare.locator('li[data-kind="file"]', { hasText: '/after-fork.txt' })).toHaveCount(1);
@@ -106,34 +111,31 @@ async function forkAndCompare(a, run) {
   console.log('DESKTOP_TIMETRAVEL compare', await compare.locator('[data-summary]').textContent());
   await compare.getByRole('button', { name: 'Close' }).click();
   await a.locator('#tt-bar').getByRole('button', { name: 'Close history' }).click();
+  // Bob opens the fork from its link: its files, not main's change
+  await b.goto(link);
+  const files = b.locator('dialog[open] [data-fork-files]');
+  await expect(files).toBeVisible({ timeout: 60_000 });
+  await files.locator('input[type="search"]').fill('after-fork');
+  await expect(files.locator('li.tt-note', { hasText: 'No file matches.' })).toBeVisible({ timeout: 30_000 });
+}
+
+async function copied(page, click) {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+  await click();
+  const toast = page.locator('.os-toast', { hasText: /^Link to .* copied/u });
+  const fallback = page.locator('dialog[open] input[readonly]');
+  await expect(toast.or(fallback)).toBeVisible({ timeout: 15_000 });
+  if (await fallback.isVisible()) {
+    const url = await fallback.inputValue();
+    await page.locator('dialog[open]', { has: fallback }).getByRole('button', { name: 'Close' }).click();
+    return url;
+  }
+  return page.evaluate(() => navigator.clipboard.readText());
 }
 
 // The shared terminal's window menu copies a link to it
 async function windowLink(a) {
-  await a.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
   await a.locator(SHELL + ' [data-action="window-menu"]').first().click();
-  await a.getByRole('menuitem', { name: 'Copy link to this window' }).click();
-  const copied = a.locator('.os-toast', { hasText: /^Link to .* copied/u });
-  const fallback = a.locator('dialog[open] input[readonly]');
-  await expect(copied.or(fallback)).toBeVisible({ timeout: 15_000 });
-  const url = (await fallback.isVisible()) ? await fallback.inputValue() : await a.evaluate(() => navigator.clipboard.readText());
+  const url = await copied(a, () => a.getByRole('menuitem', { name: 'Copy link to this window' }).click());
   assert.match(new URL(url).hash, /[?&]w=[\w-]+/u, 'the link names the window: ' + url);
-}
-
-async function restoreAndFork(a, output) {
-  // The folder is there at that moment; Restore brings it back to the present
-  const shown = await output.textContent();
-  await a.locator('#tt-past input[type="search"]').fill('project/notes');
-  await a.locator('#tt-past button.tt-entry[data-path$="/project/notes.txt"]').click();
-  await expect(a.locator('#tt-past pre')).toContainText('hello-from-the-past');
-  await a.locator('#tt-past input[type="search"]').fill('');
-  await a.locator('#tt-past button.tt-entry[data-path$="/project"]').click();
-  await a.locator('#tt-past [data-action="tt-restore"]').click();
-  await expect(a.locator('.os-toast', { hasText: /^Restored .*\/project/u })).toBeVisible({ timeout: 60_000 });
-  // The restore wrote the present; the view stays on the moment
-  await expect(output).toHaveText(shown);
-
-  // Fork from here: a copy of the whole computer at that moment
-  await a.locator('#tt-past [data-action="tt-fork"]').click();
-  await expect(a.locator('.os-toast', { hasText: /^Forked the computer as it was at/u })).toBeVisible({ timeout: 60_000 });
 }

@@ -5,9 +5,10 @@
 //   const entry = await shelf.make({ label: 'Before the cleanup' });   // { id, label, at, handle }
 //   const sections = diffSections(await diffMachines(session, entry.handle.branch), { left: 'Main', right: entry.label });
 //
-// A fork lives in this tab, on a branch of the page's log (`forkComputer` in
-// @chronolog/wasm-os/fork). Nothing reaches the computer it came from unless someone brings it
-// back (a restore from the fork, or publishing the fork).
+// A fork is a shared branch of the page's log (`forkComputer` in @chronolog/wasm-os/fork), and the
+// window manager records it (`recordFork` in domain.mjs) so anyone who can read the page can open
+// it. The shelf holds the forks open in this tab. Nothing reaches the computer a fork came from
+// unless someone brings it back (a restore from the fork, or publishing the fork).
 
 export const MAX_FORKS = 8;
 export const SECTION_ITEMS = 200;
@@ -15,9 +16,11 @@ export const SECTION_ITEMS = 200;
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
 /**
- * The forks of this computer open in this tab. `fork({ at })` makes one (`at`: a moment's
- * `{ factId }`, or null for now) and resolves its handle, which has `query`, `readFile` and
- * `discard`. `onChange(list)` hears every change.
+ * The forks of this computer open in this tab. `fork({ at, label })` makes one (`at`: a moment's
+ * `{ factId }`, or null for now) and resolves its handle, which has `query` and `discard`, and an
+ * `id` when the fork has a name others know (its record). `make({ id, open })` opens a known fork
+ * with `open()` instead, once: opening it again gives the same entry. `onChange(list)` hears
+ * every change.
  */
 export function createForkShelf({ fork, onChange = () => {}, max = MAX_FORKS, now = () => Date.now() }) {
   const forks = [];
@@ -26,16 +29,31 @@ export function createForkShelf({ fork, onChange = () => {}, max = MAX_FORKS, no
   const list = () => forks.map(entry => ({ ...entry }));
   const changed = () => { try { onChange(list()); } catch { /* a listener's failure is its own */ } };
 
-  async function make({ at = null, label = null } = {}) {
+  const opening = new Map();
+  async function make({ at = null, label = null, id = null, open = null } = {}) {
     if (destroyed) throw fail('FORK_CLOSED', 'This page is closing.');
-    if (forks.length >= max) throw fail('FORK_LIMIT', `Keep at most ${max} forks open: discard one first.`);
+    if (id !== null) {
+      const known = forks.find(f => f.id === id);
+      if (known?.status === 'ready') return { ...known };
+      if (opening.has(id)) return opening.get(id);
+    }
+    if (forks.length >= max) throw fail('FORK_LIMIT', `Keep at most ${max} forks open: close one first.`);
     seq += 1;
-    const entry = { id: `fork-${seq}`, label: label ?? `Fork ${seq}`, at, createdAtMs: now(), status: 'making', handle: null };
+    const entry = { id: id ?? `fork-${seq}`, label: label ?? `Fork ${seq}`, at, createdAtMs: now(), status: 'making', handle: null };
     forks.push(entry);
     changed();
+    const done = settle(entry, open ?? (() => fork({ at, label: entry.label })), id === null);
+    if (id !== null) {
+      opening.set(id, done);
+      void done.then(() => opening.delete(id), () => opening.delete(id));
+    }
+    return done;
+  }
+
+  async function settle(entry, start, named) {
     let handle;
     try {
-      handle = await fork({ at });
+      handle = await start();
     } catch (error) {
       const i = forks.indexOf(entry);
       if (i >= 0) forks.splice(i, 1);
@@ -47,6 +65,8 @@ export function createForkShelf({ fork, onChange = () => {}, max = MAX_FORKS, no
       await handle?.discard?.();
       throw fail('FORK_DISCARDED', 'The fork was discarded while it was being made.');
     }
+    // A new fork takes the name its record gives it, unless another open fork has it
+    if (named && typeof handle?.id === 'string' && !forks.some(f => f !== entry && f.id === handle.id)) entry.id = handle.id;
     entry.handle = handle;
     entry.status = 'ready';
     changed();
