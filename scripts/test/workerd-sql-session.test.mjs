@@ -1,5 +1,6 @@
 // A page-log session with a chronolog:sqlite reducer, bundled exactly as the engine Worker is
-// (scripts/build.mjs: esbuild, browser platform, workerd conditions, the workerd wasm plugin) and
+// (scripts/build.mjs: esbuild, browser platform, workerd conditions, the workerd wasm plugin, no
+// continuation compiler) and
 // run in workerd with nodejs_compat, as hosted MCP runs it (server/src/mcp-log-session.ts).
 // workerd reports `process.versions.node` there while a bundled module has no `import.meta.url`,
 // so any Node-only path in the bundle (the sqlite-cas glue once called
@@ -14,6 +15,7 @@ import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { packedEngineModules } from '../packed-engine-modules.mjs';
+import { noContinuationCompiler } from '../lib/no-compiler.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 
@@ -117,7 +119,7 @@ async function serveInWorkerd(t, name, source) {
       entryPoints: [entry], outfile: join(out, 'worker.mjs'), bundle: true, platform: 'browser',
       conditions: ['workerd', 'worker', 'browser', 'import', 'default'], format: 'esm', target: 'es2022',
       external: ['cloudflare:workers'], logLevel: 'error',
-      plugins: [createWorkerdWasmPlugin({ outDir: out, rootDir: root, onAsset: name => wasm.add(name) })],
+      plugins: [createWorkerdWasmPlugin({ outDir: out, rootDir: root, onAsset: name => wasm.add(name) }), noContinuationCompiler],
     });
   } finally {
     const { rm } = await import('node:fs/promises');

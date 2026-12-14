@@ -7,6 +7,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { publishReducers } from './reducer-publish.mjs';
 import { localHubRunner } from './hub-launch.mjs';
+import { noContinuationCompiler } from './no-compiler.mjs';
 import { assertLoopbackTarget, sanitizeTunnelPath } from '@tendriller/core/tunnel';
 
 const TOOL_ID = /^[a-z][a-z0-9_-]{1,63}$/u;
@@ -96,6 +97,7 @@ export async function bundleToolView(viewPath) {
     platform: 'browser',
     target: 'es2022',
     logLevel: 'silent',
+    plugins: [noContinuationCompiler],
   });
   const bytes = new Uint8Array(result.outputFiles[0].contents);
   return { bytes, sha256: sha256(bytes) };
