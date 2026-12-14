@@ -189,7 +189,8 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await env.ACCOUNTS.prepare('SELECT open_readers FROM tendrils WHERE id = ?').bind(h.id).first<{ open_readers: number }>())?.open_readers).toBe(1);
     await settle([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }, { relation: 'revoke_grant', subject: '@anyone', role: 'reader', target: 'page' }]);
     await settle([{ relation: 'revoke_grant', subject: 'org:github-team:acme/core', role: 'writer', target: 'page' }]);
-    expect(await mirrored()).toEqual({ readers: false, writers: true, rules: [] });
+    // Anyone writing reads too: grants are a union
+    expect(await mirrored()).toEqual({ readers: true, writers: true, rules: [] });
   });
 
   it('tells a page Worker its log, its service keys, who anchors it and who is asking', async () => {
