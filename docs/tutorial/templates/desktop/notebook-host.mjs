@@ -4,7 +4,7 @@
 // Peers see the recorded outputs in the shared notebook and may re-execute the
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
-import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPid, kernelPointAt, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
+import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, sameKernelState } from '@chronolog/wasm-os/notebook-kernel';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 
 export const NOTEBOOK_APP = 'notebook';
@@ -124,7 +124,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         for (;;) {
           const proc = (await read(mode, pid)).proc ?? null;
           if (proc?.step !== seen) { seen = proc?.step; onStep?.(proc); }
-          if (!waitingForHttp(proc)) return proc;
+          // Waiting for the owner's HTTP receipt or for its processes, which this device's scheduler steps.
+          if (!kernelPending(proc)) return proc;
           if (signal?.aborted) throw interrupted();
           await new Promise(resolve => setTimeout(resolve, 250));
         }

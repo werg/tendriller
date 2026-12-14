@@ -8,6 +8,7 @@
 // Needs the `python-kernel` program registered in the machine's apps.
 // Wired into desktop-wm-e2e.test.mjs as checkNotebook(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
+import { checkNotebookPip } from './desktop-egress-scenario.mjs';
 
 export async function checkNotebook(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
@@ -88,6 +89,8 @@ export async function checkNotebook(a, b, { launch }) {
   await book(original(a)).locator('.cell.selected .cm-content').press('Shift+Enter');
   await expect(book(original(a)).locator('.outputs').filter({ hasText: 'matplotlib is not installed in this OS. Run %pip install matplotlib' }))
     .toHaveCount(1, { timeout: 120_000 });
+  // Bob's %pip install: only Ada's Desktop asks to approve the download, since the kernel is hers.
+  await checkNotebookPip(a, b, { window: original, book });
 
   // As of 5 minutes ago: a fork of the kernel beside the present, which stays as it is.
   await cell(original(b), 'walk').locator('.cm-content').click();
