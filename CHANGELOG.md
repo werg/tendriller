@@ -61,11 +61,13 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   copy never takes a declared key group's topics or releases, even from a member of the group: they
   stay encrypted in the parent and are listed as skipped. A private copy still re-seals the app
   under its own keys.
-- **Breaking: storage revision 22, a fresh start.** Staging and production move to fresh Durable
-  Object classes (`TendrilS22`, `AdmissionS22`, `AgentHubS22`, migration `storage-22`) and fresh
-  accounts databases (`tendriller-{staging,production}-s22-accounts`). No page or account carries
-  over from revision 21: their owners create them again. Revision 21's classes stay alive, unbound
-  and inert (`RetiredStorage`), until the next deploy's `storage-22-drop-old` deletes them.
+- **Breaking: storage revision 23, a fresh start on Chronolog's development line.** Staging and
+  production move to fresh Durable Object classes (`TendrilS23`, `AgentHubS23`, migration
+  `storage-23`) and fresh accounts databases (`tendriller-{staging,production}-s22-accounts`,
+  created for revision 22 and never used: revision 22 never deployed, and 23 replaces it). No page or account carries over from revision 21:
+  their owners create them again. Page logs use Chronolog's grant authority (roles granted on
+  targets, `@signed-in` and `@anyone` for access levels, key groups as grants on `keys:<group>`). Revision 21's classes stay alive, unbound
+  and inert (`RetiredStorage`), until the next deploy's `storage-23-drop-old` deletes them.
 - **Breaking: access mode is stored, never inferred.** Sign-in no longer looks up a Personal Home
   to grant Home access to an account without an access mode. Naming a Personal Home without
   having chosen a mode records `unified`.

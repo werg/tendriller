@@ -12,11 +12,11 @@
     "!/_tendril/brand/favicon.ico", "!/favicon.ico"
   ] },
   "durable_objects": { "bindings": [
-    { "name": "TENDRIL", "class_name": "TendrilS22" },
-    { "name": "AGENT_HUB", "class_name": "AgentHubS22" }
+    { "name": "TENDRIL", "class_name": "TendrilS23" },
+    { "name": "AGENT_HUB", "class_name": "AgentHubS23" }
   ] },
   "migrations": [
-    { "tag": "storage-22", "new_sqlite_classes": ["TendrilS22", "AgentHubS22"] }
+    { "tag": "storage-23", "new_sqlite_classes": ["TendrilS23", "AgentHubS23"] }
   ],
   "d1_databases": [{ "binding": "ACCOUNTS", "database_name": "tendriller-public-test",
     "database_id": "00000000-0000-4000-8000-000000000001", "migrations_dir": "migrations" }],

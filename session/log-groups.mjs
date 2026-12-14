@@ -70,9 +70,10 @@ export const groupDomainName = label => `g-${label}`;
 /** The label of a declared group's domain (null for the page's own domain). */
 export const groupLabelOfDomain = domain => (typeof domain === 'string' && domain.startsWith('g-') ? domain.slice(2) : null);
 
-// Passkey keyrings and Home's keyring unlock the owner's own devices: they read what the owner
-// reads. The host's central access keyring delivers the group's keys too (`courier`).
-const OWNER_KEYRINGS = Object.freeze([['keyring:account', 'reader'], ['keyring:page', 'reader'], ['keyring:home', 'reader'], ['keyring:central', 'courier']]);
+// The owner's accounts (`grp:owners`, whatever the owner grant), and the passkey keyrings and
+// Home's keyring that unlock the owner's own devices: they read what the owner reads. The host's
+// central access keyring delivers the group's keys too (`courier`).
+const OWNER_KEYRINGS = Object.freeze([['grp:owners', 'reader'], ['keyring:account', 'reader'], ['keyring:page', 'reader'], ['keyring:home', 'reader'], ['keyring:central', 'courier']]);
 
 /** The target of a key group's authority: who reads it (`read` on `keys:<group>`). */
 export const keysTarget = group => `keys:${group}`;
@@ -81,10 +82,12 @@ export const keysTarget = group => `keys:${group}`;
  * Who holds a declared group's keys, as the grants on its key group (Chronolog's authority model:
  * the page's inheritance is cut at `keys:<group>`, so only grants there, and governing the page,
  * give `read`). `null`: no cut, so every member that reads the page reads the group.
- * - `owner`: the page's owners read it as governors; their passkey keyrings, Home's keyring and the
- *   central access keyring are granted it (`keyring:<scope>`);
+ * - `owner`: the page's owners read it as governors, and its owner accounts (`grp:owners`) whatever
+ *   the owner grant; their passkey keyrings, Home's keyring and the central access keyring are
+ *   granted it (`keyring:<scope>`);
  * - `home-recovery`: the recovery keyrings (`keyring:recovery`);
- * - `agents`: the page's agents group (`grp:agents`);
+ * - `agents`: the page's agents (`grp:agents`, which the page's administrators keep in step with
+ *   the host's agents and hosted connections, session/log-page.mjs `syncAgentRoles`);
  * - `role:reader`: every member, so no cut;
  * - `role:writer`, `role:admin`: the subjects `pageGrants` names with that role or a stronger one
  *   (the page's own grants when the policy is written: `@signed-in`'s, an account's);

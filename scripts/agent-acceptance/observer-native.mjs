@@ -30,7 +30,7 @@ export async function verifiedAuthority(genesisRecord, pinned, sdk) {
   if (logId !== genesis.logId) throw new MeasurementError('genesis-record-format', 'failed');
   if (pinned !== undefined && pinned !== null) same(logId, genesisOf(pinned).logId, 'pinned-genesis-mismatch');
   // The genesis names who anchors the log; their anchor statements decide finality.
-  const finality = { kind: 'anchors', settlement: genesis.settlement ?? null };
+  const finality = { kind: 'anchors', verifier: genesis.authorityFinality ?? null };
   return { logId, applicationId: logId, genesis, finality };
 }
 
