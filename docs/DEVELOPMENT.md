@@ -1,6 +1,6 @@
 # Develop and verify Tendriller
 
-Use Node 24 or newer and `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
+Use Node 24 or newer, `node scripts/fetch-artifacts.mjs` (the artifacts too large for git, `test/artifacts/external.json`, verified by SHA-256 and cached in `~/.cache/tendriller-artifacts`) and then `npm ci`. Core builds independently of contrib. There is one application contract and one fresh host storage baseline.
 
 | Command | Result |
 | --- | --- |

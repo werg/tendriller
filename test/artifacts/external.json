@@ -1,0 +1,8 @@
+[
+  {
+    "name": "@chronolog/wasm-os-nixpkgs",
+    "file": "chronolog-wasm-os-nixpkgs-0.1.0.tgz",
+    "url": "https://github.com/werg/chronolog-os/releases/download/wasm-os-nixpkgs-0.1.0-33afe5d/chronolog-wasm-os-nixpkgs-0.1.0.tgz",
+    "sha256": "67a5ce54b125ea591ca50581d29bba398a028e7d15f21de1c117e3197bf85da1"
+  }
+]

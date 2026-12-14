@@ -97,11 +97,14 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 Requires Node 24+ (uses Node's built-in `node:sqlite`):
 
 ```sh
+node scripts/fetch-artifacts.mjs
 npm ci --ignore-scripts
 npm run check
 npx playwright install --with-deps chromium
 npm run test:browser
 ```
+
+`node scripts/fetch-artifacts.mjs` downloads the artifacts too large for git, listed in `test/artifacts/external.json` (today the Chronolog OS image, `@chronolog/wasm-os-nixpkgs`, about 48 MB), into the ignored `test/artifacts/external/`, where `npm ci` installs them from. It checks each against its pinned SHA-256 and keeps a copy in `~/.cache/tendriller-artifacts` (`TENDRILLER_ARTIFACT_CACHE` moves it), so it downloads once per version; a mismatch or no network fails it, and `npm ci` fails without the file. Run it again when the manifest changes.
 
 `npm run build` produces `@tendriller/core`, `@tendriller/runtime`, `@tendriller/kit`, and `@tendriller/engine` (including static `authority-jet.wasm`, `emscripten-module.wasm` for QuickJS-NG, and `sqlite-cas.wasm` for hosted MCP; excluding `OpenMLS` and `Automerge`). `npm run build:tools` packages `@tendriller/tools` against those artifacts. `npm run build:sea` compiles a self-contained **Node SEA** single-executable binary (`dist/sea/tendril-<os>-<arch>`, multi-call `tendril` + `git-remote-tendril`) that runs with zero Node or `node_modules` installed. `npm run dev` starts a local host. Production deployment is a separate authorized action.
 

@@ -54,6 +54,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - uses: ./.github/actions/external-artifacts
       - name: Install locked dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Qualify portable IPC and storage fences (not reducer SQL, browser, RTC or deployment)

@@ -22,6 +22,7 @@ jobs:
         with:
           node-version: '24.22.2'
       # The browser controls mount the installed node_modules.
+      - uses: ./.github/actions/external-artifacts
       - run: npm ci --ignore-scripts
       - run: node --test test/e2e/network-qualification/*.test.mjs
       - run: docker build -t tendriller-network-lab:playwright-1.65 test/e2e/network-qualification
