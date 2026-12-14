@@ -1,6 +1,8 @@
 import { probesAvailable, planAction, verifyAction, reconstruct, tilePath } from './app-actions.mjs';
 import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
+import { frameHistory } from './frame-history.mjs';
+import { keyName } from './trust-ui.mjs';
 import { guiReplayPlan, replayGuiCommand, guiFingerprint, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
 import { policyPicks, verifyPolicy } from '@tendriller/kit/helpers/demand';
 import { validPreview } from '@tendriller/kit/helpers/previews';
@@ -96,6 +98,8 @@ export function mountLocalApp(body, win, focus) {
     const entry = branch.entries[position];
     const locked = busy || !!candidate || playing || seeding;
     journal.render(branch.entries, position, locked, playing);
+    // A shared app hears who signed each step up to the point it shows (frame-history.mjs)
+    if (win.shared) current?.history?.(frameHistory(branch.entries.slice(0, position + 1), keyName));
     bar.hidden = !ready && !count;
     const readOnly = win.shared && !win.canWrite();
     if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || busy;
