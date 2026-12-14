@@ -28,6 +28,8 @@
 // - any overturned answer makes the result "overturned", whatever else holds.
 // - a fact reads "checked" only with basis `verified`, "proved" only with basis `proven`.
 // - a proof re-check "holds" only when it checked a proof and none failed.
+// - a result's fact (its evidence, Verify, "Jump to that moment") is its \`factId\`, never its \`opId\`:
+//   an OS run's \`opId\` is its write's intent id, which no history moment names.
 
 /** The badge states, strongest warning first. */
 export const TRUST_STATES = Object.freeze(['overturned', 'checking', 'pending', 'preview', 'signed', 'ran-here', 'checked', 'proved', 'unknown']);
@@ -414,4 +416,25 @@ export function buildMatch({ sha256, claimed = null, path = null, claimers = [] 
   }
   return Object.freeze({ state: 'differs', tone: 'danger',
     text: `${what} differs from ${whose} for the same inputs (yours ${mine.slice(0, 12)}…, claimed ${theirs.slice(0, 12)}…). Your browser recorded the difference.` });
+}
+
+const FACT_ID = /^[0-9a-f]{64}$/u;
+
+/**
+ * The fact a result names (an OS run, a journal line, a file's provenance): its \`factId\`, the id
+ * history and evidence name, or null when it names none. Never its \`opId\` (the write's id).
+ */
+export function resultFact(record) {
+  const id = record?.factId;
+  return typeof id === 'string' && FACT_ID.test(id) ? id : null;
+}
+
+/**
+ * The moment link for a result (\`formatDeepLink\`'s \`{ at, window?, file? }\`): the fact that made
+ * it, the window it showed in and, for a file, its path; null when the result names no fact.
+ */
+export function resultMoment(record, { window = null } = {}) {
+  const at = resultFact(record);
+  if (at === null) return null;
+  return Object.freeze({ at, ...(window ? { window } : {}), ...(record?.path ? { file: record.path } : {}) });
 }
