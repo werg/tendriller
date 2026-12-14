@@ -25,6 +25,16 @@ import { readLockedSessionArchive, readSessionPin, validateSessionProvenance } f
 
 const DEFAULT_PACKAGES = ['peer-session', 'pack'];
 
+/**
+ * Packages this bump pinned before Chronolog stopped shipping them: pruning drops their dependency,
+ * lock entry, installed copy and tarballs. Other @chronolog/* packages (Chronolog OS's wasm-os
+ * family) are pinned elsewhere and never touched.
+ */
+export const RETIRED_PACKAGES = Object.freeze([
+  // Chronolog 5449a66e: ML-DSA-65 and the record codec are @chronolog/peer-session/signing
+  Object.freeze({ npmName: '@chronolog/authority', prefix: 'chronolog-authority-' }),
+]);
+
 export const PACKAGE_SPECS = Object.freeze({
   'peer-session': Object.freeze({
     npmName: '@chronolog/peer-session',
@@ -242,22 +252,20 @@ export function bumpChronologPins(options) {
     }
 
     const pruned = [];
-    // Pruning drops the Chronolog packages this bump does not know (Chronolog stopped shipping them,
-    // as it did @chronolog/authority at 5449a66e): their dependency, lock entry and tarballs
+    // Pruning drops the packages this bump used to pin (RETIRED_PACKAGES): dependency, lock entry, tarballs
     const retired = [];
     if (prune) {
-      const known = new Set(Object.values(PACKAGE_SPECS).map(spec => spec.npmName));
-      for (const field of ['dependencies', 'devDependencies']) {
-        for (const name of Object.keys(targetPkg[field] ?? {})) {
-          if (!name.startsWith('@chronolog/') || known.has(name)) continue;
-          delete targetPkg[field][name];
-          retired.push(name);
-          log(`${dryRun ? '[dry-run] ' : ''}dropped ${name}, which Chronolog no longer ships`);
+      for (const { npmName } of RETIRED_PACKAGES) {
+        let had = false;
+        for (const field of ['dependencies', 'devDependencies']) {
+          if (!Object.hasOwn(targetPkg[field] ?? {}, npmName)) continue;
+          delete targetPkg[field][npmName];
+          had = true;
         }
+        if (had) { retired.push(npmName); log(`${dryRun ? '[dry-run] ' : ''}dropped ${npmName}, which Chronolog no longer ships`); }
       }
       if (!dryRun) {
-        for (const name of retired) {
-          const prefix = `chronolog-${name.slice('@chronolog/'.length)}-`;
+        for (const { prefix } of RETIRED_PACKAGES) {
           for (const existing of readdirSync(artifactAbsDir)) {
             if (!existing.startsWith(prefix) || !existing.endsWith('.tgz')) continue;
             unlinkSync(join(artifactAbsDir, existing));
