@@ -990,8 +990,14 @@ async function checkCoop(a, b) {
   assert.ok(await seat(b, 0).isDisabled(), "a spectator cannot take a held seat");
   await expect(seat(b, 0)).toHaveText('● P1');
   await expect(view(b).locator('.sim-seat[data-slot="1"] [data-invite-seat]')).toHaveCount(1);
+  // Sound: on for the seated player, off for the spectator until it turns it on (doom-sound.mjs)
+  await expect(control(a, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
+  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false', { timeout: 30000 });
   await seat(b, 1).click();
   await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
+  await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'true');
+  await control(b, 'sound').click();
+  await expect(control(b, 'sound')).toHaveText('Sound off');
   console.log('Seats OK');
   // A new match waits until both are ready; nothing advances before that
   await view(a).locator('.sim-role', { hasText: 'Waiting for' }).waitFor({ timeout: 30000 });

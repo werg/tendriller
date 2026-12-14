@@ -14,6 +14,8 @@ on:
       - 'scripts/test/desktop-domain.test.mjs'
       - 'scripts/test/canvas-view.test.mjs'
       - 'scripts/test/sim-lobby.test.mjs'
+      - 'scripts/test/doom-sound.test.mjs'
+      - 'docs/tutorial/templates/desktop/doom-sound.mjs'
       - 'scripts/test/frame-history.test.mjs'
       - 'docs/tutorial/templates/desktop/frame-history.mjs'
       - 'scripts/test/simulation-runtime.test.mjs'
@@ -44,7 +46,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run build:artifacts
-      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload,sim-lobby,simulation-runtime,desktop-links,desktop-build-note,frame-history}.test.mjs
+      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload,sim-lobby,simulation-runtime,desktop-links,desktop-build-note,frame-history,doom-sound}.test.mjs
       - run: npm run test:desktop-peers
       - uses: actions/upload-artifact@v4
         if: always()

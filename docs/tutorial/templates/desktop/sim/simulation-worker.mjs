@@ -5,6 +5,22 @@
 import { createRollback, simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
 
 let engine, profile, fresh, rb, reported = 0;
+// Sounds (an engine with `sounds()`, Freedoom): what each tick reached for the first time started.
+// A re-simulated tick after a rollback is not heard again. Output for the page only, never state.
+let heard = -1, sounds = [];
+function listening(e) {
+  if (typeof e.sounds !== 'function') return e;
+  return Object.assign(Object.create(e), {
+    tick(args) {
+      const t = e.tick(args);
+      if (t > heard) {
+        heard = t;
+        if (sounds.length < 24) sounds.push(...e.sounds());
+      }
+      return t;
+    },
+  });
+}
 
 async function load(spec, seat, bytes) {
   if (!/^[a-z0-9-]{1,48}$/.test(spec.engine) || !/^[a-z]{1,16}$/.test(spec.dataKey)) throw Error('Unknown engine');
@@ -17,7 +33,9 @@ async function load(spec, seat, bytes) {
 function start(state, digest, tick, finalsLimit) {
   engine.restore(state ?? fresh);
   if (digest && engine.stateDigest() !== digest) throw Error('The snapshot does not match its recorded state');
-  rb = createRollback({ profile, engine, tick, finalsLimit });
+  heard = engine.tic ?? -1;
+  sounds = [];
+  rb = createRollback({ profile, engine: listening(engine), tick, finalsLimit });
   reported = tick;
 }
 
@@ -37,15 +55,16 @@ const handlers = {
   async boot({ spec, seat, bytes, state, digest, tick }, transfer) {
     await load(spec, seat, bytes);
     start(state, digest, tick);
-    return { tick, digest: rb.digest(), frame: view(transfer) };
+    return { tick, digest: rb.digest(), frame: view(transfer), sound: typeof engine.sounds === 'function' };
   },
   step({ live = [], durable, vacant, target }, transfer) {
     if (vacant) rb.setVacant(vacant);
     for (const [s, t, v] of live) rb.receive(s, t, v);
     if (durable) rb.durable(durable);
     const result = rb.advance(target);
+    const heardNow = sounds.splice(0);
     return { ...result, sealed: rb.sealed, finals: finals(), digest: result.rendered ? rb.digest() : undefined,
-      frame: result.rendered ? view(transfer) : undefined };
+      frame: result.rendered ? view(transfer) : undefined, ...(heardNow.length && { sounds: heardNow }) };
   },
   final({ tick }, transfer) {
     const state = rb.finalState(tick);
