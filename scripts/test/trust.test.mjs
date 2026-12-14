@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildAgreement, buildMatch, explainCosts, formatBytes, namesText, progressText, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { buildAgreement, buildMatch, checkProofSummary, explainCosts, formatBytes, namesText, progressText, runCheckProof, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
 
 const ADA = 'a'.repeat(64), BO = 'b'.repeat(64), CY = 'c'.repeat(64);
 const names = { [ADA]: 'Ada', [BO]: 'Bo', [CY]: 'Cy' };
 const name = key => names[key] ?? key.slice(0, 8);
 const att = (counts = {}) => ({ executed: 0, claimed: 0, proven: 0, verified: 0, overturned: 0, claimers: [], ...counts });
 const badge = (evidence, extra) => trustBadge(evidence, { name, ...extra });
+/** One fact's attestation as `demand.factAttestation` gives it (counts from its steps, and its basis). */
+const fact = (basis, counts = {}, extra = {}) => ({ ...att(counts), pending: 0, ...counts, basis, factId: 'f'.repeat(64), domain: 'os', ...extra });
 
 test('each way of knowing a result has its own plain badge', () => {
   const cases = [
@@ -61,9 +63,49 @@ test('Verify is offered for others\' unchecked results, not for my own, a proof,
   assert.equal(namesText(['Ada', 'Bo', 'Ada']), 'Ada and Bo');
 });
 
+test("one fact's badge follows its own basis, not the rest of its topic", () => {
+  const cases = [
+    [{ signer: 'Ada', signerKey: ADA, attestation: fact('claimed', { claimed: 1, claimers: [ADA, BO] }) }, 'signed', 'Signed by Ada and Bo · not checked', true],
+    [{ signer: 'Ada', attestation: fact('verified', { verified: 2 }) }, 'checked', 'Signed by Ada · checked in your browser', true],
+    [{ signer: 'Ada', attestation: fact('proven', { proven: 1 }, { proofRef: 'cas:sha256-' + '7'.repeat(64) }) }, 'proved', 'Signed by Ada · proved (zk)', false],
+    [{ signer: 'Ada', attestation: fact('executed', { executed: 1 }) }, 'ran-here', 'Signed by Ada · ran in your browser', true],
+    [{ signer: 'Ada', attestation: fact('pending', { pending: 1 }) }, 'pending', 'Waiting for a signed result', true],
+    [{ signer: 'Ada', attestation: fact('overturned', { overturned: 1, verified: 1, claimers: [BO] }) }, 'overturned', 'Overturned · your browser got a different result', true],
+    [{ signer: 'Ada', attestation: fact('executed') }, 'signed', 'Signed by Ada', false],
+    // Upstream's own shape (steps, no counts) reads by its basis too
+    [{ signer: 'Ada', attestation: { factId: 'f', basis: 'verified', claimers: [], steps: [{ drvHash: 'd', basis: 'verified', claimers: [] }] } }, 'checked', 'Signed by Ada · checked in your browser', true],
+  ];
+  for (const [evidence, state, text, canVerify] of cases) {
+    const b = badge(evidence);
+    assert.deepEqual([b.state, b.text, b.canVerify], [state, text, canVerify], JSON.stringify(evidence));
+  }
+  assert.match(badge({ signer: 'Ada', attestation: fact('proven', { proven: 1 }, { proofRef: 'cas:sha256-' + '7'.repeat(64) }) }).detail, /receipt 777777777777…/u);
+  assert.equal(badge({ signer: 'Ada', attestation: fact('proven', { proven: 1 }) }).canCheckProof, true, 'a proved fact offers "Check the proof again"');
+  // The nearest cases: a verified step beside a trusted one is the fact's basis `claimed`, not checked
+  assert.equal(badge({ signer: 'Ada', attestation: fact('claimed', { verified: 3, claimed: 1 }) }).state, 'signed');
+  assert.equal(badge({ signer: 'Ada', attestation: fact('claimed', { proven: 3, claimed: 1 }) }).state, 'signed');
+  assert.equal(badge({ signer: 'Ada', attestation: fact('bogus', { verified: 1 }) }).state, 'checked', 'an unknown basis is no basis: the counts decide');
+  assert.equal(badge({ signer: 'Ada', attestation: fact('bogus', { claimed: 1, verified: 1 }) }).state, 'signed');
+});
+
+test('"Check the proof again" says whether the proof still holds, and never claims it held when one failed or none was checked', async () => {
+  const held = await runCheckProof(async () => ({ checked: 2, failed: 0 }));
+  assert.deepEqual([held.outcome, held.checked], ['held', 2]);
+  assert.equal(checkProofSummary(held), 'The proof checks again: your browser checked all 2 once more and they hold.');
+  assert.equal(checkProofSummary(await runCheckProof(async () => ({ checked: 1, failed: 0 }))), 'The proof checks again: your browser checked it once more and it holds.');
+  const failed = await runCheckProof(async () => ({ checked: 2, failed: 1 }));
+  assert.equal(failed.outcome, 'failed');
+  assert.equal(checkProofSummary(failed), 'A proof behind this no longer checks. Your browser dropped it and works the result out another way.');
+  assert.equal((await runCheckProof(async () => ({ checked: 0, failed: 0 }))).outcome, 'nothing');
+  assert.equal((await runCheckProof(async () => ({ checked: 0, failed: 0, unavailable: true }))).outcome, 'unavailable');
+  const broken = await runCheckProof(async () => { throw new Error('PROOF_FETCH'); });
+  assert.equal(checkProofSummary(broken), 'The proof check could not finish: PROOF_FETCH. Nothing changed.');
+  assert.equal((await runCheckProof(async () => ({ checked: '3', failed: 0 }))).outcome, 'nothing', 'malformed counts are no check');
+});
+
 /** A session whose counters move as a check runs, read by a timer the test drives. */
-function fakeRun({ answer, fail = false, evidence = [] } = {}) {
-  let costs = { fetches: 10, bytes: 1000, executedSteps: 4, verifiedSteps: 0, overturnedSteps: 0, instantiations: 1, nodes: 3 };
+function fakeRun({ answer, fail = false, evidence = [], start = {} } = {}) {
+  let costs = { fetches: 10, bytes: 1000, executedSteps: 4, verifiedSteps: 0, overturnedSteps: 0, instantiations: 1, nodes: 3, ...start };
   let tick = null, clock = 0;
   const progress = [];
   let release;
@@ -98,7 +140,24 @@ test('Verify reports real progress from the counters, then what it found', async
   assert.equal(done.outcome, 'matched');
   assert.deepEqual([done.verified, done.overturned, done.spent.verifiedSteps, done.spent.bytes], [3, 0, 3, 512 * 1024]);
   assert.equal(sim.progress.at(-1).phase, 'done');
-  assert.equal(verifySummary(done, { signer: 'Ada' }), 'Matches what Ada signed: your browser ran 3 steps again and fetched 512.0 KB and got the same result.');
+  assert.equal(done.fuel, null, 'no fuel counted, none claimed');
+  assert.equal(verifySummary(done, { signer: 'Ada' }), 'Matches what Ada signed: your browser ran 3 steps again (fetched 512.0 KB) and got the same result.');
+});
+
+test("Verify shows the fuel the check used: the counters' while it runs, the session's answer when done", async () => {
+  const sim = fakeRun({ answer: { verified: 1, overturned: 0, fuel: 48_200 }, start: { fuel: 0 } });
+  await new Promise(r => setTimeout(r, 0));
+  await sim.step({ fuel: 30_000, bytes: 3048, verifiedSteps: 1 }, 300);
+  assert.equal(progressText(sim.progress.at(-1)), 'Fetched 2.0 KB · ran 1 step · 30,000 fuel · 0.3 s');
+  sim.finish();
+  const done = await sim.run;
+  assert.deepEqual([done.outcome, done.fuel, done.spent.fuel], ['matched', 48_200, 30_000]);
+  assert.equal(verifySummary(done, { signer: 'Ada' }), 'Matches what Ada signed: your browser ran 1 step again (used 48,200 fuel, fetched 2.0 KB) and got the same result.');
+  const counted = fakeRun({ answer: { verified: 1, overturned: 0 }, start: { fuel: 0 } });
+  await new Promise(r => setTimeout(r, 0));
+  await counted.step({ fuel: 700 }, 100);
+  counted.finish();
+  assert.equal((await counted.run).fuel, 700, "without the session's figure, the counters' difference");
 });
 
 test('an overturned check says what differed and who signed it; a failed or unavailable one claims nothing', async () => {
@@ -108,7 +167,7 @@ test('an overturned check says what differed and who signed it; a failed or unav
   const overturned = await bad.run;
   assert.equal(overturned.outcome, 'overturned');
   assert.deepEqual(overturned.differences, [{ claimed: 'cas:sha256-' + '1'.repeat(64), computed: 'cas:sha256-' + '2'.repeat(64), claimers: [BO], topic: 'procs' }]);
-  assert.equal(verifySummary(overturned, { name }), 'Overturned: 1 step of 2 gave a different result than Bo signed (signed output 11111111…, yours 22222222…). Your browser now shows its own result.');
+  assert.equal(verifySummary(overturned, { name }), 'Overturned: 1 step of 2 gave a different result than Bo signed (signed output 11111111…, yours 22222222…) (fetched 0 B). Your browser now shows its own result.');
 
   const failing = fakeRun({ fail: true });
   failing.finish();
@@ -135,6 +194,8 @@ test('the costs panel adds downloads and names steps by how they were known', ()
   assert.equal(sentence, 'You downloaded 1.2 MB; you trusted 14 signed steps and checked 1.');
   assert.equal(explainCosts({ bytes: 512, trustedSteps: 1, verifiedSteps: 0, provenSteps: 2, executedSteps: 3, overturnedSteps: 1 }).sentence,
     'You downloaded 512 B; you trusted 1 signed step, checked 0, took 2 proofs and ran 3 steps yourself. 1 signed step turned out wrong when checked.');
+  assert.equal(explainCosts({ bytes: 512, trustedSteps: 2, verifiedSteps: 1, fuel: 1_250_000 }).sentence,
+    'You downloaded 512 B; you trusted 2 signed steps and checked 1. Running and checking steps here used 1,250,000 fuel.');
   assert.equal(explainCosts({ bytes: 2048, fetches: 1 }).sentence, 'You downloaded 2.0 KB; steps are not counted here yet.', 'a stand-in session counts no steps: it says so');
   assert.equal(explainCosts(null).sentence, 'Downloads are not counted here yet; steps are not counted here yet.');
   assert.equal(explainCosts({ bytes: null, checkpointBytes: 100 }).figures.downloaded, 100);
@@ -181,26 +242,42 @@ const GUARDS = {
   "a preview is only its author's assertion": make => make({ signer: 'Ada', preview: true, attestation: att({ verified: 1, proven: 1 }) }).state === 'preview',
   'a build matches only by equal hashes': (make, mod) => mod.buildMatch({ sha256: '9'.repeat(64), claimed: '8'.repeat(64), matches: true })?.state === 'differs',
   'malformed counts are no evidence': make => make({ signer: 'Ada', attestation: { verified: 1.5 } }).state === 'signed',
+  'a fact is checked only with basis verified': make => make({ signer: 'Ada', attestation: fact('claimed', { claimed: 1, verified: 2 }) }).state !== 'checked'
+    && make({ signer: 'Ada', attestation: fact('executed', { executed: 1 }) }).state !== 'checked',
+  'a fact is proved only with basis proven': make => make({ signer: 'Ada', attestation: fact('executed', { executed: 1 }) }).state !== 'proved'
+    && make({ signer: 'Ada', attestation: fact('claimed', { claimed: 1, proven: 1 }) }).state !== 'proved',
+  "an overturned fact's basis always shows": make => make({ signer: 'Ada', attestation: { basis: 'overturned', steps: [] } }).state === 'overturned',
+  'a proof re-check holds only when none failed': async (make, mod) => (await mod.runCheckProof(async () => ({ checked: 2, failed: 1 }))).outcome === 'failed'
+    && (await mod.runCheckProof(async () => ({ checked: 0, failed: 0 }))).outcome !== 'held',
 };
 const MUTANTS = [
   ['  if (a.claimed > 0) {', '  if (false) {', 'claimed answers keep a result unchecked'],
   ['  if (a.claimed > 0) {', '  if (a.claimed > 0 && a.proven === 0) {', 'a proof beside a trusted claim is not proved'],
   ['  if (a.verified > 0) {', '  if (a.verified > 0 || a.executed > 0) {', 'checked needs an answer run again here'],
   ['  if (a.proven > 0 && a.verified === 0 && a.executed === 0) {', '  if (a.verified + a.proven > 0 && a.executed === 0) {', 'proved needs a proof'],
-  ['  if (a && a.overturned > 0) {', '  if (a && a.overturned > 0 && a.proven === 0) {', 'an overturn always shows'],
+  ["  if (a && (a.overturned > 0 || a.basis === 'overturned')) {", "  if (a && (a.overturned > 0 || a.basis === 'overturned') && a.proven === 0) {", 'an overturn always shows'],
+  ["  if (a && (a.overturned > 0 || a.basis === 'overturned')) {", '  if (a && a.overturned > 0) {', "an overturned fact's basis always shows"],
+  ["  if (a.basis === 'verified' && a.claimed === 0 && a.pending === 0) {", "  if (a.basis === 'verified' || a.verified > 0) {", 'a fact is checked only with basis verified'],
+  ["  if (a.basis === 'proven' && a.claimed === 0 && a.pending === 0) {", "  if (a.basis === 'proven' || a.basis === 'executed') {", 'a fact is proved only with basis proven'],
+  ["  if (a.basis === 'proven' && a.claimed === 0 && a.pending === 0) {", "  if (a.basis === 'proven' || a.proven > 0) {", 'a fact is proved only with basis proven'],
+  ["  const outcome = failed > 0 ? 'failed' : checked > 0 ? 'held'", "  const outcome = checked > 0 ? 'held' : failed > 0 ? 'failed'", 'a proof re-check holds only when none failed'],
   ['  if (preview) {', '  if (preview && !a) {', "a preview is only its author's assertion"],
   ['  if (theirs === mine) {', '  if (theirs === mine || theirs !== null) {', 'a build matches only by equal hashes'],
   ['const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);', 'const count = value => (value > 0 ? value : 0);', 'malformed counts are no evidence'],
 ];
 
 test('every trust guard holds, and each guard mutation is caught by its designated assertion', async () => {
-  const failing = mod => Object.entries(GUARDS).filter(([, holds]) => !holds(evidence => mod.trustBadge(evidence, { name }), mod)).map(([label]) => label);
-  assert.deepEqual(failing({ trustBadge, buildMatch }), [], 'the module as shipped keeps every guard');
+  const failing = async mod => {
+    const out = [];
+    for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(evidence => mod.trustBadge(evidence, { name }), mod))) out.push(label);
+    return out;
+  };
+  assert.deepEqual(await failing({ trustBadge, buildMatch, runCheckProof }), [], 'the module as shipped keeps every guard');
   const source = await (await import('node:fs/promises')).readFile(SOURCE, 'utf8');
   for (const [from, to, designated] of MUTANTS) {
     assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
     const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, to)));
-    const caught = failing(mutant);
+    const caught = await failing(mutant);
     assert.ok(caught.includes(designated), `"${designated}" catches: ${to.trim()} (caught: ${caught.join(', ') || 'nothing'})`);
   }
 });

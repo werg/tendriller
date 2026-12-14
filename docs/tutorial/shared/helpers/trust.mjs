@@ -16,11 +16,18 @@
 // Display never waits for it: a result shows at once as signed, and its badge improves when the
 // evidence does.
 //
+// A result that is one fact (a terminal command's run) reads its own fact's attestation instead
+// (`demand.factAttestation(factId)`: Chronolog's `app.attestation({ factId })` as counts, with the
+// fact's `basis`, the weakest way any step behind it was known, its `claimers` and any `proofRef`).
+// Its badge follows the basis alone, so a trusted answer elsewhere in the topic never marks it.
+//
 // Guards (each has a mutation in scripts/test/trust.test.mjs's witnesses):
 // - "checked" needs at least one answer run again here that matched, and no answer still taken
 //   on trust alone.
 // - "proved" needs at least one answer taken from a proof, and none taken on trust alone.
 // - any overturned answer makes the result "overturned", whatever else holds.
+// - a fact reads "checked" only with basis `verified`, "proved" only with basis `proven`.
+// - a proof re-check "holds" only when it checked a proof and none failed.
 
 /** The badge states, strongest warning first. */
 export const TRUST_STATES = Object.freeze(['overturned', 'checking', 'pending', 'preview', 'signed', 'ran-here', 'checked', 'proved', 'unknown']);
@@ -32,6 +39,8 @@ export const TRUST_TONES = Object.freeze({
 });
 
 const count = value => (Number.isSafeInteger(value) && value > 0 ? value : 0);
+/** A fact's basis (Chronolog's `DerivationStep['basis']`, weakest first in the fact's own order). */
+export const FACT_BASES = Object.freeze(['overturned', 'pending', 'claimed', 'proven', 'verified', 'executed']);
 const shortKey = key => (typeof key === 'string' && /^[0-9a-f]{16,}$/u.test(key) ? key.slice(0, 8) + '…' : String(key ?? ''));
 
 /** The attestation counts, every one a non-negative integer, and the claimers as a sorted list. */
@@ -41,6 +50,9 @@ export function normalizeAttestation(raw) {
     executed: count(raw.executed), claimed: count(raw.claimed), proven: count(raw.proven),
     verified: count(raw.verified), overturned: count(raw.overturned), pending: count(raw.pending),
     claimers: Object.freeze([...new Set((Array.isArray(raw.claimers) ? raw.claimers : []).filter(c => typeof c === 'string' && c))].sort()),
+    // One fact's attestation names its basis; a topic's counts have none
+    basis: FACT_BASES.includes(raw.basis) ? raw.basis : null,
+    proofRef: typeof raw.proofRef === 'string' && raw.proofRef ? raw.proofRef : null,
   });
 }
 
@@ -58,7 +70,8 @@ export function namesText(names) {
  * - `signer`: who signed the result (a display name or key), if known.
  * - `signerKey`: the signer's device key, so a claim by the signer is not named twice.
  * - `mine`: this device signed it, so it ran it (a device runs its own writes).
- * - `attestation`: the session's state for the result's target, or null when unknown.
+ * - `attestation`: the session's state for the result's target, or one fact's
+ *   (`demand.factAttestation`, with a `basis`), or null when unknown.
  * - `checking`: a Verify is running now.
  * - `preview`: what is shown is the author's preview (`app.previews`, at most 16 KiB): a picture its
  *   author signed, never state. It reads "Ada's preview" whatever the result's own evidence says,
@@ -83,9 +96,9 @@ export function trustBadge({ signer = null, signerKey = null, mine = false, atte
     return make('preview', mine ? 'Your preview' : who ? `${who}'s preview · not checked` : 'Preview · not checked',
       `A small picture ${mine ? 'you' : who || 'its author'} signed of this window. It is not the result itself and nothing checks it: open the window to see and check the result.`);
   }
-  if (a && a.overturned > 0) {
+  if (a && (a.overturned > 0 || a.basis === 'overturned')) {
     return make('overturned', `Overturned · your browser got a different result`,
-      `${by}. Your browser ran ${a.overturned === 1 ? 'a step' : a.overturned + ' steps'} again and got a different result, so it shows its own.`);
+      `${by}. Your browser ran ${a.overturned <= 1 ? 'a step' : a.overturned + ' steps'} again and got a different result, so it shows its own.`);
   }
   if (checking) return make('checking', 'Checking in your browser…', `${by}. Your browser is running the steps again to compare.`);
   if (mine) return make('ran-here', 'Ran in your browser', 'You made this. Your browser ran it and signed the result.');
@@ -93,6 +106,7 @@ export function trustBadge({ signer = null, signerKey = null, mine = false, atte
     if (!who) return make('unknown', 'Not yet checked', 'Nobody has said how this result was made yet.');
     return make('signed', `${by} · not checked`, `${by}. Your browser shows the signed result without running it. Verify runs it here.`);
   }
+  if (a.basis !== null) return factBadge(a, { who, by, make });
   if (a.claimed > 0) {
     return make('signed', `${by} · not checked`,
       `${by}. Your browser trusts ${a.claimed === 1 ? 'one signed step' : a.claimed + ' signed steps'} without running ${a.claimed === 1 ? 'it' : 'them'}. Verify runs ${a.claimed === 1 ? 'it' : 'them'} here.`);
@@ -118,6 +132,35 @@ export function trustBadge({ signer = null, signerKey = null, mine = false, atte
     who ? `${by}. Your browser shows the signed result without running it.` : 'Nothing behind this result has run or been signed yet.');
 }
 
+const stepsText = (n, what = 'step') => (n === 1 ? `the ${what}` : n > 1 ? `the ${n} ${what}s` : `the ${what}s`);
+const shortRef = ref => String(ref).replace(/^cas:sha256-/u, '').slice(0, 12);
+
+/** One fact's badge, from its basis alone (`trustBadge` with a fact's attestation). */
+function factBadge(a, { who, by, make }) {
+  const steps = a.executed + a.claimed + a.proven + a.verified + a.pending;
+  if (a.basis === 'verified' && a.claimed === 0 && a.pending === 0) {
+    return make('checked', `${by} · checked in your browser`,
+      `Your browser ran ${stepsText(a.verified, 'signed step')} behind this result again and got the same result.`);
+  }
+  if (a.basis === 'proven' && a.claimed === 0 && a.pending === 0) {
+    return make('proved', who ? `${by} · proved (zk)` : 'Proved (zk)',
+      `A zero-knowledge proof${a.proofRef ? ` (receipt ${shortRef(a.proofRef)}…)` : ''} of this result was checked in your browser, without running the steps. "Check the proof again" checks it once more now.`);
+  }
+  if (a.basis === 'executed' && steps === 0) {
+    // A plain signed fact: every browser folds it itself, and no step behind it can be run again
+    return make('signed', who ? by : 'Signed', `${by}. There is no step behind this result to run again: every browser takes the signed fact as it is.`, { canVerify: false });
+  }
+  if (a.basis === 'executed' && a.claimed === 0 && a.pending === 0) {
+    return make('ran-here', who ? `${by} · ran in your browser` : 'Ran in your browser',
+      `Your browser ran ${stepsText(a.executed)} behind this result itself instead of taking a signed result.`);
+  }
+  if (a.basis === 'pending') {
+    return make('pending', 'Waiting for a signed result', 'Nobody has signed a step behind this yet. Your browser runs it if you act on it.');
+  }
+  return make('signed', `${by} · not checked`,
+    `${by}. Your browser trusts ${a.claimed > 1 ? `${a.claimed} signed steps` : 'a signed step'} behind this result without running ${a.claimed > 1 ? 'them' : 'it'}. Verify runs ${a.claimed > 1 ? 'them' : 'it'} here.`);
+}
+
 /** Cost counters that tell how far a check got (each `after - before`, null when not counted). */
 export const PROGRESS_COUNTERS = Object.freeze(['fetches', 'bytes', 'nodes', 'instantiations', 'executedSteps', 'verifiedSteps', 'overturnedSteps', 'fuel']);
 
@@ -130,7 +173,8 @@ const delta = (before, after) => Object.freeze(Object.fromEntries(PROGRESS_COUNT
  * (`{ session: { verified, overturned }, apps }`) or the session's (`{ verified, overturned }`);
  * `evidence()` (optional) gives the overturns the session reported, read after it ends.
  *
- * Resolves to `{ outcome, verified, overturned, spent, differences, error }`, where `outcome` is
+ * Resolves to `{ outcome, verified, overturned, fuel, spent, differences, error }`, where `fuel` is
+ * the fuel the check used (the session's answer, else the counters' difference, else null) and `outcome` is
  * `matched` (ran at least one step again, all matched), `overturned`, `nothing` (nothing here was
  * taken on trust), `unavailable` (this browser's session cannot run steps again yet) or `failed`.
  */
@@ -150,18 +194,19 @@ export async function runVerify({ verify, costs = async () => null, evidence = a
   try { answer = await verify(); } catch (e) { error = e; } finally { clearTimer(timer); }
   await report(error ? 'failed' : 'done');
   const spent = delta(before, last);
-  if (error) return Object.freeze({ outcome: 'failed', verified: 0, overturned: 0, spent, differences: Object.freeze([]), error: String(error?.message ?? error) });
+  if (error) return Object.freeze({ outcome: 'failed', verified: 0, overturned: 0, fuel: spent.fuel, spent, differences: Object.freeze([]), error: String(error?.message ?? error) });
   const session = answer && typeof answer === 'object' && 'session' in answer ? answer.session : answer;
   const apps = Array.isArray(answer?.apps) ? answer.apps : [];
   let verified = count(session?.verified), overturned = count(session?.overturned);
   for (const app of apps) { verified += count(app?.verified); overturned += count(app?.overturned); }
+  const fuel = Number.isSafeInteger(session?.fuel) && session.fuel >= 0 ? session.fuel : spent.fuel;
   const differences = overturned > 0 ? Object.freeze((await evidence().catch(() => []) ?? []).filter(e => e?.kind === 'overturn').map(e => Object.freeze({
     claimed: e.claimedOutputRoot ?? null, computed: e.executedOutputRoot ?? null, claimers: Object.freeze([...(e.claimers ?? [])]), topic: e.topic ?? null,
   }))) : Object.freeze([]);
   // A session without Verify ran nothing: say so, never "nothing to check".
   const unavailable = session?.unavailable === true && apps.every(app => !count(app?.verified) && !count(app?.overturned));
   const outcome = overturned > 0 ? 'overturned' : verified > 0 ? 'matched' : unavailable ? 'unavailable' : 'nothing';
-  return Object.freeze({ outcome, verified, overturned, spent, differences, error: null });
+  return Object.freeze({ outcome, verified, overturned, fuel, spent, differences, error: null });
 }
 
 /** Bytes for people: "0 B", "812 B", "14.2 KB", "1.2 MB". */
@@ -193,7 +238,10 @@ const shortRoot = ref => (typeof ref === 'string' ? ref.replace(/^cas:sha256-/u,
 /** What a finished Verify found, in plain words. */
 export function verifySummary(run, { signer = null, name = shortKey } = {}) {
   const who = signer || 'its signer';
-  const cost = Number.isFinite(run?.spent?.bytes) ? ` and fetched ${formatBytes(run.spent.bytes)}` : '';
+  const paid = [];
+  if (Number.isFinite(run?.fuel) && run.fuel > 0) paid.push(`used ${run.fuel.toLocaleString('en')} fuel`);
+  if (Number.isFinite(run?.spent?.bytes)) paid.push(`fetched ${formatBytes(run.spent.bytes)}`);
+  const cost = paid.length ? ` (${paid.join(', ')})` : '';
   switch (run?.outcome) {
     case 'matched':
       return `Matches what ${who} signed: your browser ran ${plural(run.verified, 'step')} again${cost} and got the same result.`;
@@ -201,7 +249,7 @@ export function verifySummary(run, { signer = null, name = shortKey } = {}) {
       const diff = run.differences?.[0];
       const claimed = diff ? ` (signed output ${shortRoot(diff.claimed)}…, yours ${shortRoot(diff.computed)}…)` : '';
       const by = diff?.claimers?.length ? namesText(diff.claimers.map(name)) : who;
-      return `Overturned: ${plural(run.overturned, 'step')} of ${run.verified} gave a different result than ${by} signed${claimed}. Your browser now shows its own result.`;
+      return `Overturned: ${plural(run.overturned, 'step')} of ${run.verified} gave a different result than ${by} signed${claimed}${cost}. Your browser now shows its own result.`;
     }
     case 'unavailable':
       return 'Your browser cannot check this yet: its Chronolog version cannot run signed steps again. The result stays signed, not checked.';
@@ -209,6 +257,39 @@ export function verifySummary(run, { signer = null, name = shortKey } = {}) {
       return 'Nothing to check: your browser already ran every step behind this itself, or took it from a checked proof.';
     default:
       return `The check could not finish${run?.error ? `: ${run.error}` : ''}. Nothing changed.`;
+  }
+}
+
+/**
+ * "Check the proof again": `checkProof()` is the session's (`demand.checkProof(target)`,
+ * `{ checked, failed }`, `unavailable` from a stand-in). Resolves to `{ outcome, checked, failed,
+ * error }`, `outcome` being `held` (it checked at least one proof and none failed), `failed` (a
+ * proof no longer checks: the session dropped it and works the result out another way),
+ * `nothing` (no proof behind this here), `unavailable` or `error`.
+ */
+export async function runCheckProof(checkProof) {
+  let answer;
+  try { answer = await checkProof(); } catch (e) {
+    return Object.freeze({ outcome: 'error', checked: 0, failed: 0, error: String(e?.message ?? e) });
+  }
+  const checked = count(answer?.checked), failed = count(answer?.failed);
+  const outcome = failed > 0 ? 'failed' : checked > 0 ? 'held' : answer?.unavailable === true ? 'unavailable' : 'nothing';
+  return Object.freeze({ outcome, checked, failed, error: null });
+}
+
+/** What a proof re-check found, in plain words. */
+export function checkProofSummary(run) {
+  switch (run?.outcome) {
+    case 'held':
+      return `The proof checks again: your browser checked ${run.checked === 1 ? 'it' : `all ${run.checked}`} once more and ${run.checked === 1 ? 'it holds' : 'they hold'}.`;
+    case 'failed':
+      return `${run.failed === 1 ? 'A proof' : `${run.failed} proofs`} behind this no longer ${run.failed === 1 ? 'checks' : 'check'}. Your browser dropped ${run.failed === 1 ? 'it' : 'them'} and works the result out another way.`;
+    case 'nothing':
+      return 'There is no proof behind this result in your browser to check again.';
+    case 'unavailable':
+      return 'Your browser cannot check proofs again yet: its Chronolog version lacks it. The result stays as it was.';
+    default:
+      return `The proof check could not finish${run?.error ? `: ${run.error}` : ''}. Nothing changed.`;
   }
 }
 
@@ -223,7 +304,7 @@ export function explainCosts(costs) {
   const figures = Object.freeze({
     downloaded, fetches: n('fetches'), nodes: n('nodes'), programs: n('instantiations'),
     ranHere: n('executedSteps'), trusted: n('trustedSteps'), proved: n('provenSteps'), checked: n('verifiedSteps'),
-    overturned: n('overturnedSteps'), waiting: n('pendingSteps'),
+    overturned: n('overturnedSteps'), waiting: n('pendingSteps'), fuel: n('fuel'),
   });
   const clauses = [];
   clauses.push(downloaded === null ? 'downloads are not counted here yet' : `you downloaded ${formatBytes(downloaded)}`);
@@ -237,6 +318,7 @@ export function explainCosts(costs) {
   let sentence = clauses.join('; ');
   sentence = sentence.charAt(0).toUpperCase() + sentence.slice(1) + '.';
   if (figures.overturned) sentence += ` ${plural(figures.overturned, 'signed step')} turned out wrong when checked.`;
+  if (figures.fuel) sentence += ` Running and checking steps here used ${figures.fuel.toLocaleString('en')} fuel.`;
   return Object.freeze({ figures, sentence });
 }
 
