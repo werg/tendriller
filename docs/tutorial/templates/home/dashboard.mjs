@@ -5,7 +5,6 @@ import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
-import { createSourceRepo } from '@tendriller/core/source';
 import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
@@ -2665,6 +2664,8 @@ function renderTemplates() {
 async function readTemplates() {
   if (!session) return;
   try {
+    // The source reader loads with the Templates tab, not for every visit
+    const { createSourceRepo } = await import('@tendriller/core/source');
     const repo = createSourceRepo(session);
     let tree = await repo.tree(undefined, { limit: 5000 });
     const commit = tree.commitSha;

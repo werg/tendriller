@@ -76,3 +76,29 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
     destroy() { app?.destroy?.(); pad.remove(); },
   };
 }
+
+/**
+ * A window controller that mounts (`mount()`) the first time its window is shown, or when asked
+ * to open a path. Until then it renders nothing and keeps only the latest update, which it
+ * passes on at mount. A window nobody shows costs nothing.
+ */
+export function mountWhenShown(mount) {
+  let inner = null, destroyed = false, last = [];
+  const ensure = () => {
+    if (!inner && !destroyed) { inner = mount(); inner?.update?.(...last); }
+    return inner;
+  };
+  return {
+    get mounted() { return Boolean(inner); },
+    visibility(shown) {
+      if (shown) ensure();
+      inner?.visibility?.(shown);
+    },
+    update(...args) { last = args; inner?.update?.(...args); },
+    fit() { inner?.fit?.(); },
+    focus(...args) { return ensure()?.focus?.(...args); },
+    openPath(...args) { return ensure()?.openPath?.(...args); },
+    flush(...args) { return inner?.flush?.(...args) ?? Promise.resolve(); },
+    destroy() { destroyed = true; inner?.destroy?.(); },
+  };
+}
