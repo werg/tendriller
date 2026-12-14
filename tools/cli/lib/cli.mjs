@@ -380,7 +380,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       const binary = asBinary ? await upgradeStandaloneBinary(flags, signal, { workspaceRoot: targetRoot, check: checkOnly || planOnly }) : null;
       const { existsSync: present } = await import('node:fs');
       const { join: joinPath } = await import('node:path');
-      const kitWorkspace = Boolean(flags.kit) || present(joinPath(targetRoot, 'composition.json'));
+      const kitWorkspace = flags.kit !== undefined || present(joinPath(targetRoot, 'composition.json'));
       if (asBinary && !kitWorkspace) return { upgraded: Boolean(binary?.upgraded), workspace: targetRoot, binary,
         ...(binary?.upgraded ? { next: 'The new tendril binary is in place; restart a running tendril agent run so it uses it.' } : {}) };
       const upgraded = await upgradeWorkspace(targetRoot, {
