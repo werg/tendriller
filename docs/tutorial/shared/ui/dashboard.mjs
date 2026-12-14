@@ -193,14 +193,16 @@ export function mountDashboardShell(container, {
     freshLabel.textContent = text;
   };
 
-  // The public session supplies the connected-peer COUNT and its status stream. The count says links exist, not
-  // which remote peer is present. A separately supplied participation controller adds reconnect phase and error.
+  // The public session says whether it reaches the host (`online`) and how many devices it is linked to
+  // directly (`connectedPeers`), not who is there. A separately supplied participation controller adds
+  // reconnect phase and error.
   let offParticipation = () => {};
   if (session?.onStatus) {
     let sessionStatus = session.status ?? null, linkStatus = participation?.status ?? null;
     const apply = () => {
       const peers = sessionStatus?.connectedPeers ?? 0;
-      if (peers > 0) setStatus('ok', `Live · ${peers} peer${peers === 1 ? '' : 's'}`);
+      if (peers > 0) setStatus('ok', `Live · direct to ${peers} device${peers === 1 ? '' : 's'}`);
+      else if (sessionStatus?.online === true) setStatus('ok', 'Live');
       else if (linkStatus?.phase === 'connecting' || linkStatus?.phase === 'recovering') setStatus('warn', 'Reconnecting…');
       else setStatus('alert', linkStatus?.error ? `Offline (${linkStatus.error})` : 'Offline');
     };

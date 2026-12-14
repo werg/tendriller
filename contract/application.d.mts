@@ -84,7 +84,10 @@ export interface ApplicationStatus {
   readonly canAuthor: boolean;
   readonly phase: 'ready' | 'awaiting-keys' | 'closed';
   readonly database: 'idle' | 'opening' | 'ready' | 'failed' | 'closed';
+  /** Devices this session is linked to directly (peer mesh), one per device; the log service is not counted. */
   readonly connectedPeers: number;
+  /** Whether the session reaches the page's log service. */
+  readonly online?: boolean;
   readonly pendingOperations: number;
   readonly materializationError: string | null;
 }

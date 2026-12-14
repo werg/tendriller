@@ -55,7 +55,7 @@ export function mountDevTelemetry({
   };
 
   const connected = () => {
-    return (session.status?.connectedPeers ?? 0) > 0;
+    return session.status?.online === true || (session.status?.connectedPeers ?? 0) > 0;
   };
 
   const emit = async payload => {

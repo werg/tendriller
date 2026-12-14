@@ -116,7 +116,7 @@ durable retry queue of old sensor readings.
 
 A resolved `send` means the frame left this device, not that a particular member received it.
 For on-demand answers use the starter's `shared/helpers/signal-request.mjs`: it waits until
-`session.status.connectedPeers` reports the log service reachable, re-sends the same request ID
+`session.status.online` reports the log service reachable or `session.status.connectedPeers` reports a direct link, re-sends the same request ID
 until the complete reply arrives, and splits and reassembles replies larger than one signal. While
 new pieces arrive, retries wait. The authenticated reply from the named member is what proves the
 answerer.
