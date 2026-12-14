@@ -42,7 +42,15 @@ const MAX_WINDOWS_PER_GUEST = 4;
 const MAX_FORKS = 16;
 const MAX_FORKS_PER_USER = 8;
 const MAX_FORKS_PER_GUEST = 2;
-const MAX_GENESIS_CHARS = 16384;
+// A branch genesis carries the parent's post-quantum keys and finality policy: about 21 KB for a
+// Desktop page, so a record allows 64 KB
+const MAX_GENESIS_CHARS = 65536;
+// A fork record as readers see it: its genesis parsed (kept as JSON text, see recordFork)
+const openedFork = f => {
+  let genesis = null;
+  try { genesis = typeof f.genesis === 'string' ? JSON.parse(f.genesis) : f.genesis; } catch {}
+  return { ...f, genesis };
+};
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs']);
@@ -391,9 +399,14 @@ const implementation = {
     if (input.action === 'recordFork') {
       const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : '';
       const name = typeof input.name === 'string' ? input.name.trim() : '';
-      const genesis = input.genesis;
-      let size = Infinity;
-      try { size = JSON.stringify(genesis).length; } catch {}
+      // The genesis is JSON text, in the command and in the state: as an object its cas:
+      // references (the parent's own authority rules and roles) would be content the log must
+      // hold. Readers get it parsed (the wm query).
+      let genesis = null, size = Infinity;
+      if (typeof input.genesis === 'string') {
+        size = input.genesis.length;
+        try { genesis = JSON.parse(input.genesis); } catch {}
+      }
       if (!id || !name || name.length > 80 || typeof input.branch !== 'string' || !HEX64_RE.test(input.branch) ||
           !genesis || typeof genesis !== 'object' || Array.isArray(genesis) || genesis.logId !== input.branch || size > MAX_GENESIS_CHARS ||
           (input.moment != null && (typeof input.moment !== 'string' || !HEX64_RE.test(input.moment))))
@@ -404,7 +417,7 @@ const implementation = {
         if (mine >= (isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER)) return {ok:false,code:'wm:fork_limit'};
       }
       if (Object.keys(cur.forks).length >= MAX_FORKS) return {ok:false,code:'wm:fork_limit'};
-      cur.forks[id] = {id,name,branch:input.branch,genesis,moment:input.moment ?? null,maker:who,author:String(tx.author),at,opId:tx.opId};
+      cur.forks[id] = {id,name,branch:input.branch,genesis:input.genesis,moment:input.moment ?? null,maker:who,author:String(tx.author),at,opId:tx.opId};
       return {ok:true,state:cur};
     }
     if (input.action === 'discardFork') {
@@ -445,8 +458,8 @@ const implementation = {
       apps: cur.apps, packages:cur.packages,
       builds: cur.builds,
       buildList,
-      forks: cur.forks,
-      forkList: Object.values(cur.forks).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      forks: Object.fromEntries(Object.entries(cur.forks).map(([id, f]) => [id, openedFork(f)])),
+      forkList: Object.values(cur.forks).map(openedFork).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
     };
   },
 };
