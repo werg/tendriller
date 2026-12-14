@@ -127,6 +127,26 @@ test('an interrupted run is not signed, and files a cell writes publish with it'
   assert.equal(desk.log.submitted.length, signed);
 });
 
+test('Interrupt aborts the run this device prepares: its signal reaches the preview and the write, and an aborted write is an interrupt', async () => {
+  const desk = fakeDesktop();
+  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const stop = new AbortController();
+  const first = await run({ op: 'execute', cell: 'a', source: 'x' }, { signal: stop.signal });
+  const cellPreviews = desk.log.simulated.filter(submission => submission.updates[0].command === 'deliver');
+  const cellWrites = desk.log.submitted.filter(({ updates }) => updates[0].command === 'deliver');
+  assert.ok(cellPreviews.length > 0 && cellPreviews.every(submission => submission.signal === stop.signal), 'the cell\'s preview gets the signal');
+  assert.ok(cellWrites.length === 1 && cellWrites[0].options.signal === stop.signal, 'the cell\'s write gets the signal');
+  // The user interrupts while the device prepares the write (a one-shot run on the run lane).
+  const signed = desk.log.submitted.length;
+  const submit = desk.deps.submit;
+  desk.deps.submit = async (mode, updates, options) => { stop.abort(); throw options.signal.reason; };
+  const interrupted = await notebookKernels(desk.deps)({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'b', source: 'y', named: first.kernel }, { signal: stop.signal })
+    .then(() => null, error => error);
+  assert.equal(interrupted?.code, 'kernel:interrupted', 'an aborted write is an interrupt, not a failure');
+  assert.equal(desk.log.submitted.length, signed);
+  desk.deps.submit = submit;
+});
+
 test('a run names who ran it and its signed operation, and a large plot is stored on the shared drive by sha256', async () => {
   const desk = fakeDesktop();
   const drive = new Map();

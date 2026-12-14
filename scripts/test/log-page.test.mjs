@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { keyFingerprint as chronologKeyFingerprint } from '@chronolog/peer-session';
-import { bindPageTopics, followNotaryFinality, pageDerive, pageLogDomains, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { bindPageTopics, followNotaryFinality, pageDerive, pageLogDomains, pageRunOptions, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
@@ -104,6 +104,23 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
     assert.deepEqual(other.app.topic('notes').map(n => n.text), ['hello']);
     for (const s of [owner, other]) await s.app.close();
   }
+});
+
+test('pageRunOptions: a page adds its run lane and a lazy proof verifier to whom it believes, and loads nothing', () => {
+  let loads = 0;
+  const loadVerifier = async () => { loads++; return new Uint8Array(); };
+  const runLane = { run: async () => null, close() {} };
+  const submitters = pageDerive('submitters');
+  const options = pageRunOptions(submitters, { runLane, processProofs: { loadVerifier } });
+  assert.deepEqual(options.policy, submitters.policy);
+  assert.equal(options.attest, true);
+  assert.equal(options.runLane, runLane);
+  assert.equal(options.processProofs.loadVerifier, loadVerifier);
+  assert.equal(options.processProofs.verifierWasm, undefined);
+  assert.equal(loads, 0, 'opening a page fetches no verifier');
+  assert.deepEqual(pageRunOptions(null, { runLane }).policy, { mode: 'execute' }, 'a page that names no policy executes, as before');
+  assert.equal(pageRunOptions(submitters, {}), submitters);
+  assert.equal(pageRunOptions(null), null);
 });
 
 test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', async () => {

@@ -472,7 +472,11 @@ const boot = async () => {
   const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: 'os', ...params }]);
   const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: 'os', ...params }]);
 
-  const simulateSubmission = (mode, submission) => session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
+  // A port cannot carry an AbortSignal through an extension call, so an abortable shared preview by
+  // a member goes to the session's own simulate (its run stops at once on the Worker's run lane).
+  const simulateSubmission = (mode, { signal, ...submission }) => mode === 'shared' && signal && member
+    ? session.simulate({ domain: 'os', ...submission, signal })
+    : session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
   let notebookKernel = null;
   let egress = null;
@@ -721,8 +725,12 @@ const boot = async () => {
     // The latest result's badge and "Who ran what", read only while shown (trust-ui.mjs)
     const trustStrip = win.isLocal ? null : desktopTrust.shellStrip(body, { windowId: win.id, visible: () => !document.hidden,
       rows: () => snapshot.journals?.find(s => s.id === stream)?.rows ?? [] });
+    // Ctrl-C while a command runs aborts it: a one-shot run stops at once on the Worker's run lane,
+    // and nothing is signed or recorded.
+    let running = null;
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
+      onInterrupt: () => running?.abort(),
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       placeholder: win.isLocal ? 'Type a command (private to this browser)…' : 'Type a command (everyone here sees it)…',
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
@@ -893,8 +901,19 @@ const boot = async () => {
           claims: buildClaims, onBuild: build => desktopTrust.onBuild(build) })
           .then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
 
+        const stop = running = new AbortController();
+        let res;
+        try {
+          res = win.isLocal
+            ? await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch, signal: stop.signal })
+            : await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal });
+        } catch (error) {
+          if (!stop.signal.aborted) throw error;
+          return say('^C Stopped. Nothing was recorded.');
+        } finally {
+          if (running === stop) running = null;
+        }
         if (win.isLocal) {
-          const res = await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch });
           if (res.cwd) cwd = res.cwd;
           term.appendBlock({
             command: cmd,
@@ -906,7 +925,6 @@ const boot = async () => {
           noteBuild(res);
           return;
         }
-        const res = await runShell(execCmd, { cwd, env: envOpt });
         if (res.cwd) cwd = res.cwd;
 
         term.appendBlock({
