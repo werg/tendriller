@@ -2,6 +2,8 @@ import { desktopIndex } from './startup.mjs';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
+import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
+import { reducedMotion, sound } from './desktop-design.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -317,7 +319,7 @@ const boot = async () => {
     return { wm, journals, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
   }
 
-  const reportError = error => { $('status').textContent = error?.message ?? String(error); };
+  const reportError = error => { $('status').textContent = error?.message ?? String(error); sound('error'); };
 
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
@@ -582,19 +584,20 @@ const boot = async () => {
 
   function activeWindowId(all) {
     if (localFocusedId && all.some(w => w.id === localFocusedId)) return localFocusedId;
-    return all.length ? all[all.length - 1].id : null;
+    return all.findLast(w => !minimized.has(w.id))?.id ?? null;
   }
 
   function revealWindow(id, { focusInput = false } = {}) {
     const entry = mounted.get(id);
     if (!entry?.el) return;
-    entry.el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    entry.el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
     if (focusInput) entry.controller?.focus?.();
   }
 
   // Shared app windows this visitor chose to open here (a tab, Open, a link). Others show their
   // latest signed step without loading the app (observed-window.mjs).
   const openedHere = new Set();
+  const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   const partHere = win => partOfWindow(win, { opened: openedHere,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
@@ -604,6 +607,7 @@ const boot = async () => {
     target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
   function focusAnyWindow(win) {
     if (win.kind === 'gui') openedHere.add(win.id);
+    minimized.delete(win.id);
     localFocusedId = win.id;
     announceSelf('focused', { path: win.id, summary: win.title });
     syncWindows();
@@ -1138,6 +1142,8 @@ const boot = async () => {
         newlyArrived.push(w.id);
       }
     }
+    // A window this visitor just opened (a click or key moments ago), not a room loading or a peer's window.
+    if (newlyArrived.length && lastNavSig && navigator.userActivation?.isActive) sound('open');
     for (const id of [...knownWinIds]) {
       if (!activeIds.has(id)) knownWinIds.delete(id);
     }
@@ -1165,7 +1171,7 @@ const boot = async () => {
       stageOrder.push(...stageSlots);
     } else {
       for (const id of [focused, ...stageSlots, ...mruWindowIds, ...all.map(w => w.id).reverse()]) {
-        if (id && activeIds.has(id) && !stageOrder.includes(id)) {
+        if (id && activeIds.has(id) && !stageOrder.includes(id) && (id === focused || !minimized.has(id))) {
           stageOrder.push(id);
           if (stageOrder.length >= maxVisible) break;
         }
@@ -1233,6 +1239,8 @@ const boot = async () => {
             const label = document.createElement('span');
             label.textContent = displayTitle(win);
             tab.title = `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'}`;
+            tab.setAttribute('aria-label', tab.title + (minimized.has(win.id) ? ' · minimized' : ''));
+            if (isActive) tab.setAttribute('aria-current', 'true');
             tab.append(createIcon(iconKey(win), label.textContent), label);
             tab.onclick = () => focusAnyWindow(win);
             return tab;
@@ -1247,7 +1255,7 @@ const boot = async () => {
         entry.controller.destroy?.();
         entry.presenceUi?.destroy();
         entry.group?.close();
-        entry.el.remove();
+        removeWindowAnimated(entry.el);
         mounted.delete(id);
       }
     }
@@ -1262,6 +1270,7 @@ const boot = async () => {
         const el = document.createElement('section');
         el.className = `wm-window ${win.isLocal ? 'local' : 'shared'}`;
         el.dataset.winId = win.id;
+        el.tabIndex = -1;
         el.dataset.winKind = win.kind;
         if (win.appName) el.dataset.appName = win.appName;
         if (win.pid) el.dataset.pid = win.pid;
@@ -1529,6 +1538,7 @@ const boot = async () => {
         entry.maxBtn.setAttribute('aria-label', entry.maxBtn.title);
       }
       entry.titleSpan.textContent = displayTitle(win);
+      entry.el.setAttribute('aria-label', `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'} window`);
       const proc = procOf(win);
       if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot ||
         Boolean(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
@@ -1984,6 +1994,56 @@ const boot = async () => {
     onFullscreenToggle: fitVisibleWindows,
     toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
+  });
+  // Keyboard access to the window manager: Alt+Shift keys, help, split divider (desktop-a11y.mjs)
+  const narrow = () => matchMedia('(max-width: 860px)').matches;
+  const wmFocus = id => {
+    const win = allWindows().find(w => w.id === id);
+    if (!win) return;
+    focusAnyWindow(win);
+    const entry = mounted.get(id);
+    if (!entry) return;
+    entry.controller?.focus?.();
+    if (!entry.el.contains(document.activeElement)) entry.el.focus({ preventScroll: true });
+  };
+  mountDesktopA11y({
+    list: () => allWindows().map(w => ({ id: w.id, title: displayTitle(w) })),
+    focusedId: () => activeWindowId(allWindows()),
+    focus: wmFocus,
+    fit: fitVisibleWindows,
+    openPalette: () => dock.togglePalette(),
+    maximize(id) {
+      localFocusedId = id;
+      localLayout = localLayout === 'focus' ? 'grid' : 'focus';
+      syncWindows();
+      fitVisibleWindows();
+    },
+    minimize(id) {
+      animateMinimize(mounted.get(id)?.el, document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
+      minimized.add(id);
+      stageSlots = stageSlots.filter(x => x !== id);
+      const ids = new Set(allWindows().map(w => w.id));
+      localFocusedId = mruWindowIds.find(x => x !== id && ids.has(x) && !minimized.has(x)) ?? null;
+      syncWindows();
+      if (localFocusedId) wmFocus(localFocusedId);
+      else document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`)?.focus();
+    },
+    move(id, side) {
+      const other = stageSlots.find(x => x !== id);
+      if (!other || narrow()) return false;
+      stageSlots = side === 'left' ? [id, other] : [other, id];
+      localFocusedId = id;
+      localLayout = 'grid';
+      syncWindows();
+      fitVisibleWindows();
+      return true;
+    },
+    close(id) {
+      const button = mounted.get(id)?.closeBtn;
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    },
   });
 
   for (const id of queuedControls) {
