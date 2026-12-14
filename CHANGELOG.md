@@ -9,6 +9,20 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Fix: verified-poll shows the asked question, and a device admitted after the page opened can
+  vote.** The page read the poll query's envelope instead of its value ("No question yet" for owner
+  and visitors), and decided once at open whether the device may vote, so the owner of a newly
+  claimed page could not vote until a reload. The kit and the starter now ship
+  `templates/verified-poll/view.mjs`, which the page imports.
+- **Fix: no refused reads of a page's key-group domains.** On Chronolog batch5 (which includes
+  6e3594cb and d941798e) a page following another page's outbox reads only its public domains, and a
+  session asks for a key-group domain only while the log names it a reader. A visitor of a verified
+  poll (and every page following one) no longer sends a refused `pullAfter` of `g-ballots` on every
+  sync (`PULL_UNAUTHORIZED:REQUEST_UNAUTHORIZED:read`).
+- **`page_observation_prove` finds RISC Zero's `r0vm`** (RISC0_SERVER_PATH, PATH, then
+  `$CARGO_HOME/bin`) and refuses with `page_prover_unavailable` before reading any witness when
+  there is none; a failing prover's message names its error, not only its stack.
+
 - **A branch restricted to an organization group opens for that group's members.** The host's
   member records named only each device's account, so a branch read rule by group (`read.groups`,
   `tendril ... --read-groups`) let nobody but administrators in. A member's record now carries the
