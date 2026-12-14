@@ -1,12 +1,21 @@
 # Performance findings, December 2026 (Track Q)
 
-Measured 2026-12-13 on a shared, heavily loaded development machine (i7-1360P, 16 threads,
-30 GB; load average 14-50 from other agents' builds and provers throughout). **Every wall time
-here was taken under heavy load** and is not a quiet-machine number; A and B were interleaved so
-they share the load, and the ranking leans on deterministic counts (requests, bytes, signatures,
-hashing, reducer calls), which do not depend on load. Chronolog-specific items are also in
-chronolog `docs/PERFORMANCE.md` and Chronolog OS items in chronolog-os `docs/PERFORMANCE.md`
-(both on branch `perf-harness`).
+Measured 2026-12-13/14 on a shared development machine (i7-1360P, 16 threads, 30 GB) that other
+agents' builds and provers kept loaded. Until about 23:00 the load average was 14-50; after that
+it was mostly 2-12. **No wall time here is a quiet-machine number.** Each run's load is in the
+table below, and the heavy-load runs are labelled as such. A and B ran back to back so they
+share the load. The ranking leans on deterministic counts (requests, bytes, signatures, hashing,
+reducer calls), which do not depend on load. Chronolog-specific items are also in chronolog
+`docs/PERFORMANCE.md`, and Chronolog OS items in chronolog-os `docs/PERFORMANCE.md` (both on
+branch `perf-harness`).
+
+**Top items.** (1) Without working WebRTC links the mesh ping-pongs rendezvous through the relay,
+260 signed POSTs per member-minute while idle. Reproduced and fixed in chronolog (48a973ba).
+(2) A large page's warm reopen refolds its whole history (25 s at 2,000 operations). Past the
+tab's 30 s boot timeout it never opens; the candidate's second reopen looped. (3) Rendezvous
+frames are signed HTTP POSTs during log open: warm reload +48 % on the candidate, desktop warm
+reload 1.6 s -> 7.2 s. (4) Change notices still make every member pull. An active page's bill is
+77-87 % Durable Object duration, because its pushes keep the object awake.
 
 Builds compared:
 
@@ -499,13 +508,18 @@ extensions".
 ## Not measured, and how to finish
 
 - **Disk full.** From about 23:05 to 23:18 the machine's only filesystem had 0.6-0.7 GB free of
-  926 GB (not this track's files). The first profiled int run failed in setup (`SQLITE_FULL`) and
-  was repeated (ab-int-2b) once space came back; the remaining runs were queued behind a 5 GB
-  free-space gate in
-  `ab.sh`: mesh without WebRTC (`--no-links`), mesh on base, the reduced large page with phone
-  throttling on both builds, the mesh run with the push-counting cost model (to refresh the USD
-  budgets and the 12-member formation time), the 3-run desktop A/B, and kept-world warm profiles
-  for source-level names (the page worker is minified). Each command is in the table at the top.
+  926 GB (not this track's files). The first profiled int run failed in setup (`SQLITE_FULL`)
+  and was repeated (ab-int-2b). The queued runs went behind a 5 GB free-space gate and all ran
+  afterwards.
+- **Source-level profile names.** The page worker bundle is minified, so profiles name
+  categories and functions (`reduce`, `decode`, `sign`), not source lines.
+- **The chronolog mesh fix in the browser.** 48a973ba is measured in-process only. The browser
+  numbers need a Tendriller pin bump; then rerun `mesh.mjs --no-links`.
+- **Chronolog checks ran on Node 22** (the agent's environment), not Node 24. The `peers`
+  mutation group could not run as a whole: a pre-existing entry's find string is ambiguous since
+  13e216d9. The new mutation was applied by hand.
+- **Desktop and large runs have 2-3 samples per step,** so their p-values cannot go below 0.1.
+  Their counts (requests, signatures, reducer calls) are the evidence.
 - **`chronolog-no-notary` (n2).** Not ready during this session. Run the same commands with
   `--root ~/tendriller-n2`; with no notary, `bench:finality` must stay at or below 13 and the
   desktop `shared app window` and file saves must complete (they hung before 64955482/21aba284).
