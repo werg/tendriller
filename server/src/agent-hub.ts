@@ -18,6 +18,8 @@ import { AGENT_ID_RE, AGENT_TOKEN_RE, TENDRIL_ID_RE } from './ids';
 export const HUB_PATHS = new Set(['setup/watch']);
 export const HUB_LIMITS = Object.freeze({ streams: 64, pathBytes: 8192, frameBytes: 1024 * 1024, protocols: 8, queuedFrames: 256 });
 const AGENT_TAG = 'agent';
+// At most this many broadcast pages answer one hello (listMax notices each); later ones arrive on the next poll
+const HELLO_BROADCAST_PAGES = 8;
 const PROTOCOL_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,256}$/;
 
 interface HubAttachment {
@@ -316,14 +318,21 @@ export class AgentHub extends DurableObject<Env> {
     const since = Number.isSafeInteger(frame.last_broadcast_seq) && (frame.last_broadcast_seq as number) >= 0
       ? (frame.last_broadcast_seq as number) : 0;
     try {
-      const feed = await listActiveBroadcasts(this.env, { audience: 'agents', since });
-      this.send({
-        t: 'broadcasts',
-        issuer: feed.issuer,
-        keys: feed.keys,
-        latest_seq: feed.latest_seq,
-        broadcasts: feed.broadcasts,
-      }, ws);
+      // Every page after the agent's cursor, one frame each (the first even when empty: it names
+      // the issuer, keys and latest sequence number); the agent advances its cursor per frame
+      for (let after = since, page = 0; page < HELLO_BROADCAST_PAGES; page++) {
+        const feed = await listActiveBroadcasts(this.env, { audience: 'agents', since: after });
+        if (page > 0 && !feed.broadcasts.length) break;
+        this.send({
+          t: 'broadcasts',
+          issuer: feed.issuer,
+          keys: feed.keys,
+          latest_seq: feed.latest_seq,
+          broadcasts: feed.broadcasts,
+        }, ws);
+        if (!feed.broadcasts.length || feed.latest_seq <= after) break;
+        after = feed.latest_seq;
+      }
     } catch { /* non-fatal */ }
   }
 

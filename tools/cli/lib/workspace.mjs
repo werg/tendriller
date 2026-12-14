@@ -930,6 +930,8 @@ function hasExplicitVersionMatch(match) {
  * in `active`, with its full signed text, until it is acknowledged, expires or stops matching.
  * Delivery never acknowledges; only `tendril broadcasts --ack ID` does. `all` refetches from 0.
  */
+// Pages one `tendril broadcasts` reads at most (the feed's listMax notices each)
+const BROADCAST_SYNC_PAGES = 20;
 export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, now = Date.now() } = {}) {
   const client = await workspace.client();
   const [versions, state] = await Promise.all([
@@ -941,12 +943,17 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, 
     const fetchedKeys = await client.broadcastKeys({ signal });
     if (fetchedKeys.keys.length) trustedKeys = fetchedKeys.keys;
   } catch { /* fall back to cached trusted keys */ }
-  const feed = await client.broadcasts({
-    audience: 'agents',
-    since: all ? 0 : (state.lastSeq ?? 0),
-    verifyKeys: trustedKeys,
-    signal,
-  });
+  // The feed pages forward from the cursor: read pages until one comes back empty
+  const feed = { issuer: null, latest_seq: all ? 0 : (state.lastSeq ?? 0), verified: [], rejected: [] };
+  for (let page = 0; page < BROADCAST_SYNC_PAGES; page++) {
+    const next = await client.broadcasts({ audience: 'agents', since: feed.latest_seq, verifyKeys: trustedKeys, signal });
+    feed.issuer = next.issuer;
+    feed.verified.push(...next.verified);
+    feed.rejected.push(...next.rejected);
+    const advanced = next.latest_seq > feed.latest_seq;
+    feed.latest_seq = Math.max(feed.latest_seq, next.latest_seq);
+    if (!(next.broadcasts ?? next.verified).length || !advanced) break;
+  }
   const signedById = new Map();
   for (const item of state.items) {
     const signed = item?.signed;

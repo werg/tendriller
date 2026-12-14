@@ -4,7 +4,7 @@ import { agentReq, BASE, create, createAgent, inDO, req } from "./helpers";
 import { HUB_PROTOCOL } from "../src/agents";
 import { sha256Hex } from "../src/ids";
 import { generateBroadcastKeyPair, verifyBroadcastSignature, type BroadcastPublicKey, type SignedBroadcast } from "../../contract/broadcasts.mjs";
-import { publicBroadcastKeys } from "../src/broadcasts";
+import { listActiveBroadcasts, publicBroadcastKeys } from "../src/broadcasts";
 import type { Env } from "../src/env";
 
 async function adminCookie(provider = "github", subject = "broadcast-admin-1"): Promise<string> {
@@ -100,12 +100,41 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     expect(etag).toBeTruthy();
     const feed = await feedRes.json() as { issuer: string; latest_seq: number; broadcasts: SignedBroadcast[] };
     expect(feed.broadcasts.some(b => b.payload.id === created.payload.id)).toBe(true);
+    // More notices are active than one page holds (the bundled release notices too): a reader that
+    // advances to latest_seq reads every one of them, in order, once, and ends on an empty page.
+    const read = [...feed.broadcasts];
+    let cursor = feed.latest_seq;
+    for (let pages = 0; ; pages++) {
+      expect(pages).toBeLessThan(20);
+      const page = await (await req(`/api/broadcasts?audience=agents&since=${cursor}`, { anonymous: true })).json() as { latest_seq: number; broadcasts: SignedBroadcast[] };
+      if (!page.broadcasts.length) { expect(page.latest_seq).toBe(cursor); break; }
+      expect(page.broadcasts[0].payload.seq).toBeGreaterThan(cursor);
+      read.push(...page.broadcasts);
+      cursor = page.latest_seq;
+    }
+    const seqs = read.map(b => b.payload.seq);
+    expect(seqs).toEqual([...new Set(seqs)].sort((a, b) => a - b));
+    // The same, three to a page: a cursor reader gets every active notice; a snapshot the newest three
+    const active = (await env.ACCOUNTS.prepare(`SELECT seq, audiences FROM system_broadcasts
+      WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND signature_b64 != '' ORDER BY seq`).bind(Date.now()).all<{ seq: number; audiences: string }>())
+      .results.filter(row => (JSON.parse(row.audiences) as string[]).includes("agents")).map(row => row.seq);
+    expect(active.length).toBeGreaterThan(3);
+    expect(seqs).toEqual(active);
+    const paged: number[] = [];
+    for (let after = 0, pages = 0; ; pages++) {
+      expect(pages).toBeLessThan(100);
+      const page = await listActiveBroadcasts(env as unknown as Env, { audience: "agents", since: after, limit: 3 });
+      expect(page.broadcasts.length).toBeLessThanOrEqual(3);
+      if (!page.broadcasts.length) break;
+      paged.push(...page.broadcasts.map(b => b.payload.seq));
+      after = page.latest_seq;
+    }
+    expect(paged).toEqual(active);
+    const snapshot = await listActiveBroadcasts(env as unknown as Env, { audience: "agents", limit: 3 });
+    expect(snapshot.broadcasts.map(b => b.payload.seq)).toEqual(active.slice(-3));
 
     const notMod = await req("/api/broadcasts?audience=agents", { anonymous: true, headers: { "If-None-Match": etag! } });
     expect(notMod.status).toBe(304);
-
-    const afterSeq = await (await req(`/api/broadcasts?audience=agents&since=${feed.latest_seq}`, { anonymous: true })).json() as { broadcasts: SignedBroadcast[] };
-    expect(afterSeq.broadcasts).toEqual([]);
 
     // Status page surfaces dashboard/page_all notices.
     const statusHtml = await (await req("/status", { anonymous: true })).text();
@@ -163,10 +192,15 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     expect(wsRes.status).toBe(101);
     const socket = wsRes.webSocket!;
     socket.accept();
+    // Hello answers with every page after the agent's cursor, one frame each: read them until the
+    // cursor passes the new notice, as an agent advances its cursor
     const received = new Promise<Record<string, unknown>>(resolve => {
+      const pages: SignedBroadcast[] = [];
       socket.addEventListener("message", event => {
         const frame = JSON.parse(String(event.data)) as Record<string, unknown>;
-        if (frame.t === "broadcasts") resolve(frame);
+        if (frame.t !== "broadcasts") return;
+        pages.push(...frame.broadcasts as SignedBroadcast[]);
+        if ((frame.latest_seq as number) >= created.payload.seq) resolve({ ...frame, broadcasts: pages });
       });
     });
     socket.send(JSON.stringify({
