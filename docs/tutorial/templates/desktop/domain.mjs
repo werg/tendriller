@@ -452,7 +452,9 @@ export default {
       return {ok:false,code:'journal:directory_changed'};
     const {operationId,user,command,result} = row;
     const clip = value => value.length <= 4096 ? value : value.slice(0,4096) + '…';
+    // The fact id and time make each line's provenance: which fact, when (a moment link's \`t\`).
     const entry = {operationId, user, command:{cmd:clip(command.cmd),cwd:command.cwd},
+      by:String(tx.author), ...(typeof row.opId === 'string' ? {opId:row.opId} : {}), ...(Number.isSafeInteger(row.timeMs) ? {at:row.timeMs} : {}),
       result:{cwd:result.cwd,stdout:clip(result.stdout),stderr:clip(result.stderr),exitCode:result.exitCode}};
     const next = [...rows, entry].slice(-64);
     let remaining = 32768;
