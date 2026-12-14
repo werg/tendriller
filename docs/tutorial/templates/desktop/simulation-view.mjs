@@ -574,6 +574,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     } catch (e) { report(e); } finally { btn('verify').disabled = false; }
   };
 
+  // A spectator's engine parked while its window is off stage (visibility below).
+  let parked = false;
   function update(w) {
     const prior = current;
     current = w;
@@ -581,7 +583,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (next !== seat && (joined || next < 0)) {
       seat = joined ? next : -1;
       root.dataset.seat = String(seat);
-      void play();
+      if (!parked || seat >= 0) {
+        parked = false;
+        void play();
+      }
     } else if (live?.update && w.sim !== prior.sim) live.update(w);
     else if (live?.update && w.seats !== prior.seats) live.update(w);
     renderSeats();
@@ -590,8 +595,21 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   renderSeats();
   root.dataset.seat = '-1';
   void play();
+  // Lazy by default: a spectator's engine stops while the window is off stage and boots again from
+  // the newest snapshot when it is shown. A seated player keeps running: the match needs its inputs.
+  function visibility(visible) {
+    if (!visible && seat < 0 && live) {
+      parked = true;
+      stop();
+      status.textContent = 'Paused while the window is hidden';
+    } else if (visible && parked) {
+      parked = false;
+      void play();
+    }
+  }
   return {
     update,
+    visibility,
     flush: async () => {},
     destroy() {
       closed = true;

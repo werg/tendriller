@@ -4,9 +4,10 @@ import { desktopLinkPath } from './desktop-links.mjs';
 
 const bytes = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
 const names = {matched:'Replay matched', exact:'Edit matched', pending:'Checking…', saved:'Checkpoint',
-  fallback:'Checkpoint only'};
+  fallback:'Checkpoint only', attested:'Signed · not replayed'};
+const signer = point => typeof point?.author === 'string' && point.author ? point.author.replace(/^acct:/u, '').slice(0, 24) : null;
 
-export function mountJournal(panel, app, seek, play) {
+export function mountJournal(panel, app, seek, play, verify = () => {}) {
   const panelBody = panel.querySelector('.local-main');
   const sidebar = document.createElement('aside');
   sidebar.className = 'action-journal';
@@ -20,11 +21,13 @@ export function mountJournal(panel, app, seek, play) {
       <div class="journal-sizes"><span></span><span></span></div>
       <details><summary>What does a match prove?</summary>
         <p>After input settles, the app reports what matters. A replay match compares that result. For standard controls, Desktop tries recent inputs on two disposable copies. Fifteen, the other puzzles and NetHack also have dedicated follow-up checks. An edit match means we rebuilt identical project bytes.</p>
+        <p>A step someone else took arrives as their signed checkpoint. This browser shows it without running the step again. Verify replays it here from its parent and compares the result.</p>
         <p>The checks cover the reported state and the listed actions. Shared windows keep checkpoints in the workspace. Private windows keep them in this browser.</p>
       </details>
     </div>
     <div class="journal-controls">
       <button class="journal-link" hidden title="Copy a link containing only tile numbers">Copy replay link</button>
+      <button class="journal-verify" data-step="verify" hidden title="Replay this step on this device and compare its result">Verify</button>
       <button class="journal-play" data-step="play">▶ Replay this path</button>
     </div>`;
   panelBody.append(sidebar);
@@ -42,6 +45,8 @@ export function mountJournal(panel, app, seek, play) {
   toggle.onclick = () => { preference = true; open = sidebar.hidden; show(); };
   el('.journal-head button').onclick = () => { preference = true; open = false; show(); };
   el('.journal-play').onclick = play;
+  let shownIndex = -1;
+  el('.journal-verify').onclick = () => verify(shownIndex);
   const observer = new ResizeObserver(show);
   observer.observe(panelBody);
   show();
@@ -70,6 +75,10 @@ export function mountJournal(panel, app, seek, play) {
         if (next.href !== url) link.textContent = 'Copy replay link';
         url = next.href;
       }
+      shownIndex = index;
+      const check = el('.journal-verify');
+      check.hidden = action?.verdict !== 'attested' || playing;
+      check.disabled = locked;
       const button = el('.journal-play');
       button.disabled = !playing && (locked || !entry?.parent || !entries.some(e => e.id === entry.parent));
       button.textContent = playing ? '■ Stop playback' : '▶ Replay this path';
@@ -118,6 +127,8 @@ export function mountJournal(panel, app, seek, play) {
         exact:'The edit rebuilt identical saved bytes.',
         fallback:'No confirmed match. The full checkpoint is available.',
         saved:'Choose a step to rewind it. Fork keeps both versions.',
+        attested:(signer(entry) ? 'Signed by ' + signer(entry) + '. ' : 'Signed. ') +
+          'This device shows the saved checkpoint and did not run the step. Verify replays it here.',
       }[action?.verdict || 'saved'];
       const sizes = el('.journal-sizes');
       sizes.hidden = !entry;
