@@ -64,6 +64,18 @@ export function lazyFindings(sources) {
     found.push('desktop/page.mjs: warms an app at start');
   if (!/controller = partHere\(win\) \? live\(\) : mountObservedWindow\(/u.test(desktop))
     found.push('desktop/page.mjs: a shared app window loads without the visitor opening it');
+  if (!/controller = mountWhenShown\(\(\) => mountShellBody\(/u.test(desktop))
+    found.push('desktop/page.mjs: a terminal mounts before it is shown');
+  const packageView = sources.get('desktop/package-view.mjs') ?? '';
+  if (!/if \(head\(\)\) showHead\(\);/u.test(packageView) || !/addEventListener\('toggle'/u.test(packageView))
+    found.push('desktop/package-view.mjs: a package window reads its package or frame while nobody looks');
+  const simulation = sources.get('desktop/simulation-view.mjs') ?? '';
+  if (!/let parked = !shownHere\(\);/u.test(simulation) || !/thumbStops\.push\(whenNearScreen\(/u.test(simulation))
+    found.push('desktop/simulation-view.mjs: a spectator engine or rewind thumbnail runs off screen');
+  if (/^import .*'@tendriller\/core\/(sandbox-build|os-bridge)'/mu.test(sources.get('commons/page.mjs') ?? ''))
+    found.push('commons/page.mjs: every reader loads the build tools');
+  if (/^import .*'@tendriller\/core\/source'/mu.test(sources.get('home/dashboard.mjs') ?? ''))
+    found.push('home/dashboard.mjs: every visit loads the source reader');
   const timeline = sources.get('desktop/app-timeline.mjs') ?? '';
   if (!/document\.hidden\) return 'later';/u.test(timeline))
     found.push('desktop/app-timeline.mjs: an off-screen window remounts for a new point');
@@ -89,6 +101,11 @@ const STATIC_MUTATIONS = [
   ['commons/page.mjs', '  async function derive(view) {\n', '  async function derive(view) {\n    await view.query(SOURCE_TOPIC, { kind: \'refs\' });\n', 'commons/page.mjs: every change reads'],
   ['notes/page.mjs', 'mediaUrls?.destroy()', 'mediaUrls?.close?.()', 'notes/page.mjs: closing keeps its photo URLs'],
   ['desktop/index.html', 'height="768" loading="lazy"', 'height="768" fetchpriority="high"', 'desktop/index.html: image brand-art loads eagerly'],
+  ['desktop/page.mjs', 'controller = mountWhenShown(() => mountShellBody(win, body));', 'controller = mountShellBody(win, body);', 'desktop/page.mjs: a terminal mounts before'],
+  ['desktop/package-view.mjs', 'if (head()) showHead();', 'if (head()) void loadImage();', 'desktop/package-view.mjs: a package window reads'],
+  ['desktop/simulation-view.mjs', 'let parked = !shownHere();', 'let parked = false;', 'desktop/simulation-view.mjs: a spectator engine'],
+  ['commons/page.mjs', '// Build, preview and publish', "import { buildPageOnSandbox } from '@tendriller/core/sandbox-build';\n// Build, preview and publish", 'commons/page.mjs: every reader loads the build tools'],
+  ['home/dashboard.mjs', "import {openHome} from './home-session.mjs';", "import {openHome} from './home-session.mjs';\nimport { createSourceRepo } from '@tendriller/core/source';", 'home/dashboard.mjs: every visit loads'],
   ['notes/page.mjs', "import ", "const counted = new Proxy(WebAssembly.Instance, {}); WebAssembly.Instance = counted;\nimport ", 'notes/page.mjs: counts guests with its own'],
 ];
 
@@ -138,6 +155,12 @@ const BEHAVIOUR_MUTATIONS = [
         return mounts === 0;
       } finally { delete globalThis.document; }
     },
+  },
+  {
+    name: 'a process window nobody shows is not mounted',
+    file: 'docs/tutorial/templates/desktop/observed-window.mjs',
+    from: '      if (shown) ensure();', to: '      ensure();',
+    probe: m => { let mounts = 0; m.mountWhenShown(() => (mounts++, {})).visibility(false); return mounts === 0; },
   },
   {
     name: 'seeing a step does not run it',

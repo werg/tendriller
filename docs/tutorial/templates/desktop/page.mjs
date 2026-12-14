@@ -20,8 +20,8 @@ import {
 } from './desktop-scenes.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
-import { mountObservedWindow, partOfWindow } from './observed-window.mjs';
-import { createDemand } from '@tendriller/kit/helpers/demand';
+import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
+import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { guestName } from './guest-name.mjs';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 
@@ -1409,10 +1409,11 @@ const boot = async () => {
             if (localFocusedId !== win.id) focusAnyWindow(win);
           });
         }
-        else if (win.kind === 'terminal') controller = mountShellBody(win, body);
-        else if (win.kind === 'tui') controller = mountTuiBody(win, body, { onSyncStatus, group });
-        else if (win.kind === 'canvas') controller = mountCanvasBody(win, body, { onSyncStatus, group });
-        else if (win.kind === 'view') controller = mountViewBody(win, body, { onSyncStatus, group });
+        // Process windows mount when first shown (observed-window.mjs)
+        else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body));
+        else if (win.kind === 'tui') controller = mountWhenShown(() => mountTuiBody(win, body, { onSyncStatus, group }));
+        else if (win.kind === 'canvas') controller = mountWhenShown(() => mountCanvasBody(win, body, { onSyncStatus, group }));
+        else if (win.kind === 'view') controller = mountWhenShown(() => mountViewBody(win, body, { onSyncStatus, group }));
         else if (win.kind === 'forks-gallery') controller = mountLazyController(body, async () => {
           const { mountPageForks } = await loadForksView();
           const pad = document.createElement('div');
@@ -2064,7 +2065,7 @@ const boot = async () => {
     let sandboxWarmed = false;
     const warmPi = () => {
       const descriptorRef = snapshot.wm?.apps?.pi?.descriptorRef;
-      if (sandboxWarmed || !workspaceReady || !descriptorRef) return;
+      if (sandboxWarmed || !workspaceReady || !descriptorRef || savesData()) return;
       sandboxWarmed = true;
       void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs: [descriptorRef] }]).catch(() => {});
     };

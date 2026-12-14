@@ -1,4 +1,5 @@
 import { joinWindowGroup } from '@tendriller/kit/helpers/window-group';
+import { whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
 import {
   createLiveLink, encodeRuns, foldSegments, simulationLedger, simulationProfile,
 } from '@tendriller/kit/helpers/simulation-runtime';
@@ -130,7 +131,7 @@ function lifeControls(canvas, app, tools, onTool) {
   };
 }
 
-export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork }) {
+export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, visible = true }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
   const root = document.createElement('section');
@@ -498,6 +499,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
 
   // Rewind: scrub sealed moments in a separate engine; take over forks the match there
   let scrubbing = false, scrubJob = 0;
+  const thumbStops = [];
   function refreshTimeline() {
     const sim = current.sim;
     range.min = String(sim.start);
@@ -506,6 +508,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const thumbs = el('.sim-thumbs');
     if (thumbs.dataset.count === String(sim.snaps.length)) return;
     thumbs.dataset.count = String(sim.snaps.length);
+    for (const stop of thumbStops.splice(0)) stop();
     thumbs.replaceChildren(...sim.snaps.map(snap => {
       const b = document.createElement('button');
       b.className = 'sim-thumb';
@@ -513,7 +516,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       b.onclick = () => { range.value = String(snap.tick / S); void scrub(); };
       const c = document.createElement('canvas');
       b.append(c);
-      void rebuild(snap.tick, { snap, from: snap.tick / S, tick: snap.tick }).then(r => paint(c, r.frame)).catch(() => {});
+      // One replay per thumbnail: only for those scrolled into view
+      thumbStops.push(whenNearScreen(b, () => rebuild(snap.tick, { snap, from: snap.tick / S, tick: snap.tick }).then(r => paint(c, r.frame)).catch(() => {}), { rootMargin: '0px 160px' }));
       return b;
     }));
   }
@@ -574,8 +578,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     } catch (e) { report(e); } finally { btn('verify').disabled = false; }
   };
 
-  // A spectator's engine parked while its window is off stage (visibility below).
-  let parked = false;
+  // A spectator's engine parked while its window is off stage or its tab is hidden (visibility
+  // below). A window mounted off stage starts parked: nothing boots until it is shown.
+  let onStage = visible;
+  const shownHere = () => onStage && !document.hidden;
+  let parked = !shownHere();
   function update(w) {
     const prior = current;
     current = w;
@@ -594,10 +601,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
   renderSeats();
   root.dataset.seat = '-1';
-  void play();
+  if (parked) status.textContent = 'Paused while the window is hidden';
+  else void play();
   // Lazy by default: a spectator's engine stops while the window is off stage and boots again from
   // the newest snapshot when it is shown. A seated player keeps running: the match needs its inputs.
-  function visibility(visible) {
+  function visibility(value) {
+    onStage = value;
+    apply();
+  }
+  function apply() {
+    const visible = shownHere();
     if (!visible && seat < 0 && live) {
       parked = true;
       stop();
@@ -607,12 +620,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       void play();
     }
   }
+  document.addEventListener('visibilitychange', apply);
   return {
     update,
     visibility,
     flush: async () => {},
     destroy() {
       closed = true;
+      document.removeEventListener('visibilitychange', apply);
+      for (const stop of thumbStops.splice(0)) stop();
       controls.close();
       stop();
       replayer?.close();

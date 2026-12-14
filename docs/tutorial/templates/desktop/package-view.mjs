@@ -3,7 +3,7 @@ import { cardText, loadPackage, packageCard } from './portable-apps.mjs';
 
 export function mountPackage(
   body,
-  { win, session, os, tabId, processStorage, canWrite, allowOrdered, record, saves, fork, opening }
+  { win, session, os, tabId, processStorage, canWrite, allowOrdered, record, saves, fork, opening, visible = true }
 ) {
   const root = document.createElement('section');
   root.className = 'portable-view';
@@ -29,11 +29,22 @@ export function mountPackage(
   let known;
   const profile = () => (known ??= loadPackage(os, win.pkg).then(
     (pkg) => ({ profile: pkg.profile, profileBuild: pkg.profileBuild }), () => null));
-  void profile().then((pkg) => {
-    if (closed) return;
-    const lines = cardText(packageCard(pkg ?? { profile: null, profileBuild: null })).split('\n');
-    el('.pkg-card').append(...lines.map((text) => Object.assign(document.createElement('div'), { textContent: text })));
+  // The card reads, hashes and compiles the package: only when someone opens it (or acts)
+  let carded = false;
+  el('.pkg-card').addEventListener('toggle', () => {
+    if (carded || !el('.pkg-card').open) return;
+    carded = true;
+    void profile().then((pkg) => {
+      if (closed) return;
+      const lines = cardText(packageCard(pkg ?? { profile: null, profileBuild: null })).split('\n');
+      el('.pkg-card').append(...lines.map((text) => Object.assign(document.createElement('div'), { textContent: text })));
+    });
   });
+  // Lazy by default: a hidden window reads no frame; it reads the head when shown again
+  let shown = visible, stale = false;
+  const showHead = () => {
+    if (shown) { stale = false; void loadImage(); } else stale = true;
+  };
   const report = (e) => {
     if (!closed) note.textContent = e.message || String(e);
   };
@@ -293,15 +304,19 @@ export function mountPackage(
       branch = next;
       if (!panel.querySelector('[data-pkg="keep"]')) panel.hidden = true;
       note.textContent = '';
-      void loadImage();
+      showHead();
     }
     render();
   }
   render();
-  if (head()) void loadImage();
+  if (head()) showHead();
   else if (opening || (current.launcher === self && canWrite())) void run(() => act([0, 0, 0]));
   return {
     update,
+    visibility(value) {
+      shown = value;
+      if (shown && stale) showHead();
+    },
     flush: () => busy || Promise.resolve(),
     destroy() {
       closed = true;

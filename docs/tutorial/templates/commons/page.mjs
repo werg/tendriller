@@ -1,7 +1,8 @@
 import { mountProcesses } from './processes.mjs';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { buildSelfContainedPreviewHtml } from '@tendriller/core/os-bridge';
-import { buildPageOnSandbox, publishSandboxBuild, handleOsPreview } from '@tendriller/core/sandbox-build';
+// Build, preview and publish load their code on first use, not for every reader
+const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), import('@tendriller/core/sandbox-build')])
+  .then(([bridge, build]) => ({ ...bridge, ...build }));
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -689,6 +690,7 @@ async function boot() {
     buildBusy = true; lastBuild = null; render();
     setBuildNote('· compiling with /pkg/tendril-build (Oxc Wasm)…');
     try {
+      const { buildPageOnSandbox, buildSelfContainedPreviewHtml } = await loadBuildTools();
       const built = await buildPageOnSandbox(session, {
         topic: topicOf(COMMONS),
         domain: 'os',
@@ -728,6 +730,7 @@ async function boot() {
     $('build-preview-frame').hidden = true;
     render();
     try {
+      const { handleOsPreview } = await loadBuildTools();
       const staged = await handleOsPreview(session, { osName: COMMONS, branch });
       lastBuild = { ...staged, ok: true, shell: true };
       setBuildNote(`· staged for ~${branch}`, [staged.treeRoot, ...staged.files.map(f => `${f.path} (${f.size} B) ${f.hash}`)].join('\n'));
@@ -759,6 +762,7 @@ async function boot() {
         if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
         return data;
       };
+      const { handleOsPreview, publishSandboxBuild } = await loadBuildTools();
       if (lastBuild.shell) {
         if (branch !== lastBuild.branch) throw Error('Review the selected branch first.');
         await handleOsPreview(session, { request, branch, osName: COMMONS, treeRoot: lastBuild.treeRoot });
@@ -773,7 +777,9 @@ async function boot() {
       buildBusy = false; render();
     }
   });
-  setInterval(render, 30_000);
+  // Relative times refresh while the page is shown
+  setInterval(() => { if (!document.hidden) render(); }, 30_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
   render();
 }
 

@@ -1,7 +1,7 @@
 // A shared app window a peer opens loads its app only for those who open it or are part of it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountObservedWindow, observedSummary, partOfWindow } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
+import { mountObservedWindow, mountWhenShown, observedSummary, partOfWindow } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
 
 const fakeDocument = () => {
   const node = tag => ({ tag, children: [], dataset: {}, textContent: '', remove() { this.removed = true; },
@@ -51,4 +51,19 @@ test('an observed window loads its app on Open or once the visitor is part of it
     view.destroy();
     assert.deepEqual(calls.at(-1), ['destroy']);
   } finally { delete globalThis.document; }
+});
+
+test('a process window nobody shows is not mounted; it mounts on first show with the latest window', () => {
+  const calls = [];
+  const view = mountWhenShown(() => { calls.push('mount'); return { update: w => calls.push(['update', w?.pid]), visibility: v => calls.push(['visibility', v]) }; });
+  view.visibility(false);
+  view.update({ pid: 'a' });
+  view.update({ pid: 'b' });
+  assert.deepEqual(calls, [], 'hidden: nothing mounts or renders');
+  view.visibility(true);
+  assert.deepEqual(calls, ['mount', ['update', 'b'], ['visibility', true]]);
+  view.update({ pid: 'c' });
+  assert.deepEqual(calls.at(-1), ['update', 'c']);
+  const opened = mountWhenShown(() => ({ openPath: path => path.toUpperCase() }));
+  assert.equal(opened.openPath('x'), 'X', 'opening a path mounts it');
 });

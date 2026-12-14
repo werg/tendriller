@@ -259,6 +259,7 @@ export function sharedGui({
             canWrite,
             setSeat,
             fork,
+            visible: shown,
           });
           controller = simulation;
         } else simulation.update(latest);
@@ -330,6 +331,7 @@ export function sharedGui({
         record,
         saves,
         opening,
+        visible: shown,
         fork: (source) => launch({ id: win.appName, build: win.build, title: win.pkg.title }, false, source),
       });
       return {
