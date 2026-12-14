@@ -238,6 +238,8 @@ const implementation = {
         const seats = w.seats.map(s => s && (s.who === principal || (account === null && s.author === subject)) ? null : s);
         cur.windows[w.id] = {...w,seats,epoch:w.epoch + 1,updatedAtMs:at};
       }
+      // Whole-computer forks (UX1): a kicked guest's fork records go too (the branches stay the log's)
+      for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];
       return {ok:true,state:cur};
     }
     if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simSnapshot') {

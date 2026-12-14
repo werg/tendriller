@@ -74,6 +74,16 @@ const checks = {
     // Discarding what is gone changes nothing
     assert.equal(run(wm, admin.state, MEMBER, 'discardFork', { id: 'f1' }).ok, true);
   },
+  async kick(wm) {
+    let s = run(wm, null, MEMBER, 'recordFork', fork('m1', 1)).state;
+    s = run(wm, s, GUEST, 'recordFork', fork('g1', 2)).state;
+    s = run(wm, s, OTHER, 'recordFork', fork('o1', 3)).state;
+    // Nearest refused: a guest cannot kick, and nothing goes
+    assert.equal(run(wm, s, OTHER, 'kick', { subject: GUEST }).code, 'wm:admin_only');
+    const kicked = run(wm, s, ADMIN, 'kick', { subject: GUEST });
+    assert.equal(kicked.ok, true, kicked.code);
+    assert.deepEqual(Object.keys(kicked.state.forks).sort(), ['m1', 'o1'], 'a kick discards exactly the guest\'s forks');
+  },
   async windowsUntouched(wm) {
     // A state from before forks existed reads as no forks, its windows kept
     let s = run(wm, null, MEMBER, 'openWindow', { id: 'w1', kind: 'terminal' }).state;
@@ -95,6 +105,8 @@ const MUTATIONS = [
   ['record', 'if (mine >= (isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER))', 'if (isGuest(tx) && mine >= MAX_FORKS_PER_GUEST)', 'a member keeps at most eight forks'],
   ['record', "      if (Object.keys(cur.forks).length >= MAX_FORKS) return {ok:false,code:'wm:fork_limit'};\n", '', 'the fork list holds at most sixteen'],
   ['discard', "if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};", '', 'only its maker or an administrator discards a fork'],
+  ['kick', "      for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];\n", '', 'a kick discards exactly the guest\'s forks'],
+  ['kick', "if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];", "delete cur.forks[f.id];", 'a kick discards exactly the guest\'s forks'],
   ['discard', "if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};", "if (fork.maker !== who && !admin && isGuest(tx)) return {ok:false,code:'wm:not_fork_maker'};", 'another member cannot discard a fork'],
   ['discard', "if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};", "if (fork.maker !== who) return {ok:false,code:'wm:not_fork_maker'};", 'an administrator discards any fork'],
 ];
