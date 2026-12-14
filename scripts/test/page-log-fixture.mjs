@@ -39,8 +39,9 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
      * the log with `imports`, `topics` and `groups`, private unless `privateLog: false`. A device
      * syncs when told to (`syncAll`, `app.sync()`), or every `syncIntervalMs`.
      */
-    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate } = {}) {
-      // `gate.paused` refuses this device's fact pulls from the service (as Chronolog's mesh tests
+    async open({ account = owner, imports = {}, topics = {}, groups, definition, privateLog = true, store = new MemoryBytesStore(), syncIntervalMs = 0, peers, fetchIce, gate, wrapFetch = f => f } = {}) {
+      // `wrapFetch(fetch)` sees this device's calls to the log service (the lazy conformance
+      // tests count them). `gate.paused` refuses this device's fact pulls from the service (as Chronolog's mesh tests
       // do), so whatever it gets meanwhile came over its links
       const gated = gate ? async (input, init) => {
         const method = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname.split('/').at(-1);
@@ -48,7 +49,7 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         return fetch(input, init);
       } : fetch;
       const page = await openLogPage({
-        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 20, fetch: gated, webSocket: false, syncIntervalMs,
+        base: PAGE_BASE, store, imports, topics, privateLog, watermarkLagMs: 20, fetch: wrapFetch(gated), webSocket: false, syncIntervalMs,
         ...(peers !== undefined ? { peers } : {}),
         // The page host's ICE policy (`peers/ice`): none here, unless a test gives one
         fetchIce: fetchIce ?? (async () => ({ iceServers: [], turnEnabled: false, sfuAvailable: false })),
