@@ -21,7 +21,8 @@ import { renderAuthControls } from './accounts/local-auth';
 import { servicePage } from './accounts/ui';
 import { requireWritesOpen } from './service-state';
 import { provisionTeamHomeWithSteward } from './steward';
-import { announceTeamRoster, bumpTeamRoster, retryTeamRosterIfDue, tombstoneTeamRoster } from './team-roster';
+import { announceTeamRemoval, announceTeamRoster, bumpTeamRoster, retryTeamRosterIfDue, tombstoneTeamRoster } from './team-roster';
+import { acknowledgeRevocations } from './page-session-revocation';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 import { pageOriginForLabel, publicBase } from './urls';
 
@@ -401,37 +402,35 @@ export async function removeTeamMember(env: Env, actorAccountId: string, slug: s
     env.ACCOUNTS.prepare('DELETE FROM team_members WHERE team_id = ? AND account_id = ?').bind(team.id,targetAccountId),
     bumpTeamRoster(env, team.id, now),
   ]).catch(teamMembershipFailure);
-  // Logs that follow the team's roster (its Home, its pages) take the member's roles away now
-  await announceTeamRoster(env, { id: team.id, home: team.home_tendril_id });
+  // Logs that follow the team's roster (its Home, its pages) take the member's roles away now, and
+  // the same push withdraws the member's host page sessions there
+  const revoking = await announceTeamRemoval(env, { id: team.id, home: team.home_tendril_id }, targetAccountId, revocationToken);
 
-  // Immediately revoke ALL host page sessions (owner + guest) for the removed member across team pages.
+  // Immediately revoke ALL host page sessions (owner + guest) for the removed member across the other team pages.
   const teamPages = await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE owner_team_id = ?')
     .bind(team.id).all<{ id: string }>().catch(() => ({ results: [] }));
-  await revokeTeamSessions(env, revocationToken, (teamPages.results ?? []).map(p => [p.id, targetAccountId]));
+  await revokeTeamSessions(env, revocationToken, new Map((teamPages.results ?? []).filter(p => !revoking.has(p.id)).map(p => [p.id, [targetAccountId]])));
 
   return { removed: true, team_id: team.id, account_id: targetAccountId };
 }
 
 /**
- * Each page applies its pending withdrawal (`/claim/team-revoke`); the rows of those that did are
- * acknowledged in one statement. A page that did not answer keeps its row: it applies it on the
- * withdrawn account's next access (access.ts), as it does a row this acknowledgment missed.
+ * Each page applies its pending withdrawals (`/claim/team-revoke`: one request per page, for all of
+ * its accounts); the rows of those it applied are acknowledged in one statement. A page that did
+ * not answer keeps its rows: it applies them on the withdrawn account's next access (access.ts), as
+ * it does a row this acknowledgment missed.
  */
-async function revokeTeamSessions(env: Env, token: string, withdrawals: readonly [pageId: string, accountId: string][]): Promise<void> {
-  const outcomes = await Promise.allSettled(withdrawals.map(async ([pageId, accountId]) => {
+async function revokeTeamSessions(env: Env, token: string, withdrawals: ReadonlyMap<string, readonly string[]>): Promise<void> {
+  const outcomes = await Promise.allSettled([...withdrawals].map(async ([pageId, accounts]) => {
     const res = await env.TENDRIL.get(env.TENDRIL.idFromName(pageId)).fetch(new Request('https://tendril.internal/claim/team-revoke', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-tendril-bare': '1' },
-      body: JSON.stringify({ account_id: accountId, token }),
+      body: JSON.stringify({ account_ids: accounts, token }),
     }));
-    return res.ok && (await res.json() as { revoked?: unknown }).revoked === true ? [pageId, accountId] : null;
+    const revoked = res.ok ? (await res.json() as { revoked?: unknown }).revoked : null;
+    return Array.isArray(revoked) ? revoked.filter((a): a is string => typeof a === 'string').map(a => [pageId, a, token] as const) : [];
   }));
-  const applied = outcomes.flatMap(o => o.status === 'fulfilled' && o.value ? [o.value] : []);
-  if (!applied.length) return;
-  // By the (page_id, account_id) key; the token spares a later withdrawal of the same pair
-  await env.ACCOUNTS.prepare(`DELETE FROM page_session_revocations WHERE token=?
-    AND (page_id, account_id) IN (SELECT w.value->>0, w.value->>1 FROM json_each(?) w)`)
-    .bind(token, JSON.stringify(applied)).run().catch(() => undefined);
+  await acknowledgeRevocations(env, outcomes.flatMap(o => o.status === 'fulfilled' ? o.value : [])).catch(() => undefined);
 }
 
 /** Update team display name or description (owner/admin). */
@@ -489,8 +488,8 @@ export async function deleteTeam(env: Env, actorAccountId: string, slug: string)
   await announceTeamRoster(env, { id: team.id, home: team.home_tendril_id });
 
   // Immediately revoke host page sessions for every former teammate who is not the page's personal owner.
-  await revokeTeamSessions(env, revocationToken, [...detachedPages].flatMap(([pageId, ownerAccount]) =>
-    formerMembers.filter(memberId => memberId !== ownerAccount).map(memberId => [pageId, memberId] as [string, string])));
+  await revokeTeamSessions(env, revocationToken, new Map([...detachedPages].map(([pageId, ownerAccount]) =>
+    [pageId, formerMembers.filter(memberId => memberId !== ownerAccount)] as const).filter(([, accounts]) => accounts.length)));
 
   return { deleted: true, slug: team.slug };
 }

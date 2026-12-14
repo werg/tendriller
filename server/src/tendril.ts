@@ -1,5 +1,5 @@
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
-import { recordDoUsage } from './do-quotas';
+import { DO_USAGE_HEADER, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
 import { releaseAnonymousCreation } from './creation-gate';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
@@ -176,7 +176,8 @@ export class Tendril extends DurableObject<Env> {
   // excludes rows already charged by another completed event and excludes cold-start work.
   private billedReads = 0;
   private billedWrites = 0;
-  private meterEvent(principal: string | null) {
+  /** `handBack`: the internal caller charges this request's usage (returned) with its others, in its own row write. */
+  private meterEvent(principal: string | null, handBack = false) {
     const beforeRead = this.db.rowsRead, beforeWritten = this.db.rowsWritten;
     const owner = this.db.get<string | null>('owner_account', null);
     return () => {
@@ -185,11 +186,13 @@ export class Tendril extends DurableObject<Env> {
         readBudgetOf(this).charge(principal, Math.min(rowsRead, this.db.rowsRead - this.billedReads));
         writeBudgetOf(this).charge(principal, Math.min(rowsWritten, this.db.rowsWritten - this.billedWrites));
       }
-      recordDoUsage(this, owner ?? this.db.get<string | null>('owner_account', null), {
+      const charged: ChargedUsage = {
+        owner: owner ?? this.db.get<string | null>('owner_account', null),
         requests: 1, rowsRead: this.db.rowsRead - this.billedReads, rowsWritten: this.db.rowsWritten - this.billedWrites,
-      });
+      };
+      if (!handBack) recordDoUsage(this, charged.owner, charged);
       this.billedReads = this.db.rowsRead; this.billedWrites = this.db.rowsWritten;
-      return { rowsRead, rowsWritten };
+      return { rowsRead, rowsWritten, charged };
     };
   }
 
@@ -215,13 +218,23 @@ export class Tendril extends DurableObject<Env> {
     // only for client-metered request kinds (never billing internal/lifecycle/steward routes).
     const kind = new URL(req.url).pathname.split("/")[1] ?? "";
     const metered = READ_METERED_KINDS.has(kind);
-    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null);
+    // An internal caller (never a client: the Worker strips their x-tendril-* headers) that pushes to
+    // many objects charges their usage itself, in one row write for the round
+    const handBack = kind === "home-delegation" && req.headers.get(USAGE_TO_CALLER) === "1";
+    const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, handBack);
     let res: Response;
+    let charged: ChargedUsage | null = null;
     try { res = await this.handle(req, principal); }
     finally {
       await this.syncSummaryChange();
-      const { rowsRead, rowsWritten } = finish();
-      timing.describe('do-ops', `r=${rowsRead},w=${rowsWritten}`);
+      const meter = finish();
+      charged = meter.charged;
+      timing.describe('do-ops', `r=${meter.rowsRead},w=${meter.rowsWritten}`);
+    }
+    if (handBack) {
+      // An internal JSON answer: its headers are this object's own
+      res = new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      res.headers.set(DO_USAGE_HEADER, JSON.stringify(charged));
     }
     const total = Date.now() - started;
     timing.add("object", total);
@@ -1055,10 +1068,13 @@ export class Tendril extends DurableObject<Env> {
       });
     }
     if (url.pathname === "/claim/team-revoke" && req.method === "POST") {
-      const b = await readJson(req, 4096);
-      if (typeof b.account_id !== "string" || typeof b.token !== 'string') throw new HttpError(400, "bad_request");
-      // Applied here; the Team change acknowledges every page's withdrawal at once (`revoked`)
-      return json({ revoked: await reconcilePageSessionRevocation(this,b.account_id,b.token,false) });
+      const b = await readJson(req, 256 * 1024);
+      const accounts: unknown[] = Array.isArray(b.account_ids) ? b.account_ids : [b.account_id];
+      if (!accounts.length || !accounts.every((a: unknown) => typeof a === "string") || typeof b.token !== 'string') throw new HttpError(400, "bad_request");
+      // Applied here; the Team change acknowledges every page's withdrawals at once (`revoked`)
+      const revoked: string[] = [];
+      for (const account of accounts as string[]) if (await reconcilePageSessionRevocation(this,account,b.token,false)) revoked.push(account);
+      return json({ revoked });
     }
     if (url.pathname === "/claim/org" && req.method === "POST") {
       const b = await readJson(req, 4096);
