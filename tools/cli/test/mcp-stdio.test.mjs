@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { TOOLS, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TOOLS, findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
@@ -159,6 +162,37 @@ test('proof and consent tools attach a bundle, declare consent and deliver the p
   const refused = await mcp(owned, call('page_observation_prove', { name: 'tally' }));
   assert.match(JSON.stringify(refused), /prove-page-observation/);
   assert.equal(calls.length, 5);
+});
+
+test('proving starts the prover with RISC Zero\'s r0vm, and refuses before reading witnesses without one', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-prove-test-'));
+  const saved = { PATH: process.env.PATH, RISC0_SERVER_PATH: process.env.RISC0_SERVER_PATH, CARGO_HOME: process.env.CARGO_HOME };
+  t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; rmSync(dir, { recursive: true, force: true }); });
+  // A stand-in prover: writes a bundle naming the r0vm it was given
+  const prover = join(dir, 'prove.mjs'), r0vm = join(dir, 'bin', 'r0vm');
+  writeFileSync(prover, "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[3], JSON.stringify({ r0vm: process.env.RISC0_SERVER_PATH }));\n");
+  const calls = [];
+  const owned = { session: { extensions: { call: async (method, args) => {
+    calls.push([method, args]);
+    if (method === 'observations.witnesses') return { authenticate: {}, project: {} };
+    if (method === 'observations.attachProof') return { evidence: 'page-proof', bundle: args[1] };
+    return { ok: true };
+  } } } };
+  // No r0vm anywhere: refused, and the witnesses (the private ballots) are never read
+  delete process.env.RISC0_SERVER_PATH; process.env.PATH = join(dir, 'bin'); process.env.CARGO_HOME = join(dir, 'cargo');
+  assert.equal(findR0vm(), null);
+  const refused = await mcp(owned, call('page_observation_prove', { name: 'tally', prover }));
+  assert.equal(refused.result.structuredContent.code, 'page_prover_unavailable');
+  assert.deepEqual(calls, []);
+  // r0vm on PATH: the prover runs with it as RISC0_SERVER_PATH
+  mkdirSync(join(dir, 'bin'), { recursive: true }); writeFileSync(r0vm, '');
+  assert.equal(findR0vm(), r0vm);
+  const proved = await mcp(owned, call('page_observation_prove', { name: 'tally', prover }));
+  assert.deepEqual(JSON.parse(proved.result.structuredContent.verdict.bundle), { r0vm });
+  assert.deepEqual(calls.map(([method]) => method), ['observations.witnesses', 'observations.attachProof']);
+  // An explicit RISC0_SERVER_PATH wins, and must exist
+  process.env.RISC0_SERVER_PATH = join(dir, 'missing-r0vm');
+  assert.equal(findR0vm(), null);
 });
 
 test('page_access reads and sets who reads and writes without an invite', async () => {

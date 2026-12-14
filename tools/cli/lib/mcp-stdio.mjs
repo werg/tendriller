@@ -2,9 +2,10 @@
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
@@ -406,22 +407,36 @@ const invalid = message => Object.assign(new Error(message), { code: 'invalid_ar
  * facts) in a private temporary directory, and return the bundle (JSON text). The prover's output
  * goes to stderr: stdout is this server's protocol channel.
  */
+/**
+ * RISC Zero's prover server (`r0vm`, pinned by Chronolog's tools/install-proof-toolchain.sh), which
+ * the page provers start: RISC0_SERVER_PATH, else `r0vm` on PATH, else cargo's bin folder.
+ */
+export function findR0vm(env = process.env, home = homedir()) {
+  if (env.RISC0_SERVER_PATH) return existsSync(env.RISC0_SERVER_PATH) ? env.RISC0_SERVER_PATH : null;
+  const candidates = [...String(env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => join(dir, 'r0vm')), join(env.CARGO_HOME ?? join(home, '.cargo'), 'bin', 'r0vm')];
+  return candidates.find(path => existsSync(path)) ?? null;
+}
+
 async function provePageExport(session, args) {
   const prover = args.prover ?? process.env.CHRONOLOG_PAGE_PROVER;
   if (!prover) throw invalid('Proving runs Chronolog\'s tools/prove-page-observation.mjs: pass `prover` (its path in a Chronolog checkout with built proof artifacts) or set CHRONOLOG_PAGE_PROVER, or pass a `bundle` proven elsewhere.');
+  const r0vm = findR0vm();
+  if (!r0vm) throw Object.assign(new Error('Proving needs RISC Zero\'s r0vm (3.1.0): install it with Chronolog\'s tools/install-proof-toolchain.sh, then set RISC0_SERVER_PATH or put r0vm on PATH.'), { code: 'page_prover_unavailable' });
   const witnesses = await session.extensions.call('observations.witnesses', [args.name]);
   const dir = await mkdtemp(join(tmpdir(), 'tendril-prove-'));
   try {
     const input = join(dir, 'witnesses.json'), output = join(dir, 'bundle.json');
     await writeFile(input, JSON.stringify(witnesses), { mode: 0o600 });
-    const child = spawn(process.execPath, [prover, input, output, join(dir, 'work')], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [prover, input, output, join(dir, 'work')], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RISC0_SERVER_PATH: r0vm } });
     let tail = '';
     const keep = chunk => { process.stderr.write(chunk); tail = (tail + chunk).slice(-4000); };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
     const timer = setTimeout(() => child.kill('SIGTERM'), (args.timeoutMinutes ?? 720) * 60_000);
     const [code] = await once(child, 'close').finally(() => clearTimeout(timer));
-    if (code !== 0) throw Object.assign(new Error(`The prover failed (exit ${code}): ${tail.trim().split('\n').slice(-3).join(' ')}`), { code: 'page_proof_failed' });
+    // The prover's own error (its first `Error:` line), not only the stack under it
+    const lines = tail.trim().split('\n'), cause = lines.find(line => /^\s*Error\b/u.test(line));
+    if (code !== 0) throw Object.assign(new Error(`The prover failed (exit ${code}): ${[cause, ...lines.slice(-2)].filter(Boolean).join(' ')}`), { code: 'page_proof_failed' });
     return await readFile(output, 'utf8');
   } finally {
     await rm(dir, { recursive: true, force: true });
