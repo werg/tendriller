@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import {
   collectWaitMessages, detectHost, harnessHook, harnessHooksConfig, installSessionHooks,
   messageInstructions, readSessionRecord, sessionIdFrom,
 } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
 import { clearDefaultWorkspace, findSessionWorkspace, readDefaultWorkspace, writeDefaultWorkspace } from '../lib/workspace.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { copyStarterTemplates } from './support/starter-templates.mjs';
 
-const starter = fileURLToPath(new URL('../../../docs/tutorial/', import.meta.url));
-async function workspace() {
-  const root = await mkdtemp(join(tmpdir(), 'companion-'));
-  await cp(join(starter, 'templates'), join(root, 'templates'), { recursive: true });
+/** A workspace with the starter's templates, removed when the test `t` ends. */
+async function workspace(t) {
+  const root = await tempDir(t, 'companion-');
+  await copyStarterTemplates(join(root, 'templates'));
   return { root, paths: { secret: join(root, '.tendriller'), agent: join(root, '.tendriller', 'agent'), owner: join(root, '.tendriller', 'agent', 'owner') }, config: { agent: { handle: 'helper' } } };
 }
 
@@ -37,8 +37,7 @@ test('the session id comes from --agent-session, then harness variables (Claude,
 });
 
 test('a receiver can recover pending requests after waiter output is lost', async t => {
-  const ws = await workspace();
-  t.after(() => rm(ws.root, { recursive: true, force: true }));
+  const ws = await workspace(t);
   const messages = [{ author: 'alice', operationId: 'message-1' }, { author: 'bob', operationId: 'message-1' }];
   const id = 'session-proof';
   assert.deepEqual(await collectWaitMessages(ws, id, messages.slice(0, 1)), messages.slice(0, 1));
@@ -64,8 +63,8 @@ test('page messages become instructions that name each id and explain quick acti
   assert.doesNotMatch(text, /STOP requested/);
 });
 
-test('Claude Code hooks: no session page means no output after start; start explains rules/templates and exports workspace', async () => {
-  const ws = await workspace();
+test('Claude Code hooks: no session page means no output after start; start explains rules/templates and exports workspace', async t => {
+  const ws = await workspace(t);
   assert.equal(await harnessHook(ws, 'post-tool', { harness: 'claude' }, { input: { session_id: 's-1' } }), undefined);
   assert.equal(await harnessHook(ws, 'stop', { harness: 'claude' }, { input: { session_id: 's-1', stop_hook_active: false } }), undefined);
   assert.equal(await harnessHook(ws, 'stop', { harness: 'claude' }, { input: {} }), undefined, 'no session id: nothing to do');
@@ -87,8 +86,8 @@ test('Claude Code hooks: no session page means no output after start; start expl
   } finally { delete process.env.CLAUDE_ENV_FILE; }
 });
 
-test('Codex and Antigravity hooks format startup context natively and release leases on session end / idle stop', async () => {
-  const ws = await workspace();
+test('Codex and Antigravity hooks format startup context natively and release leases on session end / idle stop', async t => {
+  const ws = await workspace(t);
   // Codex SessionStart -> hookSpecificOutput.additionalContext with --agent-session hint
   const codexStart = await harnessHook(ws, 'session-start', { harness: 'codex' }, {
     input: { session_id: '01a23341-0000-7000-8000-000000000001', source: 'startup', cwd: '/repo' },
@@ -122,8 +121,8 @@ test('Codex and Antigravity hooks format startup context natively and release le
   assert.equal((await sweepLeases(ws)).active.length, 0);
 });
 
-test('hooks-config generates local and portable configs for Claude, Codex, Antigravity, and all', async () => {
-  const ws = await workspace();
+test('hooks-config generates local and portable configs for Claude, Codex, Antigravity, and all', async t => {
+  const ws = await workspace(t);
   const config = harnessHooksConfig(ws, { harness: 'claude', cli: '/opt/tendril.mjs', eager: true });
   assert.deepEqual(Object.keys(config.hooks), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'SessionEnd']);
   assert.equal(config.hooks.SessionStart[0].matcher, 'startup|resume|clear|compact');
@@ -143,9 +142,9 @@ test('hooks-config generates local and portable configs for Claude, Codex, Antig
   assert.match(allPortable.antigravity.config['tendriller-session'].PreInvocation[0].command, /^command -v tendril >\/dev\/null 2>&1 \|\| exit 0; tendril session hook --harness antigravity pre-invocation \|\| exit 0$/);
 });
 
-test('session install merges into existing repo hook files without clobbering unrelated user hooks', async () => {
-  const ws = await workspace();
-  const repo = await mkdtemp(join(tmpdir(), 'repo-hooks-'));
+test('session install merges into existing repo hook files without clobbering unrelated user hooks', async t => {
+  const ws = await workspace(t);
+  const repo = await tempDir(t, 'repo-hooks-');
   await mkdir(join(repo, '.claude'), { recursive: true });
   await mkdir(join(repo, '.agents'), { recursive: true });
   await writeFile(join(repo, '.claude', 'settings.json'), JSON.stringify({
@@ -177,11 +176,11 @@ test('session install merges into existing repo hook files without clobbering un
   assert.equal(claudeAgain.hooks.PostToolUse.length, 2);
 });
 
-test('findSessionWorkspace resolves TENDRIL_WORKSPACE, .tendriller-workspace pointer, and user default', async () => {
-  const xdg = await mkdtemp(join(tmpdir(), 'tendril-xdg-'));
-  const wsA = await mkdtemp(join(tmpdir(), 'tendril-wsA-'));
-  const wsB = await mkdtemp(join(tmpdir(), 'tendril-wsB-'));
-  const repo = await mkdtemp(join(tmpdir(), 'tendril-repo-'));
+test('findSessionWorkspace resolves TENDRIL_WORKSPACE, .tendriller-workspace pointer, and user default', async t => {
+  const xdg = await tempDir(t, 'tendril-xdg-');
+  const wsA = await tempDir(t, 'tendril-wsA-');
+  const wsB = await tempDir(t, 'tendril-wsB-');
+  const repo = await tempDir(t, 'tendril-repo-');
   await writeFile(join(wsA, 'tendriller.json'), '{"schemaVersion":1}\n');
   await writeFile(join(wsB, 'tendriller.json'), '{"schemaVersion":1}\n');
   const env = { XDG_CONFIG_HOME: xdg };
@@ -202,8 +201,8 @@ test('findSessionWorkspace resolves TENDRIL_WORKSPACE, .tendriller-workspace poi
   assert.equal(readDefaultWorkspace({ env }), null);
 });
 
-test('ended session hooks do not re-acquire leases on subsequent Stop or PreInvocation', async () => {
-  const ws = await workspace();
+test('ended session hooks do not re-acquire leases on subsequent Stop or PreInvocation', async t => {
+  const ws = await workspace(t);
   const sid = 'ended-sess-1';
   const slug = 'session-ended-1';
   await mkdir(join(ws.root, 'pages', slug), { recursive: true });

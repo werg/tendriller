@@ -8,8 +8,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile, appendFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, rm, writeFile, appendFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
@@ -19,6 +18,7 @@ import { FIRST_APP_PROFILES } from '../../scripts/release-composition.mjs';
 import { chooseSeparateAccess, createLocalDispatcher, startPackedHost, writeLocalNetworkPreload, startAgentProgram,
   fixtureBrowserOptions, FIXTURE_OWNER, serviceOrigin } from '../../scripts/first-app-fixture.mjs';
 import { CONTRACT_VERSION } from '../../contract/index.mjs';
+import { ownedTempDir } from '../../scripts/lib/owned-temp-dir.mjs';
 import { frontWorkerSource, hostControl } from '../../scripts/harness/front-worker.mjs';
 import { benchConfigRoot } from '../../scripts/bench/host.mjs';
 import { startH2Front } from '../../scripts/harness/h2-front.mjs';
@@ -534,7 +534,8 @@ export async function launchProfile(world, id, { trace = world.trace, account = 
   return context;
 }
 
-export async function makeWorkDirectory(prefix = 'tch-') {
+/** The run's work directory, removed however the run ends unless `keep` (see scripts/lib/owned-temp-dir.mjs). */
+export function makeWorkDirectory({ keep = false } = {}) {
   // Short paths: the agent program's attach socket must fit sun_path limits.
-  return mkdtemp(join(tmpdir(), prefix));
+  return ownedTempDir('tch-', { keep });
 }

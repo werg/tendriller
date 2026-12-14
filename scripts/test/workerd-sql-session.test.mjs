@@ -6,8 +6,8 @@
 // `createRequire(import.meta.url)`) throws on the first SQL call. The server's vitest pool cannot
 // show this: its module runner gives every module a URL.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
+import { tempDir } from './helpers/temp-dir.mjs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { build } from 'esbuild';
@@ -107,7 +107,7 @@ export default {
 
 /** Bundle `source` as the engine Worker is bundled and serve it from workerd. */
 async function serveInWorkerd(t, name, source) {
-  const directory = await mkdtemp(join(tmpdir(), 'workerd-sql-'));
+  const directory = await tempDir(t, 'workerd-sql-');
   const entry = join(root, `.workerd-${name}-entry-${process.pid}.mjs`), out = join(directory, 'out');
   // The entry sits in the repository so its bare imports resolve from this install.
   await writeFile(entry, source);

@@ -4,14 +4,14 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
 import { chromium, expect } from '@playwright/test';
 import { measureDetailNavigation } from './harness/detail-navigation.mjs';
 import { TUTORIAL_FILES } from './onboarding.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 import { readBrowserRtcEvidence, hasNonTurnTraffic } from './first-app-rtc-evidence.mjs';
 import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, startPackedHost, writeLocalNetworkPreload,
   fixtureBrowserOptions } from './first-app-fixture.mjs';
@@ -45,7 +45,8 @@ if(nativeWorkspace&&sqlBrowser)throw Error('Native workspace, feedback and netwo
 if(networkLab&&(process.env.TENDRILLER_NETWORK_LAB!=='1'||values.transport!=='direct'||!values['first-app-archive']))throw Error('Network lab requires an isolated container, real RTC and an immutable first-app kit');
 let sessionArchive = values['session-archive'] ? resolve(values['session-archive']) : undefined;
 const reportPath = resolve(values.report ?? join(root, `.results/${sqlBrowser ? 'first-app-sql-browser' : 'first-app'}.json`));
-const directory = await mkdtemp(join(tmpdir(), 'tfa-'));
+// Removed however the run ends, unless --keep (a run killed outright is swept by the next one)
+const directory = ownedTempDir('tfa-', { keep: values.keep });
 const app = join(directory, 'application');
 const npmCache = process.env.FIRST_APP_NPM_CACHE ? resolve(process.env.FIRST_APP_NPM_CACHE) : join(directory, 'npm-cache');
 const portInput = process.env.FIRST_APP_PORT ?? '8790';
@@ -554,5 +555,5 @@ try {
 } finally {
   await (labBrowser?labBrowser.close():browser?.close())?.catch(() => {}); await host?.dispose().catch(() => {}); await dispatcher.close().catch(() => {});
   await mkdir(dirname(reportPath), { recursive: true }); await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
-  if (values.keep) console.log(`Private test directory retained: ${directory}`); else await rm(directory, { recursive: true, force: true });
+  if (values.keep) console.log(`Private test directory retained: ${directory}`);
 }

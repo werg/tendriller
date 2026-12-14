@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { join } from 'node:path';
 import { changePageLifecycle, reseedPublication } from '../lib/page-lifecycle.mjs';
 
@@ -41,8 +41,8 @@ test('page restore waits for the running agent to re-seed a page that takes 40 s
 
 // `tendril page publish` uploads from pages/<slug>/dist/, so a page published that way has no
 // retained blobs: the re-seed must find its release's files in the output.
-test('re-seeding re-sends the page log release from the verified build output', async () => {
-  const output = await mkdtemp(join(tmpdir(), 'reseed-output-'));
+test('re-seeding re-sends the page log release from the verified build output', async t => {
+  const output = await tempDir(t, 'reseed-output-');
   const html = Buffer.from('<!doctype html><title>Kept</title>'), script = Buffer.from('export const kept = true;\n');
   await writeFile(join(output, 'index.html'), html);
   await mkdir(join(output, 'assets'));
