@@ -117,6 +117,8 @@ export interface OpenedLogPage {
 export function deviceLogIdentity(store: BytesStore, options?: { readonly accountId?: string }): Promise<LogPrincipalIdentity>;
 export function fetchPageLog(base: string, options?: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal }): Promise<PageLogInfo>;
 export const PAGE_HOST_SETTLEMENT: { readonly slackMs: number; readonly intervalMs: number };
+/** The checkpoint cadence of a page's owner devices (session/log-page-checkpoints.mjs). */
+export const PAGE_CHECKPOINTS: { readonly publishEvery: number; readonly minIntervalMs: number };
 export function pageSettlement(page: Pick<PageLogInfo, 'finality' | 'anchorKeyHex'>, timing?: OpenLogPageOptions['settlement']): import('@chronolog/peer-session/log-service').SettlementPolicy;
 export function pageLogDomains(options: { readonly topics: Readonly<Record<string, unknown>>; readonly privateLog: boolean; readonly group: string }): unknown[];
 export function contentImports(cas: ContentAddressedStore, imports?: Readonly<Record<string, string>>): Promise<Record<string, string>>;

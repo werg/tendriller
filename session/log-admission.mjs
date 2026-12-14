@@ -610,7 +610,9 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
           domain: spec.domain,
           tip: finality.finalCount,
           finalThroughMs: finality.finalThroughMs,
-          checkpointed: app.session.checkpointBaseOf(spec.domain)?.entryCount ?? 0,
+          // The newest checkpoint this device published or started from (a publisher's own
+          // checkpoints are no base of its own, so checkpointBaseOf alone always read 0 there)
+          checkpointed: app.checkpointedCount(spec.domain),
         };
       });
     },

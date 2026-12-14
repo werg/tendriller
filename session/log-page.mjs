@@ -17,6 +17,7 @@ import {
   notaryPolicy,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
+import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
@@ -584,8 +585,8 @@ export async function openLogPage({
     ...(compute === 'audit'
       ? { auditMode: true, checkpoints: { trust: 'none', publishEvery: 0 } }
       : checkpoints
-        ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { minIntervalMs: 5 * 60_000, ...checkpoints } : checkpoints }
-        : { checkpoints: { minIntervalMs: 5 * 60_000 } }),
+        ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { ...PAGE_CHECKPOINTS, ...checkpoints } : checkpoints }
+        : { checkpoints: PAGE_CHECKPOINTS }),
     ...(syncIntervalMs !== undefined ? { syncIntervalMs } : {}),
     // The device's clock for author times (Chronolog's default is Date.now)
     ...(now !== undefined ? { now } : {}),
@@ -848,3 +849,5 @@ function bytesHex(bytes) {
   for (const b of bytes) out += b.toString(16).padStart(2, '0');
   return out;
 }
+
+export { PAGE_CHECKPOINTS };
