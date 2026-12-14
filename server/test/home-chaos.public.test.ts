@@ -446,7 +446,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const kit = keyringIdentity(seed, genesis.logId);
     try {
       expect(await (await req(api,{headers})).json()).toMatchObject({hosted:false,passkey:false,accountStorage:true,enrollment:null});
-      await app.enrollKeyring(kit, 'keyring:recovery');
+      await app.enrollKeyring(kit, { scope: 'recovery' });
       const enrollment = await recoveryEnrollmentId(kit.publicKeyHex);
       expect(await (await req(api,{headers})).json()).toMatchObject({enrollment});
       expect((await backup({action:'save-hosted',enrollment:'ab'.repeat(32),seed:bytesToHex(seed)})).status).toBe(409);

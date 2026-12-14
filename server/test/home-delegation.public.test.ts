@@ -57,7 +57,7 @@ async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnT
   const genesis = await createLog(host, {
     creator: owner,
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
-    admissionPreset: 'attestedAdmission', trustedIssuers: [sequencer], defaultSelfAdmitRole: 'writer',
+    trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
@@ -160,7 +160,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).toContain('acct-friend');
 
       // A following page has no default join role: the friend's device holds only what Home gives it
-      await pageApp.setDefaultJoinRole(null);
+      await pageApp.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
       const friend = createLogIdentity({ accountId: 'acct-friend' });
       const attestation = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
@@ -181,9 +181,9 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect([...(moved.imports.get('home')?.grants?.keys() ?? [])]).toEqual([`account:${account}`]);
       const role = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
-        const { effectiveRole } = await import('@chronolog/peer-session/log-service');
+        const { pageRoleOf } = await import('@chronolog/peer-session');
         const service = logServiceHost(t).service;
-        return effectiveRole(await service.authorityRegisters(pageApp.logId), await service.genesisOf(pageApp.logId), friend.publicKeyHex);
+        return pageRoleOf(await service.genesisOf(pageApp.logId), await service.authorityRegisters(pageApp.logId), friend.publicKeyHex);
       });
       expect(role).toBeNull();
       expect(await inDO(p.id, t => t.db.get<string[]>('member_account_ids', []))).not.toContain('acct-friend');
@@ -301,7 +301,7 @@ describe("Home's list of people and the team's roster, followed by the account's
         await app.admitMember({ principalHex: offer.keyring, role: 'courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
         await app.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(handle)}/roster`, { fetch: side.fetcher, signals: false }), sourceLogId: rosterLogId, viewName: 'roster' });
         await app.setDelegation('roster', 'admin');
-        await app.setDefaultJoinRole(null);
+        await app.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
         return app;
       };
       const homeApp = await follow(homeSide, homeHandle);
@@ -352,9 +352,9 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect(pageRows.sql).toEqual([]);
       const roleOn = (id: string, logId: string, key: string) => inDO(id, async t => {
         const { logServiceHost } = await import('../src/log-service');
-        const { effectiveRole } = await import('@chronolog/peer-session/log-service');
+        const { pageRoleOf } = await import('@chronolog/peer-session');
         const service = logServiceHost(t).service;
-        return { regs: await service.authorityRegisters(logId), role: effectiveRole(await service.authorityRegisters(logId), await service.genesisOf(logId), key) };
+        return { regs: await service.authorityRegisters(logId), role: pageRoleOf(await service.genesisOf(logId), await service.authorityRegisters(logId), key) };
       });
       // By the time the removal returns, the roster's next cut is on the page's log and on Home's
       const next = await homeRoster.readExportedView(rosterLogId, 'roster');
@@ -408,7 +408,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', accountId: 'keyring:central', wrapKeyHex: offer.wrapKey });
       await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, signals: false }), sourceLogId: record.logId, viewName: 'roster' });
       await pageApp.setDelegation('roster', 'admin');
-      await pageApp.setDefaultJoinRole(null);
+      await pageApp.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
       const memberKey = createLogIdentity({ accountId: member });
       const attestation = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
@@ -422,9 +422,9 @@ describe("Home's list of people and the team's roster, followed by the account's
       for (const a of apps.splice(0)) await a.close();
       const roleOnPage = () => inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
-        const { effectiveRole } = await import('@chronolog/peer-session/log-service');
+        const { pageRoleOf } = await import('@chronolog/peer-session');
         const service = logServiceHost(t).service;
-        return effectiveRole(await service.authorityRegisters(pageApp.logId), await service.genesisOf(pageApp.logId), memberKey.publicKeyHex);
+        return pageRoleOf(await service.genesisOf(pageApp.logId), await service.authorityRegisters(pageApp.logId), memberKey.publicKeyHex);
       });
       const roster = () => inDO(homeHandle.id, async t => {
         const { logServiceHost } = await import('../src/log-service');

@@ -126,7 +126,7 @@ describe('trusted contacts between Personal Homes', () => {
     expect((await call(ana, 'openLog', [])).status).toBe(404);
     expect((await call(ana, 'pullAfter', ['ab'.repeat(32), null])).text).toContain('FORBIDDEN');
     // A fact other than Ana's own recovery_share is refused before it reaches the log
-    const other = createAuthorityFact({ logId: genesis.logId, author: anaKey, authorTimeMs: Date.now(), assertions: [{ relation: 'account_role', accountId: 'acct:ana', role: 'admin' }] });
+    const other = createAuthorityFact({ logId: genesis.logId, author: anaKey, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: 'acct:acct:ana', role: 'admin', target: 'page' }] });
     expect((await call(ana, 'submitAuthorityFact', [genesis.logId, other, {}])).status).toBe(403);
 
     // A recovery request (the owner's account, signed in), and Ana's approval through her route

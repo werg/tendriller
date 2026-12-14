@@ -76,7 +76,7 @@ describe('@cloud coding', () => {
       req(cloud, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body) });
     try {
       await app.sync();
-      await app.setOpenRoles(['reader', 'writer']);
+      await app.setOpenRole('writer');
       expect(await (await req(cloud)).json()).toMatchObject({ available: false, reason: 'disabled' });
       await setEnv(true);
       expect(await (await req(cloud)).json()).toMatchObject({ available: false, reason: 'premium_required' });
@@ -130,7 +130,7 @@ describe('@cloud coding', () => {
       expect(await errorCode(await send(failed))).toBe('provider_failed');
       expect(await errorCode(await send(failed))).toBe('provider_failed');
       expect(ai).toHaveBeenCalledTimes(3);
-      await app.setOpenRoles(['reader']);
+      await app.setOpenRole('reader');
       expect(await (await req(cloud, { headers: heads })).json()).toMatchObject({ available: false, reason: 'participant_required' });
       await app.setAdmissionMode('approval');
       expect(await (await req(cloud)).json()).toMatchObject({ available: false, reason: 'public_page_required' });
