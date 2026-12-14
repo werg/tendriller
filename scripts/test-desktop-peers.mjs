@@ -7,7 +7,7 @@ import {join} from 'node:path';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const scenarios = {
-  layout:'LAYOUT', direct:'DIRECT', shell:'SHELL', life:'LIFE', excalidraw:'GUI_RECONCILE', chess:'CHESS',
+  layout:'LAYOUT', direct:'DIRECT', shell:'SHELL', life:'LIFE', excalidraw:'GUI_RECONCILE', chess:'CHESS', notebook:'NOTEBOOK',
   nethack:'DUNGEON', pi:'PI', startup:'STARTUP',
 };
 const requested = process.argv.slice(2);

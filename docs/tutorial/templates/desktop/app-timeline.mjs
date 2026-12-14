@@ -180,6 +180,11 @@ export function mountLocalApp(body, win, focus) {
     notice.textContent = restoring ? 'Restoring ' + app.title + '…' : 'Opening ' + app.title + '…';
     const view = createAppFrame(stage, app, branch.id, entry?.path, {
       focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
+      // Only the live frame runs kernel requests; replay and check frames have none.
+      kernel: win.kernel ? (request, options) => {
+        if (disposed || (view !== current && view !== candidate)) throw Error('This window changed.');
+        return win.kernel(request, options);
+      } : undefined,
       navigate() {
         if (view === current) { version++; ready = false; render(); }
       },
