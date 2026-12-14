@@ -14,6 +14,7 @@ import {
 } from './sim-lobby.mjs';
 import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
+import { previewAttachment } from '@tendriller/kit/helpers/previews';
 import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
@@ -103,7 +104,7 @@ function keyControls(canvas, app, register) {
 
 // Life: strokes become one line op per tick; stamps and board actions queue one op per tick. A
 // stamp lands centred on the pointer, turned as its preview shows (R or Turn changes it).
-function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register = () => {}) {
+function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register = () => {}, aliveAt = () => undefined) {
   const [width, height] = [app.fields[1][2] + 1, app.fields[2][2] + 1];
   const queue = [];
   let tool = 'draw', stroke = null, facing = 0, hover = null;
@@ -141,6 +142,24 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   canvas.onpointerleave = () => hovered(null);
   canvas.onpointerup = canvas.onpointercancel = () => { if (stroke) stroke.ended = true; };
   register({ id: 'turn', keys: ['R'], label: 'Turn the glider or the gun', run: turn });
+  // A keyboard cursor, the same one the pointer moves: arrows move it (Shift: 8 cells), wrapping
+  // like the board; Space or Enter flips the cell under it, or stamps the chosen pattern there
+  const moveCursor = (dx, dy) => {
+    const [x, y] = hover ?? [width >> 1, height >> 1];
+    hovered(hover ? [(x + dx + width) % width, (y + dy + height) % height] : [x, y]);
+  };
+  const press = () => {
+    if (!hover) return moveCursor(0, 0);
+    const [x, y] = hover;
+    if (queue.length >= 32) return;
+    if (LIFE_STAMPS[tool]) queue.push(stampInput(tool, x, y, facing, width, height));
+    else queue.push([tool === 'erase' || aliveAt(x, y) ? LIFE_OPS.erase : LIFE_OPS.draw, x, y, x, y]);
+  };
+  for (const [key, dx, dy, where] of [['ArrowLeft', -1, 0, 'left'], ['ArrowRight', 1, 0, 'right'], ['ArrowUp', 0, -1, 'up'], ['ArrowDown', 0, 1, 'down']]) {
+    register({ id: 'cursor-' + where, keys: [key], label: `Move the drawing cursor ${where}`, run: () => moveCursor(dx, dy) });
+    register({ id: 'cursor-far-' + where, keys: ['Shift+' + key], label: `Move the drawing cursor 8 cells ${where}`, run: () => moveCursor(dx * 8, dy * 8) });
+  }
+  register({ id: 'cursor-press', keys: ['Space', 'Enter'], label: 'Flip the cell at the cursor, or stamp the pattern there', run: press });
   for (const [name, label] of LIFE_TOOLS) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -312,12 +331,19 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   const ghost = el('.sim-ghost');
   function drawGhost(at) {
     const stamp = controls && LIFE_STAMPS[controls.tool];
-    ghost.hidden = !at || !stamp || canvas.dataset.input !== 'on' || canvas.hidden;
+    ghost.hidden = !at || !controls || canvas.dataset.input !== 'on' || canvas.hidden;
     if (ghost.hidden) return;
     if (ghost.width !== boardW || ghost.height !== boardH) { ghost.width = boardW; ghost.height = boardH; }
     const g = ghost.getContext('2d');
     g.clearRect(0, 0, boardW, boardH);
     g.fillStyle = g.strokeStyle = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
+    // Drawing or erasing: the one cell under the cursor (the keyboard cursor shows here too)
+    if (!stamp) {
+      g.globalAlpha = 0.6;
+      g.fillRect(at[0], at[1], 1, 1);
+      g.globalAlpha = 1;
+      return;
+    }
     const cells = stampCells(controls.tool, at[0], at[1], controls.facing, boardW, boardH);
     if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
     else {
@@ -337,12 +363,21 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     } catch (e) { report(e); }
   };
   let controls, hoverCell = null;
+  // Whether a Life cell is alive in the frame on screen: one pixel per cell, empty cells are the
+  // engine's background colour (life-engine.wat render); undefined before the first frame
+  const lifeAlive = (x, y) => {
+    if (!canvas.width || x >= canvas.width || y >= canvas.height) return undefined;
+    try {
+      const [r, g, b] = canvas.getContext('2d', { alpha: false }).getImageData(x, y, 1, 1).data;
+      return !(r === 7 && g === 10 && b === 16);
+    } catch { return undefined; }
+  };
   if (app.pointer === 'life') {
     el('.sim-tools').hidden = false;
     controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
       for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').disabled = !LIFE_STAMPS[name]?.turns;
-    }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register);
+    }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register, lifeAlive);
     btn('pause').onclick = () => controls.action(root.dataset.paused === 'true' ? 'resume' : 'pause');
     btn('step').onclick = () => controls.action('step');
     btn('clear').onclick = () => controls.action('clear');
@@ -351,7 +386,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // The canvas in words for screen readers, from the heads-up values and the lobby (game-descriptions.mjs, UX8b)
   const described = mountCanvasDescription(canvas, { kind: app.pointer === 'life' ? 'life' : 'doom', read: () => {
     const players = root.dataset.players && JSON.parse(root.dataset.players);
-    return players && { values: players[Math.max(seat, 0)], seat, cursor: hoverCell, cards: lobby().cards };
+    return players && { values: players[Math.max(seat, 0)], seat, cards: lobby().cards,
+      cursor: hoverCell && { ...hoverCell, alive: app.pointer === 'life' ? lifeAlive(hoverCell.x, hoverCell.y) : undefined } };
   } });
 
   // Touch controls (catalog `touch`): a stick and buttons over the view, on by default on a touch screen
@@ -635,7 +671,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         const packed = await encode(state.bytes);
         if (packed.blob.size > 4194304) return;
         const file = 'sim-' + crypto.randomUUID();
-        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(),
+        // A small picture of the view as this player sees it, signed with the snapshot write; a
+        // visitor's window summary shows it before running anything (previews.mjs). Never state.
+        const preview = canvas.hidden ? null : await previewAttachment(canvas).catch(() => null);
+        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(), preview,
           wm: { command: 'simSnapshot', arguments: { id: current.id, tick, state: state.digest,
             point: { file, size: packed.blob.size, length: state.bytes.length, digest: packed.digest, gzip: packed.gzip } } } });
         await op.materialized();
