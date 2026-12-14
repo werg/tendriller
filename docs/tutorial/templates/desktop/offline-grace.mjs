@@ -2,7 +2,7 @@
 // waking, Wi-Fi switching) changes nothing on screen. The network pill keeps what it showed, with
 // "Reconnecting…" as its tooltip, and turns to Offline only once the page has been offline for
 // OFFLINE_GRACE_MS. The pill's popover always says the true state. A short drop also ends without
-// a "Synced N changes" toast. A paused host sync is the person's own choice and shows at once.
+// a "Synced N changes" toast. A pause (Go offline) is the person's own choice and shows at once.
 //
 //   const grace = createOfflineGrace();
 //   const shown = grace.pill(summary, rerender)   // what the pill shows now; rerender at the end of the grace
