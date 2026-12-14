@@ -276,6 +276,11 @@ export function createProvisionalProcController({
 
   let commitInFlight = false;
   let commitWaiters = [];
+  // Facts fold in authored order (authorTimeMs, factId). A batch typed in the
+  // same millisecond as the one before it would otherwise fold ahead of it
+  // half the time and fail the assumption it planned on its predecessor.
+  // Each new batch is authored strictly after every earlier one.
+  let lastAuthorTimeMs = -Infinity;
   let recoveryTimer;
   let staleDraft = false;
   let suspendedBatch = null;
@@ -1265,7 +1270,7 @@ export function createProvisionalProcController({
           dependsOn: operationJournal?.dependencies() ?? [],
           createdAtMs: t,
           updatedAtMs: t,
-          authorTimeMs: t,
+          authorTimeMs: (lastAuthorTimeMs = Math.max(t, lastAuthorTimeMs + 1)),
           status: 'provisional',
           conflict: false,
           forceImmediate: false,
@@ -1276,7 +1281,8 @@ export function createProvisionalProcController({
         localDraft.ops = compactProvisionalOps(localDraft.ops, op, { appName, orderedInput });
         localDraft.rev += 1;
         localDraft.updatedAtMs = t;
-        localDraft.authorTimeMs = t;
+        localDraft.authorTimeMs = Math.max(t, localDraft.authorTimeMs);
+        lastAuthorTimeMs = Math.max(lastAuthorTimeMs, localDraft.authorTimeMs);
         localDraft.lastPredicted = Boolean(op.predicted);
       }
 
