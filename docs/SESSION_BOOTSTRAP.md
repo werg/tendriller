@@ -64,7 +64,10 @@ go through the same service. The service is the page's only peer: the page sessi
 Read `session.status` for the data state (`phase`, `online`, `pendingOperations`, `lastSyncAtMs`,
 `syncError`, `canAuthor`, `awaitingKeys`) and observe it with `session.onStatus`. The page session
 adds `keyState` and `extensions.history` (`awaiting-admission`, `catching-up`, `current` or
-`unknown`). The admission state's `phase` separately reports `waiting-admission`,
+`unknown`). `keyState` is `ready` only for a member that holds what it needs: it is
+`missing-keys` while the device stopped at a fact it has no key for, while a write of its own waits
+for a key (`syncError` `MISSING_GROUP_KEY`), or, natively, while it lacks the current key of a group
+it holds. The admission state's `phase` separately reports `waiting-admission`,
 `waiting-approval`, `admitted` or `removed`, and `waitingForKeys` says that a member still waits
 for a key. No participant needs to be reachable for local authoring on an admitted device.
 
