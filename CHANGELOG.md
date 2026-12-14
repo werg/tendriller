@@ -33,6 +33,28 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
   invitations and fork calls from the owner's browser are unchanged. The build refuses a public
   configuration that names any keyed page link (`public_owner_link`), and `publishPage` refuses a
   release in which any file contains the page's link key.
+- **Breaking: direct links and calls address one session of a device.** Chronolog's multi-session mesh
+  (Chronolog main batch5) links every tab and process of a device on its own; on the a20f857a pin a
+  peer carries no session and every call names none, as before. `attachment.rtc` and
+  `nativePeerHandles` hold one handle per linked session (`peerSession`).
+  `getPeer(peer, session?)`, `connect(peer, session?)` and `release(peer, session?)` take the
+  session, and `peers.connect`/`peers.release` hold per member. `pagePresence` gains `members()`
+  (each online session of the other devices) while `entries()` still shows a device once.
+  `callParticipants` lists one participant per device with the `session` in the call. The call
+  room and `followCall` hold and attach the link to that session, never another tab's.
+- `ensureAgentRunning` finds the agent program where `endpoint.json` says it listens (a socket
+  moved off a long workspace path, or loopback TCP). It no longer waits out 15 s for each hub
+  command.
+- Signal frames go over the page's open signal socket. A session sends its rendezvous, presence and
+  call frames as `{ relay, args }` on the `/_tendril/log/signals` socket the page answered, and
+  `POST log/relaySignalFrame` only while it has none (from Chronolog main batch5; the a20f857a
+  pin relays every frame by request, which the page still serves). The page object checks
+  each frame as it checks a relay request: the page's traffic budget, the write switch and the
+  authority mark the Worker last committed. A warm reload of a call page sends no relay request.
+- `op.materialized()` answers with the local fold and never waits for finality (from Chronolog
+  main batch5). The desktop's shared shell echo no longer waits for the host's debounced anchor.
+- `tendril page restore` waits up to 150 s for the running agent program to re-seed a deleted
+  host copy (it waited 20 s, less than a re-seed of a few MB takes).
 - **Breaking: the page relay is `relaySignalFrame` and `readSignals`.** `pollSignals` (the long
   poll) and `sendSignal` are gone with Chronolog's one relay path. A session holds the page's
   hibernating signal socket and reads `readSignals` (answered at once) only while it cannot. The

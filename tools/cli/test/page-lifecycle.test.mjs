@@ -4,9 +4,40 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reseedPublication } from '../lib/page-lifecycle.mjs';
+import { changePageLifecycle, reseedPublication } from '../lib/page-lifecycle.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+// A deleted host copy: the running agent re-seeds it (the whole log's content, then the release),
+// here becoming active after 40 s on a clock the test moves
+function restoringWorkspace({ activeAfterMs, agentRunning = true }) {
+  let clock = 0;
+  const host = {
+    restore: async () => ({ lifecycle: 'restoring', reseed: 'required' }),
+    info: async () => ({ lifecycle: { lifecycle: clock >= activeAfterMs ? 'active' : 'restoring' } }),
+  };
+  return {
+    workspace: { page: async () => ({ id: 'p1', slug: 'notes' }), client: async () => ({ page: () => host }),
+      attachBinding: async () => agentRunning ? { id: 'local-terminal', token: 't' } : null },
+    now: () => clock, pause: async ms => { clock += ms; },
+  };
+}
+
+test('page restore waits for the running agent to re-seed a page that takes 40 s, and reports one it does not finish', async () => {
+  const slow = restoringWorkspace({ activeAfterMs: 40_000 });
+  assert.deepEqual(await changePageLifecycle(slow.workspace, 'restore', 'notes', { now: slow.now, pause: slow.pause }),
+    { slug: 'notes', lifecycle: 'active', reseed: 'complete' });
+  // Past the wait: still restoring, with what to check next
+  const stuck = restoringWorkspace({ activeAfterMs: Infinity });
+  const pending = await changePageLifecycle(stuck.workspace, 'restore', 'notes', { now: stuck.now, pause: stuck.pause });
+  assert.equal(pending.lifecycle, 'restoring');
+  assert.match(pending.next, /re-seeding/);
+  // No agent program: nothing to wait for
+  const idle = restoringWorkspace({ activeAfterMs: 0, agentRunning: false });
+  const unattended = await changePageLifecycle(idle.workspace, 'restore', 'notes', { now: idle.now, pause: idle.pause });
+  assert.equal(unattended.lifecycle, 'restoring');
+  assert.match(unattended.next, /Start tendril agent run/);
+});
 
 // `tendril page publish` uploads from pages/<slug>/dist/, so a page published that way has no
 // retained blobs: the re-seed must find its release's files in the output.
