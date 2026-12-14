@@ -16,6 +16,9 @@ import { branchExtensions } from '../../session/publication.mjs';
 import { rollbackToRelease } from '../../session/upstream.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 
+/** Every command the device holds is final or refused: its host has closed their windows. */
+const windowsClosed = app => Promise.all(['authority', ...app.genesis.domains.map(d => d.domain)].map(domain => app.whenFinal(domain)));
+
 test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
   const forkImports = { ...imports, 'app/table': `import { withDb } from 'chronolog/sqlite-helpers';
@@ -100,6 +103,11 @@ test('a copy of a public page follows its parent and merges back with the origin
     return { results, next: page.next };
   };
   assert.deepEqual((await follow(parent, child, seed.familyPlace)).results, [], 'Nothing new since the copy');
+  // The parent offers only final commands, a whole window old, so the copy takes them only while
+  // its host has signed nothing past their windows. Its open's own commands close their windows
+  // first: otherwise that closing (due just before the parent's next write's window ends) could
+  // land past it and refuse the write as late (the next test)
+  await windowsClosed(child.app);
 
   // The parent's owner and a guest writer go on; the copy follows. Only authors the copy lets
   // write get in, unless its owner admits the parent's writers it follows (--keep-parent-writers)
@@ -138,6 +146,36 @@ test('a copy of a public page follows its parent and merges back with the origin
   // A reader of the parent cannot import into it
   await assert.rejects(Promise.resolve().then(() => forkExtensions(guest.app).methods['forks.importFamily']({ facts: [], admitAuthors: true })), { code: 'PAGE_FORK_ADMIT_REQUIRED' });
   await guest.app.close();
+  await child.app.close();
+  await parent.app.close();
+});
+
+test('a copy that closed a window past its parent\'s write refuses that write as late when it follows, and says so', { timeout: 180_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const open = (host, store, extra = {}) => openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
+  const parentHost = pageHost(), childHost = pageHost();
+  const parent = await open(parentHost, new MemoryBytesStore());
+  const childStore = new MemoryBytesStore();
+  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const request = { requestId: 'page-fork-follow-late', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
+  const { sealed, familyPlace } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
+  const child = await open(childHost, childStore, { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
+
+  // The parent writes, then the copy: the copy's host closes its write's window past the parent's
+  const parentWrite = await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'parent, first' } });
+  const copyWrite = await child.app.write('notes', 'add', { command: 'add', arguments: { text: 'copy, after' } });
+  await Promise.all([parentWrite.finalized(), copyWrite.finalized()]);
+  const page = await forkExtensions(parent.app).methods['forks.familyFacts']({ after: familyPlace });
+  assert.equal(page.facts.length, 1);
+  const importing = () => forkExtensions(child.app).methods['forks.importFamily']({ facts: page.facts.map(f => f.fact), admitAuthors: true });
+  // The service takes it, the copy's anchors refuse it: the import says so instead of `ok`
+  const { results } = await importing();
+  assert.deepEqual(results.map(r => [r.factId, r.ok, r.code]), [[page.facts[0].factId, false, 'LATE']], JSON.stringify(results));
+  await child.app.sync();
+  assert.deepEqual(child.app.topic('notes').map(n => n.text), ['copy, after']);
+  // Importing it again changes nothing, and is no `known` success either
+  assert.deepEqual((await importing()).results.map(r => [r.ok, r.code]), [[false, 'LATE']]);
+  assert.deepEqual(parent.app.topic('notes').map(n => n.text), ['parent, first']);
   await child.app.close();
   await parent.app.close();
 });
