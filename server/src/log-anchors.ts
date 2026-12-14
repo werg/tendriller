@@ -16,7 +16,7 @@
 // debounce) and once when the window behind the last listed fact passes, which signs the closing
 // statement. After that the log costs nothing until the next write.
 
-import type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
+import type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from './notary-log';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
 import type { Tendril } from './tendril';
