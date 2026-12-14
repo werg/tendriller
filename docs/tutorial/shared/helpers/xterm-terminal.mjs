@@ -367,7 +367,7 @@ export function createXtermTerminal(container, {
   };
 
   /**
-   * Mosh-style 0ms local echo prediction for raw TUI apps (kilo, tui-edit, pi).
+   * Mosh-style 0ms local echo prediction for raw TUI apps (pi).
    * Paints printable ASCII inserts (`ICH`), Backspace (`DCH`), and horizontal cursor moves
    * synchronously on the xterm buffer BEFORE the Worker Wasm preview resolves, then reconciles
    * atomically via DEC Mode 2026 synchronized output on the next authoritative frame.
@@ -412,8 +412,8 @@ export function createXtermTerminal(container, {
 
   /**
    * Clip a single ANSI-styled row to at most `maxCols` visible columns while preserving
-   * CSI/SGR escape sequences, preventing wide desktop TTY frames (e.g. 144-col kilo or
-   * 80-col pi status bars) from soft-wrapping onto two lines in narrower split/mobile panes.
+   * CSI/SGR escape sequences, preventing wide desktop TTY frames (e.g. Pi Agent's
+   * 80-col status bar) from soft-wrapping onto two lines in narrower split/mobile panes.
    */
   const clipAnsiLine = (line, maxCols) => {
     if (!maxCols || maxCols < 1 || !line) return line;
@@ -514,7 +514,7 @@ export function createXtermTerminal(container, {
     if (next === lastTuiText && !force && !hasUnreconciledEcho) return;
     hasUnreconciledEcho = false;
     if (rawKeys) {
-      // Full-screen TUI apps (like kilo & pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
+      // Full-screen TUI apps (like pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
       // or `\x1b[2J\x1b[H`. Always paint only the latest complete frame inside alternate-screen
       // mode wrapped in DEC Mode 2026 Synchronized Output so frames paint atomically with zero flash.
       const marker = '\x1b[?25l\x1b[2J\x1b[H';

@@ -199,8 +199,8 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  // Ship desktop template code & core metadata in @tendriller/kit without embedding ~63 MB of
-  // optional pre-compiled game/CAD/Qt demo payloads (kept in docs/tutorial/templates/desktop/ in the checkout).
+  // Ship desktop template code & core metadata in @tendriller/kit without embedding the bundled
+  // game payloads (puzzles, NetHack, Freedoom; kept in docs/tutorial/templates/desktop/ in the checkout).
   const DESKTOP_KIT_ASSETS = new Set(['template.json', 'fifteen.json', 'chronolog-icon.png']);
   for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop')).filter(f => /\.(mjs|html)$/u.test(f) || DESKTOP_KIT_ASSETS.has(f)).sort()) {
     const destination = join(kit, 'templates/desktop', file);
@@ -220,24 +220,8 @@ export async function buildPublicArtifacts() {
     'wasm-tools.wasm',
     'wcc.wasm',
     'wcc.lib.zip',
-    'tui-repl.continuation.wasm',
-    'tui-repl.continuation.json',
-    'tui-edit.continuation.wasm',
-    'tui-edit.continuation.json',
-    'canvas-paint.continuation.wasm',
-    'canvas-paint.continuation.json',
-    'data-explorer.continuation.wasm',
-    'data-explorer.continuation.json',
     'life-sim.continuation.wasm',
     'life-sim.continuation.json',
-    'kilo.continuation.wasm',
-    'kilo.continuation.json',
-    'calc-grid.continuation.wasm',
-    'calc-grid.continuation.json',
-    'canvas-diagram.continuation.wasm',
-    'canvas-diagram.continuation.json',
-    'chip8.continuation.wasm',
-    'chip8.continuation.json',
     'pi.continuation.wasm',
     'pi.continuation.json',
   ]) {
