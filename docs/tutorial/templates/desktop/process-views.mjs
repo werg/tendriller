@@ -1,6 +1,7 @@
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import { registerTerminal } from './key-bar.mjs';
 import { createLocalLlmServer } from '@tendriller/kit/helpers/local-llm-server';
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
 import {
@@ -336,6 +337,7 @@ export function desktopProcessViews({
         provisional.enqueue({ opKind: 'stdin', data: `${line}\n`, barrier: true });
       },
     });
+    registerTerminal(term); // the touch key bar (key-bar.mjs)
     if (isRawTui) {
       term.el.addEventListener('pointerdown', () => {
         thisTabInteracted = true;

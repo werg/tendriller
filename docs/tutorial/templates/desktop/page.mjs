@@ -37,6 +37,10 @@ import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { mountModeration } from './moderation.mjs';
 import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
+import { desktopEgress } from './egress-approval.mjs';
+import { mountTouchWm } from './touch-wm.mjs';
+import { mountKeyBar, registerTerminal } from './key-bar.mjs';
+import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, receivedSince, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -330,7 +334,7 @@ const boot = async () => {
     return { wm, journals, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, chat: roomChat, dbRoot: db?.dbRoot ?? null };
   }
 
-  const reportError = error => { $('status').textContent = error?.message ?? String(error); sound('error'); };
+  const reportError = error => void showFailure(error, { status: $('status') });
 
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
@@ -468,6 +472,15 @@ const boot = async () => {
   const simulateSubmission = (mode, submission) => session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
   let notebookKernel = null;
+  let egress = null;
+  const egressList = document.createElement('button');
+  egressList.type = 'button';
+  egressList.className = 'os-btn sm';
+  egressList.textContent = 'Network access you allowed…';
+  egressList.hidden = true;
+  egressList.onclick = () => void egress?.showApprovals();
+  // The image's wheels, read once, for `pip install` suggestions.
+  const wheelNames = wheelhouseReader(cmd => os?.run(cmd, { mode: 'ephemeral' }));
   const kernelOf = (win, mode) => (request, options) => notebookKernel
     ? notebookKernel(win, mode)(request, options) : Promise.reject(Error('The workspace is still opening.'));
 
@@ -574,6 +587,8 @@ const boot = async () => {
       session, tabId, shortWho, people: () => people,
       tray: document.querySelector('#topbar .sb-tray'), before: $('room-pill'),
       pageUrl: pageLinkUrl, inviteNote,
+      // The sites programs here may reach, as the owner allowed them (egress-approval.mjs)
+      networkExtras: [egressList],
       // A public log is readable by its host; otherwise nothing is claimed either way
       hostCanRead: () => configuration?.privateLog === false ? true : null,
       tour: {
@@ -928,6 +943,13 @@ const boot = async () => {
         });
         noteBuild(res);
       }),
+    });
+    registerTerminal(term); // the touch key bar (key-bar.mjs)
+    // Failures in plain words, with real suggestions (friendly-failures.mjs).
+    const appendPlain = term.appendBlock;
+    term.appendBlock = block => friendlyTerminal(block, appendPlain, {
+      commands: () => [...new Set([...SHELL_BUILTINS, ...Object.keys(snapshot.os?.packages ?? {}), ...(snapshot.jobs ?? [])])],
+      wheels: wheelNames, canInstall: () => canWrite(),
     });
     const starterCmds = win.title.includes('QuickJS')
       ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
@@ -1689,16 +1711,24 @@ const boot = async () => {
     (document.fullscreenElement ?? document.body).append(note);
     let status = 'Opening…';
     const start = Date.now();
-    const update = () => { label.textContent = title + ' · ' + status + ' · ' + Math.floor((Date.now()-start)/1000) + 's'; };
+    // Cold content shows what has arrived so far (friendly-failures.mjs: receivedSince).
+    let loaded = '';
+    const received = receivedSince(() => session?.extensions?.call?.('lazy.counters', []));
+    void received();
+    const update = () => { label.textContent = title + ' · ' + status + loaded + ' · ' + Math.floor((Date.now()-start)/1000) + 's'; };
     update();
-    const timer = setInterval(update,1000);
+    const timer = setInterval(() => {
+      update();
+      void received().then(bytes => { loaded = bytes ? ` (${formatBytes(bytes)} loaded)` : ''; });
+    },1000);
     try {
       const result = await task(text=>{ status=text; update(); });
       note.remove();
       return result;
     } catch (e) {
       bar.remove();
-      label.textContent = title + ' · ' + e.message;
+      const plain = friendlyError(e);
+      label.textContent = title + ' · ' + (plain ? `${plain.title} ${plain.next}` : e.message);
       setTimeout(()=>note.remove(),12000);
       throw e;
     } finally { clearInterval(timer); }
@@ -1939,6 +1969,9 @@ const boot = async () => {
   });
   renderScenes();
   desktop.addEventListener('pointerdown', () => closeDesktopDock());
+  // Touch: drag a title bar to swap panes, swipe it to switch windows on a phone, the soft keyboard, the terminal key bar.
+  mountTouchWm({ desktop, swap: placeWindowIntoSlot });
+  mountKeyBar();
   // Draggable split divider between the two visible panes
   const splitResizer = $('split-resizer');
   if (splitResizer) {
@@ -2151,6 +2184,11 @@ const boot = async () => {
         } finally { await view.release(); }
       },
     });
+    // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
+    egress = desktopEgress({ session, simulate: simulateSubmission, storage: processStorage.storage, procTopic: PROCS_TOPIC,
+      onError: error => console.warn('Network access:', error) });
+    window.addEventListener('pagehide', () => egress.stop());
+    egressList.hidden = false;
     gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       resumeRecovery: record => localApps.resume(record),
@@ -2233,7 +2271,7 @@ const boot = async () => {
     }, derive, {
       onError(err) {
         if (!workspaceReady) showOpening('workspace sync interrupted');
-        else status.textContent = `Sync error: ${err?.message ?? err}`;
+        else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }
       },
     });
     live.subscribe(snap => {
@@ -2303,6 +2341,7 @@ const boot = async () => {
     async function refreshAccess() {
       const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
       names = pageName;
+      egress?.setOwner(names?.account || session.publicKeyHex);
       administrator = Boolean(admission?.administrator);
       if (!administrator) osUpdate = false;
       else void osUpdateAvailable(session).then(available => {

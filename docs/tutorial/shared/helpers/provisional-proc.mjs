@@ -136,11 +136,13 @@ export function buildProcUpdates(pid, ops, { topic = 'procs', stepMode = 'final'
  * folds multi-author overlays in the exact same order.
  */
 export function orderProvisionalBatches(batches) {
+  // Code-unit order, not localeCompare: collation depends on the browser's locale and ICU.
+  const byCode = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
   return [...batches].sort((a, b) =>
     (Number(a.baseStep ?? 0) - Number(b.baseStep ?? 0))
     || (Number(a.createdAtMs ?? 0) - Number(b.createdAtMs ?? 0))
-    || String(a.authorId ?? '').localeCompare(String(b.authorId ?? ''))
-    || String(a.batchId ?? '').localeCompare(String(b.batchId ?? '')));
+    || byCode(String(a.authorId ?? ''), String(b.authorId ?? ''))
+    || byCode(String(a.batchId ?? ''), String(b.batchId ?? '')));
 }
 
 function summarizeBatchOps(ops) {

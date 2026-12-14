@@ -158,7 +158,6 @@ const ACCESS = [
   ['write-anonymous', 'Anyone with the link can use it', 'No account needed. Cheapest for vandals: a ban can be dodged by clearing the browser.'],
   ['write', 'Signed-in visitors can use it', 'Bans then follow the account, which is much harder to replace.'],
   ['read', 'Visitors can only watch', 'Nobody but members changes anything.'],
-  ['private', 'Only people let in', 'Visitors see nothing until the owner lets them in.'],
 ];
 const UNDO = [['600000', 'the last 10 minutes'], ['3600000', 'the last hour'], ['0', 'all time this device holds']];
 

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
@@ -25,6 +25,8 @@ import { checkOnboard } from './desktop-onboard-scenario.mjs';
 import { checkOffline } from './desktop-offline-scenario.mjs';
 import { checkTimeTravel } from './desktop-timetravel-scenario.mjs';
 import { checkA11y } from './desktop-a11y-scenario.mjs';
+import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
+import { DESKTOP_BROWSER, launchDesktopBrowser } from './desktop-browsers.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -60,9 +62,14 @@ const offlineTest = process.env.DESKTOP_OFFLINE === '1';
 // rm -rf in the Shared Terminal, scrub back, restore, fork from there, and a moment's link on reload
 const timeTravelTest = process.env.DESKTOP_TIMETRAVEL === '1';
 const a11yTest = process.env.DESKTOP_A11Y === '1';
+// Bob on a phone: one window at a time, swipes, the terminal key bar's Ctrl-C (desktop-mobile-scenario.mjs)
+const mobileTest = process.env.DESKTOP_MOBILE === '1';
+if (mobileTest && DESKTOP_BROWSER !== 'chromium') throw Error('DESKTOP_MOBILE runs in Chromium (touch input through CDP).');
+// Options every browser context gets (desktop-browsers.mjs: DESKTOP_BROWSER=firefox|webkit)
+let contextOptions = {};
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || trustTest || onboardTest || offlineTest || timeTravelTest || a11yTest || mobileTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -281,14 +288,15 @@ const scenarioName = [
   [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
   [timeTravelTest, 'Desktop time travel: rm -rf, scrub back, restore, fork from there, and a link to the moment'],
   [a11yTest, 'Desktop keyboard only: windows, terminal, help, panes, minimise, close and theme'],
+  [mobileTest, 'Desktop on a phone: one window at a time, swipes, and the key bar\'s Ctrl-C stops a program'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ].find(([enabled]) => enabled)[1];
 
-test(scenarioName, { timeout: 420_000 }, async () => {
+test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP_BROWSER})`, { timeout: 420_000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'tdesktop-'));
-  let w, browser, agent;
+  let w, browser, agent, launched;
   const contexts = [];
   const logs = [];
   const assertHealthy = () => assert.deepEqual(logs.filter(line =>
@@ -298,10 +306,11 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     w = await world(directory);
     agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
     await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent online for desktop', 120_000);
-    browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
+    launched = await launchDesktopBrowser({ port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
+    ({ browser, contextOptions } = launched);
 
     const openUser = async (name, token, url) => {
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+      const ctx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 }, ...(mobileTest && name === 'bob' ? PHONE : {}) });
       contexts.push(ctx);
       ctx.on('page', p => {
         p.on('crash', () => logs.push('[browser:pageerror] renderer crashed'));
@@ -377,7 +386,7 @@ test(scenarioName, { timeout: 420_000 }, async () => {
 
     // 0. Zero-sign-in private proof: an anonymous visitor runs the Pi agent, changes its model and O(1) forks it with 0 log writes
     {
-      const anonCtx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+      const anonCtx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 } });
       contexts.push(anonCtx);
       anonCtx.on('page', p => {
         p.on('crash', () => logs.push('[browser:pageerror] renderer crashed'));
@@ -787,7 +796,7 @@ test(scenarioName, { timeout: 420_000 }, async () => {
   } finally {
     await Promise.all(contexts.map(c => c.close().catch(() => {})));
     await agent?.stop().catch(() => {});
-    await browser?.close().catch(() => {});
+    await (launched ? launched.close() : browser?.close())?.catch(() => {});
     await w?.host.dispose().catch(() => {});
     if (directory?.startsWith(join(tmpdir(), 'tdesktop-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
   }
@@ -897,6 +906,7 @@ async function exercisePeers(owner,visitor) {
   if(chessTest)return await checkChess(owner,visitor,{launch});
   if(notebookTest)return await checkNotebook(owner,visitor,{launch});
   if(lazyTest)return await checkLazy(owner,visitor,{launch});
+  if(mobileTest)return await checkMobile(owner,visitor,{launch});
   if(trustTest)return await checkTrust(owner,visitor,{launch});
   if(offlineTest)return await checkOffline(owner,visitor,{launch});
   if(timeTravelTest)return await checkTimeTravel(owner,visitor,{launch});
@@ -1580,7 +1590,7 @@ async function checkControls(a,b) {
 // DESKTOP_ANON: two visitors without accounts on a write-anonymous page
 async function checkAnonymous(browser, w, contexts, logs) {
   const open = async (name, url) => {
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+    const ctx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 } });
     contexts.push(ctx);
     ctx.on('page', p => {
       p.on('crash', () => logs.push(`[${name}:pageerror] renderer crashed`));

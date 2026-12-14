@@ -46,9 +46,34 @@ export const sites = [
     ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return seat >= 0 && !started && !allReady && !peerAhead;',
       'Start now'],
   ]],
+  // UX8a: nothing engine- or locale-specific is recorded; network access and the key bar.
+  ['scripts/test/desktop-determinism.test.mjs', 'provisional batches from several authors fold in code-unit order, the same in every locale', 'docs/tutorial/shared/helpers/provisional-proc.mjs', [
+    ["    || byCode(String(a.authorId ?? ''), String(b.authorId ?? ''))", "    || String(a.authorId ?? '').localeCompare(String(b.authorId ?? ''))",
+      'batches are ordered by code unit, not by locale'],
+  ]],
+  ['scripts/test/desktop-determinism.test.mjs', 'a derived step records a runner code, never the engine’s words for a failure', 'docs/tutorial/shared/helpers/derived-command.mjs', [
+    ["code:/^wasi:[a-z][a-z0-9_]{0,63}$/.test(out.rejected)?out.rejected:'wasi:quantum_failed'", 'code:out.rejected',
+      'engine text reached the recorded code'],
+  ]],
+  ['scripts/test/desktop-egress.test.mjs', 'a request that sends data always asks, even to a remembered site, and cannot be remembered', 'docs/tutorial/templates/desktop/egress-approval.mjs', [
+    ["      if (download && memory.remembered(origin)) return 'origin';", "      if (memory.remembered(origin)) return 'origin';",
+      'Always for a write is only once'],
+    ["      if (choice === 'always' && download) { memory.remember(origin, program); return 'origin'; }", "      if (choice === 'always') { memory.remember(origin, program); return 'origin'; }",
+      'Always for a write is only once'],
+  ]],
+  ['scripts/test/desktop-touch.test.mjs', 'each key sends what xterm sends for the same key', 'docs/tutorial/templates/desktop/key-bar.mjs', [
+    ["  else if (id === 'ctrl-c') return '\\x03';", "  else if (id === 'ctrl-c') return '\\x1b';", 'Ctrl-C is ETX, which interrupts a job'],
+  ]],
+  ['scripts/test/desktop-friendly.test.mjs', 'an OS refusal code is replaced by plain words, with the code kept on a dim line', 'docs/tutorial/templates/desktop/friendly-failures.mjs', [
+    ['    if (explained && /^\\s*[\\w:/.-]+\\s*$/u.test(text)) {', '    if (explained) {', 'a program’s own output is kept'],
+  ]],
+  ['scripts/test/desktop-friendly.test.mjs', 'a short drop reconnects without a change on screen; a long one shows Offline, then the sync', 'docs/tutorial/templates/desktop/offline-grace.mjs', [
+    ['      if (!shown || left <= 0) { stopTimer(); return summary; }', '      if (!shown) { stopTimer(); return summary; }', 'after the grace the pill says Offline'],
+    ['    quiet: () => lastDrop < graceMs,', '    quiet: () => true,', 'a long drop ends with the synced toast'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 10;
+const EXPECTED = 18;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
