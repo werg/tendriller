@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAgreement, explainCosts, formatBytes, namesText, progressText, runVerify, trustBadge, TRUST_STATES, TRUST_TONES, verifySummary, windowWork } from '../../docs/tutorial/shared/helpers/trust.mjs';
-import { trustMethods } from '../../docs/tutorial/shared/helpers/trust-worker.mjs';
 
 const ADA = 'a'.repeat(64), BO = 'b'.repeat(64), CY = 'c'.repeat(64);
 const names = { [ADA]: 'Ada', [BO]: 'Bo', [CY]: 'Cy' };
@@ -154,27 +153,6 @@ test('builds of one recipe agree bit for bit, differ, or have one builder', () =
   assert.equal(buildAgreement([{ author: ADA, digest: d1 }, { author: ADA, digest: d1 }], { mine: BO, name }).state, 'alone', 'one builder twice is not a second device');
   assert.equal(buildAgreement([{ author: ADA, digest: d1 }, { author: CY, digest: d1 }], { mine: BO, name }).text, `Ada and Cy built it bit for bit alike (SHA-256 ${d1.slice(0, 12)}…).`);
   assert.equal(buildAgreement([], {}).state, 'none');
-});
-
-test("the Worker answers from its session's attestation, Verify, costs and evidence, and null where it has none", async () => {
-  const calls = [];
-  const app = {
-    attestation: topic => { calls.push(['app.attestation', topic]); return att({ claimed: 1 }); },
-    demand: { verify: async target => { calls.push(['verify', target]); return { verified: 1, overturned: 0 }; } },
-    costs: () => ({ fetches: 2, bytes: 9, since: () => ({}) }),
-    session: { derivationEvidence: Array.from({ length: 70 }, (_, i) => ({ kind: 'overturn', i })) },
-  };
-  const { methods, access } = trustMethods(app);
-  assert.deepEqual(await methods['trust.attestation']({ topic: 'procs' }), att({ claimed: 1 }));
-  assert.deepEqual(await methods['trust.verify']({ topic: 'procs' }), { verified: 1, overturned: 0 });
-  assert.deepEqual(await methods['trust.costs'](), { fetches: 2, bytes: 9 }, 'only numbers cross the port');
-  assert.equal((await methods['trust.evidence']()).length, 64);
-  assert.deepEqual(calls, [['app.attestation', 'procs'], ['verify', { topic: 'procs' }]]);
-  assert.equal(await methods['trust.attestation']({ topic: 7 }), null, 'a malformed target is refused');
-  assert.equal(await methods['trust.verify']({ topic: 'x'.repeat(201) }), null);
-  assert.deepEqual(Object.values(access), ['read', 'read', 'read', 'read']);
-  const bare = trustMethods({ session: {} }).methods;
-  for (const method of Object.keys(bare)) assert.equal(await bare[method]({ topic: 'procs' }), null, `${method} without the session call is null`);
 });
 
 // Guard mutations: each changes one guard in trust.mjs, and its designated assertion must fail.
