@@ -245,7 +245,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
 
 import { createLogServiceHandler, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
 import { anchorDutyAfterWrite } from './log-anchors';
-import { openRolesOf, orgGroupGrantsOf } from './log-authority';
+import { openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';
@@ -440,7 +440,7 @@ export async function handleStatelessLogRoute(
     const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
     authorityMark = crypto.randomUUID();
     await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
-      .bind(+openRolesOf(after).includes('reader'), +openRolesOf(after).includes('writer'), authorityMark, tid)
+      .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), authorityMark, tid)
       .run();
     invalidateNotaryPage(tid);
     const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);

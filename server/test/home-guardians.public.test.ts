@@ -144,7 +144,8 @@ describe('trusted contacts between Personal Homes', () => {
     await guardian.sync();
     expect(guardian.recoveryRequests().map(r => [r.label, r.matchCode])).toEqual([['new laptop', asked.matchCode]]);
     await guardian.approveRecovery(device.publicKeyHex, anaKey);
-    expect(await recovering.completeRecovery()).toMatchObject({ role: 'admin' });
+    // The recovered device holds what the owner's account holds: the owner grant
+    expect(await recovering.completeRecovery()).toMatchObject({ role: 'owner' });
     // Ana got a notice when the request appeared
     let notice: { reason: string } | null = null;
     for (let i = 0; i < 50 && !notice; i++) {

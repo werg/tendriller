@@ -297,7 +297,7 @@ test('a page with stray Home keyrings keeps only the one the host\'s seal names 
   const strays = [];
   for (const fill of ['11', '22']) {
     const stray = await homeKeyringIdentity(hexToBytes(fill.repeat(32)), agent.app.logId);
-    await agent.app.admitMember({ principalHex: stray.publicKeyHex, role: 'owner', accountId: 'keyring:home', wrapKeyHex: bytesToHex(stray.wrapPublicKey) });
+    await agent.app.admitMember({ principalHex: stray.publicKeyHex, role: 'owner', keyringScope: 'home', wrapKeyHex: bytesToHex(stray.wrapPublicKey) });
     strays.push(stray.publicKeyHex);
   }
   assert.equal(keyrings(agent.app).length, 3);

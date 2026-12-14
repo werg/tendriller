@@ -9,6 +9,7 @@ import { env } from 'cloudflare:workers';
 import { inject, it } from 'vitest';
 import {
   LogSession,
+  deviceSubjectOf,
   activateForeignImport,
   createLog,
   createLogIdentity,
@@ -249,7 +250,8 @@ async function rosterScenario(members: number, pages: number, failPercent = 0) {
       const { service, session, logId } = await ownPrivateLog(t, follower);
       const offer = (await centralAccessOffer(t))!;
       await submit(session, [
-        { relation: 'admit', principalHex: offer.keyring, role: 'courier', accountId: 'keyring:central' },
+        { relation: 'admit', principalHex: offer.keyring, keyringScope: 'central' },
+        { relation: 'grant', subject: deviceSubjectOf(offer.keyring), role: 'courier', target: 'page' },
         { relation: 'member_wrap_key', principalHex: offer.keyring, wrapKeyHex: offer.wrapKey },
       ]);
       await activateForeignImport(service, logId, {
@@ -361,7 +363,8 @@ async function deliveryScenario(members: number) {
     const keys = await keyringPublicKeys(secret, logId);
     const box = await sealGroupLockbox({ logId, group, epoch: 1, epochKey: key, recipientPublicKeyHex: keys.publicKeyHex, recipientWrapPublicKey: Uint8Array.from(keys.wrapKeyHex.match(/../gu)!, b => parseInt(b, 16)) });
     await submit(session, [
-      { relation: 'admit', principalHex: keys.publicKeyHex, role: 'courier', accountId: 'keyring:central' },
+      { relation: 'admit', principalHex: keys.publicKeyHex, keyringScope: 'central' },
+        { relation: 'grant', subject: deviceSubjectOf(keys.publicKeyHex), role: 'courier', target: 'page' },
       { relation: 'member_wrap_key', principalHex: keys.publicKeyHex, wrapKeyHex: keys.wrapKeyHex },
     ], [box]);
     for (let i = 0; i < devices.length; i += 40) {

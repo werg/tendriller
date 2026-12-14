@@ -29,6 +29,14 @@ export function openRolesOf(regs: Grants): string[] {
   return pageGrantsTo(regs, ANYONE);
 }
 
+// The standard roles that read, and that write (docs/AUTHORITY_MODEL.md in Chronolog)
+const READING_ROLES = new Set(['owner', 'admin', 'courier', 'writer', 'reader']);
+const WRITING_ROLES = new Set(['owner', 'admin', 'writer']);
+/** Whether anyone reads the page, given `@anyone`'s roles (grants are a union: a writer reads too). */
+export const openReads = (openRoles: readonly string[]): boolean => openRoles.some(r => READING_ROLES.has(r));
+/** Whether anyone writes on the page, given `@anyone`'s roles. */
+export const openWrites = (openRoles: readonly string[]): boolean => openRoles.some(r => WRITING_ROLES.has(r));
+
 /** The organization group rules: the role each attested group (`org:<kind>:<id>`) holds on the page. */
 export function orgGroupGrantsOf(regs: Grants): Map<string, string> {
   const out = new Map<string, string>();

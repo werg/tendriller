@@ -56,7 +56,7 @@ import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentr
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, openRolesOf, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole } from './log-authority';
+import { accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, openReads, openRolesOf, openWrites, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -873,7 +873,7 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
  * `open_readers`, which serves the page's public assets) equal to the log's open roles.
  */
 function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
-  const readers = openRoles.includes('reader'), writers = openRoles.includes('writer');
+  const readers = openReads(openRoles), writers = openWrites(openRoles);
   if (tendril.db.get<boolean>('open_writers', false) !== writers) tendril.db.set('open_writers', writers);
   if (tendril.db.get<boolean>('open_readers', false) === readers) return;
   tendril.db.set('open_readers', readers);
