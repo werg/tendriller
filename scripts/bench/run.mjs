@@ -15,7 +15,8 @@ import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
 import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
-import { aggregateRoutes, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
+import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
+import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
@@ -88,6 +89,27 @@ const dispatcher = createLocalDispatcher();
 setGlobalDispatcher(dispatcher);
 const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
+/** The settlement windows of the bench host's page logs (see prepareWorld below). */
+const BENCH_PAGE_SETTLEMENT = Object.freeze({ slackMs: 10_000, intervalMs: 5_000 });
+
+/**
+ * Catch the page session the notes page registers with `tendril.transport.install` (window.tendril
+ * is frozen, so a copy with a wrapped `transport` is defined in its place, as mesh.mjs does), so
+ * the owner tab can read `log.checkpointStatus`. Measurement only; the owner's profile only.
+ */
+function captureSession() {
+  const define = Object.defineProperty;
+  Object.defineProperty = function (target, key, descriptor) {
+    if (target === window && key === 'tendril' && descriptor?.value?.transport?.install) {
+      Object.defineProperty = define;
+      const api = descriptor.value, transport = api.transport;
+      const wrapped = Object.freeze({ ...transport, install(session) { window.__benchSession = session; return transport.install(session); } });
+      const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
+      descriptor = { ...descriptor, value: Object.freeze(copy) };
+    }
+    return define.call(Object, target, key, descriptor);
+  };
+}
 
 const build = await buildIdentity(measured);
 const git = async args => (await execute('git', args, { cwd: measured })).stdout.trim();
@@ -108,7 +130,13 @@ const agentLines = [];
 const profiles = [];
 try {
   const setupStarted = Date.now();
-  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']) });
+  // Page logs settle within 10 s here instead of a deployed host's 5 minutes (TEST_PAGE_SETTLEMENT_JSON,
+  // loopback only), with the deployed host's 5 s statement interval: the scenarios open pages whose
+  // notes are older than the settlement window, as a reader of a page usually does, so the owner's
+  // checkpoint can cover them (a checkpoint holds only final facts) and a warm reload sees no fact
+  // turn final between two reloads.
+  world = await prepareWorld({ root: measured, directory, port, pages: ['small', 'large', ...(largePlan ? ['bulk'] : [])], log, frames: Boolean(values.frames), rateLimit: Number(values['rate-limit']),
+    pageSettlement: BENCH_PAGE_SETTLEMENT });
   result.setup.worldMs = Date.now() - setupStarted;
   result.setup.pages = world.pages;
   result.setup.chronolog = world.chronolog;
@@ -133,7 +161,9 @@ try {
   // online for the whole run as the member that admits every new device.
   log('bench: owner browser creates page data and seeds notes');
   const owner = await profile({ label: 'owner', expected: 0 });
+  await owner.context.addInitScript(captureSession);
   const ownerTabs = {};
+  const seedSeq = await hostLog.seq();
   for (const [slug, count] of [['small', smallItems], ['large', items]]) {
     const tab = ownerTabs[slug] = await owner.context.newPage();
     const started = Date.now();
@@ -254,6 +284,44 @@ setInterval(() => {
     return { fresh, page, load };
   };
 
+  /**
+   * The owner tab's checkpoint status of a page (`log.checkpointStatus`): per domain, its final
+   * facts (`tip`) and how many the device's newest checkpoint covers (`checkpointed`).
+   */
+  const checkpointStatus = slug => ownerTabs[slug].evaluate(async () => {
+    const extensions = window.__benchSession?.extensions;
+    return typeof extensions?.call === 'function' ? await extensions.call('log.checkpointStatus', []).catch(() => null) : null;
+  });
+  /**
+   * Wait (bounded) until all `count` seeded notes of a page are final and, when there are at least
+   * `publishEvery` of them, the owner published a checkpoint within one cadence step of them.
+   */
+  const awaitSettled = async (slug, count, limitMs = PAGE_CHECKPOINTS.minIntervalMs * 2 + 30_000) => {
+    const started = Date.now();
+    let status = null;
+    while (Date.now() - started < limitMs) {
+      status = await checkpointStatus(slug).catch(() => null);
+      const domains = (status ?? []).filter(domain => (domain.tip ?? 0) > 0);
+      const tip = domains.reduce((sum, domain) => sum + domain.tip, 0);
+      if (tip >= count && domains.every(domain => count < PAGE_CHECKPOINTS.publishEvery || domain.tip - domain.checkpointed < PAGE_CHECKPOINTS.publishEvery))
+        return { covered: true, waitMs: Date.now() - started, status };
+      await sleep(1_000);
+    }
+    return { covered: false, waitMs: Date.now() - started, status };
+  };
+  // Every scenario opens settled pages, as a page's readers usually meet it: the seeded notes are
+  // final and the owner published the checkpoint its cadence owes (a new device starts from it).
+  // Then record what the publications cost the service for each seeded page.
+  await runScenario('checkpoints', async () => {
+    const small = await awaitSettled('small', smallItems), large = await awaitSettled('large', items);
+    log(`bench: seeded pages ${small.covered && large.covered ? 'settled' : 'NOT settled'} after ${small.waitMs + large.waitMs} ms: ${JSON.stringify({ small: small.status, large: large.status })}`);
+    const hostItems = await hostLog.since(seedSeq);
+    result.checkpoints = { cadence: { ...PAGE_CHECKPOINTS }, settlement: { ...BENCH_PAGE_SETTLEMENT },
+      small: { ...small, ...checkpointPublicationCost(hostItems, world.pages.small.id) },
+      large: { ...large, ...checkpointPublicationCost(hostItems, world.pages.large.id) } };
+    log(`bench: checkpoint publications: small ${JSON.stringify(checkpointPublicationCost(hostItems, world.pages.small.id))}, large ${JSON.stringify(checkpointPublicationCost(hostItems, world.pages.large.id))}`);
+    if (!small.covered || !large.covered) throw Error(`seeded pages not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${small.waitMs + large.waitMs} ms`);
+  });
   let warm;
   if (scenarios.includes('cold')) await runScenario('cold', async () => {
     const loads = [];
@@ -369,8 +437,11 @@ setInterval(() => {
     result.setup.bulk = { firstBrowserCreateMs: created, ...seeded };
     log(`bench: large page seeded in ${seeded.seedMs} ms (${seeded.msPerOp} ms/op)`);
     await checkpoint();
-    // A long-lived page's owner has settled its writes before a new device arrives.
-    await sleep(5_000);
+    // A long-lived page's owner has settled its writes and published its checkpoint before a new device arrives.
+    const settledBulk = await awaitSettled('bulk', plan.totals.ops);
+    log(`bench: large page ${settledBulk.covered ? 'settled' : 'NOT settled'} after ${settledBulk.waitMs} ms: ${JSON.stringify(settledBulk.status)}`);
+    result.checkpoints = { ...result.checkpoints, bulk: { ...settledBulk, ...checkpointPublicationCost(await hostLog.since(seedSeq), bulk.id) } };
+    if (!settledBulk.covered) throw Error(`large page not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${settledBulk.waitMs} ms`);
     const timeoutMs = 300_000;
     /** After first data: wait until history is current, then record the background work. */
     const settle = async (page, load, profileValue) => {

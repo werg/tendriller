@@ -75,6 +75,36 @@ export function aggregateRoutes(items) {
 }
 
 /**
+ * What a page's checkpoint publications cost the service, from the host log (`item.page` is the
+ * page's subdomain): `publications` accepted `publishCheckpoint` requests, `requests` those plus the
+ * page's `putContent` requests after its first fact and before its last publication (the bundle
+ * parts; a notes page puts no other content while it is seeded and idle, so this is the bundles'
+ * cost or an upper bound of it), `bytes` their request bodies, and the same per publication.
+ */
+export function checkpointPublicationCost(items, page) {
+  const mine = items.filter(item => item.page === page).sort((a, b) => a.seq - b.seq);
+  // The page's own content (its programs, put when the log is created) goes up before its first
+  // fact; a publication's parts go up after that, ahead of its publishCheckpoint.
+  const firstFact = mine.find(item => /\/_tendril\/log\/submitEntr/.test(item.route ?? ''))?.seq ?? Infinity;
+  const publishes = mine.filter(item => item.route?.endsWith('/_tendril/log/publishCheckpoint') && item.status === 200);
+  const lastPublish = publishes.at(-1)?.seq ?? -Infinity;
+  const puts = mine.filter(item => item.route?.endsWith('/_tendril/log/putContent') && item.seq > firstFact && item.seq < lastPublish);
+  const bytes = [...publishes, ...puts].reduce((sum, item) => sum + (item.requestBytes ?? 0), 0);
+  const publications = publishes.length;
+  // Refused or failed publishCheckpoint requests, by status (their parts count above)
+  const refused = {};
+  for (const item of mine) if (item.route?.endsWith('/_tendril/log/publishCheckpoint') && item.status !== 200) refused[item.status ?? 'none'] = (refused[item.status ?? 'none'] ?? 0) + 1;
+  return { publications, refused, requests: publishes.length + puts.length, bytes,
+    requestsPerPublication: publications ? Math.round((publishes.length + puts.length) / publications * 10) / 10 : null,
+    bytesPerPublication: publications ? Math.round(bytes / publications) : null,
+    perPublication: publishes.map((publish, index) => {
+      const after = index ? publishes[index - 1].seq : firstFact;
+      const parts = puts.filter(item => item.seq > after && item.seq < publish.seq);
+      return { requests: 1 + parts.length, bytes: (publish.requestBytes ?? 0) + parts.reduce((sum, item) => sum + (item.requestBytes ?? 0), 0) };
+    }) };
+}
+
+/**
  * Flatten one run's `tendril.perf()` output into numeric keys for `summarizeRuns`:
  * `at <mark>` (ms since navigation start), `span <name>` (duration) and `span <name>@start`.
  */

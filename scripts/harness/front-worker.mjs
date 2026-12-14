@@ -182,6 +182,8 @@ export default {
     const item = { seq: ++benchSeq, t: Date.now(), method: request.method, route: benchRoute(url), ws: websocket };
     // Which participant (peer id prefix) a peer route belongs to, for attributing reconnect churn.
     const peer = url.searchParams.get('peerId'); if (peer) item.peer = peer.slice(0, 12);
+    // Which page a page route belongs to (its subdomain), for per-page costs such as checkpoint publications.
+    const pageId = /^([a-z2-7]{8,})\\.pages\\.localhost$/.exec(url.hostname)?.[1]; if (pageId) item.page = pageId;
     if (benchLog.length === BENCH_MAX) benchLog.shift();
     benchLog.push(item);
     if (url.pathname.startsWith('/__first_app')) return innerWorker.fetch(request, env, ctx);
