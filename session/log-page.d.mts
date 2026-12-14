@@ -15,7 +15,7 @@ export interface PageLogInfo {
   readonly mayCreate?: boolean;
   readonly owner?: string;
   /** For an admin device: the page's granted agent accounts (`agent:<id>`). */
-  readonly agents?: readonly (string | { readonly accountId: string; readonly role: 'admin' | 'key-courier' })[];
+  readonly agents?: readonly (string | { readonly accountId: string; readonly role: 'admin' | 'key-courier' | 'writer' })[];
   /** For an admin device: the page's hosted MCP accounts and their roles. */
   readonly hosted?: readonly { readonly accountId: string; readonly role: 'writer' | 'reader' }[];
   /** The signed-in person's name for the page (server/src/page-names.ts); an agent's is its handle. */

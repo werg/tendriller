@@ -7,6 +7,7 @@ import {
   toast, confirmInPlace, timeAgo, mountProgressBar, mountProgressRing, mountAppShell, mountSheet, mountCollection, emptyState,
   mountSmartInput, mountFieldEditor, localSuggestions, createRecents, createAgentSuggestions, renderValue, syncPillState, parseSuggestionReply,
 } from './design.mjs';
+import { mountMetricCard, mountFeedListCard } from './dashboard.mjs';
 
 const params = new URL(location.href).searchParams;
 const design = adoptDesign(document, { theme: params.get('theme') ?? undefined });
@@ -308,4 +309,15 @@ stack.append(section('Little things that make it feel right', null, el('div.g-gr
   mini('Loading', 'Skeletons hold the shape of what’s coming.', skeleton({ card: true }), skeleton({ lines: 2 })),
   mini('Sync states', 'The header pill, in plain words.', el('ul.g-list', ...Object.entries(syncStatus).map(([k, s]) => el('li', el('span', syncPillState(s).label), el('span.ds-muted', k))))),
 )));
+// ─────────────────────────────────────────────── dashboard cards + Ask
+// A page's runtime provides `window.tendril.chat`; the gallery stands one in so Ask has somewhere to go.
+globalThis.tendril ??= { chat: { configure({ context }) { if (context) toast(`Chat opened about “${context.label}”`, { icon: 'sparkle' }); return () => {}; }, open() {} } };
+const cards = el('div.g-grid');
+stack.append(section('Glanceable cards', 'Dashboard cards. “Ask” opens the page chat with the card attached, so the agent sees exactly what you were looking at.', cards));
+const fridge = mountMetricCard(cards, { title: 'Fridge temperature', unit: '°C' });
+fridge.update({ value: 3.8, delta: '-0.4', history: [4.6, 4.4, 4.5, 4.2, 4.1, 4.3, 4.0, 3.9, 4.1, 3.8] });
+const spend = mountMetricCard(cards, { title: 'Spent this month', format: v => `€${v.toFixed(0)}` });
+spend.update({ value: 212, delta: '+18%', tone: 'warn', detail: 'Above the usual €180', history: [40, 75, 96, 130, 151, 170, 212] });
+const alerts = mountFeedListCard(cards, { title: 'Use soon' });
+alerts.update([{ title: 'Greek yoghurt', detail: 'Best before tomorrow', badge: 'Soon', tone: 'warn' }, { title: 'Spinach', detail: 'Bought 5 days ago', badge: 'Check', tone: 'warn' }, { title: 'Coffee beans', detail: 'Two bags left', badge: 'OK', tone: 'ok' }]);
 stack.append(el('footer.g-foot', 'A specimen with sample data. In a template, feed real query results and wire actions to your commands.'));

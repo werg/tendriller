@@ -12,7 +12,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { defineApplication } from '@chronolog/peer-session';
 import { createRng, parseSeed } from '../../test/chaos/prng.mjs';
-import { shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { askItems, shouldAgentRespond } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import {
   createProjectHub,
   projectHubCommands,
@@ -227,7 +227,10 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
         if (rng.int(0, 1) === 0) {
           if (decisionIds.length && rng.int(0, 1) === 0) {
             const did = decisionIds[rng.int(0, decisionIds.length - 1)];
-            op = await peers[peerName].command('decide', { id: did, decision: 'approve', note: `by ${peerName}` });
+            // An ask is answered by its message reference, once the peer has seen it
+            const ask = askItems((await peers[peerName].query('agentFeed', null)).value).find(item => item.id === did);
+            op = ask ? await peers[peerName].command('agentDecide', { ...ask.ref, decision: 'approve', note: `by ${peerName}` })
+              : (await hub.decisions.approval(`Approve rollout ${did}-again?`, { id: `${did}-again` })).op;
           } else {
             const did = `dec-${epoch}-${step}-${peerName}`;
             decisionIds.push(did);
@@ -271,7 +274,7 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
 
       const res = await settle(op);
       if (res.outcome === 'accepted') acceptedOps++;
-      else if (res.rejectionCode === 'agent_cannot_decide' || res.rejectionCode === 'human_required_for_host_action') rejectedAgentAcls++;
+      else if (res.rejectionCode === 'AGENT_CANNOT_DECIDE' || res.rejectionCode === 'human_required_for_host_action') rejectedAgentAcls++;
       else if (!['already_decided', 'unknown_decision', 'unknown_action', 'action_exists', 'decision_exists', 'action_unavailable', 'action_runner_required', 'session_author_required'].includes(res.rejectionCode)) {
         assert.fail(`Unexpected rejection code at seed=${seed} epoch=${epoch} step=${step}: ${res.rejectionCode}`);
       }
@@ -334,8 +337,8 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
 
   // Invariant 2: Strict human-only ACLs held under concurrent agent attempts.
   const agentKeys = new Set([keys.machineA, keys.machineB]);
-  for (const dec of baselineView.decisions) {
-    const decidedBy = resolveHubIdentity(baselineView, dec.decidedByRef);
+  for (const dec of askItems(JSON.parse(baselineFeedJson))) {
+    const decidedBy = dec.decidedBy;
     if (dec.decision !== null) assert.equal(typeof decidedBy, 'string', `Missing authenticated decision author for ${dec.id}`);
     if (decidedBy) assert.equal(agentKeys.has(decidedBy), false, `Agent illegally decided ${dec.id}`);
   }

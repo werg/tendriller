@@ -2,74 +2,56 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 
-const chatBundled = await build({
-  entryPoints: [new URL('../src/chat.ts', import.meta.url).pathname],
-  bundle: true, format: 'esm', write: false,
-});
-const { createChatStore } = await import('data:text/javascript;base64,' + Buffer.from(chatBundled.outputFiles[0].text).toString('base64'));
-const bundled = await build({
-  entryPoints: [new URL('../src/utility/group-chat.ts', import.meta.url).pathname],
-  bundle: true, format: 'esm', write: false,
-});
-const { roomThreads, addressedDraft, proposalLocation, roomAgentTarget } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const load = async entry => {
+  const bundled = await build({ entryPoints: [new URL(entry, import.meta.url).pathname], bundle: true, format: 'esm', write: false });
+  return import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+};
+const { createChatStore } = await load('../src/chat.ts');
+const { roomThreads, addressedDraft, roomAgentTarget, roomReactions } = await load('../src/utility/group-chat.ts');
 const message = { id: 'm1', role: 'user', text: 'Ready to review?', senderRole: 'owner' };
-const proposal = { id: 'p1', title: 'example.c', preview: { code: 'int main(void) {}', language: 'c' } };
 
-test('group capabilities update in place and send, react, and apply through the registered room provider', async () => {
-  const { api } = createChatStore({ id: 'group-actions' });
-  const calls = [];
-  const unregister = api.register({
-    title: 'Room', group: { replies: true },
-    onSend(input) { calls.push(['send', input]); },
-    onReact(input) { calls.push(['reaction', input]); },
-    onApplyProposal(input) { calls.push(['apply', input]); },
-    onConnectAgent() { calls.push(['connect']); },
+test('a page configures what the chat can do; the messages are always the conversation, and configure undoes exactly what it set', () => {
+  const { api, view } = createChatStore({ id: 'group-config' });
+  assert.equal(typeof api.register, 'undefined', 'no page-provided chat backend');
+  assert.equal(typeof api.setMessages, 'undefined', 'a page cannot replace the conversation');
+  assert.deepEqual({ ...api.snapshot().group }, {
+    replies: true, reactions: true, attachments: true, cloud: false, local: false, files: false, connectAgent: false,
   });
-  const reaction = { emoji: '👍', count: 1 };
-  api.setMessages([{ ...message, reactions: [reaction], proposal }]);
-  api.setGroup({ replies: true, cloud: true, local: true });
-  assert.deepEqual(api.snapshot().group, {
-    replies: true, cloud: true, local: true, reactions: true, proposals: true, connectAgent: true,
-  });
-  reaction.count = 2;
-  assert.equal(api.snapshot().messages[0].reactions[0].count, 1);
-  assert.ok(Object.isFrozen(api.snapshot().messages[0].proposal.preview));
-  await api.send({ text: 'Yes', via: 'text', replyTo: 'm1' });
-  await api.react({ messageId: 'm1', emoji: '👍', active: true });
-  await api.applyProposal({ messageId: 'm1', proposalId: 'p1' });
-  await api.connectAgent();
-  assert.deepEqual(calls, [
-    ['send', { text: 'Yes', via: 'text', replyTo: 'm1' }],
-    ['reaction', { messageId: 'm1', emoji: '👍', active: true }],
-    ['apply', { messageId: 'm1', proposalId: 'p1' }],
-    ['connect'],
-  ]);
-  unregister();
-  assert.equal(api.snapshot().group, undefined);
-  await assert.rejects(api.react({ messageId: 'm1', emoji: '👍', active: false }), /cannot receive/);
+  const cloud = { request: async () => ({ answer: 'ok' }) };
+  const undo = api.configure({ title: 'Room Chat', relays: { cloud }, saveFile: async () => ({ path: '/x' }), connectAgent() {} });
+  assert.equal(api.snapshot().title, 'Room Chat');
+  assert.equal(api.snapshot().group.cloud, true);
+  assert.equal(api.snapshot().group.files, true);
+  assert.equal(api.snapshot().group.connectAgent, true);
+  assert.equal(view.options.relays.cloud, cloud);
+  undo();
+  assert.equal(api.snapshot().title, 'Assistant');
+  assert.equal(api.snapshot().group.cloud, false);
+  assert.equal(api.snapshot().group.connectAgent, false);
+  assert.throws(() => api.configure({ room: 'Not A Room!' }), /lowercase name/);
+  api.configure({ notice: { message: '  Sign in to chat ', disableComposer: true, actionUrl: 'javascript:alert(1)' } });
+  assert.deepEqual({ ...api.snapshot().composerNotice }, { message: 'Sign in to chat', disableComposer: true });
 });
 
-test('stale and already-applied proposals do not invoke the provider', async () => {
-  const { api } = createChatStore({ id: 'group-proposals' });
-  api.register({ group: {}, onSend() {}, onApplyProposal() { assert.fail('unexpected apply'); } });
-  api.setMessages([{ ...message, proposal: { ...proposal, status: 'applied' } }]);
-  await assert.rejects(api.applyProposal({ messageId: 'm1', proposalId: 'p1' }), /no longer available/);
-  await assert.rejects(api.applyProposal({ messageId: 'm1', proposalId: 'different' }), /no longer available/);
-  await assert.rejects(api.applyProposal({ messageId: 'missing', proposalId: 'p1' }), /no longer available/);
+test('snapshots are frozen copies of the conversation', () => {
+  const { api, view } = createChatStore({ id: 'group-frozen' });
+  const reaction = { emoji: '👍', count: 1 };
+  view.setMessages([{ ...message, reactions: [reaction] }]);
+  assert.ok(Object.isFrozen(api.snapshot().messages[0]));
+  assert.equal(api.snapshot().messages.length, 1);
 });
 
 test('unread tracking counts new incoming messages once and clears on open', () => {
-  const { api, setModalVisible } = createChatStore({ id: 'group-unread' });
-  api.register({ group: {}, onSend() {} });
-  api.setMessages([message]);
+  const { api, view } = createChatStore({ id: 'group-unread' });
+  view.setMessages([message]);
   assert.equal(api.snapshot().unreadCount, 0);
   const mine = { ...message, id: 'self', isSelf: true };
   const incoming = { ...message, id: 'incoming' };
-  api.setMessages([message, mine, incoming]);
-  api.setMessages([message, mine, { ...incoming, reactions: [{ emoji: '👍', count: 1 }] }]);
+  view.setMessages([message, mine, incoming]);
+  view.setMessages([message, mine, { ...incoming, reactions: [{ emoji: '👍', count: 1 }] }]);
   assert.equal(api.snapshot().unreadCount, 1);
-  setModalVisible(true);
-  api.setMessages([message, mine, incoming, { ...message, id: 'visible' }]);
+  view.setModalVisible(true);
+  view.setMessages([message, mine, incoming, { ...message, id: 'visible' }]);
   assert.equal(api.snapshot().unreadCount, 0);
 });
 
@@ -81,16 +63,13 @@ test('only a leading complete reserved mention gets an agent disclosure', () => 
   assert.equal(roomAgentTarget('@cloud: as text'), undefined);
 });
 
-test('proposal cards show the filename and keep the full path, including older proposals', () => {
-  const path = '/shared/proposals/edba43d3-9ffc-4fe9-8714-2b414eb32b03/hello.py';
-  assert.deepEqual(proposalLocation('Create hello.py', path), { title: 'hello.py', path });
-  assert.deepEqual(proposalLocation(path), { title: 'hello.py', path });
-  assert.deepEqual(proposalLocation('Approve this proposal'), { title: 'Approve this proposal', path: undefined });
+test('the chat offers exactly the reactions the agent pipe accepts', () => {
+  assert.deepEqual([...roomReactions], ['👍', '❤️', '😂', '🎉', '👀', '✅', '🙏', '🚀']);
 });
 
 test('thread roots follow nested replies and recover when old parents leave the window', () => {
-  const branch = [{id:'b',replyTo:'a'}, {id:'c',replyTo:'b'}, {id:'other'}];
-  const full = roomThreads([{id:'a'}, ...branch]);
+  const branch = [{ id: 'b', replyTo: 'a' }, { id: 'c', replyTo: 'b' }, { id: 'other' }];
+  const full = roomThreads([{ id: 'a' }, ...branch]);
   assert.equal(full.roots.get('c'), 'a');
   assert.equal(full.counts.get('a'), 2);
   assert.equal(roomThreads(branch).roots.get('c'), 'b');
@@ -103,23 +82,45 @@ test('only explicit conversation mode adds an agent address and a manual overrid
   assert.equal(addressedDraft('@local hi', 'cloud'), '@local hi');
 });
 
-test('mentions and replies create one ping, ignoring history, self, email, code, updates and prefixes', () => {
-  const {api} = createChatStore({id:'ping'});
-  api.register({group:{replies:true},onSend(){}});
-  api.setPeople([{id:'me',handle:'Ada',is_self:true}]);
-  const history = [{...message, text:'@ada past'}, {...message,id:'own',isSelf:true}];
-  api.setMessages(history);
+test('mentions, replies and open asks for me create one ping, ignoring history, self, email, code and prefixes', () => {
+  const { api, view } = createChatStore({ id: 'ping' });
+  view.setPeople([{ id: 'me', handle: 'Ada', is_self: true }]);
+  const history = [{ ...message, text: '@ada past' }, { ...message, id: 'own', isSelf: true }];
+  view.setMessages(history);
   const items = [...history,
-    {...message,id:'ignore',text:'@ada-b @adam a@ada.test `@ada`'},
-    {...message,id:'self',text:'@ada',isSelf:true},
-    {...message,id:'mention',text:'Hello @ADA!'},
-    {...message,id:'both',replyTo:'own',text:'@ada it works'},
-    {...message,id:'reply',replyTo:'own'}];
-  api.setMessages(items);
-  assert.deepEqual(api.snapshot().pingIds,['mention','both','reply']);
+    { ...message, id: 'ignore', text: '@ada-b @adam a@ada.test `@ada`' },
+    { ...message, id: 'self', text: '@ada', isSelf: true },
+    { ...message, id: 'mention', text: 'Hello @ADA!' },
+    { ...message, id: 'both', replyTo: 'own', text: '@ada it works' },
+    { ...message, id: 'reply', replyTo: 'own' },
+    { ...message, id: 'ask', role: 'assistant', text: 'Ship it?', ask: { kind: 'approval', title: 'Ship it?', options: ['approve', 'reject'], forMe: true } },
+    { ...message, id: 'answered', role: 'assistant', text: 'Done?', ask: { kind: 'approval', title: 'Done?', options: [], forMe: true, decision: { decision: 'approve', by: 'bob' } } }];
+  view.setMessages(items);
+  assert.deepEqual(api.snapshot().pingIds, ['mention', 'both', 'reply', 'ask']);
   api.acknowledgePing('both');
-  api.setMessages(items);
-  assert.deepEqual(api.snapshot().pingIds,['mention','reply']);
-  api.setMessages(history);
-  assert.deepEqual(api.snapshot().pingIds,[]);
+  view.setMessages(items);
+  assert.deepEqual(api.snapshot().pingIds, ['mention', 'reply', 'ask']);
+  view.setMessages(history);
+  assert.deepEqual(api.snapshot().pingIds, []);
+});
+
+test('switching rooms starts a fresh ping history', () => {
+  const { api, view } = createChatStore({ id: 'rooms' });
+  view.setPeople([{ id: 'me', handle: 'ada', is_self: true }]);
+  view.setMessages([{ ...message, id: 'old', text: '@ada earlier' }]);
+  api.configure({ room: 'design' });
+  assert.equal(api.snapshot().room, 'design');
+  view.setMessages([{ ...message, id: 'seed', text: '@ada seeded' }]);
+  assert.deepEqual(api.snapshot().pingIds, [], 'the first batch in a room is history');
+  view.setMessages([{ ...message, id: 'seed', text: '@ada seeded' }, { ...message, id: 'new', text: '@ada now' }]);
+  assert.deepEqual(api.snapshot().pingIds, ['new']);
+});
+
+test('a page hands the next message a context, which configure validates and undo removes', () => {
+  const { api, view } = createChatStore({ id: 'context' });
+  assert.throws(() => api.configure({ context: { label: ' ' } }), /label/);
+  const undo = api.configure({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
+  assert.deepEqual(view.options.context, { label: 'Server CPU (92%)', data: { cpu: 0.92 } });
+  undo();
+  assert.equal(view.options.context, undefined);
 });

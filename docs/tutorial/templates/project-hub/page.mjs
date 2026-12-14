@@ -1,3 +1,4 @@
+import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -10,9 +11,9 @@ import { memberLabel } from '@tendriller/kit/helpers/member-names';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
-import { MARKDOWN_STYLE, renderMarkdown } from '@tendriller/kit/helpers/markdown';
-import { messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
-import { CHART_STYLE, formatValue, renderChart, renderSparkline } from '@tendriller/kit/ui/charts';
+import { renderMarkdown } from '@tendriller/kit/helpers/markdown';
+import { askItems, messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
+import { formatValue, renderChart, renderSparkline } from '@tendriller/kit/ui/charts';
 import { ago } from '@tendriller/kit/ui/session-components';
 import { deriveHubView, hubAgentAliases } from './domain.mjs';
 import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId } from '@tendriller/kit/helpers/project-hub';
@@ -20,15 +21,16 @@ import { createToolSessionBridge, loadToolModule, mountAssetTree } from '@tendri
 import { mountTunnelPreview, watchTunnels } from '@tendriller/kit/helpers/tunnel';
 import { mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import { createMediaUrlCache, whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
+// Tokens first, so nothing paints unstyled; the configured accent replaces theme-color below.
+const design = adoptTokens(document);
 
 const $ = sel => pageElement(sel);
-document.head.append(Object.assign(document.createElement('style'), { textContent: `${MARKDOWN_STYLE}\n${CHART_STYLE}` }));
 
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
 await untilLocalOpen();
 const params = configuration.params ?? {};
 const accentColor = [params.accent, configuration.theme_color].find(c => typeof c === 'string' && /^#[0-9a-f]{3,8}$/iu.test(c.trim()));
-if (accentColor) document.documentElement.style.setProperty('--accent-raw', accentColor.trim());
+if (accentColor) design.setAccent(accentColor.trim());
 const setProjectTitle = name => {
   $('#project-title').textContent = name;
   const mobile = $('#mobile-project-title');
@@ -72,7 +74,7 @@ const liveMachines = new Map(); // id -> { metrics, expiresAt }
 let machineExpiryTimer = null;
 let chatDom = null;
 let historyDom = null;
-let feedInflight = false, feedDirty = false, lastFeedSig = '';
+let feedInflight = false, feedDirty = false, lastFeedSig = '', lastAskSig = '';
 let signalAbort = null;
 
 const COLORS = ['#1a5648', '#2563eb', '#7c3aed', '#b45309', '#0f766e', '#be123c', '#4338ca', '#047857'];
@@ -162,7 +164,8 @@ async function submitHostCommand(name, input) {
   if (result.outcome === 'accepted') return;
   const reason = {
     action_unavailable: 'This request has already changed. Check its current status.',
-    already_decided: 'Someone has already answered this request.',
+    AGENT_DECIDE_ALREADY_DECIDED: 'Someone has already answered this request.',
+    AGENT_CANNOT_DECIDE: 'Only a person can answer this request.',
     writer_required: 'You need write access to change this request.',
     action_exists: 'This request is already in Launch requests.',
     runner_target_required: 'Choose a registered runner before submitting.',
@@ -233,11 +236,14 @@ async function refreshFeed() {
       if (res?.value) {
         const next = res.value;
         const sig = `${next.messages?.length ?? 0}:${next.messages?.at(-1)?.eventId ?? ''}:${next.activity?.length ?? 0}:${next.activity?.at(-1)?.eventId ?? ''}:${Object.keys(next.receipts ?? {}).length}:${admittedMembers.size}`;
+        // Asks waiting for people show on the Overview; an ask or a decision re-renders it
+        const askSig = (next.asks ?? []).map(ask => `${ask.operationId}:${ask.decision ? 1 : 0}`).join(',');
         feed = next;
-        if (sig !== lastFeedSig) {
-          lastFeedSig = sig;
+        if (sig !== lastFeedSig || askSig !== lastAskSig) {
+          const asksChanged = askSig !== lastAskSig;
+          lastFeedSig = sig; lastAskSig = askSig;
           const sec = router.current.segments[0];
-          if (sec === 'chat' || (sec === 'tools' && toolSplitChatOpen)) renderCurrentRoute();
+          if (sec === 'chat' || (sec === 'tools' && toolSplitChatOpen) || (asksChanged && sec === 'overview')) renderCurrentRoute();
           updateNavBadges();
         }
       }
@@ -248,7 +254,7 @@ async function refreshFeed() {
 
 function updateNavBadges() {
   if (!hub) return;
-  const openDecisions = hub.decisions.filter(d => d.decision === null).length;
+  const openDecisions = askItems(feed).filter(d => d.decision === null).length;
   const setBadge = (id, count, tone) => {
     const node = $(id);
     if (!node) return;
@@ -279,18 +285,20 @@ const mdOptions = () => ({
 });
 
 function renderDecisionsCard(container) {
-  const open = (hub?.decisions ?? []).filter(d => d.decision === null);
+  // Asks (approvals and questions for people) live in the conversation
+  const open = askItems(feed).filter(d => d.decision === null);
   const openIds = new Set(open.map(item => item.id));
   for (const id of decisionDrafts.keys()) if (!openIds.has(id)) decisionDrafts.delete(id);
   if (!open.length) return;
   const card = el('section', 'card');
-  card.style.borderColor = 'var(--warn-border)';
-  card.style.background = 'var(--warn-soft)';
+  card.style.borderColor = 'var(--ds-warn-line)';
+  card.style.background = 'color-mix(in srgb,var(--ds-warn) 5%,var(--ds-surface))';
+  card.style.boxShadow = 'inset 3px 0 0 var(--ds-warn)';
   card.innerHTML = `<header class="card-head"><h3>Needs your decision</h3><p class="card-meta">${open.length} waiting</p></header>`;
   const stack = el('div', 'stack');
   for (const item of open) {
     const box = el('div');
-    box.style.cssText = 'display:grid;gap:8px;padding:12px;border-radius:12px;background:var(--surface-1);border:1px solid var(--border)';
+    box.style.cssText = 'display:grid;gap:8px;padding:12px;border-radius:var(--ds-r);background:var(--ds-surface);border:1px solid var(--ds-line)';
     const titleRow = el('div', 'agent-meta');
     titleRow.append(el('span', 'chip chip-warn', item.kind === 'approval' ? 'Approval' : 'Question'), el('strong', '', item.title));
     box.append(titleRow);
@@ -303,14 +311,14 @@ function renderDecisionsCard(container) {
     input.placeholder = item.kind === 'approval' ? 'Optional note…' : 'Your answer…';
     input.value = decisionDrafts.get(item.id) ?? '';
     input.addEventListener('input', () => decisionDrafts.set(item.id, input.value));
-    input.style.cssText = 'font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg);color:var(--text-primary)';
+    input.style.cssText = 'font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--ds-line-strong);background:var(--ds-paper);color:var(--ds-ink)';
     const actions = el('div', 'agent-meta');
     const decide = async decision => {
       if (deciding.has(item.id)) return;
       deciding.add(item.id);
       for (const button of actions.querySelectorAll('button')) button.disabled = true;
       try {
-        await submitHostCommand('decide', { id: item.id, decision, ...(item.kind === 'approval' && input.value.trim() ? { note: input.value.trim() } : {}), title: item.title });
+        await submitHostCommand('agentDecide', { ...item.ref, decision, ...(item.kind === 'approval' && input.value.trim() ? { note: input.value.trim() } : {}) });
         showActionStatus(item.kind === 'approval' ? (decision === 'approve' && launch ? 'Approved and queued. Follow the review in Launch requests.' : 'Decision saved.') : 'Answer saved.');
       } catch (error) {
         showActionStatus(error.message);
@@ -418,9 +426,9 @@ function renderWidgetBody(widget, bodyEl) {
     const grid = el('div', 'grid-3');
     for (const [idx, m] of (spec.items ?? []).entries()) {
       const tile = el('div');
-      tile.style.cssText = 'border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface-2)';
+      tile.style.cssText = 'border:1px solid var(--ds-line);border-radius:12px;padding:12px;background:var(--ds-surface-2)';
       tile.append(el('div', 'kpi-label', m.name ?? 'Metric'), el('div', 'kpi-value', formatValue(m.value ?? 0, m.unit ?? '')));
-      if (Array.isArray(m.points) && m.points.length) tile.append(renderSparkline(m.points, { color: `var(--series-${(idx % 8) + 1})` }));
+      if (Array.isArray(m.points) && m.points.length) tile.append(renderSparkline(m.points, { color: `var(--ds-series-${(idx % 8) + 1})` }));
       grid.append(tile);
     }
     bodyEl.append(grid);
@@ -445,7 +453,7 @@ function renderWidgetBody(widget, bodyEl) {
       const fig = el('figure'); fig.style.margin = '0';
       const img = el('img');
       img.alt = item.caption ?? widget.title;
-      img.style.cssText = 'width:100%;border-radius:10px;border:1px solid var(--border);display:block';
+      img.style.cssText = 'width:100%;border-radius:10px;border:1px solid var(--ds-line);display:block';
       img.loading = 'lazy'; img.decoding = 'async';
       if (item.url && /^(https?:\/\/|data:image\/)/.test(item.url)) {
         img.src = item.url;
@@ -528,7 +536,7 @@ function renderOverview(root) {
       const textBox = el('div'); textBox.style.minWidth = '0';
       const handleBtn = el('button', 'agent-handle btn-ghost', `@${s.handle}`);
       handleBtn.type = 'button';
-      handleBtn.style.cssText = 'border:0;padding:0;background:transparent;color:var(--text-primary);cursor:pointer;text-align:left;font:inherit;font-weight:750;font-size:.96rem';
+      handleBtn.style.cssText = 'border:0;padding:0;background:transparent;color:var(--ds-ink);cursor:pointer;text-align:left;font:inherit;font-weight:750;font-size:.96rem';
       handleBtn.title = `Open chat with @${s.handle}`;
       handleBtn.addEventListener('click', () => startConversationWith({ handle: s.handle, room: s.channel }));
       textBox.append(handleBtn, el('div', 'agent-title', s.title));
@@ -2047,13 +2055,19 @@ async function connect() {
         configuration,
         slug: params.slug || 'project-hub',
         paranoid: Boolean(configuration?.paranoid),
-        onAskAgent: async ({ cliCmd, versionLabel }) => {
-          const onlineAgent = [...admittedMembers.values()].find(m => m.subject === 'agent' && m.handle)?.handle;
-          const prefix = onlineAgent ? `@${onlineAgent} ` : '';
-          await session.command('postMessage', {
-            channel: 'main',
-            body: `${prefix}Upstream template update **${versionLabel}** is available (local edits detected). Please run \`${cliCmd}\` and share the \`[Preview](#~upgrade-upstream/overview)\` link for review.`,
+        // The hub's chat is its own #main room: post the request there, addressed to the hub's agents,
+        // with the update attached as the message's context.
+        ask: async ({ label, data, cliCmd, versionLabel }) => {
+          const handles = [...new Set((hub?.activeSessions ?? []).map(s => s.handle).filter(Boolean))];
+          const op = await command('agentMessage', {
+            channel: 'chat',
+            to: handles.length ? [] : ['*'],
+            ...(handles.length ? { toHandles: handles } : {}),
+            text: `${handles.map(h => `@${h}`).join(' ')} Upstream template update **${versionLabel}** is available and this hub has local changes. Please run \`${cliCmd}\` and share the [Preview](#~upgrade-upstream/overview) link for review.`.trim(),
+            data: JSON.stringify({ context: { label, data } }),
           });
+          const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
+          if (result.outcome !== 'accepted') throw Error('The request was not saved. Try again.');
         },
       });
     }

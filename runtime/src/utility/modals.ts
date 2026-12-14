@@ -1,3 +1,4 @@
+import { chatView } from "../chat";
 import type { CapabilityReport, RuntimeApi } from "../../../contract/index.mjs";
 import { MCP_DISCONNECT_NEEDS_ADMIN } from "../agents";
 import { encodePublicationPath } from "../paths";
@@ -24,7 +25,9 @@ export interface ShareAgentsSharedState {
   ownerChecked: boolean;
   links: ShareLink[];
   pendingGuests: PendingGuest[];
-  accountAgents: Array<{ id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | null }>;
+  accountAgents: Array<{ id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | "sponsored" | null }>;
+  /** Whether the host listed this viewer's own agents (any signed-in member who can write). */
+  accountAgentsKnown?: boolean;
   operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>;
   dashboardUrl: string;
   connectionsUrl: string;
@@ -625,8 +628,8 @@ export function createAgentsModal(
     return { box, forkBtn, guideLink };
   };
   const addVisitor = buildVisitorConnectCard(
-    "Connect your own agent on a fork",
-    "Only the page owner can grant external workspace agents directly to this page.",
+    "Connect your own agent",
+    "Signed-in members bring an agent from their account into this page's conversation: add one to your account (Dashboard → Agents), then choose it here. To give an agent more than a seat in the conversation, fork the page.",
   );
   const addVisitorNote = addVisitor.box; addVisitorNote.hidden = true;
   const addOwnerWrap = el("div", undefined, "stack"); addOwnerWrap.hidden = true;
@@ -634,7 +637,10 @@ export function createAgentsModal(
   const accountBox = el("div", undefined, "stack-sm");
   const accountHead = el("div", undefined, "row-between");
   const refreshAgentsBtn = btn("Refresh", "btn sm");
-  accountHead.append(el("strong", "Your account agents"), refreshAgentsBtn);
+  const accountTitle = el("strong", "Your account agents");
+  const accountNote = el("p", "", "muted");
+  accountNote.hidden = true;
+  accountHead.append(accountTitle, refreshAgentsBtn);
   const accountChecks = el("div", undefined, "stack-sm");
   accountChecks.setAttribute("role", "group");
   accountChecks.setAttribute("aria-label", "Account agents granted access");
@@ -676,7 +682,7 @@ export function createAgentsModal(
     joinResultBox,
     agentLinksRow,
   );
-  addOwnerWrap.append(accountBox, newAgentBox);
+  addOwnerWrap.append(newAgentBox);
   const pairRoom = el("div", undefined, "card-box");
   const pairButton = btn("Pair with this room", "btn primary sm");
   pairRoom.append(el("strong", "Want help inside the shared computer?"),
@@ -684,10 +690,10 @@ export function createAgentsModal(
   pairButton.addEventListener("click", async () => {
     try {
       (body.closest("dialog") as HTMLDialogElement | null)?.close();
-      await api.chat?.connectAgent?.();
+      await chatView(api.chat)?.options.connectAgent?.();
     } catch { setStatus("Open Room Chat to pair your agent.", true); }
   });
-  addPanel.append(pairRoom, addOwnerWrap, addVisitorNote);
+  addPanel.append(pairRoom, accountBox, addOwnerWrap, addVisitorNote);
 
   // ─ Tab 3: Hosted MCP & External OAuth Connections ─
   const mcpBox = el("div", undefined, "stack agent-mcp-box");
@@ -804,8 +810,15 @@ export function createAgentsModal(
     connectionsLink.href = shared.connectionsUrl || "/connections";
     platformsLink.href = shared.platformsUrl || "/agents";
     syncVisitorConnectCards();
+    // The owner grants any role; any other member brings its own agent into the conversation
+    const bringOwn = !shared.canManage && shared.accountAgentsKnown === true && shared.accountAgents.length > 0;
     addOwnerWrap.hidden = !shared.canManage;
-    addVisitorNote.hidden = shared.canManage;
+    accountBox.hidden = !shared.canManage && !bringOwn;
+    addVisitorNote.hidden = shared.canManage || bringOwn;
+    accountTitle.textContent = bringOwn ? "Bring your agent" : "Your account agents";
+    accountNote.hidden = !bringOwn;
+    accountNote.textContent = "Your agent joins this page's conversation as a writer, listed under your name. It cannot manage or publish the page, and you can remove it any time.";
+    if (!accountNote.isConnected) accountHead.after(accountNote);
     clearChildren(accountChecks);
     if (shared.accountAgents.length === 0) {
       accountChecks.append(el("p", "No workspace agents on your account yet. Generate a join code below to connect your first agent.", "muted"));
@@ -828,6 +841,7 @@ export function createAgentsModal(
       roleSelect.append(optPart, optOp);
       const currentRole: "participant" | "operator" = agent.role === "operator" ? "operator" : "participant";
       roleSelect.value = currentRole;
+      roleSelect.hidden = bringOwn;
 
       const box = el("input", undefined, "switch-input");
       box.type = "checkbox"; box.value = agent.id;
@@ -856,7 +870,9 @@ export function createAgentsModal(
           await api.agents?.refresh?.().catch(() => {});
           if (!disposed) {
             renderRoster();
-            setStatus(!want
+            setStatus(bringOwn
+              ? (want ? `@${agent.handle} joined this page's conversation as your agent.` : `@${agent.handle} left this page.`)
+              : !want
               ? `@${agent.handle} host access removed. To rotate encryption keys, also remove it in Devices & access.`
               : role === "operator"
                 ? `@${agent.handle} set to Publisher only (deploy/manage without appearing in chat).`
@@ -1047,7 +1063,7 @@ export function createAgentsModal(
         connections?: string;
         platforms?: string;
         operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>;
-        account_agents?: { id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | null }[];
+        account_agents?: { id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | "sponsored" | null }[];
       };
       shared.canManage = Boolean(data.can_manage);
       if (data.dashboard) shared.dashboardUrl = data.dashboard;
@@ -1055,6 +1071,7 @@ export function createAgentsModal(
       if (data.platforms) shared.platformsUrl = data.platforms;
       shared.operators = Array.isArray(data.operators) ? data.operators : [];
       if (data.account_agents) shared.accountAgents = data.account_agents;
+      shared.accountAgentsKnown = Array.isArray(data.account_agents);
       // Sync runtime store without double-fetching when possible, or refresh store if needed
       await api.agents?.refresh?.().catch(() => {});
       if (disposed) return;

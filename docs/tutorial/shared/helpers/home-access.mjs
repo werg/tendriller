@@ -35,7 +35,7 @@ const short = key => `${String(key).slice(0, 4).toUpperCase()}…${String(key).s
 /** Ask once, in place: resolves whether the person confirmed. */
 function confirmHere(h, host, message, confirmLabel) {
   return new Promise(resolve => {
-    const box = h('div.home-confirm', { role: 'alertdialog', style: 'display:grid;gap:.45rem;padding:.6rem;border:1px solid var(--ds-line,#ddd);border-radius:10px;margin:.4rem 0' },
+    const box = h('div.home-confirm', { role: 'alertdialog', style: 'display:grid;gap:.45rem;padding:.6rem;border:1px solid var(--ds-line);border-radius:10px;margin:.4rem 0' },
       h('p', { style: 'margin:0' }, message));
     const done = value => { box.remove(); resolve(value); };
     box.append(h('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' }, button(h, confirmLabel, () => done(true), '.danger'), button(h, 'Cancel', () => done(false), '.secondary')));
@@ -213,7 +213,7 @@ export function mountConnectedPageAccess(session, { root, pages, document: doc =
       for (const [key, members] of byAccount) {
         const first = members[0];
         const label = first.keyring ? KEYRING_WORDS[first.keyring] ?? 'Keyring' : first.accountId ?? 'Device without an account';
-        const group = h('div', { dataset: { account: key }, style: 'padding:.5rem;border:1px solid var(--ds-line,#ddd);border-radius:10px;display:grid;gap:.3rem' },
+        const group = h('div', { dataset: { account: key }, style: 'padding:.5rem;border:1px solid var(--ds-line);border-radius:10px;display:grid;gap:.3rem' },
           h('span', h('strong', label), ` · ${ROLE_WORDS[first.role] ?? first.role}`));
         for (const m of members) {
           const line = h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;font-size:.86rem' },
@@ -272,7 +272,7 @@ export function mountGovernance(session, { root, organization = false, document:
         ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
         : 'Each of your owner devices changes access alone.';
     proposals.replaceChildren(...state.proposals.map(p => {
-      const row = h('div', { dataset: { proposal: p.proposalId }, style: 'padding:.5rem;border:1px solid var(--ds-line,#ddd);border-radius:10px;display:grid;gap:.35rem' },
+      const row = h('div', { dataset: { proposal: p.proposalId }, style: 'padding:.5rem;border:1px solid var(--ds-line);border-radius:10px;display:grid;gap:.35rem' },
         h('span', p.summary.join('; ')), h('small.ds-muted', `${p.endorsements} of ${p.threshold} approvals`));
       const tech = h('details', {}, h('summary', 'Technical details'), h('pre', { style: 'white-space:pre-wrap;font-size:.75rem' }, JSON.stringify(p.assertions, null, 2)));
       const acts = h('div', { style: 'display:flex;gap:.45rem;flex-wrap:wrap' });

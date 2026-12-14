@@ -81,7 +81,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   const agents = createAgentsStore(cfg);
   const chat = createChatStore(cfg);
   agents.api.onChange(roster => {
-    if (roster.people) chat.api.setPeople(roster.people);
+    if (roster.people) chat.view.setPeople(roster.people);
   });
   const broadcasts = createBroadcastsStore(cfg, { autoFetch: options.watchPublication === true });
   const core = createCore(cfg, options.application);

@@ -1,6 +1,7 @@
 import { btn, el, renderMentionText } from "./dom";
 
-export const roomReactions = ["👍", "❤️", "😂", "🎉", "👀"] as const;
+/** The agent pipe's reactions (its reducer refuses any other emoji). */
+export const roomReactions = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🚀"] as const;
 
 export const roomAgentTarget = (text: string): string | undefined => /^\s*@(cloud|local)(?:\s|$)/i.exec(text)?.[1]?.toLowerCase();
 
@@ -11,11 +12,6 @@ export function roomDay(timestamp: number | undefined): string {
 
 export function roomExcerpt(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 100) || "Message";
-}
-
-export function proposalLocation(title: string, path?: string) {
-  const fullPath = path || (title.startsWith("/") ? title : undefined);
-  return { path: fullPath, title: fullPath?.split("/").filter(Boolean).at(-1) || title };
 }
 
 export function roomCopy(kind: "code" | "path", value: string) {

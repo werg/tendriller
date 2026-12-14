@@ -7,6 +7,10 @@ export interface PageAgentEntry {
   readonly kind: 'workspace' | 'hosted-mcp';
   readonly is_primary: boolean;
   readonly granted_at: number;
+  /** Who granted it: `creator`, `owner`, or `member:<account>` for a member's own agent. */
+  readonly granted_by?: string;
+  /** The member whose own agent this is (by account), shown under that person. */
+  readonly sponsor?: string;
 }
 export interface AgentsRosterNotice {
   readonly type: 'agents';

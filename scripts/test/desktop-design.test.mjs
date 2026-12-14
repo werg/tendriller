@@ -6,7 +6,7 @@ import test from 'node:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { contrastRatio } from '../../docs/tutorial/shared/ui/design.mjs';
 import {
-  BEGIN_MARK, END_MARK, LEGACY, MORE_CONTRAST, MORE_CONTRAST_UI_PAIRS, PALETTE, TEXT_PAIRS, TONES, UI_PAIRS, mixHex, tokenCss,
+  BEGIN_MARK, END_MARK, KIT_SHAPE, LEGACY, MORE_CONTRAST, MORE_CONTRAST_UI_PAIRS, PALETTE, TEXT_PAIRS, TONES, UI_PAIRS, mixHex, tokenCss,
 } from '../../docs/tutorial/templates/desktop/desktop-design.mjs';
 
 const html = new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url);
@@ -106,4 +106,18 @@ test('text on the glass bars reaches 4.5:1 over any wallpaper, in both themes', 
   // The old 70% tint let muted text fall to 2.97:1 over a white patch in the dark theme
   assert.ok(worst(70, text) < 4.5);
   assert.equal(worst(70, ['muted']).toFixed(2), '2.97');
+});
+
+test('the kit\'s --ds-* tokens take the Desktop\'s in both themes, so kit panels in a window match the chrome', () => {
+  const css = tokenCss();
+  const block = selector => css.slice(css.indexOf(selector + ' {'), css.indexOf('}', css.indexOf(selector + ' {')));
+  for (const selector of [':root, :root[data-theme=light]', ':root[data-theme=dark]']) {
+    const vars = block(selector);
+    for (const [name, token] of Object.entries({ ...LEGACY, ...KIT_SHAPE }).filter(([name]) => name.startsWith('--ds-')))
+      assert.ok(vars.includes(`${name}: var(--os-${token});`), `${selector} ${name}`);
+  }
+  // Glass is the tint that keeps text at 4.5:1 over any wallpaper, and kit text on its accent tint is a tested pair
+  assert.equal(KIT_SHAPE['--ds-glass'], 'glass-strong');
+  assert.match(css, /--os-glass-strong: color-mix\(in srgb, var\(--os-surface\) 88%, transparent\);/u);
+  assert.ok(TEXT_PAIRS.some(([fg, bg]) => fg === LEGACY['--ds-accent-ink'] && bg === LEGACY['--ds-accent-soft']));
 });

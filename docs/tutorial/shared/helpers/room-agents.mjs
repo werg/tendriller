@@ -1,5 +1,15 @@
 import { pageApiBase } from './page-api.mjs';
-import { roomResult, directedRequest } from './room-protocol.mjs';
+// The agents a person reaches from a room's browser tab: @cloud (the page's Workers AI) and @local
+// (a coding agent paired to this tab over loopback, `tendril room-mcp`). Each is a chat relay
+// (`window.tendril.chat.configure({ relays })`): the asking person posts the answer to the room's
+// conversation as a relay, so it is never presented as the agent's own signature.
+
+// Only an answer of this shape crosses back; never interpret returned JSON as commands.
+const requestKey = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+function answerOf(raw, requestId) {
+  if (raw?.requestId !== requestId || typeof raw.answer !== 'string') throw Error('Expected a reply to this request.');
+  return { answer: raw.answer, ...(raw.file ? { file: { name: raw.file.name, content: raw.file.content } } : {}) };
+}
 
 const reasons = {
   disabled: 'The page operator has not enabled Workers AI here.',
@@ -22,8 +32,11 @@ export function roomAgents({
     reason = 'disabled',
     probe = null,
     allowance = 0;
-  const group = () => ({ replies: true, cloud, local: !!local && local.until > now() });
-  const change = () => onChange(group());
+  const relays = () => ({
+    cloud: cloud ? { request: input => request('cloud', input) } : null,
+    local: local && local.until > now() ? { request: input => request('local', input) } : null,
+  });
+  const change = () => onChange(relays());
   async function checkCloud() {
     if (!cloudURL || cloudURL.origin !== globalThis.location?.origin) return;
     if (probe) return probe;
@@ -89,7 +102,7 @@ export function roomAgents({
     change();
   }
   async function request(target, { text, requestId }) {
-    if (directedRequest(text)?.target !== target)
+    if (!requestKey.test(requestId) || !new RegExp(`^@${target}\\s`, 'u').test(text))
       throw Error('Address the agent at the start of your message.');
     if (target === 'local') {
       const channel = local;
@@ -97,7 +110,7 @@ export function roomAgents({
       while (channel && channel === local && now() < Math.min(end, channel.until)) {
         const result = await loopback(channel.url, { kind: 'request', key: channel.key, requestId, text });
         if (channel !== local) break;
-        if (!result.pending) return roomResult(result, requestId);
+        if (!result.pending) return answerOf(result, requestId);
         await new Promise((resolve) => setTimeout(resolve, 1500));
       }
       throw Error('Local request expired or disconnected.');
@@ -130,13 +143,13 @@ export function roomAgents({
       throw Error(
         reasons[result.code ?? result.error?.code ?? result.error] ?? 'The cloud agent could not respond.',
       );
-    return roomResult(result, requestId);
+    return answerOf(result, requestId);
   }
   function cloudInfo() {
     return {
       available: cloud,
       description: cloud
-        ? 'Use @cloud in Room Chat. Only your addressed message goes to Workers AI. Replies are public.' +
+        ? 'Use @cloud in the room chat. Only your addressed message goes to Workers AI. You post its answer to the room.' +
           (Number.isInteger(allowance) && allowance > 0
             ? ' Up to ' + allowance + ' requests per account each day, subject to room limits.'
             : '')
@@ -144,16 +157,46 @@ export function roomAgents({
     };
   }
   return {
-    group,
+    relays,
     cloudInfo,
     checkCloud,
     onPair,
     onDisconnect,
-    isPaired: () => group().local,
+    isPaired: () => Boolean(relays().local),
     request,
     unavailable: (target) =>
       target === 'local'
         ? 'Choose Connect your agent to pair this tab.'
         : (reasons[reason] ?? 'Cloud agent unavailable.'),
+  };
+}
+
+/**
+ * Save a file from the room's conversation to the shared drive as a new file under
+ * /shared/proposals/<message>/ (`chat.configure({ saveFile })`). Never overwrites: a retry of the
+ * same file is a no-op, a different file at the path is refused. The read set protects the race
+ * after the preflight.
+ */
+export function reviewedSharedFile({ session, submit, canWrite, vfsTopic = 'vfs' }) {
+  return async ({ name, content, messageId }) => {
+    if (!canWrite()) throw Error('Shared file access is required.');
+    const path = `/shared/proposals/${messageId}/${name}`;
+    if (!/^\/shared\/proposals\/[0-9a-f-]{36}\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}\.[a-zA-Z0-9]{1,10}$/u.test(path))
+      throw Error('Expected a new file with a simple name.');
+    async function read() {
+      const view = await session.readView();
+      try {
+        return await view.query(vfsTopic, { query: 'readRange', arguments: { path, encoding: 'utf8', length: 10241 } });
+      } finally {
+        view.release?.();
+      }
+    }
+    const existing = await read();
+    if (existing?.text === content) return { path };
+    if (existing != null) throw Error('A different file already exists at this path. Your edits are safe.');
+    const args = { path, text: content, mediaType: 'text/plain', basedOnReads: { [path]: null }, expectedVersion: 0, onConflict: 'reject' };
+    await submit([{ topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: args } }]);
+    if ((await read())?.text !== content) throw Error('The saved file changed. Check the latest shared version.');
+    return { path };
   };
 }

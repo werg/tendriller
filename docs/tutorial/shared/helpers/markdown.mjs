@@ -3,6 +3,7 @@
 // task lists, tables, fenced code blocks, @handle mention chips, and branch-aware
 // Tendriller deep links (`#/plans/…`, `#/widgets/…`, `#~branch/…`, `~branch/…`).
 
+import { useStyle } from '../ui/foundation.mjs';
 const safeUrl = (raw, resolveLink) => {
   const value = String(raw ?? '').trim();
   if (!value) return null;
@@ -105,6 +106,7 @@ export function renderInlineMarkdown(text, { resolveLink, onMentionClick, onNavi
  * blockquotes, horizontal rules, pipe tables) into a DocumentFragment.
  */
 export function renderMarkdown(source, options = {}) {
+  useStyle('md-style', MARKDOWN_STYLE);
   const frag = document.createDocumentFragment();
   const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
   let i = 0;
@@ -285,23 +287,23 @@ export function renderMarkdown(source, options = {}) {
 
 export const MARKDOWN_STYLE = String.raw`
 .md-p{margin:0 0 .55em;line-height:1.55;overflow-wrap:anywhere}.md-p:last-child{margin-bottom:0}
-.md-h{margin:.9em 0 .4em;line-height:1.25;letter-spacing:-.015em;font-weight:750}.md-h:first-child{margin-top:0}
-.md-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.86em;padding:1px 5px;border-radius:5px;background:color-mix(in srgb,currentColor 8%,transparent)}
+.md-h{margin:.9em 0 .4em;line-height:1.25;letter-spacing:-.015em;font-weight:650}.md-h:first-child{margin-top:0}
+.md-code{font-family:var(--ds-mono);font-size:.86em;padding:1px 5px;border-radius:5px;background:color-mix(in srgb,currentColor 8%,transparent)}
 .md-pre-wrap{position:relative;margin:.6em 0}
-.md-pre-lang{position:absolute;top:6px;right:10px;font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;opacity:.6;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.md-pre-wrap pre{margin:0;padding:12px 14px;border-radius:10px;overflow-x:auto;background:var(--surface-2,#f1eee7);border:1px solid var(--border,#e3dfd6);font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.md-quote{margin:.6em 0;padding:8px 14px;border-left:3px solid var(--accent,#1f5f5b);background:color-mix(in srgb,var(--accent,#1f5f5b) 6%,transparent);border-radius:0 8px 8px 0}
+.md-pre-lang{position:absolute;top:6px;right:10px;font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;opacity:.6;font-family:var(--ds-mono)}
+.md-pre-wrap pre{margin:0;padding:12px 14px;border-radius:10px;overflow-x:auto;background:var(--ds-surface-2);border:0;font:12.5px/1.5 var(--ds-mono)}
+.md-quote{margin:.6em 0;padding:8px 14px;box-shadow:inset 2px 0 0 var(--ds-accent);background:var(--ds-surface-2);border-radius:var(--ds-r-sm)}
 .md-list{margin:.4em 0 .6em;padding-left:1.35em;display:grid;gap:4px}.md-list:last-child{margin-bottom:0}
 .md-task{list-style:none;margin-left:-1.35em;display:flex;align-items:flex-start;gap:8px}
-.md-check{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;margin-top:3px;border-radius:4px;border:1.5px solid var(--border-strong,#c4beb2);font-size:.7rem;font-weight:800}
-.md-task[data-done=true] .md-check{background:var(--accent,#1f5f5b);border-color:var(--accent,#1f5f5b);color:var(--on-accent,#fff)}
+.md-check{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;margin-top:3px;border-radius:4px;border:1.5px solid var(--ds-line-strong);font-size:.7rem;font-weight:800}
+.md-task[data-done=true] .md-check{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent)}
 .md-task[data-done=true]>span:last-child{opacity:.72;text-decoration:line-through}
 .md-table-wrap{overflow-x:auto;margin:.6em 0}
 .md-table{width:100%;border-collapse:collapse;font-size:.88rem}
-.md-table th,.md-table td{padding:7px 10px;border-bottom:1px solid var(--border,#e3dfd6);text-align:left}
-.md-table th{font-size:.74rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary,#5b6270)}
-.md-link{color:var(--accent,#1f5f5b);text-decoration:underline;text-underline-offset:2px}
-.md-link-deep{font-weight:600;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--accent,#1f5f5b) 11%,transparent);text-decoration:none}
-.md-link-deep:hover{background:color-mix(in srgb,var(--accent,#1f5f5b) 20%,transparent)}
-.md-mention{display:inline-flex;align-items:center;font:inherit;font-size:.88em;font-weight:700;padding:0 6px;border-radius:6px;background:color-mix(in srgb,var(--accent,#1f5f5b) 14%,transparent);color:var(--accent,#1f5f5b);border:0;cursor:pointer}
+.md-table th,.md-table td{padding:7px 10px;border-bottom:1px solid var(--ds-line);text-align:left}
+.md-table th{font-size:.8rem;font-weight:600;color:var(--ds-muted)}
+.md-link{color:var(--ds-accent);text-decoration:underline;text-underline-offset:2px}
+.md-link-deep{font-weight:600;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--ds-accent) 11%,transparent);text-decoration:none}
+.md-link-deep:hover{background:color-mix(in srgb,var(--ds-accent) 20%,transparent)}
+.md-mention{display:inline-flex;align-items:center;font:inherit;font-size:.88em;font-weight:700;padding:0 6px;border-radius:6px;background:color-mix(in srgb,var(--ds-accent) 14%,transparent);color:var(--ds-accent);border:0;cursor:pointer}
 `;

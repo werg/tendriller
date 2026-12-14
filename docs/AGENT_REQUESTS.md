@@ -133,14 +133,38 @@ For up to 4 MiB chunked JSON request/reply between browser ↔ any agent or
 agent ↔ agent without writing to the durable journal, use `createAgentRpc` and
 `serveAgentRpc` from `shared/helpers/signal-request.mjs`.
 
-## 5. Browser chat & failover UX (`chat-session.mjs`)
+## 5. The browser conversation (`window.tendril.chat`)
 
-Use `mountConnectedAgentChat({ runtime: window.tendril, session, container })`
-from `shared/ui/chat-session.mjs`. It connects automatically to `tendril.agents`,
-renders per-agent `@handle` badges, `@handle` autocomplete, `To:` target chips,
-collapsible **Agent activity**, queued TTS playback, and a non-blocking
-failover banner when the primary agent is offline or stopped and another
-enrolled agent is online.
+The runtime chat is the page's one conversation for people and agents; a page
+declares `agentPipe()` and the chat reads and writes it ([design](design/CONVERSATIONS.md)).
+It renders per-agent `@handle` badges with each agent's delivery promise
+(**Live**, **Next turn**, **When asked**), `@handle` autocomplete, `To:` targets,
+who a draft reaches, collapsible **Agent activity**, queued TTS playback and a
+failover offer when the primary agent is away and another is online. Agents are
+grouped by whose they are: the page's own, then members' own agents.
+
+The same pipe carries the conversation's other acts:
+
+| Command | Who | What |
+| --- | --- | --- |
+| `agentReaction` | anyone who can write | toggle one of `AGENT_REACTIONS` on a message |
+| `agentMessage` with `ask` | agents, people | an approval or question for people (`askPeople(submit, kind, title, opts)`) |
+| `agentDecide` | people only | answer an ask; the first answer decides it and reaches the asker as a reply (`data.kind: 'decision'`) |
+| `agentRoom` | anyone who can write | hush or resume agents in a room (`room: '*'` for all rooms) |
+| `agentMessage` with `relay` | people only | post an agent's answer the person relayed (@cloud / @local) |
+
+`askItems(feed)` lists asks and their decisions for a page's own UI (the session
+and Project Hub pages use it). An agent's ask also notifies the page's people:
+`tendril session ask` / `approval` post a content-free `POST /api/agent/pages/<id>/attention`
+(`{ kind: 'ask' }`), which sends Web Push to subscribed devices and lists the page
+under **Needs you** on each person's Home. A browser does the same for its mentions
+and replies (`POST _tendril/attention` with `{ kind, to: [account] }`).
+
+A message can say what it is about. "Ask" on a dashboard card, a row or a selection
+(`@tendriller/kit/ui/ask`) attaches `{ context: { label, data } }` to the person's next
+message (`data` up to 16 KiB). `pendingMessages(feed, …)` returns it as `message.context`,
+and `tendril session wait` prints it under the message as `About: <label> — <data>`. Read
+it as the thing the person was looking at when they asked.
 
 ## 6. Run a supervised worker with a handled checkpoint
 

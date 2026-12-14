@@ -6,10 +6,10 @@ export { shapeSessionView, burndown };
 // conversation) that shows what the agent is doing and lets the person steer it.
 //
 // One `chronolog:sqlite` topic (`session`) holds what the agent publishes (status, todos,
-// key points, a timeline, chart series, artifacts, decision requests) and what people decide
-// (approvals and answers). Chat and remote-control messages reuse the agent request pipe
-// (`agent/message`, `agent/receipt` in agent-requests.mjs), so every delivery bridge and the
-// Claude Code hooks see page messages the same way.
+// key points, a timeline, chart series, artifacts). Chat, asks (approvals and questions for
+// people), their answers and remote-control messages are the page's one conversation (the agent
+// pipe in agent-requests.mjs), so every delivery bridge and the Claude Code hooks see page
+// messages the same way.
 //
 // The module is browser-safe. `createCompanion(session)` is the tiny agent-side API:
 //   const c = createCompanion(session);
@@ -17,7 +17,7 @@ export { shapeSessionView, burndown };
 //   await c.metrics.push('cpu', 42);            await c.chart.series('tests', 'passed', [[Date.now(), 12]]);
 //   await c.notes.keyPoint('Chose SQLite');     await c.log.event('Build passed', { kind: 'milestone' });
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
-import { readAgentFeed as readPipeAgentFeed } from './agent-requests.mjs';
+import { readAgentFeed as readPipeAgentFeed, agentRequestCommands, askItems, askPeople } from './agent-requests.mjs';
 import { agentPipe } from './agent-pipe.mjs';
 
 export const SESSION_TOPIC = 'session';
@@ -30,16 +30,17 @@ export const ARTIFACT_KINDS = Object.freeze(['link', 'pr', 'commit', 'file', 'do
 export const CHART_KINDS = Object.freeze(['line', 'area', 'bar']);
 export const CONTROL_ACTIONS = Object.freeze(['pause', 'resume', 'stop', 'status']);
 /** Bounds the reducer enforces; the agent-side API respects them before signing. */
-export const LIMITS = Object.freeze({ todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200, data: 64 });
+export const LIMITS = Object.freeze({ todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, data: 64 });
 
 /**
  * The deterministic reducer, bound on the page log and run in QuickJS-NG on every replica.
  * Topic state is only `{ dbRoot }`; each op touches the SQLite pages it changes.
- * Every writer may publish progress. Only a non-agent member may decide a request, so an
- * agent can never approve its own request (`ctx.can('agent')`).
+ * Every writer may publish progress. Asks and their decisions live in the conversation (the
+ * agent pipe), where only a person may decide.
  */
 const sessionProgramSource = String.raw`
 import agentProgram from 'app/session-agent';
+const PIPE_COMMANDS = ${JSON.stringify(Object.keys(agentRequestCommands))};
 import { appendEvents } from 'tendriller/retained-feed';
 import { withDb } from 'chronolog/sqlite-helpers';
 
@@ -52,11 +53,10 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS charts (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, ts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS series (chart TEXT NOT NULL, name TEXT NOT NULL, x REAL NOT NULL, y REAL NOT NULL, op TEXT NOT NULL, PRIMARY KEY (chart, name, x, op))',
   'CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL, url TEXT, note TEXT, ts INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS decisions (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT, options TEXT NOT NULL, requested_by TEXT NOT NULL, requested_ts INTEGER NOT NULL, decision TEXT, note TEXT, decided_by TEXT, decided_ts INTEGER)',
   'CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS item_meta (kind TEXT NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL, PRIMARY KEY (kind, id))',
 ];
-const LIMITS = { todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, decisions: 200, data: 64 };
+const LIMITS = { todos: 500, points: 200, events: 1000, charts: 32, seriesPerChart: 8, pointsPerSeries: 1000, artifacts: 200, data: 64 };
 const PHASES = ['starting', 'working', 'waiting', 'blocked', 'paused', 'done', 'ended'];
 const TODO_STATES = ['pending', 'active', 'done', 'blocked', 'skipped'];
 const POINT_KINDS = ['decision', 'finding', 'risk', 'question', 'note'];
@@ -249,30 +249,6 @@ const actions = {
     db.exec('CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)', [], { mode: 'admin' });
     db.exec('DELETE FROM data WHERE key = ?', [id(input.key, 'invalid_key')], { mode: 'admin' });
   },
-  requestDecision(db, input, tx) {
-    const decisionId = id(input.id);
-    if (count(db, 'SELECT COUNT(*) FROM decisions WHERE id = ?', [decisionId])) reject('decision_exists');
-    if (count(db, 'SELECT COUNT(*) FROM decisions', []) >= LIMITS.decisions) reject('too_many_decisions');
-    const kind = oneOf(input.kind, ['approval', 'question'], 'approval', 'invalid_kind');
-    const options = input.options === undefined ? (kind === 'approval' ? ['approve', 'deny'] : []) : input.options;
-    if (!Array.isArray(options) || options.length > 8) reject('invalid_options');
-    const clean = options.map(option => text(option, 80, 'invalid_options'));
-    db.exec('INSERT INTO decisions (id, kind, title, detail, options, requested_by, requested_ts) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [decisionId, kind, text(input.title, 300, 'invalid_title'), optional(input.detail, 4000, 'invalid_detail'), JSON.stringify(clean), tx.author, Number(tx.authorTimestampMs)], { mode: 'admin' });
-  },
-  decide(db, input, tx, ctx) {
-    if (ctx.can('agent', tx.author)) reject('agent_cannot_decide');
-    const decisionId = id(input.id);
-    const row = db.query('SELECT kind, options, decision FROM decisions WHERE id = ?', [decisionId]).rows[0];
-    if (!row) reject('unknown_decision');
-    // The earliest decision in canonical order wins; a later one is rejected, never merged.
-    if (row[2] !== null && row[2] !== undefined) reject('already_decided');
-    const options = JSON.parse(String(row[1]));
-    const decision = text(input.decision, 2000, 'invalid_decision');
-    if (String(row[0]) === 'approval' && !options.includes(decision)) reject('invalid_decision');
-    db.exec('UPDATE decisions SET decision = ?, note = ?, decided_by = ?, decided_ts = ? WHERE id = ?',
-      [decision, optional(input.note, 2000, 'invalid_note'), tx.author, Number(tx.authorTimestampMs), decisionId], { mode: 'admin' });
-  },
 };
 
 const ROWS = {
@@ -282,7 +258,6 @@ const ROWS = {
   charts: 'SELECT id, title, kind, unit, ts FROM charts ORDER BY id',
   series: 'SELECT chart, name, x, y FROM series ORDER BY chart, name, x',
   artifacts: 'SELECT id, title, kind, url, note, ts FROM artifacts ORDER BY ts DESC, id',
-  decisions: 'SELECT id, kind, title, detail, options, requested_by, requested_ts, decision, note, decided_by, decided_ts FROM decisions ORDER BY requested_ts, id',
   meta: 'SELECT key, value, author, ts FROM meta',
   data: 'SELECT key, value, author, ts FROM data ORDER BY key',
   itemMeta: 'SELECT kind, id, meta FROM item_meta',
@@ -311,7 +286,7 @@ const implementation = {
 
   query(state) {
     const dbRoot = state && typeof state === 'object' ? state.dbRoot : null;
-    if (!dbRoot) return { todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [], meta: [], data: [], itemMeta: [] };
+    if (!dbRoot) return { todos: [], points: [], events: [], charts: [], series: [], artifacts: [], meta: [], data: [], itemMeta: [] };
     return withDb(dbRoot, db => {
       const out = {};
       for (const name of Object.keys(ROWS)) {
@@ -337,8 +312,6 @@ const implementation = {
         { name: 'logEvent', description: 'Add a timeline event' },
         { name: 'pushSeries', description: 'Append chart or metric points' },
         { name: 'addArtifact', description: 'Link an artifact' },
-        { name: 'requestDecision', description: 'Ask for an approval or an answer' },
-        { name: 'decide', description: 'Approve, deny or answer a request (people only)' },
       ],
       queries: [{ name: 'sessionView', description: 'The whole companion page from one coherent snapshot', input: { type: 'null' } }],
     };
@@ -350,7 +323,8 @@ const applicationProgram = {
   reduce(state, tx, ctx) {
     const request = tx.payload;
     if (!request || typeof request.command !== 'string' || !Object.hasOwn(request, 'arguments')) return { ok: false, code: 'invalid_command' };
-    if (request?.command === 'agentMessage' || request?.command === 'agentReceipt') {
+    // The conversation's commands (messages, receipts, reactions, decisions, room controls)
+    if (PIPE_COMMANDS.includes(request.command)) {
       const agent = agentProgram.reduce(state?.agent, tx, ctx);
       return agent.ok ? { ...agent, state: { ...state, agent: agent.state } } : agent;
     }
@@ -365,14 +339,6 @@ const applicationProgram = {
     }
     const result = implementation.reduce(state, { ...tx, payload }, ctx);
     if (result.ok) result.state = { ...result.state, agent: state?.agent ?? null };
-    if (result.ok && payload.action === 'decide') {
-      const subject = payload.title ? '“' + payload.title + '”' : 'request ' + payload.id;
-      const text = (/^approve$/i.test(payload.decision) ? 'Approved' : /^deny$/i.test(payload.decision) ? 'Denied' : 'Answered') + ' ' + subject + (/^(approve|deny)$/i.test(payload.decision) ? '' : ': ' + payload.decision) + (payload.note ? ' — ' + payload.note : '');
-      const agent = appendEvents(state?.agent, tx, ctx, [{ topic: 'agent/message', payload: { channel: 'chat', to: [], text: text.slice(0, 8000), data: JSON.stringify({ kind: 'decision', id: payload.id, decision: payload.decision }) } }]);
-      if (!agent.ok) return agent;
-      result.state.agent = agent.state;
-      result.events = [...agent.events, ...result.events];
-    }
     return result;
   },
   query(state, request, ctx) {
@@ -418,14 +384,6 @@ export const sessionCommands = Object.freeze({
   removeArtifact: sessionCommand('removeArtifact', 'Remove an artifact link.', { id: idSchema }, ['id']),
   setData: sessionCommand('setData', 'Store a structured JSON value for custom template views (e.g. verdict, checks, coverage).', { key: { type: 'string', minLength: 1, maxLength: 64 }, json: str(1, 16384) }, ['key', 'json']),
   deleteData: sessionCommand('deleteData', 'Remove a structured data entry.', { key: { type: 'string', minLength: 1, maxLength: 64 } }, ['key']),
-  requestDecision: sessionCommand('requestDecision', 'Ask the person for an approval or an answer.', { id: idSchema, kind: { type: 'string', enum: ['approval', 'question'] }, title: str(1, 300), detail: str(0, 4000), options: { type: 'array', maxItems: 8, items: str(1, 80) } }, ['id', 'title']),
-  // One operation records the decision and tells the agent through the request pipe, so a
-  // bridge or hook that watches chat messages wakes for decisions too.
-  decide: defineCommand({
-    description: 'Approve, deny or answer a request. Agents cannot decide.',
-    input: { type: 'object', properties: { id: idSchema, decision: str(1, 2000), note: str(0, 2000), title: str(0, 300) }, required: ['id', 'decision'], additionalProperties: false },
-    topic: SESSION_TOPIC, command: 'decide',
-  }),
   // A remote-control quick action is a chat message with structured data the agent reads.
   sessionControl: defineCommand({
     description: 'Ask the agent to pause, resume, stop or report its status.',
@@ -434,10 +392,6 @@ export const sessionCommands = Object.freeze({
   }),
 });
 
-export function decisionText({ id, decision, note, title }) {
-  const subject = title ? `“${title}”` : `request ${id}`;
-  return `${/^approve$/i.test(decision) ? 'Approved' : /^deny$/i.test(decision) ? 'Denied' : 'Answered'} ${subject}${/^(approve|deny)$/i.test(decision) ? '' : `: ${decision}`}${note ? ` — ${note}` : ''}`;
-}
 export function controlText(action, note) {
   const base = { pause: 'Please pause after the current step and wait for me.', resume: 'Please resume the work.', stop: 'Please stop: finish the current step safely, then end the work.', status: 'What are you doing right now?' }[action];
   return note ? `${base} ${note}`.slice(0, 8000) : base;
@@ -448,13 +402,15 @@ export async function deriveSessionView(view) {
   // A fresh device can read a coherent snapshot before this topic materializes.
   // Only an absent topic is empty; a query failure still reaches the error UI.
   const result = await view.query(SESSION_TOPIC, { query: 'sessionView', arguments: null });
-  return result ?? shapeSessionView({});
+  // What waits for people (asks) lives in the conversation, read from the same snapshot
+  const feed = await view.query(SESSION_TOPIC, { query: 'agentFeed', arguments: null });
+  return { ...(result ?? shapeSessionView({})), decisions: askItems(feed) };
 }
 
 export const sessionQueries = Object.freeze({
   ...sessionPipe.queries,
   sessionView: defineQuery({
-    description: 'Read status, tasks, burn-down, key points, timeline, charts, artifacts and decisions from one coherent snapshot.',
+    description: 'Read status, tasks, burn-down, key points, timeline, charts and artifacts from one coherent snapshot.',
     input: { type: 'null' },
     topic: SESSION_TOPIC, query: 'sessionView',
   }),
@@ -470,7 +426,8 @@ export const sessionTopics = Object.freeze({
 /**
  * Messages from people the agent has not answered yet, oldest first: chat messages that
  * name no other agent and carry no reply from `selfPublicKey`. Each keeps its full
- * `{ author, operationId }` reference for receipts and replies.
+ * `{ author, operationId }` reference for receipts and replies, and the `context`
+ * (`{ label, data }`: the card or selection it was asked about) when the page attached one.
  */
 export function pendingMessages(feed, { selfPublicKey }) {
   const answered = new Set();
@@ -480,13 +437,14 @@ export function pendingMessages(feed, { selfPublicKey }) {
   for (const [key, receipts] of Object.entries(feed.receipts ?? {})) {
     if (receipts.some(receipt => receipt.author === selfPublicKey && receipt.state === 'done')) answered.add(key);
   }
-  return (feed.messages ?? []).filter(message => message.author !== selfPublicKey
+  // An ask is for people; its answer reaches the asker as a reply addressed to it
+  return (feed.messages ?? []).filter(message => message.author !== selfPublicKey && !message.ask
     && (message.to.length === 0 || message.to.includes('*') || message.to.includes(selfPublicKey))
     && !answered.has(`${message.author}:${message.operationId}`))
     .map(message => {
       let data = null;
       try { data = message.data ? JSON.parse(message.data) : null; } catch { data = null; }
-      return { author: message.author, operationId: message.operationId, atMs: message.atMs, text: message.text, kind: data?.kind ?? 'chat', ...(data?.action ? { action: data.action } : {}), ...(data?.id ? { decision: { id: data.id, decision: data.decision } } : {}) };
+      return { author: message.author, operationId: message.operationId, atMs: message.atMs, text: message.text, kind: data?.kind ?? 'chat', ...(data?.context?.label ? { context: data.context } : {}), ...(data?.action ? { action: data.action } : {}), ...(data?.kind === 'decision' ? { decision: { id: data.askId ?? null, decision: data.decision } } : {}) };
     });
 }
 
@@ -559,8 +517,8 @@ export function createCompanion(session, { flushMs = 5_000, now = () => Date.now
       remove: chart => submit('removeChart', { chart }),
     }),
     artifact: (title, { url, kind = 'link', note, id = slugId('a'), meta } = {}) => submit('addArtifact', { id, title, kind, ...(url ? { url } : {}), ...(note ? { note } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
-    ask: (title, { options, detail, id = slugId('q') } = {}) => submit('requestDecision', { id, kind: 'question', title, ...(options ? { options } : {}), ...(detail ? { detail } : {}) }).then(op => ({ id, op })),
-    approval: (title, { detail, options, id = slugId('d') } = {}) => submit('requestDecision', { id, kind: 'approval', title, ...(options ? { options } : {}), ...(detail ? { detail } : {}) }).then(op => ({ id, op })),
+    ask: (title, options = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
+    approval: (title, options = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
     async view() { return (await session.query('sessionView', null)).value; },
     async inbox() {
       const feed = (await session.query('agentFeed', null)).value;

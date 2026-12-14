@@ -436,3 +436,92 @@ it('separates operator/publisher grants from participant/chat grants and allows 
   const peerAfter = await api(fullPage, 'POST', 'peers/ice');
   expect(peerAfter.status).toBe(403);
 });
+
+/** Signs `account` into page `h` as an approved guest, returning its request headers. */
+async function guestOf(h: Handle, account: string): Promise<Record<string, string>> {
+  const raw = `guest-${crypto.randomUUID()}`;
+  const { sha256Hex } = await import('../src/ids');
+  const hash = await sha256Hex(raw);
+  await inDO(h.id, t => {
+    t.db.run("INSERT INTO guest_accounts(account_id,link_id,approved,created_at) VALUES(?,'__org__',1,?)", account, t.now());
+    t.db.run("INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES(?,?,'guest',?)", hash, account, t.now() + 3600_000);
+  });
+  return { Cookie: `__Host-tendril=${raw}`, Origin: new URL(h.page_url).origin, 'Content-Type': 'application/json' };
+}
+
+it('lets a member bring their own agent as a writer under their name, and only they or the owner remove it', async () => {
+  const page = await create();
+  const other = await create();
+  const member = other.account!;
+  const headers = await guestOf(page, member);
+
+  const listed = await (await req(page.page_url + '_tendril/agents', { headers })).json() as { can_manage: boolean; account_agents: { id: string; granted: boolean }[] };
+  expect(listed.can_manage).toBe(false);
+  expect(listed.account_agents.map(a => a.id)).toEqual([other.agent.id]);
+
+  // A member cannot add the owner's agents (they are not on the member's account)
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers, body: JSON.stringify({ agent: page.agent.id, granted: true }) })).status).toBe(404);
+
+  // Handles stay distinct on a page: the member's @maintainer clashes with the page's own
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers, body: JSON.stringify({ agent: other.agent.id, granted: true }) })).status).toBe(409);
+  await env.ACCOUNTS.prepare('UPDATE agents SET handle = ? WHERE id = ?').bind('scout', other.agent.id).run();
+  const added = await req(page.page_url + '_tendril/agents', { method: 'POST', headers, body: JSON.stringify({ agent: other.agent.id, granted: true, scopes: ['host:manage', 'publication:write'] }) });
+  expect(added.status).toBe(200);
+  const body = await added.json() as { roster: { agents: { id: string; sponsor?: string; granted_by?: string; is_primary: boolean }[] }; operators?: unknown };
+  expect(body.operators).toBeUndefined();
+  expect(body.roster.agents.find(a => a.id === other.agent.id)).toMatchObject({ sponsor: member, granted_by: `member:${member}`, is_primary: false });
+  await inDO(page.id, async t => {
+    // Whatever was asked, a sponsored agent gets only a seat in the conversation
+    const { localAgentGrant } = await import('../src/access');
+    expect(localAgentGrant(t, other.agent.id)?.scopes.sort()).toEqual(['host:read', 'participants:connect']);
+    const { agentLogAccounts } = await import('../src/agent-grants');
+    expect(agentLogAccounts(t, 'agent:').find(a => a.accountId === `agent:${other.agent.id}`)?.role).toBe('writer');
+    expect(agentLogAccounts(t, 'agent:').find(a => a.accountId === `agent:${page.agent.id}`)?.role).not.toBe('writer');
+  });
+  // The agent itself cannot manage the page
+  expect((await agentReq(other.token, 'PATCH', `/api/agent/pages/${page.id}`, { name: 'Taken over' })).status).toBe(403);
+
+  // Another member cannot remove it; the sponsor and the owner can
+  const third = await create();
+  await env.ACCOUNTS.prepare('UPDATE agents SET handle = ? WHERE id = ?').bind('ranger', third.agent.id).run();
+  const thirdHeaders = await guestOf(page, third.account!);
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers: thirdHeaders, body: JSON.stringify({ agent: other.agent.id, granted: false }) })).status).toBe(403);
+  // Nor replace it with a grant of their own
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers: thirdHeaders, body: JSON.stringify({ agent: third.agent.id, granted: true }) })).status).toBe(200);
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers, body: JSON.stringify({ agent: other.agent.id, granted: false }) })).status).toBe(200);
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: third.agent.id, granted: false }) })).status).toBe(200);
+  const after = await (await req(page.page_url + '_tendril/agents')).json() as { agents: { id: string }[] };
+  expect(after.agents.map(a => a.id)).toEqual([page.agent.id]);
+});
+
+it('tells only the addressed people that something needs them, content-free, and lists it on their Home until seen', async () => {
+  const page = await create();
+  const other = await create();
+  const member = other.account!;
+  const headers = await guestOf(page, member);
+  const json = { 'Content-Type': 'application/json' };
+
+  // The owner mentions the member: one row for the member, none for the sender or strangers
+  const told = await req(page.page_url + '_tendril/attention', { method: 'POST', headers: json, body: JSON.stringify({ kind: 'mention', to: [member, 'acct-stranger', page.account] }) });
+  expect(told.status).toBe(200);
+  expect(await told.json()).toMatchObject({ notified: 1 });
+  const rows = async (account: string) => (await env.ACCOUNTS.prepare('SELECT kind, count FROM account_attention WHERE account_id = ? AND page_id = ?').bind(account, page.id).all<{ kind: string; count: number }>()).results;
+  expect(await rows(member)).toEqual([{ kind: 'mention', count: 1 }]);
+  expect(await rows(page.account!)).toEqual([]);
+
+  // An agent's ask reaches every person on the page; an ask outranks a mention
+  const asked = await agentReq(page.token, 'POST', `/api/agent/pages/${page.id}/attention`, { kind: 'ask' });
+  expect(asked.status).toBe(200);
+  expect(await rows(member)).toEqual([{ kind: 'ask', count: 2 }]);
+  expect(await rows(page.account!)).toEqual([{ kind: 'ask', count: 1 }]);
+  expect((await req(page.page_url + '_tendril/attention', { method: 'POST', headers: json, body: JSON.stringify({ kind: 'mention' }) })).status).toBe(400);
+  expect((await req(page.page_url + '_tendril/attention', { method: 'POST', headers: json, body: JSON.stringify({ kind: 'shout', to: [member] }) })).status).toBe(400);
+
+  // Opening the chat clears it for that person only
+  expect((await req(page.page_url + '_tendril/attention/seen', { method: 'POST', headers })).status).toBe(204);
+  expect(await rows(member)).toEqual([]);
+  expect(await rows(page.account!)).toEqual([{ kind: 'ask', count: 1 }]);
+  const { listAttention } = await import('../src/attention');
+  const listed = await listAttention(env as never, page.account!);
+  expect(listed).toEqual([expect.objectContaining({ page_id: page.id, kind: 'ask', count: 1, url: expect.stringMatching(/^https:\/\//) })]);
+});

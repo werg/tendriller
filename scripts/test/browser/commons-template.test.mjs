@@ -240,6 +240,8 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     const previewFrame = ownerTab.frameLocator('#build-preview-frame');
     await previewFrame.locator('#app-title', { hasText: 'Built in-browser by ada (Oxc Wasm)' }).waitFor({ timeout: 60_000 });
     await previewFrame.locator('#app-meta', { hasText: 'liveView=function' }).waitFor({ timeout: 30_000 });
+    // TENDRIL_SCREENSHOTS=<dir> saves how the owner's page looks, for design review.
+    if (process.env.TENDRIL_SCREENSHOTS) await ownerTab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/commons-owner.png`, fullPage: true });
 
     // 3. Signed-in Guest Visitor (`acct:bob@example.test`, non-plain account ID):
     //    finger ada, claim /home/bob, run real Wasm-OS command writing /shared/bob.txt, verify convergence

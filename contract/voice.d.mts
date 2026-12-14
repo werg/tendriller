@@ -83,7 +83,6 @@ export interface VoiceModule {
   createVoice(runtime: any, options: Record<string, any>): any;
   createStreamTranscriber(runtime: any, options: Record<string, any>): any;
   mountVoiceControls(runtime: any, options?: Record<string, any>): any;
-  mountAgentChat(runtime: any, options: Record<string, any>): any;
   decodeAudioToPcm16k(input: Blob | ArrayBuffer | AudioBuffer | Float32Array, sampleRate?: number): Promise<Float32Array>;
   classifyCaptureError(error: unknown, stage: "model" | "microphone_permission" | "recorder" | "transcription", permissionState?: string | null): string;
   isBrowserLocalAvailable(language: string): Promise<boolean>;

@@ -38,13 +38,13 @@ const SCRIPTS = {
     await accepted(await actor.command('setStatus', { text: 'Porting the parser', phase: 'working', progress: 0.4 }));
     await accepted(await actor.command('upsertTodo', { id: 't1', title: 'Write the lexer', state: 'done' }));
     await accepted(await actor.command('addPoint', { id: 'p1', text: 'The grammar is LL(1)' }));
-    await accepted(await actor.command('requestDecision', { id: 'd1', kind: 'approval', title: 'Merge the lexer?' }));
     const view = async client => { const v = await client.readView(); try { return await deriveSessionView(v); } finally { v.release?.(); } };
     return {
       state: async client => { const s = await view(client); return [s.status?.text ?? null, (s.todos ?? []).map(t => t.id), (s.points ?? []).map(p => p.id)]; },
       folded: ([status, todos, points]) => status === 'Porting the parser' && todos.includes('t1') && points.includes('p1'),
       open: async client => (await view(client)).todos?.length ?? 0,
-      interact: async client => { await accepted(await client.command('decide', { id: 'd1', decision: 'approve' })); return 1; },
+      // Asks and decisions moved to the conversation (kit main f5acd296); the visitor's write is a task
+      interact: async client => { await accepted(await client.command('upsertTodo', { id: 't2', title: 'Review the lexer', state: 'pending' })); return 1; },
     };
   },
   async 'project-hub'({ actor, actorPage }) {

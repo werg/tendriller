@@ -3,6 +3,7 @@
 // and any hosted ephemeral fork (`configuration.expiresAt`).
 import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { createSourceRepo } from '@tendriller/core/source';
+import { useStyle } from './foundation.mjs';
 
 const escapeHtml = value => String(value ?? '')
   .replaceAll('&', '&amp;')
@@ -48,18 +49,19 @@ export function mountPublicStarterBar({
   // repository verifies against their Git SHAs
   const repo = session?.content ? createSourceRepo(session) : null;
 
+  useStyle(null, null);
   const host = document.createElement('aside');
   host.className = 'tendril-starter-bar';
   host.setAttribute('aria-label', isEphemeral ? 'Temporary Tendril controls' : 'Public Tendril starter controls');
   host.style.cssText = [
     'position:sticky', 'top:0', 'z-index:999', 'display:flex', 'flex-wrap:wrap', 'align-items:center',
-    'justify-content:space-between', 'gap:8px', 'padding:8px 14px', 'font:13px/1.4 system-ui,sans-serif',
-    'background:#0f172a', 'color:#f8fafc', 'border-bottom:1px solid #334155',
+    'justify-content:space-between', 'gap:8px', 'padding:8px 14px', 'font:13px/1.4 var(--ds-font)',
+    'background:var(--ds-surface)', 'color:var(--ds-ink)', 'border-bottom:1px solid var(--ds-line)',
   ].join(';');
 
   const btnStyle = (primary = false) => [
-    'cursor:pointer', 'border-radius:6px', 'padding:5px 10px', 'font:600 12px/1.3 system-ui,sans-serif',
-    primary ? 'background:#0ea5e9;color:#082f49;border:none' : 'background:#1e293b;color:#f8fafc;border:1px solid #475569',
+    'cursor:pointer', 'border-radius:var(--ds-r-sm)', 'padding:5px 11px', 'font:560 12.5px/1.3 var(--ds-font)',
+    primary ? 'background:var(--ds-accent);color:var(--ds-on-accent);border:none' : 'background:var(--ds-surface-2);color:var(--ds-ink);border:1px solid var(--ds-line-strong)',
   ].join(';');
 
   let sandboxActive = false;
@@ -88,19 +90,19 @@ export function mountPublicStarterBar({
     drawer.setAttribute('aria-modal', 'true');
     drawer.setAttribute('aria-label', 'Tendril source inspector');
     drawer.style.cssText = [
-      'position:fixed', 'inset:16px', 'z-index:2147483000', 'background:#0b1120', 'color:#e2e8f0',
-      'border:1px solid #334155', 'border-radius:10px', 'display:grid', 'grid-template-rows:auto 1fr',
-      'overflow:hidden', 'box-shadow:0 20px 50px rgba(0,0,0,0.45)', 'font:13px/1.5 ui-monospace,SFMono-Regular,monospace',
+      'position:fixed', 'inset:16px', 'z-index:2147483000', 'background:var(--ds-surface)', 'color:var(--ds-ink)',
+      'border:1px solid var(--ds-line)', 'border-radius:var(--ds-r-lg)', 'display:grid', 'grid-template-rows:auto 1fr',
+      'overflow:hidden', 'box-shadow:var(--ds-shadow-lg)', 'font:13px/1.5 var(--ds-mono)',
     ].join(';');
     const files = listed?.files ?? [];
     const narrow = typeof window !== 'undefined' && window.innerWidth < 640;
     drawer.innerHTML = `
-      <header style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid #1e293b;font-family:system-ui,sans-serif">
+      <header style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--ds-line);font-family:var(--ds-font)">
         <div><strong>Self-Hosted Source</strong> ${listed?.commitSha ? `<span style="opacity:.7">commit ${escapeHtml(listed.commitSha.slice(0, 10))} · ${files.length}${listed.cursor ? '+' : ''} files</span>` : '<span style="opacity:.7">No source commits yet</span>'}</div>
         <button type="button" data-close style="${btnStyle(false)}">Close</button>
       </header>
       <div style="display:grid;${narrow ? 'grid-template-rows:minmax(100px,36%) 1fr' : 'grid-template-columns:minmax(150px,220px) 1fr'};min-height:0">
-        <nav data-list style="overflow:auto;${narrow ? 'border-bottom:1px solid #1e293b' : 'border-right:1px solid #1e293b'};padding:8px"></nav>
+        <nav data-list style="overflow:auto;${narrow ? 'border-bottom:1px solid var(--ds-line)' : 'border-right:1px solid var(--ds-line)'};padding:8px"></nav>
         <pre data-code style="margin:0;padding:14px;overflow:auto;white-space:pre-wrap;word-break:break-word">Select a file to inspect.</pre>
       </div>
     `;
@@ -113,7 +115,7 @@ export function mountPublicStarterBar({
       const item = document.createElement('button');
       item.type = 'button';
       item.textContent = `${file.path} (${file.bytes} B)`;
-      item.style.cssText = 'display:block;width:100%;text-align:left;background:transparent;color:#cbd5e1;border:none;padding:5px 6px;border-radius:4px;cursor:pointer;font:12px/1.4 ui-monospace,monospace';
+      item.style.cssText = 'display:block;width:100%;text-align:left;background:transparent;color:var(--ds-muted);border:none;padding:5px 6px;border-radius:4px;cursor:pointer;font:12px/1.4 var(--ds-mono)';
       item.addEventListener('click', async () => {
         pre.textContent = 'Loading...';
         try {
@@ -153,25 +155,25 @@ export function mountPublicStarterBar({
     dialog.setAttribute('aria-label', ephemeralDefault ? 'Try in a temporary fork' : 'Fork this Tendril');
     dialog.style.cssText = [
       'position:fixed', 'inset:0', 'z-index:2147483000', 'background:rgba(2,6,23,0.65)', 'display:grid',
-      'place-items:center', 'padding:16px', 'font:14px/1.5 system-ui,sans-serif',
+      'place-items:center', 'padding:16px', 'font:14px/1.5 var(--ds-font)',
     ].join(';');
     dialog.addEventListener('click', event => { if (event.target === dialog) closeOverlays(); });
     bindEscape();
     dialog.innerHTML = `
-      <form style="background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:12px;max-width:460px;width:100%;padding:18px;display:grid;gap:12px">
+      <form style="background:var(--ds-surface);color:var(--ds-ink);border:1px solid var(--ds-line);border-radius:12px;max-width:460px;width:100%;padding:18px;display:grid;gap:12px">
         <h2 style="margin:0;font-size:17px">${ephemeralDefault ? 'Try in your own 24h Tendril' : 'Fork to my Tendriller'}</h2>
-        <p style="margin:0;font-size:13px;color:#cbd5e1">${canTransferState ? 'Create your own Tendril from this page.' : 'Copy the published app into a new Tendril.'}</p>
+        <p style="margin:0;font-size:13px;color:var(--ds-muted)">${canTransferState ? 'Create your own Tendril from this page.' : 'Copy the published app into a new Tendril.'}</p>
         <label style="display:grid;gap:4px;font-size:13px">
           <span>Name</span>
-          <input name="name" value="${escapeHtml(document.title || 'My Tendril')}" maxlength="80" style="padding:7px 9px;border-radius:6px;border:1px solid #475569;background:#020617;color:#f8fafc">
+          <input name="name" value="${escapeHtml(document.title || 'My Tendril')}" maxlength="80" style="padding:7px 9px;border-radius:var(--ds-r-sm);border:1px solid var(--ds-line-strong);background:var(--ds-surface);color:var(--ds-ink);font:inherit">
         </label>
-        ${canTransferState ? `<fieldset style="border:1px solid #334155;border-radius:8px;padding:10px;display:grid;gap:6px;font-size:13px">
-          <legend style="padding:0 6px;color:#94a3b8">Starting state</legend>
+        ${canTransferState ? `<fieldset style="border:1px solid var(--ds-line);border-radius:8px;padding:10px;display:grid;gap:6px;font-size:13px">
+          <legend style="padding:0 6px;color:var(--ds-faint)">Starting state</legend>
           <label><input type="radio" name="starter" value="state" checked> <strong>Start with sample data</strong> — copy current starter data &amp; source</label>
           <label><input type="radio" name="starter" value="clean"> <strong>Clean start</strong> — keep the source and reducer bindings, reset application state</label>
         </fieldset>` : ''}
         <p data-error role="status" hidden></p>
-        <label data-ephemeral-wrap style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep) <span data-ephemeral-note style="color:#94a3b8"></span></label>
+        <label data-ephemeral-wrap style="font-size:13px"><input type="checkbox" name="ephemeral" ${ephemeralDefault ? 'checked' : ''}> Temporary 24h tryout (auto-expires unless you click Keep) <span data-ephemeral-note style="color:var(--ds-faint)"></span></label>
         ${hasEdits ? '<label style="font-size:13px"><input type="checkbox" name="keepLocalEdits" checked> Keep the changes I just tried in this tab</label>' : ''}
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
           <button type="button" data-cancel style="${btnStyle(false)}">Cancel</button>

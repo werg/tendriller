@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { defineApplication } from '@chronolog/peer-session';
-import { parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
+import { askItems, parseAddressing, shouldAgentRespond, verifiedAgentHandle } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { createProjectHub, hubAgentAliases, projectHubCommands, projectHubImports, projectHubQueries, projectHubTopics, resolveHubIdentity, shapeHubView } from '../../docs/tutorial/shared/helpers/project-hub.mjs';
 import { branchRouteUrl, formatRouteHash, parseRouteHash } from '../../docs/tutorial/shared/helpers/router.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
@@ -99,7 +99,10 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
     const proposed = await hub.actions.proposeReview('Review auth?', payload, { targetMachine });
     assert.equal((await settle(proposed.op)).outcome, 'accepted');
     assert.equal((await hub.view()).hostActions.find(item => item.id === proposed.id).status, 'awaiting_approval');
-    const answered = await session.command('decide', { id: proposed.id, decision });
+    // The approval is an ask in the conversation: a person's answer queues or cancels the review
+    const ask = askItems((await session.query('agentFeed', null)).value).find(item => item.id === proposed.id);
+    assert.equal(ask.kind, 'approval');
+    const answered = await session.command('agentDecide', { ...ask.ref, decision });
     assert.equal((await settle(answered)).outcome, 'accepted');
     assert.equal((await hub.view()).hostActions.find(item => item.id === proposed.id).status, status);
   }
@@ -114,8 +117,9 @@ test('project-hub stores repos, machines, sessions, worktrees (with orphan detec
   assert.equal((await agentFx.settle(allowedScan.op)).outcome, 'accepted');
   const agentReview = await agentHub.actions.proposeReview('Review auth?', payload, { targetMachine });
   assert.equal((await agentFx.settle(agentReview.op)).outcome, 'accepted');
-  const attemptedApproval = await agentFx.session.command('decide', { id: agentReview.id, decision: 'approve' });
-  assert.equal((await agentFx.settle(attemptedApproval)).rejectionCode, 'agent_cannot_decide');
+  const agentAsk = askItems((await agentFx.session.query('agentFeed', null)).value).find(item => item.id === agentReview.id);
+  const attemptedApproval = await agentFx.session.command('agentDecide', { ...agentAsk.ref, decision: 'approve' });
+  assert.equal((await agentFx.settle(attemptedApproval)).rejectionCode, 'AGENT_CANNOT_DECIDE');
   assert.equal((await agentHub.view()).hostActions.find(item => item.id === agentReview.id).status, 'awaiting_approval');
 });
 
@@ -138,9 +142,11 @@ test('signed hub snapshots intern complete identities and preserve paginated age
   assert.equal(resolveHubIdentity(snapshot, snapshot.project.authorRef), publicKey);
   assert.ok(snapshot.events.every(row => resolveHubIdentity(snapshot, row.authorRef) === publicKey));
   assert.ok(snapshot.events.every(row => row.authorFingerprint === createHash('sha256').update(publicKey).digest('hex')));
-  assert.equal(resolveHubIdentity(snapshot, snapshot.decisions[0].requestedByRef), publicKey);
   assert.equal(resolveHubIdentity(snapshot, snapshot.hostActions[0].requestedByRef), publicKey);
-  assert.equal(snapshot.decisions[0].decidedByRef, null);
+  assert.equal(snapshot.decisions, undefined, 'asks live in the conversation, not the hub snapshot');
+  const [asked] = askItems((await session.query('agentFeed', null)).value);
+  assert.equal(asked.requestedBy, publicKey);
+  assert.equal(asked.decidedBy, null);
   assert.equal(hubAgentAliases(snapshot).length, 4);
   assert.ok(hubAgentAliases(snapshot).every(row => row.publicKey === publicKey));
   assert.equal(verifiedAgentHandle({ author: publicKey, fromHandle: 'worker-0' }, [], hubAgentAliases(snapshot)), 'worker-0');
