@@ -287,6 +287,11 @@ try {
   // The device key shows once the admission state reaches the page, which may follow the save button.
   await expect(page.locator('#public-key')).toHaveValue(/^[a-f0-9]{3904}$/, { timeout: 60_000 });
   const firstKey = await page.locator('#public-key').inputValue();
+  // A write may not be dated before the log's creation (AUTHOR_TIME_BEFORE_GENESIS). The late, earlier
+  // writes below are dated from this moment: the page is open (its log created, this device admitted)
+  // and nothing is written yet, so they precede every ordinary write that follows.
+  const openedAtMs = await page.evaluate(() => Date.now());
+  await page.waitForTimeout(5);
   report.owner_route = process.env.FIRST_APP_NO_SHARED_WORKER === '1' || sqlBrowser ? 'elected' : 'shared-or-elected';
   const screenshot = async (target, label) => { const file = `first-app-${sqlBrowser ? 'sql-' : ''}${label}.png`; await target.screenshot({ path: join(dirname(reportPath), file), fullPage: true }); report.screenshots[label] = file; };
   await screenshot(page, 'desktop-before');
@@ -321,18 +326,18 @@ try {
   }
   let originalOperation;
   if (sqlBrowser) {
-    await devTools(page); await page.locator('#author-time').fill('1000'); await page.locator('#initialize').click();
+    await devTools(page); await page.locator('#author-time').fill(String(openedAtMs + 2)); await page.locator('#initialize').click();
     await expect(page.locator('#stock a.ds-item')).toHaveCount(2, { timeout: 60_000 });
     originalOperation = await page.locator('#op-id').inputValue(); await closeSheet(page);
     await selectDomainWithoutNavigation('#stock a.ds-item');
     await page.locator('#move').click(); await page.locator('#from').fill('source'); await page.locator('#to').fill('destination'); await page.locator('#units').fill('2');
     await page.locator('#review-balances').click(); await closeSheet(page);
     await page.locator('#bin-id').fill('unsent-bin-draft');
-    await devTools(page); await page.locator('#author-time').fill('0'); await page.locator('#initialize').click();
+    await devTools(page); await page.locator('#author-time').fill(String(openedAtMs)); await page.locator('#initialize').click();
     await page.locator('#op-id').fill(originalOperation); await page.locator('#inspect').click();
     await expect(page.locator('#result')).toContainText('rejected', { timeout: 60_000 });
     await expect(page.locator('#bin-id')).toHaveValue('unsent-bin-draft');
-    await page.locator('#author-time').fill('2000'); await page.locator('#add-labels').click();
+    await page.locator('#author-time').fill(String(openedAtMs + 4)); await page.locator('#add-labels').click();
     await expect(page.locator('#label-editor')).toBeVisible({ timeout: 60_000 });
     await expect(page.locator('#schema')).toContainText('label');
     await page.locator('#author-time').fill(''); await closeSheet(page);
@@ -348,11 +353,11 @@ try {
     await page.locator('#note').fill('unsent draft survives earlier operation');
     if(values['ux-second-pass']){await page.keyboard.press('Home');await page.keyboard.press('ArrowRight');}
     const selectedCaret=values['ux-second-pass']?await page.locator('#note').evaluate(node=>[node.selectionStart,node.selectionEnd]):null;
-    await page.evaluate(async () => {
-      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs: 1,
+    await page.evaluate(async authorTimeMs => {
+      const operation = await window.tendril.application.backend.submit({ operationId: 'late-earlier-note', authorTimeMs,
         updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: 'earlier-stable-id', text: 'late earlier note'  } } }] });
       await operation.materialized();
-    });
+    }, openedAtMs);
     await expect(page.locator('#notes a.ds-item')).toHaveCount(2);
     // Newest first: the late, earlier-authored note slots in below, by its author time.
     await expect(page.locator('#notes a.ds-item').last()).toContainText('late earlier note');
