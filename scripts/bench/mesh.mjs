@@ -46,6 +46,7 @@ const { values } = parseArgs({ options: {
   writes: { type: 'string', default: '5' }, signals: { type: 'string', default: '5' }, presence: { type: 'string', default: '3' },
   'idle-minutes': { type: 'string', default: '2' }, 'active-minutes': { type: 'string', default: '2' },
   'join-batch': { type: 'string', default: '3' }, 'formation-timeout': { type: 'string', default: '180' },
+  'finality-minutes': { type: 'string', default: '0' },
   'no-links': { type: 'boolean' }, block: { type: 'string' }, 'write-block': { type: 'string' }, 'rate-limit': { type: 'string', default: '100000' },
   out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, h1: { type: 'boolean' }, help: { type: 'boolean' },
 } });
@@ -54,6 +55,7 @@ const int = (name, min = 0) => { const value = Number(values[name]); if (!Number
 const sizes = values.members.split(',').map(Number).filter(n => Number.isSafeInteger(n) && n >= 2).sort((a, b) => a - b);
 if (!sizes.length) throw Error('--members needs sizes >= 2');
 const writes = int('writes'), signalCount = int('signals'), presenceCount = int('presence');
+const finalityMs = int('finality-minutes') * 60_000;
 const idleMs = int('idle-minutes') * 60_000, activeMs = int('active-minutes') * 60_000, joinBatch = int('join-batch', 1), formationTimeoutMs = int('formation-timeout', 1) * 1000;
 const measured = resolve(values.root ?? root);
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -321,6 +323,40 @@ try {
       log(`mesh ${size}: presence median ${entry.presence.ms.median} ms (missed ${entry.presence.missed})`);
     } else entry.presence = { unavailable: true };
     await checkpoint();
+
+    // Finality: a note one member writes, until every member lists it among the log's final commands
+    // (`history({ final: true })`). On a page its host anchors this takes the settlement's slack plus
+    // its interval; null means it was not final within --finality-minutes.
+    if (finalityMs) {
+      const token = `final ${size} ${randomUUID().slice(0, 8)}`;
+      const t0 = await members[0].page.evaluate(async text => {
+        const t0 = Date.now();
+        await window.tendril.application.backend.submit({ operationId: crypto.randomUUID(), updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: crypto.randomUUID(), text } } }] });
+        return t0;
+      }, token);
+      const listedFinal = page => page.evaluate(async text => {
+        try {
+          let cursor;
+          for (let i = 0; i < 40; i++) {
+            const found = await window.__benchSession.history({ final: true, limit: 256, ...(cursor ? { cursor } : {}) });
+            if (JSON.stringify(found.commands ?? []).includes(text)) return true;
+            if (!found.more) return false;
+            cursor = found.next;
+          }
+          return false;
+        } catch (error) { return `error: ${String(error?.message ?? error).slice(0, 160)}`; }
+      }, token).catch(error => `error: ${String(error?.message ?? error).slice(0, 160)}`);
+      const at = members.map(() => null), errors = new Set();
+      log(`mesh ${size}: waiting up to ${finalityMs / 60_000} min for a write to be final on every member`);
+      while (Date.now() < t0 + finalityMs && at.some(v => v === null)) {
+        const seen = await Promise.all(members.map(member => listedFinal(member.page)));
+        seen.forEach((v, i) => { if (v === true && at[i] === null) at[i] = Date.now() - t0; else if (typeof v === 'string') errors.add(v); });
+        if (at.some(v => v === null)) await sleep(5_000);
+      }
+      entry.finality = { ms: summarize(at.filter(Number.isFinite)), missed: at.filter(v => v === null).length, errors: [...errors].slice(0, 3), windowMs: finalityMs };
+      log(`mesh ${size}: write final on every member after ${entry.finality.ms.max ?? '-'} ms (missed ${entry.finality.missed}${errors.size ? `, ${[...errors][0]}` : ''})`);
+      await checkpoint();
+    }
 
     // Server cost per page-minute: idle, then active.
     const costWindow = async (name, ms, activity) => {
