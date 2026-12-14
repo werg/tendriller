@@ -23,6 +23,7 @@ import {
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
 import { offerSeat } from './seat-invites.mjs';
+import './games-tour.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { guestName } from './guest-name.mjs';

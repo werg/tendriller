@@ -1,10 +1,13 @@
 // Shared real-time simulations on the leaderless rollback runtime
 // (`@tendriller/kit/helpers/simulation-runtime`). Every replica runs the engine; each seat
 // publishes its own inputs `delay` ticks ahead and commits them a `segment` of ticks at a time.
-// `fields` are the input vector [name, min, max, type?]; `keys` bind held keys to a field (opposite
-// directions cancel, sampled once per tick, never on DOM key repeat); `pointer` apps paint with
-// the mouse. `predict` says how a missing remote input is guessed: `repeat` the last one (held
-// controls) or `neutral` (one-shot actions).
+// `fields` are the input vector [name, min, max, type?]; `keys` bind held keys to a field
+// ([field, scale, negative keys, positive keys, labels…]; opposite directions cancel, sampled
+// once per tick, never on DOM key repeat); `pointer` apps paint with
+// the mouse. `lobby` holds a new match until every seated player is ready (or one starts anyway).
+// `touch` lays out on-screen controls for phones: a stick driving two fields (x, then y with up
+// positive) and buttons, each [field, sign, label, title]. `predict` says how a missing remote
+// input is guessed: `repeat` the last one (held controls) or `neutral` (one-shot actions).
 export const simulations = [
   {
     id: 'freedoom',
@@ -15,6 +18,7 @@ export const simulations = [
     parts: 5,
     licenses: 'freedoom-licenses',
     seats: 4,
+    lobby: true,
     hz: 35,
     delay: 2,
     segment: 35,
@@ -32,6 +36,11 @@ export const simulations = [
       ['ammo', 'Ammo'],
     ],
     help: 'W S move · A D strafe · ← → turn · Space use · F action',
+    touch: {
+      stick: ['side', 'forward'],
+      buttons: [['turn', 1, '◀', 'Turn left'], ['turn', -1, '▶', 'Turn right'], ['use', 1, 'Use', 'Use (open doors)'],
+        ['fire', 1, 'Fire', 'Fire']],
+    },
     fields: [
       ['forward', -25, 25],
       ['side', -24, 24],
@@ -40,11 +49,11 @@ export const simulations = [
       ['fire', 0, 1, 'boolean'],
     ],
     keys: [
-      ['forward', 25, ['KeyS'], ['KeyW']],
-      ['side', 24, ['KeyA'], ['KeyD']],
-      ['turn', 820, ['ArrowRight'], ['ArrowLeft']],
-      ['use', 1, [], ['Space']],
-      ['fire', 1, [], ['KeyF']],
+      ['forward', 25, ['KeyS'], ['KeyW'], 'Move back', 'Move forward'],
+      ['side', 24, ['KeyA'], ['KeyD'], 'Strafe left', 'Strafe right'],
+      ['turn', 820, ['ArrowRight'], ['ArrowLeft'], 'Turn right', 'Turn left'],
+      ['use', 1, [], ['Space'], null, 'Use (open doors)'],
+      ['fire', 1, [], ['KeyF'], null, 'Fire'],
     ],
   },
   {
@@ -69,10 +78,10 @@ export const simulations = [
       ['generation', 'Generation'],
       ['alive', 'Alive'],
     ],
-    help: 'Drag to draw · right-drag to erase · pick a tool to stamp',
-    // op: 0 none, 1 draw, 2 erase, 3 glider, 4 pulsar, 5 pause, 6 resume, 7 step, 8 clear, 9 soup, 10 speed
+    help: 'Drag to draw · right-drag to erase · pick a stamp, then click to place it (R turns it)',
+    // op: 0 none, 1 draw, 2 erase, 3 glider, 4 pulsar, 5 pause, 6 resume, 7 step, 8 clear, 9 soup, 10 speed, 11 gun
     fields: [
-      ['op', 0, 10],
+      ['op', 0, 11],
       ['x', 0, 95],
       ['y', 0, 63],
       ['a', 0, 95],
