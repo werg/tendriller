@@ -2114,6 +2114,9 @@ const boot = async () => {
       writeFiles: (mode, files) => os.writeFiles(files.map(({path, bytes, mediaType}) => ({path, bytes, mediaType})), {settle:true}),
       readFile: async (mode, path) => mode === 'shared' ? os.file(path).readBytes() : null,
       who: () => shortWho(),
+      // Comparison forks left running are found among this device's forks (notebook-host.mjs).
+      list: async mode => (mode === 'private' ? localProcs : snapshot.procs) ?? {},
+      deviceKey: () => session?.publicKeyHex ?? null,
       async read(mode, pid) {
         if (mode === 'private') return { proc: localProcs[pid] ?? null, reads: {} };
         const view = await session.readView();
