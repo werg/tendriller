@@ -11,6 +11,8 @@ interface Delta extends Usage { account: string; day: string }
 type Host = { env: Env; ctx: Pick<DurableObjectState, 'waitUntil'> };
 interface Batch { pending: Map<string, Delta>; cancelTimer?: () => void; flushing?: Promise<void> }
 const batches = new WeakMap<Host, Batch>();
+/** How long an object's usage waits for more before its row is written (the home-scale bench holds it over an operation). */
+export const doUsageDebounce = { ms: 15_000 };
 const globalCaps = (env: Env) => [env.DO_GLOBAL_DAILY_REQUESTS, env.DO_GLOBAL_DAILY_ROWS_READ, env.DO_GLOBAL_DAILY_ROWS_WRITTEN]
   .map(raw => raw === undefined || raw === '' ? null : Number(raw));
 function merge(batch: Batch, delta: Delta): Delta {
@@ -55,7 +57,7 @@ export function recordDoUsage(host: Host, ownerAccount: string | null, usage: Us
   else if (!batch.cancelTimer) {
     const state = batch;
     host.ctx.waitUntil(new Promise<boolean>(resolve => {
-      const timer = setTimeout(() => { state.cancelTimer = undefined; resolve(true); }, 15_000);
+      const timer = setTimeout(() => { state.cancelTimer = undefined; resolve(true); }, doUsageDebounce.ms);
       state.cancelTimer = () => { clearTimeout(timer); state.cancelTimer = undefined; resolve(false); };
     }).then(expired => expired ? flushDoUsageNow(host) : undefined));
   }

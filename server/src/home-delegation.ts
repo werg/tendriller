@@ -58,8 +58,11 @@ const PUSH_ANSWER_MS = 10_000;
  */
 const BEHIND_KEY = 'home_delegation_behind';
 type Behind = Record<string, { readonly cutTimeMs: number | null; readonly tries: number; readonly retryAt: number }>;
-/** The first retry of a page a push missed; each later one waits four times longer, up to an hour. */
-const BEHIND_RETRY_MS = 15_000;
+/**
+ * The first retry of a page a push missed; each later one waits four times longer, up to an hour.
+ * (The home-scale bench holds it over the announce it measures, whose retries it counts apart.)
+ */
+export const followerRetry = { ms: 15_000 };
 const BEHIND_RETRY_MAX_MS = 3_600_000;
 /** Wire bytes of changes a push carries at most; a page moved by a larger change reads it itself. */
 const PUSH_CHANGES_MAX_BYTES = 96 * 1024;
@@ -322,7 +325,7 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, viewName: string
   const behind = t.db.get<Behind>(BEHIND_KEY, {});
   for (const f of followers) {
     const held = behind[`${f.pageId} ${sourceLogId}`];
-    behind[`${f.pageId} ${sourceLogId}`] = { cutTimeMs: Math.max(held?.cutTimeMs ?? 0, cutTimeMs ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + BEHIND_RETRY_MS };
+    behind[`${f.pageId} ${sourceLogId}`] = { cutTimeMs: Math.max(held?.cutTimeMs ?? 0, cutTimeMs ?? 0) || null, tries: held?.tries ?? 0, retryAt: now + followerRetry.ms };
   }
   t.db.set(BEHIND_KEY, behind);
   t.scheduleAlarm();
@@ -361,7 +364,7 @@ async function moveFollowers(t: Tendril, keys: readonly string[], changes?: stri
   for (const [key, cutTimeMs] of reached) if (latest[key] && cutTimeMs >= (latest[key]!.cutTimeMs ?? 0)) delete latest[key];
   for (const key of failed) {
     const held = latest[key];
-    if (held) latest[key] = { ...held, tries: held.tries + 1, retryAt: now + Math.min(BEHIND_RETRY_MS * 4 ** Math.min(held.tries, 8), BEHIND_RETRY_MAX_MS) };
+    if (held) latest[key] = { ...held, tries: held.tries + 1, retryAt: now + Math.min(followerRetry.ms * 4 ** Math.min(held.tries, 8), BEHIND_RETRY_MAX_MS) };
   }
   for (const key of Object.keys(latest)) if (gone.has(key.split(' ')[0]!)) delete latest[key];
   t.db.set(BEHIND_KEY, latest);
