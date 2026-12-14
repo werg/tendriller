@@ -478,18 +478,20 @@ test('a gesture over a peer preview waits for its signed base and cancels cleanl
 
 // The Desktop wiring (templates/desktop/process-views.mjs) on a real log: one
 // ordered terminal, its journal and a second device of the same member.
-async function sharedTerminal(t, { interleave = null } = {}) {
+async function sharedTerminal(t, { interleave = null, now = undefined } = {}) {
   const log = await makeLog(t, { others: { other: { incarnation: 1, step: 0, checkpointRoot: 'other-0', stdout: '' } } });
   const { app } = log;
   const peer = await log.open(log.identity, new MemoryBytesStore());
   let committed = (await read(app)).proc;
   let autoSync = false;
   const submitted = [];
+  const authored = [];
   const statuses = [];
   const settled = [];
   let ctrl;
   const journal = outbox(app, webStorage(), async submission => {
     submitted.push(submission.operationId);
+    authored.push(submission.authorTimeMs);
     const ref = await app.submit({ ...submission, attest: true });
     const done = await ref.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode), { outcome: done.outcome });
@@ -501,7 +503,7 @@ async function sharedTerminal(t, { interleave = null } = {}) {
   });
   let plans = 0;
   ctrl = createProvisionalProcController({
-    pid, authorId: 'tab', orderedInput: true, operationJournal: journal,
+    pid, authorId: 'tab', orderedInput: true, operationJournal: journal, ...(now ? { now } : {}),
     getCommittedProc: () => committed,
     refreshCommitted: async () => (committed = (await read(app)).proc),
     previewProvisional: async ({ batches }) => ({ proc: committed,
@@ -524,7 +526,7 @@ async function sharedTerminal(t, { interleave = null } = {}) {
     await peer.sync();
   };
   const procOf = async (instance, target) => instance.query('procs', { query: 'get', arguments: { pid: target } });
-  return { log, app, peer, ctrl, journal, submitted, statuses, settled, peerWrite, procOf,
+  return { log, app, peer, ctrl, journal, submitted, authored, statuses, settled, peerWrite, procOf,
     sync: async () => { autoSync = true; await app.sync(); } };
 }
 
@@ -579,17 +581,25 @@ test('terminal input and a later peer write to another process that reaches the 
   assert.deepEqual(await procOf(replica, 'other'), await procOf(app, 'other'));
 });
 
+// Facts fold in authored order (authorTimeMs, factId). Input typed within one millisecond must
+// still fold in typing order: were both batches authored at the same time, the dependent one would
+// fold ahead of its predecessor for about half of the random fact ids, fail the assumption it
+// planned on it and be planned again until a fact id happened to sort after it.
 test('a dependent terminal batch follows its predecessor in typing order past a concurrent peer write', { timeout: 60_000 }, async t => {
-  const { app, ctrl, journal, submitted, settled, peerWrite, procOf, sync } = await sharedTerminal(t);
+  // Both lines are typed at one instant, after the log was set up
+  let typedAt;
+  const { app, ctrl, journal, submitted, authored, settled, peerWrite, procOf, sync } = await sharedTerminal(t, { now: () => (typedAt ??= Date.now()) });
   ctrl.enqueue({ opKind: 'stdin', data: 'set city Paris\r', barrier: true });
   ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
-  await until(() => submitted.length === 2);
+  await until(() => submitted.length >= 2);
   const [first, second] = submitted;
+  assert.equal(authored[0], typedAt);
+  assert.ok(authored[1] > authored[0], 'the dependent batch is authored after its predecessor');
   await peerWrite('other', 'unrelated\r');
   await sync();
   await untilSettled(ctrl, journal);
 
-  assert.deepEqual(submitted, [first, second]);
+  assert.deepEqual(submitted, [first, second], 'each batch is signed once');
   assert.deepEqual(settled.map(([id, status]) => [id, status]), [[first, 'accepted'], [second, 'accepted']]);
   assert.equal((await procOf(app, pid)).stdout, 'set city Paris\rcalc 6 * 7\r');
   assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
