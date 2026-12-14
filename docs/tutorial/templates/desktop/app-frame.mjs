@@ -138,6 +138,8 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     },
     destroy() {
       closed = true;
+      // A notebook's comparisons go with its frame: their kernel forks end (notebook-host.mjs).
+      if (callbacks.kernel) void Promise.resolve().then(() => callbacks.kernel({ op: 'end-comparisons' })).catch(() => {});
       observer.disconnect();
       window.removeEventListener('message', hello);
       detach();

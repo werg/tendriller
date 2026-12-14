@@ -30,6 +30,8 @@ function fakeDesktop({ drive = false } = {}) {
         next[args.childPid] = { ...structuredClone(from), pid: args.childPid, step: at.step, checkpointRoot: at.checkpointRoot,
           stdout: at.stdout, count: at.count, stepHistory: [], forkedFrom: args.pid };
         kept(next[args.childPid]);
+      } else if (command === 'signal') {
+        if (args.signal === 'SIGKILL') Object.assign(next[args.pid], { status: 'killed', waitReason: null, exitCode: 137 });
       } else if (command === 'deliver') {
         const proc = next[args.pid];
         const request = JSON.parse(args.data);
@@ -47,14 +49,15 @@ function fakeDesktop({ drive = false } = {}) {
     }
     return next;
   }
-  return {
-    log, procs, clock,
+  const desk = {
+    log, procs, clock, refuse: null,
     deps: {
       now: () => clock.now,
       programs: () => ({ [KERNEL_PROGRAM]: { descriptorRef: 'cas:sha256-' + 'a'.repeat(64), kind: 'program' } }),
       async read(mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: lastOpId, vfs: null } }; },
       async simulate(mode, submission) {
         log.simulated.push(submission);
+        if (desk.refuse?.(submission)) return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:signal_denied' })) };
         return { outcomes: submission.updates.map(() => ({ outcome: 'accepted' })),
           states: { procs: { procs: apply(procs, submission.updates), ...(drive && { driveOutput: { commands: [{}] } }) } } };
       },
@@ -65,6 +68,7 @@ function fakeDesktop({ drive = false } = {}) {
       },
     },
   };
+  return desk;
 }
 
 test('kernel requests from the sandbox are checked field by field', () => {
@@ -178,6 +182,44 @@ test('as of a time runs the cell on a fork of the kernel from then, and the pres
   assert.equal(desk.log.submitted.length, signed, 'nothing is forked or signed');
   for (const bad of [{ minutesAgo: 0 }, { minutesAgo: 'x' }, { minutesAgo: 5, named: null }])
     assert.throws(() => kernelRequest({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, ...bad }), error => error.code === 'kernel:invalid_request');
+});
+
+test('a comparison\'s kernel fork ends when it closes, when the cell is compared again and when the window closes', async () => {
+  const desk = fakeDesktop();
+  const kernelFor = notebookKernels(desk.deps);
+  const run = kernelFor({ id: 'w1' }, 'shared');
+  let kernel = (await run({ op: 'execute', cell: 'a', source: 'x' })).kernel;
+  desk.clock.now += 10 * 60_000;
+  kernel = (await run({ op: 'execute', cell: 'b', source: 'y', named: kernel })).kernel;
+  const running = () => Object.values(desk.procs).filter(proc => proc.status !== 'killed').map(proc => proc.pid).sort();
+
+  const first = await run({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  assert.deepEqual(running(), [first.kernel.pid, kernel.pid].sort());
+  assert.deepEqual(await run({ op: 'end-as-of', cell: 'a' }), { ended: true });
+  assert.equal(desk.procs[first.kernel.pid].status, 'killed', 'a real end of the process, signed like any operation');
+  assert.deepEqual(desk.log.submitted.at(-1).updates.map(update => [update.command, update.input.arguments]),
+    [['signal', { pid: first.kernel.pid, signal: 'SIGKILL' }]]);
+  assert.deepEqual(running(), [kernel.pid], 'the present kernel runs on');
+  assert.deepEqual(await run({ op: 'end-as-of', cell: 'a' }), { ended: false }, 'closing it again ends nothing');
+
+  // Reopening forks again; comparing the cell once more replaces that fork.
+  const second = await run({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  const third = await run({ op: 'execute-as-of', cell: 'a', source: 'x', named: kernel, minutesAgo: 5 });
+  assert.notEqual(second.kernel.pid, first.kernel.pid);
+  assert.equal(desk.procs[second.kernel.pid].status, 'killed');
+  const other = await run({ op: 'execute-as-of', cell: 'b', source: 'y', named: kernel, minutesAgo: 5 });
+  assert.deepEqual(running(), [kernel.pid, third.kernel.pid, other.kernel.pid].sort());
+
+  // A refused end commits nothing and keeps the comparison, so closing the window ends it later.
+  desk.refuse = submission => submission.updates.some(update => update.command === 'signal');
+  const refused = await run({ op: 'end-as-of', cell: 'b' }).then(() => null, error => error);
+  assert.equal(refused?.code, 'kernel:refused');
+  assert.equal(desk.procs[other.kernel.pid].status, 'waiting');
+  desk.refuse = null;
+  assert.deepEqual(await kernelFor({ id: 'w1' }, 'shared')({ op: 'end-comparisons' }), { ended: 2 });
+  assert.deepEqual(running(), [kernel.pid], 'closing the window ends every comparison it made');
+  assert.deepEqual(await run({ op: 'end-comparisons' }), { ended: 0 });
+  assert.throws(() => kernelRequest({ op: 'end-as-of', cell: '../a' }), error => error.code === 'kernel:invalid_request');
 });
 
 test('a Desktop without the kernel program says so', async () => {
