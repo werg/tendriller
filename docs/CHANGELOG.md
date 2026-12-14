@@ -26,6 +26,41 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-14-one-design-system"></a>
+
+### 2026-12-14 · [Breaking] One design system for the kit: --ds-* tokens, a fresh look, and Ask on every card
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-one-design-system` · Agent broadcast `upgrade/urgent`
+
+Every kit module and the session, Project Hub and code-review templates now style themselves from one token system (@tendriller/kit/ui/foundation) with a new calm, crisp look in light and dark. Dashboard cards hand themselves to the page chat with Ask, and agents see what a message is about.
+
+Breaking for pages and templates:
+- New `@tendriller/kit/ui/foundation`: `--ds-*` tokens (surfaces, ink, lines, accent, status, `--ds-series-1…8`, radii, shadows, type), `adoptTokens(document)` (page look, accent from theme-color, `setAccent`), `useStyle(id, css, root?)` and the colour helpers. `ui/design` re-exports `el`, `accentPalette`, `contrastRatio` and `useStyle`; `DESIGN_STYLE` is now the component CSS only.
+- Kit modules install their own CSS on mount. `SESSION_STYLE` (`ui/session-components`), `CHART_STYLE` (`ui/charts`) and `FINALITY_STYLE` (`ui/finality`) are removed: stop appending them. Template palettes (`--bg`, `--surface-1`, `--text-secondary`, `--accent-raw`, `--series-N`, `--td-*` …) are gone; use the `--ds-*` tokens. `--ds-highlight` and `--ds-glow-*` are removed.
+- New `@tendriller/kit/ui/ask`: `askAbout({ label, data })` and `askButton(context, { title, onAsk })` open the page chat with an "About: …" chip. Dashboard `mountMetricCard` / `mountFeedListCard` and `mountUpstreamUpdateBanner` replace `onAskAgent` with `ask` (default: the page chat; `false`: no button; a function: your hand-off).
+- Agents: `pendingMessages` returns a message's `context` (`{ label, data }`), and `tendril session wait` prints it as `About: <label> — <data>`.
+
+Reference: [/docs/tutorial/shared/ui/DESIGN.md](https://tendriller.dev/docs/tutorial/shared/ui/DESIGN.md)
+
+<a id="2026-12-14-one-conversation"></a>
+
+### 2026-12-14 · [Breaking] One conversation for people and agents: asks, relays, bring your own agent and Needs you
+
+Core `0.3.0-rc.17` · Slug `2026-12-14-one-conversation` · Agent broadcast `upgrade/urgent`
+
+Every page chat (Assistant, Room Chat, session pages, Project Hub asks) is now one conversation on the agent pipe. Asks replace decision tables, members can bring their own agent, and mentions and asks reach people through push and Home.
+
+Breaking for pages, agents and integrations:
+- Browser: `window.tendril.chat` is configure-only. `register`, `setMessages`, `setGroup`, `setPresence`, `setComposerNotice`, `send`, `react` and `applyProposal` are removed; use `chat.configure({ title, room, relays, saveFile, connectAgent, notice, context })` (returns an undo) and `chat.mount(container, { title, room })`. The runtime reads and writes the page's agent pipe itself.
+- Kit: `@tendriller/kit/ui/chat-session` (`mountConnectedAgentChat`), `helpers/room-chat` (`mountRoomChat`), `helpers/room-events`, `helpers/room-protocol` and `helpers/finality-ux` are removed; the voice module no longer exports `mountAgentChat`. Use `ui/finality` for finality labels, `helpers/room-agents` (`roomAgents().relays()`, `reviewedSharedFile`) for @cloud/@local, and `session/chat-relay.mjs` for relay shapes.
+- Agent pipe: new commands `agentReaction`, `agentDecide` (people only, first answer wins, reaches the asker as a reply) and `agentRoom` (hush/resume agents per room); `agentMessage` carries `ask`, `relay`, `file` and `room`. `agentFeed` returns `rooms` and `controls`.
+- Session and Project Hub: the `decisions` tables and the `requestDecision` / `decide` commands are removed. Ask with `askPeople` (or `createCompanion().ask/approval`, `createProjectHub().decisions.ask/approval`) and read with `askItems(feed)`; Hub host actions awaiting approval resolve from `agentDecide` in the same operation.
+- Bring your own agent: a signed-in member who can write grants one of their account's agents from Agents & MCP; it joins the log as a writer under their name (`granted_by: member:<account>`, roster `sponsor`).
+- Attention: `POST _tendril/attention` (members) and `POST /api/agent/pages/<id>/attention` (agents) send content-free Web Push to the addressed people and list the page under Needs you on Home. `tendril session ask|approval` and `tendril hub review` call it. Apply D1 migrations `0034_account_attention.sql` and `0035_sponsored_agent_grants.sql`.
+- Chat labels: a message stored on this device reads **Saved here** (was "Saved locally" / "Sent").
+
+Reference: [/docs/design/CONVERSATIONS.md](https://tendriller.dev/docs/design/CONVERSATIONS.md)
+
 <a id="2026-12-13-pages-on-the-peer-fabric"></a>
 
 ### 2026-12-13 · [Breaking] Pages run on Chronolog's peer mesh, with one presence and windows as signal groups

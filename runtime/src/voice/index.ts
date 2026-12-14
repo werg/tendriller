@@ -51,8 +51,6 @@ export { matchWakePhrase } from "./wakeword";
 export type { WakeMode, WakeState } from "./wakeword";
 export { mountVoiceControls } from "./controls";
 export type { VoiceControlsOptions } from "./controls";
-export { mountAgentChat } from "./chat";
-export type { AgentChatOptions, AgentChatMessage, AgentChatHandle, AgentChatPresence } from "./chat";
 export { createStreamTranscriber } from "./transcriber";
 export type { StreamTranscriber, StreamTranscriberOptions, StreamTranscriptSegment, StreamTranscriberStatus } from "./transcriber";
 export { ContinuousPcmSegmenter, PcmResampler, PcmVoiceSegmenter } from "./pcm";

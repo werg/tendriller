@@ -721,6 +721,8 @@ test(scenarioName, { timeout: 420_000 }, async () => {
     // must open shared Canvas + Game of Life windows cleanly without CODEC_ASSERTION_NON_LOG_TARGET.
     await (await inWelcome(tabA, '#launch-demo')).click();
     await tabB.locator('.wm-window.shared[data-app-name="life-sim"]').first().waitFor({ timeout: 60_000 });
+    // TENDRIL_SCREENSHOTS=<dir> saves how the desktop looks, for design review.
+    if (process.env.TENDRIL_SCREENSHOTS) for (const [i, tab] of [tabA, tabB].entries()) await tab.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/desktop-${i}.png` });
 
     console.log('# Desktop WM E2E PASSED: Local Sandbox, xterm.js, Canvas2D + Fork + Time-Travel, Data Explorer, Cmd+K Palette, SQLite Studio, CAS Git Viewer, Markdown Preview, Forks Gallery, 9-App Catalog (Calc Grid), and Owner #launch-demo!');
     assert.equal(logs.filter(line => line.includes(':pageerror]') || line.includes('CODEC_ASSERTION_NON_LOG_TARGET')).length, 0, logs.join('\n'));
@@ -1455,9 +1457,13 @@ async function checkRoom(a,b){
     await wait(b,'Here is a short Python example.');
     await wait(a,'Here is a short Python example.');
     assert.deepEqual(cloudCalls,[{name:'ada',text:'@cloud Show me a Python example'}]);
-    const file=(await snap(a)).messages.find(m=>m.proposal).proposal;
+    // @cloud answers through the person who asked: a relay, labeled with who posted it
+    const relayed=(await snap(b)).messages.find(m=>m.file);
+    assert.equal(relayed.relay.handle,'cloud');
+    assert.ok(relayed.relay.by && relayed.relay.by!=='cloud','the relay names the person who posted it');
+    const file={id:relayed.id,path:`/shared/proposals/${relayed.id}/hello.py`};
     assert.match(file.path,/^\/shared\/proposals\/[0-9a-f-]+\/hello.py$/);
-    await a.getByText('Review code',{exact:false}).last().click();
+    await a.getByText('Review file',{exact:true}).last().click();
     await a.getByRole('button',{name:'Save to shared files'}).click();
     // Poll the resolved text. waitForFunction treats a pending Promise as truthy.
     const peerFile = () => b.evaluate(async path => (await window.fixtureFile(path))?.text, file.path);
@@ -1466,11 +1472,10 @@ async function checkRoom(a,b){
     const edited=await a.evaluate(path=>window.fixtureWrite(path,'print(43)'),file.path);
     assert.equal(edited.outcome,'accepted');
     await expect.poll(peerFile, {timeout:45000}).toBe('print(43)');
-    const refusal=await b.evaluate(async id=>{
-      try{await window.tendril.chat.applyProposal({messageId:id,proposalId:id});return 'unexpected';}
-      catch(e){return e.message;}
-    },file.id);
-    assert.match(refusal,/different file already exists/);
+    // Saving the same answer from another tab never overwrites the edited file
+    await b.getByText('Review file',{exact:true}).last().click();
+    await b.getByRole('button',{name:'Save to shared files'}).click();
+    await b.getByText(/different file already exists/).waitFor();
     for(const tab of [a,b])assert.equal((await tab.evaluate(path=>window.fixtureFile(path),file.path)).text,'print(43)');
     await b.getByRole('button',{name:'1 ping ↗'}).click();
     await b.getByText('Here is a short Python example.',{exact:true}).waitFor({state:'hidden'});

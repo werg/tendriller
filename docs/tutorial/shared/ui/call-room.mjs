@@ -10,6 +10,7 @@
 // `helpers/devices-view.mjs`), not the call: everyone admitted to the page can join.
 import { createMediaRoom } from '../media/call-room.mjs';
 import { adoptDesign, el, icon, avatar, toast, whatsThis, copyButton, mountSmartInput, localSuggestions, timeAgo } from './design.mjs';
+import { useStyle } from './foundation.mjs';
 
 const STYLES = `
 .tr-call{display:grid;gap:14px;color:var(--ds-ink);min-width:0}
@@ -28,7 +29,7 @@ const STYLES = `
 @keyframes tr-pulse{50%{opacity:.25}}
 @media(prefers-reduced-motion:reduce){.tr-pill.saving::before{animation:none}}
 .tr-notices{display:grid;gap:8px}.tr-notices:empty{display:none}
-.tr-toast{padding:10px 14px;border-radius:14px;background:var(--ds-surface);border:1px solid var(--ds-line);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;font-size:.9rem;box-shadow:var(--ds-shadow-1,none)}
+.tr-toast{padding:10px 14px;border-radius:14px;background:var(--ds-surface);border:1px solid var(--ds-line);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;font-size:.9rem;box-shadow:var(--ds-shadow-1)}
 .tr-toast[data-tone=warn]{border-color:color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 8%,var(--ds-surface))}
 .tr-toast[data-tone=ask]{border-color:color-mix(in srgb,var(--ds-accent) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-accent) 7%,var(--ds-surface))}
 .tr-toast>span{flex:1 1 18rem;display:flex;gap:.55rem;align-items:flex-start}
@@ -79,21 +80,21 @@ const STYLES = `
 .tr-compose .ds-field{margin:0}
 .tr-kinds{display:flex;gap:4px;flex-wrap:wrap}
 .tr-kind{padding:4px 10px;border-radius:999px;border:1px solid var(--ds-line);background:var(--ds-surface);color:var(--ds-ink);font:inherit;font-size:.8rem;cursor:pointer}
-.tr-kind[aria-pressed="true"]{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent,#fff)}
+.tr-kind[aria-pressed="true"]{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent)}
 .tr-controls{position:sticky;bottom:max(10px,env(safe-area-inset-bottom,0px));z-index:5;display:flex;gap:10px;justify-content:center;align-items:center;margin:0 auto;padding:8px 12px;width:max-content;max-width:100%;flex-wrap:wrap;background:color-mix(in srgb,var(--ds-surface) 88%,transparent);backdrop-filter:blur(14px);border:1px solid var(--ds-line);border-radius:999px;box-shadow:0 10px 30px -18px rgba(0,0,0,.45)}
 .tr-ctl{display:grid;justify-items:center;gap:3px;border:0;background:transparent;color:var(--ds-ink);font:inherit;font-size:.72rem;font-weight:600;cursor:pointer;padding:0 4px;min-width:3.6rem}
 .tr-ctl .ring{display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--ds-surface-2);border:1px solid var(--ds-line);transition:background .12s,transform .08s}
 .tr-ctl:hover .ring{background:color-mix(in srgb,var(--ds-ink) 8%,var(--ds-surface-2))}
 .tr-ctl:active .ring{transform:scale(.95)}
-.tr-ctl:focus-visible{outline:none}.tr-ctl:focus-visible .ring{outline:3px solid var(--ds-focus,var(--ds-accent));outline-offset:2px}
+.tr-ctl:focus-visible{outline:none}.tr-ctl:focus-visible .ring{outline:3px solid var(--ds-focus);outline-offset:2px}
 .tr-ctl .ring .ds-icon{width:1.35rem;height:1.35rem}
 .tr-ctl.toggle[aria-pressed="false"] .ring{background:#dc2626;border-color:#dc2626;color:#fff}
-.tr-ctl.on .ring{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent,#fff)}
+.tr-ctl.on .ring{background:var(--ds-accent);border-color:var(--ds-accent);color:var(--ds-on-accent)}
 .tr-ctl.danger .ring{background:#dc2626;border-color:#dc2626;color:#fff;width:58px;border-radius:999px}
 .tr-ctl.danger:hover .ring{background:#b91c1c}
 .tr-ctl .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(min-width:600px){.tr-ctl .lbl{position:static;width:auto;height:auto;clip-path:none}}
-.tr-lobby{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(16px,3vw,32px);align-items:center;max-width:62rem;margin:0 auto;padding:clamp(14px,3vw,28px);border:1px solid var(--ds-line);border-radius:24px;background:var(--ds-surface);box-shadow:var(--ds-shadow-2,none)}
+.tr-lobby{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(16px,3vw,32px);align-items:center;max-width:62rem;margin:0 auto;padding:clamp(14px,3vw,28px);border:1px solid var(--ds-line);border-radius:24px;background:var(--ds-surface);box-shadow:var(--ds-shadow-2)}
 @media(max-width:760px){.tr-lobby{grid-template-columns:1fr}}
 .tr-lobby .tr-tile{aspect-ratio:4/3}
 .tr-lobby .tr-preview-ctl{position:absolute;left:0;right:0;bottom:12px;display:flex;justify-content:center;gap:10px}
@@ -117,8 +118,7 @@ const STYLES = `
 function injectStyles() {
   if (typeof document === 'undefined') return;
   adoptDesign(document);
-  if (document.getElementById('tr-call-styles')) return;
-  document.head.append(el('style', { id: 'tr-call-styles' }, STYLES));
+  useStyle('tr-call-styles', STYLES);
 }
 
 /** Render a clean single-active-tab handoff prompt when `openBrowserOwner` throws `TAB_ACTIVE_ELSEWHERE`. */

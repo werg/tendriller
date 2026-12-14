@@ -13,6 +13,8 @@ import { missingReducerBindings } from './reducer-bindings.mjs';
 export const CHAT_COMMAND = 'agentMessage';
 export const CHAT_RECEIPT_COMMAND = 'agentReceipt';
 export const CHAT_FEED_QUERY = 'agentFeed';
+/** The conversation's other commands: reactions, a person's decision on an ask, a room's hush. */
+export const CHAT_ACTIONS = Object.freeze(['agentReaction', 'agentDecide', 'agentRoom']);
 /** The topics the chat command writes and the feed reads; each needs an effective reducer binding. */
 export const CHAT_TOPICS = Object.freeze(['agent/message']);
 
@@ -71,6 +73,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
       feed: typeof backend?.query === 'function' && (queries === null || queries.includes(CHAT_FEED_QUERY)),
       // The standard pipe declares message and receipt commands; composition can target one application owner.
       standardPipe: commands !== null && commands.includes(CHAT_COMMAND) && commands.includes(CHAT_RECEIPT_COMMAND),
+      actions: Object.freeze(CHAT_ACTIONS.filter(name => typeof backend?.command === 'function' && (commands === null || commands.includes(name)))),
       requiredTopics: Object.freeze([...new Set([
         backend?.definition?.commands?.[CHAT_COMMAND]?.topic,
         backend?.definition?.commands?.[CHAT_RECEIPT_COMMAND]?.topic,
@@ -113,6 +116,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
       messages: value.messages,
       activity: value.activity,
       receipts: value.receipts && typeof value.receipts === 'object' ? value.receipts : {},
+      controls: value.controls && typeof value.controls === 'object' ? value.controls : {},
     });
   }
 
@@ -196,6 +200,23 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
     }
   }
 
+  /**
+   * Run one of the conversation's other commands (`agentReaction`, `agentDecide`, `agentRoom`) and
+   * wait for its outcome: a rejection (a decided ask, a hushed room) is an error with its code.
+   */
+  async function act(name, input) {
+    if (!CHAT_ACTIONS.includes(name)) throw Object.assign(new Error(`${name} is not a conversation command.`), { code: 'CHAT_ACTION_UNKNOWN' });
+    if (!(await declared()).actions.includes(name)) {
+      throw Object.assign(new Error(`This page does not declare ${name}.`), { code: 'CHAT_COMMAND_UNDECLARED' });
+    }
+    const operation = await backend.command(name, input, { operationId: `${name}-${randomId()}` });
+    const done = typeof operation?.materialized === 'function' ? await operation.materialized() : null;
+    if (done && done.outcome !== 'accepted') {
+      throw Object.assign(new Error(done.rejectionCode ?? 'CHAT_ACTION_REJECTED'), { code: done.rejectionCode ?? 'CHAT_ACTION_REJECTED' });
+    }
+    return operation;
+  }
+
   /** After a reload: confirm a retained send that was stored meanwhile. Returns what is still unsent. */
   async function reconcile() {
     if (!pending) return null;
@@ -209,6 +230,7 @@ export function createChatFeed(backend, { storage = null, key = null } = {}) {
     read,
     watch,
     send,
+    act,
     reconcile,
     putAttachment,
     getAttachment,

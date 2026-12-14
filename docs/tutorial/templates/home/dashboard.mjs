@@ -1317,9 +1317,22 @@ function connectPageButton(item, logId, label) {
   return button;
 }
 
+const ATTENTION_TEXT = { ask: 'A decision waits for you', mention: 'You were mentioned', reply: 'You have a reply' };
+
 function renderTopNotices() {
   if (!accountOverview) { noticesBannerSlot.replaceChildren(); return; }
   const cards = [];
+  // Needs you: asks, mentions and replies across pages; opening the page's chat clears its entry
+  const attention = accountOverview.attention ?? [];
+  if (attention.length) {
+    cards.push(el('div.home-bounce-card', { dataset: { notice: 'needs-you' } },
+      el('strong', attention.length === 1 ? 'One page needs you' : `${attention.length} pages need you`),
+      el('ul.home-needs-you', { style: 'margin:0;padding-left:1.1rem' }, ...attention.map(a => el('li',
+        el('a', { href: a.url, target: '_blank', rel: 'noopener', style: 'font-weight:600' }, a.name || a.page_id),
+        el('span.ds-muted', ` · ${ATTENTION_TEXT[a.kind] ?? 'Something waits for you'}${a.count > 1 ? ` (${a.count})` : ''} · ${new Date(a.updated_at).toLocaleString()}`),
+      ))),
+    ));
+  }
   const acct = accountOverview.account;
   if (acct?.inGracePeriod) {
     const until = acct.graceUntil ? new Date(acct.graceUntil).toISOString().slice(0, 10) : 'soon';

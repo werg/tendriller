@@ -23,6 +23,9 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
 const PORT = Number(process.env.NOTES_SMOKE_PORT ?? 8799);
+// The workspace is the temporary application's, never a TENDRIL_WORKSPACE the developer's shell (or a
+// session hook) exports: every CLI and agent program below inherits this process's environment.
+delete process.env.TENDRIL_WORKSPACE;
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 

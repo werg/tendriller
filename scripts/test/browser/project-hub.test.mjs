@@ -220,7 +220,12 @@ p{margin:0;color:#4f5954;font-size:17px}
               const buildFeed = () => {
                 const rooms = {};
                 for (const m of [...feedMessages, ...feedActivity]) (rooms[m.room] ??= []).push({ ...m });
-                return { messages: feedMessages.map(m => ({ ...m })), activity: feedActivity.map(m => ({ ...m })), rooms, receipts: {} };
+                // Asks for people live in the conversation: each \`raw.decisions\` row is an agent's ask with its decision, if any.
+                const asks = (raw.decisions ?? []).map(([id, kind, title, detail, options, , atMs, decision, note, decidedBy, decidedAt]) => ({
+                  author: agentKey, operationId: 'ask-' + id, atMs, room: 'main', fromHandle: 'claude-auth', text: detail ? title + '\\n' + detail : title,
+                  ask: { id, kind, title, options: JSON.parse(options) },
+                  decision: decision == null ? null : { decision, note, author: meLaptop, atMs: decidedAt } }));
+                return { messages: feedMessages.map(m => ({ ...m })), activity: feedActivity.map(m => ({ ...m })), rooms, receipts: {}, asks, controls: [] };
               };
 
               const owner = {
@@ -368,8 +373,8 @@ p{margin:0;color:#4f5954;font-size:17px}
                 operations: { async get() { return null; } },
                 async command(name, input, options) {
                   calls.push({ name, input, options });
-                  if (name === 'decide') {
-                    const row = raw.decisions.find(d => d[0] === input.id);
+                  if (name === 'agentDecide') {
+                    const row = raw.decisions.find(d => 'ask-' + d[0] === input.messageOperationId);
                     if (row) { row[7] = input.decision; row[8] = input.note ?? null; row[9] = 1; row[10] = Date.now(); }
                   }
                   if (name === 'upsertMilestone') {
@@ -490,6 +495,8 @@ async function openHub(t, { viewport = { width: 1360, height: 900 }, colorScheme
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('#view-root')?.children.length > 0);
+  // TENDRIL_SCREENSHOTS=<dir> saves how each opened view looks, for design review.
+  if (process.env.TENDRIL_SCREENSHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/hub-${t.name.replace(/\W+/g, '-').slice(0, 48)}-${viewport.width}-${colorScheme}.png` }); }
   return { page, errors };
 }
 
@@ -658,7 +665,7 @@ test('interactive command flows: human decision approval, milestone toggle, orph
   assert.equal(await note.inputValue(), 'Looks good to me');
   assert.equal(await note.evaluate(input => document.activeElement === input && input.selectionStart === 5), true);
   await page.locator('button', { hasText: 'Approve' }).click();
-  await page.waitForFunction(() => window.fixture.calls.some(c => c.name === 'decide' && c.input.decision === 'approve'));
+  await page.waitForFunction(() => window.fixture.calls.some(c => c.name === 'agentDecide' && c.input.decision === 'approve' && c.input.messageOperationId === 'ask-d-deploy'));
 
   // 2. Toggle milestone checkbox on #/goals.
   await page.locator('.rail-link[data-route="goals"]').click();

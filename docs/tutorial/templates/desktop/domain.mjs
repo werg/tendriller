@@ -3,6 +3,7 @@ import { stepValidation } from './step-program.mjs';
 import { catalog } from './gui-catalog.mjs';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
 
 /**
  * Chronolog Workspace:
@@ -338,10 +339,14 @@ const applicationProgram = {
 
 const anyObj = { type: 'object', properties: {}, additionalProperties: true };
 
+// The room's conversation (Room Chat, @cloud/@local relays, asks, reactions) is the agent pipe in `os`
+const conversation = agentPipe({ domain: 'os' });
+
 export const definition = defineApplication({
   id: 'desktop',
-  version: '2',
+  version: '3',
   commands: {
+    ...conversation.commands,
     installPackage: defineCommand({ description: 'Install, upgrade or remove a versioned GUI package.', input: anyObj, topic: 'wm', command: 'installPackage' }),
     recordBuild: defineCommand({description:'Consume a pinned OS compiler result in the same intent.',input:anyObj,topic:'wm',command:'recordBuild'}),
     registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
@@ -355,6 +360,7 @@ export const definition = defineApplication({
     vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
   },
   queries: {
+    ...conversation.queries,
     image: defineQuery({description:'Read the exact bytes of a derived checkpoint.',input:anyObj,topic:'wm',query:'image'}),
     wm: defineQuery({ description: 'All shared windows and registered Wasm apps.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
     vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
@@ -399,7 +405,7 @@ export default {
     return q?.stream ? state?.find(s=>s.id===q.stream)?.rows ?? [] : state ?? [];
   }
 }`;
-export const imports = Object.freeze({ 'app/wm': WM_REDUCER_SOURCE, 'app/journals':journalSource });
+export const imports = Object.freeze({ ...conversation.imports, 'app/wm': WM_REDUCER_SOURCE, 'app/journals':journalSource });
 const desktopDrivePolicy = Object.freeze({
   accountsTopic: 'os/desktop',
   homePrefix: '/home',
@@ -413,6 +419,7 @@ export const topics = Object.freeze({
   wm: Object.freeze({ module: 'app/wm', domain: 'os' }),
   vfs: Object.freeze({ module: 'chronolog/vfs', domain: 'os', config: { policy: desktopDrivePolicy } }),
   db: Object.freeze({ module: 'chronolog/sql', domain: 'os' }),
+  ...conversation.topics,
   mail: Object.freeze({ module: null, domain: 'os' }),
   sudo: Object.freeze({ module: null, domain: 'os' }),
 });

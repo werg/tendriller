@@ -59,7 +59,12 @@ async function bundles() {
           let status = window.fixtureStatus ?? { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 1, extensions: { history: 'current' } };
           const revision = () => ({ digest: 'revision-' + version, basis: { state: 'settled' } });
           const changed = () => { version++; for (const fn of [...changeListeners]) fn({ kind: 'materialized', revision: revision(), changedTopics: [] }); };
-          const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], receipts: {} });
+          // Asks for people live in the conversation: each \`raw.decisions\` row is an agent's ask with its decision, if any.
+          const asks = () => (raw.decisions ?? []).map(([id, kind, title, detail, options, author, atMs, decision, note, decidedBy, decidedAt]) => ({
+            author, operationId: 'ask-' + id, atMs, room: 'main', text: detail ? title + '\\n' + detail : title,
+            ask: { id, kind, title, options: JSON.parse(options) },
+            decision: decision == null ? null : { decision, note, author: decidedBy, atMs: decidedAt } }));
+          const feed = () => ({ messages: messages.map(m => ({ ...m })), activity: [], rooms: [], receipts: {}, asks: asks(), controls: [] });
           const owner = { applicationId, definition, identity: { publicKey: me }, signal: new AbortController().signal,
             extensions: { async call(name) { if (name !== 'admission.state') throw Error('unsupported ' + name);
               return { phase: 'admitted', publicKey: me, mode: 'attested', administrator: true, canAdmit: true, members: [{ publicKey: me, self: true, reader: true, writer: true, administrator: true, label: 'Browser device' }], pending: [], invites: [], notices: [] }; },
@@ -79,17 +84,20 @@ async function bundles() {
               const capturedRevision = revision(), value = shapeSessionView(structuredClone(raw));
               // A held read has already captured its coherent revision and value; its reply is still crossing the Worker port.
               if (holdReads) await new Promise(resolve => held.push(resolve));
+              const capturedFeed = feed();
               return { applicationId, revision: capturedRevision, release() {}, query(topic, input) {
-                if (topic !== 'session' || input?.query !== 'sessionView' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
+                if (topic !== 'session' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
+                if (input.query === 'agentFeed') return structuredClone(capturedFeed);
+                if (input.query !== 'sessionView') throw Error('unsupported session query');
                 return structuredClone(value);
               } };
             },
             async query(name) { if (name === 'agentFeed') return { value: feed() }; throw Error('unknown query ' + name); },
             async command(name, input, options) {
               calls.push({ name, input, options });
-              if (name === 'decide') { const row = raw.decisions.find(item => item[0] === input.id); row[7] = input.decision; row[8] = input.note ?? null; row[9] = me; row[10] = Date.now(); }
+              if (name === 'agentDecide') { const row = raw.decisions.find(item => 'ask-' + item[0] === input.messageOperationId); row[7] = input.decision; row[8] = input.note ?? null; row[9] = me; row[10] = Date.now(); }
               if (name === 'upsertTodo') { const row = raw.todos.find(item => item[0] === input.id); row[2] = input.state; }
-              if (name === 'agentMessage' || name === 'sessionControl' || name === 'decide') messages.push({ author: me, operationId: options.operationId, atMs: Date.now(), channel: 'chat', to: [], text: input.text ?? name, expectReply: true, replyToUser: false, hopCount: 0 });
+              if (name === 'agentMessage' || name === 'sessionControl' || name === 'agentDecide') messages.push({ author: me, operationId: options.operationId, atMs: Date.now(), channel: 'chat', to: [], text: input.text ?? name, expectReply: true, replyToUser: false, hopCount: 0 });
               changed();
               return { id: 'op', operationId: options.operationId, stored: true, inspect: () => ({ stored: true }), materialized: async () => ({ outcome: 'accepted' }) };
             },
@@ -129,6 +137,8 @@ async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = '
   });
   await page.goto(url + hash);
   await page.waitForFunction(() => window.tendrilReady && document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');
+  // TENDRIL_SCREENSHOTS=<dir> saves how each opened page looks, for design review.
+  if (process.env.TENDRIL_SCREENSHOTS) await page.screenshot({ path: `${process.env.TENDRIL_SCREENSHOTS}/session-${t.name.replace(/\W+/g, '-').slice(0, 48)}-${viewport.width}-${colorScheme}.png`, fullPage: true });
   return { page, errors };
 }
 
@@ -232,9 +242,9 @@ test('people decide, tick tasks, steer and chat; each is one recorded command wi
   await page.locator('#fallback-text').press('Enter');
   await page.waitForFunction(() => fixture.calls.length === 6);
   const calls = await page.evaluate(() => fixture.calls);
-  assert.deepEqual(calls.map(call => call.name), ['decide', 'decide', 'upsertTodo', 'sessionControl', 'sessionControl', 'agentMessage']);
-  assert.deepEqual(calls[0].input, { id: 'd1', decision: 'approve', note: 'staging first', title: 'Run the migration?' });
-  assert.deepEqual(calls[1].input, { id: 'q1', decision: 'Keep it for one week', title: 'Keep the old endpoint?' });
+  assert.deepEqual(calls.map(call => call.name), ['agentDecide', 'agentDecide', 'upsertTodo', 'sessionControl', 'sessionControl', 'agentMessage']);
+  assert.deepEqual(calls[0].input, { messageAuthor: 'a'.repeat(64), messageOperationId: 'ask-d1', decision: 'approve', note: 'staging first' });
+  assert.deepEqual(calls[1].input, { messageAuthor: 'a'.repeat(64), messageOperationId: 'ask-q1', decision: 'Keep it for one week' });
   assert.deepEqual(calls[2].input, { id: 't3', state: 'done' });
   assert.deepEqual(calls.slice(3, 5).map(call => call.input.action), ['pause', 'status']);
   assert.deepEqual(calls[5].input, { channel: 'chat', to: [], text: 'Use port 8080' });
@@ -249,7 +259,7 @@ test('people decide, tick tasks, steer and chat; each is one recorded command wi
 test('dark mode and keyboard: every control is reachable and charts expose a readout', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
   const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  assert.equal(background, 'rgb(11, 15, 28)');
+  assert.equal(background, 'rgb(13, 14, 17)', 'the dark paper token');
   await page.locator('#charts svg').focus();
   await page.keyboard.press('ArrowLeft');
   assert.match(await page.locator('#charts .viz-readout').textContent(), /passed 38/);

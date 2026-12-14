@@ -8,6 +8,7 @@ import { createBrowserPageForkProvider } from '@tendriller/core/browser-forks';
 import { openPageStorage } from './page-storage.mjs';
 import { browserProfileId } from './browser-profile.mjs';
 import { adoptDesign, icon, badge, toast } from '../ui/design.mjs';
+import { useStyle } from '../ui/foundation.mjs';
 
 const element = (tag, properties = {}, ...children) => {
   const node = document.createElement(tag);
@@ -26,10 +27,10 @@ const STYLE = `
 .bv,.bv *{box-sizing:border-box}
 .bv{display:grid;gap:1.1rem;min-width:0}
 .bv .bv-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.bv h3{margin:0;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--ds-muted);display:flex;align-items:center;gap:.4rem}
+.bv h3{margin:0;font-size:.95rem;font-weight:650;letter-spacing:-.01em;color:var(--ds-ink);display:flex;align-items:center;gap:.4rem}
 .bv section{display:grid;gap:.6rem}
 .bv .lineage{display:flex;gap:.75rem;align-items:center;padding:.85rem 1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
-.bv .lineage .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink,var(--ds-accent));flex:none}
+.bv .lineage .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink);flex:none}
 .bv .lineage b{display:block}.bv .lineage span{color:var(--ds-muted);font-size:.86rem}
 .bv .page-fork{display:grid;gap:.75rem;padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface)}
 .bv .page-fork .field{display:grid;gap:.3rem}.bv .page-fork .field>label{font-size:.82rem;font-weight:650;color:var(--ds-muted)}
@@ -50,7 +51,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   onFork ??= configuration ? createBrowserPageForkProvider({ session, configuration }) : undefined;
   storage ??= configuration ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : undefined;
   adoptDesign(document, { page: false });
-  if (!document.getElementById('bv-style')) document.head.append(element('style', { id: 'bv-style', textContent: STYLE }));
+  useStyle('bv-style', STYLE);
   root.classList.add('bv');
   const title = element('h2', { textContent: 'Forks', className: 'bv-h' });
   const lineageTitle = element('b', { textContent: 'This page' }), lineageSub = element('span', { textContent: 'Looking up where it came from…' });

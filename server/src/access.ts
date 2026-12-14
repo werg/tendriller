@@ -7,6 +7,15 @@ import { readPageSessionCookie } from "./accounts/local-auth";
 import { applyPageSessionRevocation, synchronizePageOwner, pageOwnershipFence } from './page-session-revocation';
 
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
+/**
+ * A member's own agent on someone else's page ("bring your own agent"): it joins the conversation
+ * and writes like its sponsor, and nothing more (no page management, publication or notifications).
+ */
+export const SPONSORED_AGENT_SCOPES = ['host:read', 'participants:connect'] as const;
+/** Who granted an agent: the page's creator or owner, or a member sponsoring their own agent. */
+export type AgentGrantor = 'creator' | 'owner' | `member:${string}`;
+export const sponsorOf = (grantedBy: string | null | undefined): string | null =>
+  typeof grantedBy === 'string' && grantedBy.startsWith('member:') ? grantedBy.slice('member:'.length) : null;
 /** Deploy/operator scopes for agent-less or publish-only pages (no participant/chat connection). */
 export const OPERATOR_AGENT_SCOPES = ['host:read', 'host:manage', 'control:write', 'publication:write'] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];

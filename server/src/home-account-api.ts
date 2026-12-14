@@ -1,3 +1,4 @@
+import { listAttention } from './attention';
 import { ownedPageSummaries } from './page-summary-cache';
 /**
  * Same-origin account management API served ONLY on an account's canonical Personal Home Tendril
@@ -158,7 +159,7 @@ export async function handleHomeAccountRequest(
     const archivedCursor = url.searchParams.get('acursor') || null;
     const [
       active, archived, sharedRaw, usage, agents, grantsMap, limits, billing, homes, verifiedOrgs, teams,
-      acctRow, linkedRows, noticesRes, broadcastFeed,
+      acctRow, linkedRows, noticesRes, broadcastFeed, attention,
     ] = await Promise.all([
       listAccountPages(t.env, accountId, { state: 'active', sort: 'last_active', limit, cursor }),
       listAccountPages(t.env, accountId, { state: 'archived', sort: 'last_active', limit: 100, cursor: archivedCursor }),
@@ -178,6 +179,7 @@ export async function handleHomeAccountRequest(
       t.env.ACCOUNTS.prepare('SELECT kind, tendril_id, reason, created_at FROM account_notices WHERE account_id = ? ORDER BY created_at DESC LIMIT 25')
         .bind(accountId).all<{ kind: string; tendril_id: string | null; reason: string; created_at: number }>().catch(() => ({ results: [] })),
       listActiveBroadcasts(t.env, { audiences: ['dashboard', 'page_owners'] }).catch(() => ({ broadcasts: [] })),
+      listAttention(t.env, accountId).catch(() => []),
     ]);
 
     const ent = billing?.ent ?? null;
@@ -272,6 +274,7 @@ export async function handleHomeAccountRequest(
       } : null,
       broadcasts: (broadcastFeed.broadcasts ?? []).map(b => b.payload),
       notices: noticesRes.results ?? [],
+      attention,
       homes,
       teams,
       verifiedOrgs,

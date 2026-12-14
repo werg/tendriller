@@ -2,31 +2,54 @@ import type {
   PagePersonEntry,
   RuntimeChat,
   RuntimeChatActivity,
+  RuntimeChatEmbed,
+  RuntimeChatMountOptions,
   RuntimeChatGroup,
   RuntimeChatMessage,
-  RuntimeChatProvider,
-  RuntimeChatSendInput,
+  RuntimeChatOptions,
   RuntimeChatSnapshot,
   RuntimeChatStream,
 } from "../../contract/index.mjs";
 import type { TendrilConfig } from "./types";
 
 const HANDLE_RE = /^[a-z][a-z0-9_-]{1,31}$/;
+const ROOM_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 
 function sanitizeHandle(raw: string): string {
   const cleaned = String(raw ?? "").trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "").slice(0, 32);
   return HANDLE_RE.test(cleaned) ? cleaned : "you";
 }
 
+/**
+ * What the chat surface (the modal or an embedded chat) writes: the page's one conversation
+ * (the agent pipe) as it reads it. Never part of the public contract: a page configures the
+ * chat; it cannot inject messages beside the conversation.
+ */
+export interface ChatView {
+  setMessages(messages: readonly RuntimeChatMessage[]): void;
+  setStreams(streams: readonly RuntimeChatStream[]): void;
+  setActivity(items: readonly RuntimeChatActivity[]): void;
+  setPeople(people: readonly PagePersonEntry[]): void;
+  setModalVisible(open: boolean): void;
+  /** The runtime's page UI registers how to embed the chat in a page element. */
+  setMounter(mounter: ((container: HTMLElement) => RuntimeChatEmbed) | null): void;
+  readonly options: Readonly<RuntimeChatOptions>;
+}
+
+const views = new WeakMap<RuntimeChat, ChatView>();
+/** The view writer of a runtime chat, for the runtime's own chat surfaces. */
+export const chatView = (api: RuntimeChat | null | undefined): ChatView | null => (api && views.get(api)) ?? null;
+
 export interface ChatStore {
   readonly api: RuntimeChat;
-  readonly provider: RuntimeChatProvider | null;
-  setModalVisible(open: boolean): void;
+  readonly view: ChatView;
 }
 
 /**
- * Inert, zero-network reactive chat state shared between the page and the
- * floating Talk / Assistant modal. Keeps voice/speech code out of the kernel.
+ * Inert, zero-network chat state shared between the page and the runtime's chat surfaces. The
+ * messages are always the page's conversation (the agent pipe); the page only configures how the
+ * chat presents it (title, room) and what it can do beyond messages (@cloud/@local relays, saving a
+ * shared file, connecting an agent).
  */
 export function createChatStore(cfg: TendrilConfig): ChatStore {
   const handleKey = `tendril:user-handle:${cfg.id}`;
@@ -36,9 +59,7 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
     if (saved && HANDLE_RE.test(saved)) storedHandle = saved;
   } catch { /* blocked storage */ }
 
-  let provider: RuntimeChatProvider | null = null;
-  let group: RuntimeChatGroup | null = null;
-  let title = "Assistant";
+  let options: RuntimeChatOptions = {};
   let messages: RuntimeChatMessage[] = [];
   let streams: RuntimeChatStream[] = [];
   let activity: RuntimeChatActivity[] = [];
@@ -47,9 +68,8 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
   let unreadCount = 0;
   let lastIncomingAt = 0;
   let targetId: string | null | "*" = null;
-  let presence: RuntimeChatSnapshot["presence"] = undefined;
-  let composerNotice: RuntimeChatSnapshot["composerNotice"] = undefined;
   let modalVisible = false;
+  let mounter: ((container: HTMLElement) => RuntimeChatEmbed) | null = null;
   const pings = new Set<string>();
   const seenIds = new Set<string>();
   let seeded = false;
@@ -57,26 +77,30 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
   const listeners = new Set<(snap: RuntimeChatSnapshot) => void>();
   const openListeners = new Set<(open: boolean) => void>();
 
+  const group = (): RuntimeChatGroup => Object.freeze({
+    replies: true,
+    reactions: true,
+    attachments: true,
+    cloud: Boolean(options.relays?.cloud),
+    local: Boolean(options.relays?.local),
+    files: typeof options.saveFile === "function",
+    connectAgent: typeof options.connectAgent === "function",
+  });
+
   const snapshot = (): RuntimeChatSnapshot => Object.freeze({
-    connected: provider !== null,
-    title,
+    title: options.title ?? "Assistant",
+    room: options.room ?? "main",
     messages: Object.freeze(messages.slice()),
     streams: Object.freeze(streams.slice()),
     activity: Object.freeze(activity.slice()),
     people: Object.freeze(people.slice()),
     userHandle,
     unreadCount,
-    ...(group && { pingIds: Object.freeze([...pings]) }),
+    pingIds: Object.freeze([...pings]),
     lastIncomingAt,
     targetId,
-    ...(presence ? { presence: Object.freeze({ ...presence }) } : {}),
-    ...(composerNotice ? { composerNotice: Object.freeze({ ...composerNotice }) } : {}),
-    ...(provider && group ? { group: Object.freeze({
-      ...group,
-      reactions: Boolean(provider.onReact),
-      proposals: Boolean(provider.onApplyProposal),
-      connectAgent: Boolean(provider.onConnectAgent),
-    }) } : {}),
+    group: group(),
+    ...(options.notice ? { composerNotice: Object.freeze({ ...options.notice }) } : {}),
   });
 
   const emit = () => {
@@ -86,72 +110,36 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
     }
   };
 
-  const apiImpl: RuntimeChat = {
-    snapshot,
-    onChange(listener) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    get hasProvider() {
-      return provider !== null;
-    },
-    register(next: RuntimeChatProvider) {
-      pings.clear();
-      seenIds.clear();
-      seeded = false;
-      provider = next;
-      group = next.group ? { ...next.group } : null;
-      if (next.title) title = next.title;
-      emit();
-      return () => {
-        if (provider === next) {
-          provider = null;
-          group = null;
-          emit();
-        }
-      };
-    },
-    setGroup(next) {
-      if (!provider) return;
-      if ((!group && !next) || (group && next && group.replies === next.replies &&
-          group.cloud === next.cloud && group.local === next.local && group.attachments === next.attachments)) return;
-      group = next ? { ...next } : null;
-      emit();
-    },
-    acknowledgePing(id) {
-      if (pings.delete(id)) emit();
-    },
+  const cleanNotice = (next: RuntimeChatOptions["notice"]) => next && typeof next.message === "string" && next.message.trim()
+    ? Object.freeze({
+        message: next.message.trim(),
+        ...(typeof next.actionLabel === "string" && next.actionLabel.trim() ? { actionLabel: next.actionLabel.trim() } : {}),
+        ...(typeof next.actionUrl === "string" && /^(?:https?:\/\/|\/)/i.test(next.actionUrl.trim()) ? { actionUrl: next.actionUrl.trim() } : {}),
+        ...(next.disableComposer === true ? { disableComposer: true } : {}),
+      })
+    : null;
+
+  const view: ChatView = {
+    get options() { return options; },
     setMessages(next) {
       const byId = new Map(next.map(m => [m.id, m]));
       for (const id of pings) if (!byId.has(id)) pings.delete(id);
       const handle = (people.find(p => p.is_self)?.handle ?? (userHandle === "you" ? "" : userHandle)).toLowerCase();
       let incoming = 0;
       for (const msg of next) {
-        if (!seenIds.has(msg.id)) {
-          seenIds.add(msg.id);
-          if (group && seeded && !msg.isSelf && msg.role !== "system") {
-            const parent = msg.replyTo && byId.get(msg.replyTo);
-            const prose = msg.text.replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "");
-            const mentioned = handle && msg.role === "user" &&
-              Array.from(prose.matchAll(/(?:^|[^\w@.+-])@([a-z0-9_-]+)(?![a-z0-9_-])/gi))
-                .some(match => match[1]!.toLowerCase() === handle);
-            if (mentioned || (parent && parent.isSelf)) pings.add(msg.id);
-          }
-          if (seeded && !modalVisible && !msg.isSelf && msg.role !== "system" &&
-              (group || msg.role === "agent" || msg.senderRole === "owner" || msg.senderRole === "guest")) {
-            incoming++;
-          }
-        }
+        if (seenIds.has(msg.id)) continue;
+        seenIds.add(msg.id);
+        if (!seeded || msg.isSelf || msg.role === "system") continue;
+        const parent = msg.replyTo && byId.get(msg.replyTo);
+        const prose = msg.text.replace(/`{3}[\s\S]*?(?:`{3}|$)|`[^`\n]*`/g, "");
+        const mentioned = handle && Array.from(prose.matchAll(/(?:^|[^\w@.+-])@([a-z0-9_-]+)(?![a-z0-9_-])/gi))
+          .some(match => match[1]!.toLowerCase() === handle);
+        // A mention, a reply to me, or an open ask waits for me until I look at it
+        if (mentioned || (parent && parent.isSelf) || (msg.ask && !msg.ask.decision && msg.ask.forMe)) pings.add(msg.id);
+        if (!modalVisible) incoming++;
       }
       seeded = true;
-      messages = next.map(m => Object.freeze({
-        ...m,
-        ...(m.reactions && { reactions: Object.freeze(m.reactions.map(reaction => Object.freeze({ ...reaction }))) }),
-        ...(m.proposal && { proposal: Object.freeze({
-          ...m.proposal,
-          ...(m.proposal.preview && { preview: Object.freeze({ ...m.proposal.preview }) }),
-        }) }),
-      }));
+      messages = next.map(m => Object.freeze({ ...m }));
       if (incoming > 0) {
         unreadCount += incoming;
         lastIncomingAt = Date.now();
@@ -174,70 +162,76 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
       }
       emit();
     },
-    setPresence(next) {
-      presence = next ? { ...next } : undefined;
-      emit();
+    setMounter(next) { mounter = next; },
+    setModalVisible(open) {
+      modalVisible = open;
+      if (open && unreadCount > 0) {
+        unreadCount = 0;
+        emit();
+      }
     },
-    setComposerNotice(next) {
-      composerNotice = next && typeof next.message === "string" && next.message.trim()
-        ? {
-            message: next.message.trim(),
-            ...(typeof next.actionLabel === "string" && next.actionLabel.trim() ? { actionLabel: next.actionLabel.trim() } : {}),
-            ...(typeof next.actionUrl === "string" && /^(?:https?:\/\/|\/)/i.test(next.actionUrl.trim()) ? { actionUrl: next.actionUrl.trim() } : {}),
-            ...(next.disableComposer === true ? { disableComposer: true } : {}),
-          }
-        : undefined;
-      emit();
+  };
+
+  const api: RuntimeChat = Object.freeze({
+    snapshot,
+    onChange(listener: (snap: RuntimeChatSnapshot) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
-    setTarget(next) {
+    configure(patch: RuntimeChatOptions) {
+      if (!patch || typeof patch !== "object") throw new TypeError("Configure the chat with an options object.");
+      if (patch.room !== undefined && (typeof patch.room !== "string" || !ROOM_RE.test(patch.room))) throw new TypeError("A chat room is a lowercase name of up to 64 characters.");
+      if (patch.context != null && (typeof patch.context.label !== "string" || !patch.context.label.trim() || patch.context.label.length > 120)) throw new TypeError("Chat context needs a label of up to 120 characters.");
+      const before = options;
+      options = Object.freeze({
+        ...options,
+        ...patch,
+        ...(patch.relays ? { relays: Object.freeze({ ...options.relays, ...patch.relays }) } : {}),
+        ...("notice" in patch ? { notice: cleanNotice(patch.notice) } : {}),
+      });
+      if (before.room !== options.room) { pings.clear(); seenIds.clear(); seeded = false; }
+      emit();
+      // Undo exactly what this call set, unless a later call replaced it
+      return () => {
+        const next: Record<string, unknown> = { ...options };
+        for (const key of Object.keys(patch) as (keyof RuntimeChatOptions)[]) {
+          if (key === "relays") {
+            const relays: Record<string, unknown> = { ...options.relays };
+            for (const [name, relay] of Object.entries(patch.relays ?? {})) if (relays[name] === relay) delete relays[name];
+            next.relays = Object.freeze(relays);
+          } else if (next[key] === (patch as Record<string, unknown>)[key] || key === "notice") delete next[key];
+        }
+        options = Object.freeze(next) as RuntimeChatOptions;
+        emit();
+      };
+    },
+    mount(container: HTMLElement, { title, room }: RuntimeChatMountOptions = {}) {
+      if (!mounter) throw new Error("The page's chat UI is not loaded here.");
+      if (!(container instanceof HTMLElement)) throw new TypeError("Mount the chat in a page element.");
+      const undo = title !== undefined || room !== undefined ? api.configure({ ...(title !== undefined ? { title } : {}), ...(room !== undefined ? { room } : {}) }) : null;
+      const embed = mounter(container);
+      return Object.freeze({ focus: () => embed.focus(), close: () => { embed.close(); undo?.(); } });
+    },
+    acknowledgePing(id: string) {
+      if (pings.delete(id)) emit();
+    },
+    setTarget(next: string | null | "*") {
       targetId = next;
-      try { provider?.onSelectTarget?.(next); } catch { /* ignore */ }
       emit();
     },
-    setUserHandle(raw) {
+    setUserHandle(raw: string) {
       const next = sanitizeHandle(raw);
       storedHandle = next;
       userHandle = next;
       try { localStorage.setItem(handleKey, next); } catch { /* ignore */ }
       emit();
     },
-    notifyIncoming(info) {
-      if (info?.id) seenIds.add(info.id);
-      if (!modalVisible) {
-        unreadCount++;
-        lastIncomingAt = Date.now();
-        emit();
-      }
-    },
     clearUnread() {
-      if (unreadCount === 0 && lastIncomingAt === 0) return;
+      if (unreadCount === 0) return;
       unreadCount = 0;
       emit();
     },
-    async send(input: RuntimeChatSendInput) {
-      if (!provider) {
-        throw new Error("No chat session is connected on this page yet.");
-      }
-      await provider.onSend(input);
-    },
-    async react(input) {
-      const message = messages.find(item => item.id === input.messageId);
-      if (!group || !provider?.onReact || !message || message.role === "system")
-        throw new Error("This message cannot receive reactions.");
-      await provider.onReact(input);
-    },
-    async applyProposal(input) {
-      const proposal = messages.find(item => item.id === input.messageId)?.proposal;
-      if (!group || !provider?.onApplyProposal || proposal?.id !== input.proposalId ||
-          (proposal.status && proposal.status !== "pending"))
-        throw new Error("This proposal is no longer available to apply.");
-      await provider.onApplyProposal(input);
-    },
-    async connectAgent() {
-      if (!group || !provider?.onConnectAgent) throw new Error("This room has no agent connection action.");
-      await provider.onConnectAgent();
-    },
-    onOpenRequest(listener) {
+    onOpenRequest(listener: (open: boolean) => void) {
       openListeners.add(listener);
       return () => { openListeners.delete(listener); };
     },
@@ -247,18 +241,7 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
     close() {
       for (const l of openListeners) { try { l(false); } catch { /* ignore */ } }
     },
-  };
-  const api: RuntimeChat = Object.freeze(apiImpl);
-
-  return {
-    api,
-    get provider() { return provider; },
-    setModalVisible(open: boolean) {
-      modalVisible = open;
-      if (open && unreadCount > 0) {
-        unreadCount = 0;
-        emit();
-      }
-    },
-  };
+  });
+  views.set(api, view);
+  return { api, view };
 }

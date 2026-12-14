@@ -9,6 +9,9 @@ import { LogService, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, 
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { openLogPage } from '../../session/log-page.mjs';
 import { pageSession } from '../../session/page-session.mjs';
+// Harnesses are hermetic: the CLIs and agent programs they spawn find their workspace from their own
+// directory, never a TENDRIL_WORKSPACE the developer's shell or a session hook exports.
+delete process.env.TENDRIL_WORKSPACE;
 
 export const PAGE_BASE = 'https://page.test/';
 /** Log service calls that pull facts (Chronolog's mesh tests pause the same ones). */
