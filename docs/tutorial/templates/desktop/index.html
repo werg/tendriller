@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
   <meta name="theme-color" content="#165c43" />
   <link rel="icon" type="image/png" sizes="192x192" href="./chronolog-icon.png" />
   <link rel="apple-touch-icon" href="./chronolog-icon.png" />
@@ -1453,6 +1453,53 @@
 .sb-pop .pop-toggle[aria-pressed=true] { background: var(--os-accent); border-color: transparent; color: var(--os-on-accent); }
 @media (forced-colors: active) { .pop-seg label:has(input:checked) { outline: 2px solid Highlight; } }
 /* os-design:end */
+  </style>
+  <style id="touch-and-phones">
+/* Phones, touch and Safari (UX8a): safe areas, the soft keyboard, the terminal key bar, touch
+   targets and gestures, network-access dialogs. Scripts: touch-wm.mjs, key-bar.mjs. */
+html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+#computer-section { bottom: calc(var(--os-keyboard, 0px) + var(--os-keybar, 0px)); }
+#computer-chassis { grid-template-rows: calc(var(--sb-h) + env(safe-area-inset-top, 0px)) minmax(0, 1fr) calc(var(--tb-h) + env(safe-area-inset-bottom, 0px)); }
+:root.keyboard-open #computer-chassis { grid-template-rows: calc(var(--sb-h) + env(safe-area-inset-top, 0px)) minmax(0, 1fr) var(--tb-h); }
+#topbar { padding-top: env(safe-area-inset-top, 0px); padding-left: max(8px, env(safe-area-inset-left, 0px)); padding-right: max(8px, env(safe-area-inset-right, 0px)); }
+#taskbar { padding-bottom: env(safe-area-inset-bottom, 0px); padding-left: max(8px, env(safe-area-inset-left, 0px)); }
+:root.keyboard-open #taskbar { padding-bottom: 0; }
+#desktop { margin-left: env(safe-area-inset-left, 0px); margin-right: env(safe-area-inset-right, 0px); }
+.wm-titlebar, #window-tabs, #taskbar, #topbar { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#split-resizer { touch-action: none; }
+.wm-window.touch-dragging { opacity: .85; translate: var(--swipe-x, 0) 0; transition: none; }
+@media (pointer: coarse) {
+  /* iOS zooms into a field under 16px. */
+  input, select, textarea, .xterm-helper-textarea { font-size: 16px !important; }
+  .wm-titlebar { touch-action: none; min-height: 40px; }
+  .wm-titlebar button { min-width: 40px; min-height: 40px; }
+  #split-resizer { width: calc(var(--gap) * 3); margin-left: calc(var(--gap) * -1); }
+}
+.sb-pop { max-height: 70dvh; }
+/* The terminal key bar, above the soft keyboard. */
+.term-keybar {
+  position: fixed; left: 0; right: 0; bottom: var(--os-keyboard, 0px); z-index: var(--os-z-toast, 90);
+  display: flex; gap: var(--os-space-1, 4px); overflow-x: auto; scrollbar-width: none;
+  padding: var(--os-space-1, 4px) max(var(--os-space-2, 8px), env(safe-area-inset-right, 0px)) var(--os-space-1, 4px) max(var(--os-space-2, 8px), env(safe-area-inset-left, 0px));
+  background: var(--os-surface-2); border-top: 1px solid var(--os-line); box-shadow: var(--os-shadow-sm);
+}
+.term-keybar { padding-bottom: calc(var(--os-space-1, 4px) + env(safe-area-inset-bottom, 0px)); }
+:root.keyboard-open .term-keybar { padding-bottom: var(--os-space-1, 4px); }
+.term-keybar[hidden] { display: none; }
+.term-key {
+  flex: none; min-width: 44px; height: 40px; padding: 0 var(--os-space-2, 8px); border: 1px solid var(--os-line); border-radius: var(--os-r-sm, 8px);
+  background: var(--os-surface); color: var(--os-ink); font: var(--os-weight-medium, 560) var(--os-text-sm, 14px) var(--os-font-mono, monospace);
+  touch-action: manipulation; -webkit-user-select: none; user-select: none;
+}
+.term-key:active { background: var(--os-press); }
+.term-key[aria-pressed=true] { background: var(--os-accent); color: var(--os-on-accent); border-color: transparent; }
+.term-key[data-key=ctrl-c] { color: var(--os-danger); }
+/* Network access (egress-approval.mjs) */
+.os-dialog .egress-url { display: block; overflow-wrap: anywhere; padding: var(--os-space-2) var(--os-space-3); border-radius: var(--os-r-sm); background: var(--os-surface-2); font: var(--os-text-sm) var(--os-font-mono); }
+.os-dialog .egress-note { color: var(--os-muted); font-size: var(--os-text-sm); }
+.egress-approvals { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--os-space-2); }
+.egress-approvals li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--os-space-2); }
+.egress-approvals .egress-meta { color: var(--os-muted); font-size: var(--os-text-sm); flex: 1; }
   </style>
 <style>
 </style></head>

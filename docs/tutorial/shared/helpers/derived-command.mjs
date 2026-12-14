@@ -12,7 +12,9 @@ export default {
     const job=prepare(tx,ctx);
     if(job.code) return {ok:false,code:job.code};
     const out=derive({fn:job.descriptor,inputs:job.inputs,context:null});
-    if(out.rejected) return {ok:false,code:out.rejected};
+    // The runner may word an unexpected failure with the engine's own message, which differs
+    // between browsers: only a runner code (one lowercase word) is recorded.
+    if(out.rejected) return {ok:false,code:/^wasi:[a-z][a-z0-9_]{0,63}$/.test(out.rejected)?out.rejected:'wasi:quantum_failed'};
     if(out.exitCode!==0 || out.commands?.length || Object.keys(out.writes||{}).length ||
        typeof out.stdout!=='string' || out.stdout.length!==4*Math.ceil(job.size/3) ||
        !Number.isSafeInteger(out.usage?.wasmOps) || out.usage.wasmOps<1)

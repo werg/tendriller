@@ -1,0 +1,116 @@
+// The window manager on touch screens and phones. The Desktop tiles at most two windows; under
+// 860 px it shows one at a time (page.mjs). On top of that, for fingers:
+// - Drag a window's title bar onto the other pane to swap them (HTML drag and drop, which the
+//   mouse uses, does not start from a touch).
+// - On a phone, swipe the title bar left or right to go to the next or previous window, as the
+//   taskbar tabs would.
+// - The soft keyboard: `--os-keyboard` is how much of the layout it covers (iOS overlays it
+//   instead of resizing), and the focused input is kept in view.
+// Taps, close and maximize are ordinary buttons. A mouse keeps its own behaviour.
+//
+//   swipeDirection(dx, dy)          'next' | 'previous' | null for a finished swipe
+//   keyboardInset(viewport, height) the part of the layout the soft keyboard covers, in px
+//   mountTouchWm({ desktop, swap })  install once; `swap(sourceId, targetId)` swaps two panes
+
+const DRAG_START = 10;   // px a finger moves before a press becomes a drag
+const SWIPE_MIN = 64;    // px a swipe travels to switch windows
+
+/** Which way a finished title-bar swipe goes: mostly sideways and far enough, else null. */
+export function swipeDirection(dx, dy) {
+  if (Math.abs(dx) < SWIPE_MIN || Math.abs(dx) < 2 * Math.abs(dy)) return null;
+  return dx < 0 ? 'next' : 'previous';
+}
+
+/**
+ * How many px of the layout viewport the soft keyboard covers: the layout height minus the
+ * visual viewport's bottom edge. Zero when the browser resizes the layout instead (Android with
+ * `interactive-widget=resizes-content`) or nothing covers it; small differences are zoom noise.
+ */
+export function keyboardInset({ height, offsetTop = 0, scale = 1 } = {}, layoutHeight) {
+  if (!Number.isFinite(height) || !Number.isFinite(layoutHeight) || scale > 1.01) return 0;
+  const covered = Math.round(layoutHeight - (height + offsetTop));
+  return covered > 40 ? covered : 0;
+}
+
+/** Install the touch behaviours. Returns `{ destroy }`. */
+export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
+  const offs = [];
+  const on = (target, type, fn, options) => { target.addEventListener(type, fn, options); offs.push(() => target.removeEventListener(type, fn, options)); };
+  const narrow = () => win.matchMedia?.('(max-width: 860px)')?.matches;
+  let drag = null;
+
+  const windowAt = (x, y) => doc.elementFromPoint(x, y)?.closest?.('.wm-window') ?? null;
+  const clearOver = () => { for (const el of desktop.querySelectorAll('.wm-window.drag-over')) el.classList.remove('drag-over'); };
+
+  on(desktop, 'pointerdown', event => {
+    if (event.pointerType === 'mouse' || !event.isPrimary) return;
+    const bar = event.target.closest?.('.wm-titlebar');
+    if (!bar || event.target.closest('button, input, select, a')) return;
+    const source = bar.closest('.wm-window');
+    if (!source) return;
+    drag = { id: source.dataset.winId, source, x: event.clientX, y: event.clientY, moving: false, target: null, pointerId: event.pointerId, bar };
+  });
+  on(desktop, 'pointermove', event => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!drag.moving) {
+      if (Math.hypot(dx, dy) < DRAG_START) return;
+      drag.moving = true;
+      try { drag.bar.setPointerCapture?.(event.pointerId); } catch { /* A synthetic or ended pointer. */ }
+      drag.source.classList.add('touch-dragging');
+    }
+    if (narrow()) {
+      drag.source.style.setProperty('--swipe-x', `${Math.round(dx)}px`);
+      return;
+    }
+    const over = windowAt(event.clientX, event.clientY);
+    const target = over && over !== drag.source ? over : null;
+    if (target !== drag.target) { clearOver(); target?.classList.add('drag-over'); drag.target = target; }
+  });
+  const finish = event => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const { moving, source, target, id, x, y } = drag;
+    drag = null;
+    source.classList.remove('touch-dragging');
+    source.style.removeProperty('--swipe-x');
+    clearOver();
+    if (!moving || event.type === 'pointercancel') return;
+    if (narrow()) {
+      const way = swipeDirection(event.clientX - x, event.clientY - y);
+      if (way) switchWindow(way);
+      return;
+    }
+    if (target?.dataset.winId && id) swap(id, target.dataset.winId);
+  };
+  on(desktop, 'pointerup', finish);
+  on(desktop, 'pointercancel', finish);
+
+  // The taskbar's tabs are the order windows switch in.
+  function switchWindow(way) {
+    const tabs = [...doc.querySelectorAll('#window-tabs .wtab')].filter(tab => !tab.hidden && !tab.disabled);
+    const at = tabs.findIndex(tab => tab.classList.contains('active'));
+    if (at < 0 || tabs.length < 2) return;
+    tabs[(at + (way === 'next' ? 1 : tabs.length - 1)) % tabs.length].click();
+  }
+
+  // The soft keyboard: publish the covered height, and keep the focused field above it.
+  const vv = win.visualViewport;
+  if (vv) {
+    let last = -1;
+    const update = () => {
+      const inset = keyboardInset(vv, win.innerHeight);
+      if (inset === last) return;
+      last = inset;
+      doc.documentElement.style.setProperty('--os-keyboard', `${inset}px`);
+      doc.documentElement.classList.toggle('keyboard-open', inset > 0);
+      const field = doc.activeElement;
+      if (inset > 0 && field?.matches?.('input, textarea, [contenteditable]')) {
+        win.requestAnimationFrame(() => field.scrollIntoView?.({ block: 'nearest' }));
+      }
+    };
+    on(vv, 'resize', update);
+    on(vv, 'scroll', update);
+    update();
+  }
+  return { destroy() { for (const off of offs.splice(0)) off(); } };
+}

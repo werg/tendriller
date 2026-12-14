@@ -17,6 +17,7 @@ import { showInvite } from './invite.mjs';
 import { mountWindowPresence, renderWindowAvatars } from './presence-ui.mjs';
 import { startTour, waitForState } from './tour.mjs';
 import { createSyncTally, networkSummary, pauseHostSync } from '@tendriller/kit/helpers/network-status';
+import { createOfflineGrace } from './offline-grace.mjs';
 
 const STYLE = `
 .live-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
@@ -70,7 +71,7 @@ const toneOf = state => ({ offline: 'warn', paused: 'warn', alone: 'neutral', re
  * Returns { changed(), attachWindow(win, parts), renderAvatars(host, viewers, id), startTour(), destroy() }.
  * Call `changed()` whenever presence or the workspace changes.
  */
-export function mountTogether({ session, tabId, shortWho, people, tray, before = null, pageUrl, inviteNote, hostCanRead = () => null, tour }) {
+export function mountTogether({ session, tabId, shortWho, people, tray, before = null, pageUrl, inviteNote, hostCanRead = () => null, tour, networkExtras = [] }) {
   installStyle();
   const stop = new AbortController();
   const listeners = new Set();
@@ -169,12 +170,13 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   pauseBtn.dataset.net = 'pause';
   const pauseNote = document.createElement('p');
   pauseNote.textContent = 'Pausing stops syncing with the host: your changes wait on this device. Direct links to other people stay open. To cut everything, turn off this device\'s network.';
-  pop.append(popTitle, popDetail, popLinks, pauseBtn, pauseNote);
+  pop.append(popTitle, popDetail, popLinks, pauseBtn, pauseNote, ...networkExtras);
   if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
   (tray?.closest('#computer-chassis') ?? document.body).append(pop);
 
   let paused = false;
   const tally = createSyncTally();
+  const grace = createOfflineGrace(); // a short drop reconnects without a change on screen
   async function togglePause() {
     pauseBtn.disabled = true;
     try {
@@ -196,9 +198,10 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     const links = linksNow();
     const summary = networkSummary({ people: others, links, meshEnabled: session.peers?.enabled === true,
       hostOnline, browserOnline, pending: status.pendingOperations ?? 0, hostCanRead: hostCanRead() });
-    pill.replaceChildren(badge(summary.label, toneOf(summary.state), { title: 'How this page is connected' }));
-    pill.dataset.state = summary.state;
-    pill.title = summary.label;
+    const shown = grace.pill(summary, renderNetwork);
+    pill.replaceChildren(badge(shown.label, toneOf(shown.state), { title: shown.reconnecting ? 'Reconnecting…' : 'How this page is connected' }));
+    pill.dataset.state = shown.reconnecting ? 'reconnecting' : summary.state;
+    pill.title = shown.reconnecting ? 'Reconnecting…' : summary.label;
     popDetail.textContent = summary.detail;
     const linked = new Set(links.map(link => link.peer));
     popLinks.replaceChildren(...others.map(person => {
@@ -211,12 +214,12 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     pauseBtn.textContent = paused ? 'Resume host sync' : 'Pause host sync';
     pauseBtn.setAttribute('aria-pressed', String(paused));
     const done = tally.update({ online: browserOnline && hostOnline, pending: status.pendingOperations ?? 0 });
-    if (done) toast(`Synced ${done.synced} change${done.synced === 1 ? '' : 's'}`, { tone: 'ok' });
+    if (done && !grace.quiet()) toast(`Synced ${done.synced} change${done.synced === 1 ? '' : 's'}`, { tone: 'ok' });
   }
   for (const name of ['online', 'offline']) globalThis.addEventListener?.(name, renderNetwork, { signal: stop.signal });
   const offStatus = session.onStatus?.(renderNetwork) ?? (() => {});
   const offPeers = session.peers?.onChange?.(renderNetwork) ?? (() => {});
-  stop.signal.addEventListener('abort', () => { offStatus(); offPeers(); pill.remove(); pop.remove(); aloneCard?.remove(); }, { once: true });
+  stop.signal.addEventListener('abort', () => { offStatus(); offPeers(); grace.destroy(); pill.remove(); pop.remove(); aloneCard?.remove(); }, { once: true });
 
   // --- Windows ------------------------------------------------------------------------------
   const windows = new Map(); // win.id -> presence ui

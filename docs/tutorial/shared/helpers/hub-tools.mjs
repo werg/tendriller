@@ -103,7 +103,7 @@ export async function publishAssetTree(session, files, { visibility, group, dedu
     path: normalizePath(item.path),
     bytes: toBytes(item.bytes),
     type: item.type || inferMimeType(item.path),
-  })).sort((a, b) => a.path.localeCompare(b.path));
+  })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)); // code-unit order: the manifest is the same in every locale
 
   for (const item of sorted) {
     const hash = await sha256Hex(item.bytes);
