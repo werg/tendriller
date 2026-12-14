@@ -32,6 +32,9 @@ export const EXACT = Object.freeze({
   // Page copies following a parent or merging back (log-forks.mjs importFamily)
   LATE: "This page had already closed the time window the imported write belongs to, so it refused that write as late. The page it came from still has it. Write it again here to keep it, or follow the page again once its Chronolog version accepts final writes from the page it copies.",
   QUOTA: "The imported write is past this page's limits for guest writes, so this page refused it. The page it came from still has it. Ask an owner here to raise the guest limits or to admit the author as a member, then follow again.",
+  FAMILY_NOT_HOME: "This command was written on another page of the family, so this page takes it only as an import. Follow or merge through the page's copy actions instead of submitting the command directly.",
+  FAMILY_IMPORT_OWN: "The command was written on this page already, so it cannot be imported here. Nothing is missing: it is part of this page's own history.",
+  FAMILY_IMPORT_TARGET: "The command was not written for this page's family (it belongs to an unrelated page, or to one page only), so it cannot be imported here. Write it again on this page if it belongs here.",
   SUBMIT_ACK_LOCKED: 'The service stored the write, but this device could not apply the acknowledgement because its local copy was busy with another update. Nothing is lost: sync again and the write appears.',
   // Page-log topic assumptions and SQL branches (log-sql-branch.d.ts)
   ASSUMPTION_CROSS_DOMAIN: 'A write can assume only the current state of topics in its own domain, and the topic it assumed belongs to another. Drop that assumption, or assume a topic bound in the same domain as the one you write.',
