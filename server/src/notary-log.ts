@@ -293,7 +293,7 @@ import { json } from './http';
 import type { PageRoute } from './urls';
 import type { CacheContext } from './immutable-cache';
 import { LOG_SERVICE_READ_ONLY, logServiceCapabilities } from './log-service';
-import { cachedLogPull, keepLogPull } from './log-edge';
+import { boundPullTail, cachedLogPull, keepLogPull } from './log-edge';
 import { admitPageTraffic } from './traffic-budget';
 import { requireWritesOpen } from './service-state';
 import { sha256Hex } from './ids';
@@ -458,9 +458,10 @@ export async function handleStatelessLogRoute(
     },
     { methods: notaryMethods },
   );
-  const res = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
+  const answer = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
   if (denied) return denied;
-  if (!res) throw new HttpError(404, 'not_found');
+  if (!answer) throw new HttpError(404, 'not_found');
+  const res = boundPullTail(answer);
   if (authority) {
     const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
     await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=? WHERE id=?')

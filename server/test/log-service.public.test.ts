@@ -406,13 +406,22 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const origin = new URL(h.page_url).origin;
     const get = (search: string) => req(`${logBase(h)}/pullAfter?${search}`, { anonymous: true, headers: { Origin: origin } });
     const a = `a=${encodeURIComponent(encodeLogWire([genesis.logId, 'feed', 0]))}`;
+    type Pulled = { result: { entries: unknown[]; throughMs: number } };
     const first = await get(`${a}&s=ring.1.0`);
-    expect(first.headers.get('cache-control')).toBe('public, max-age=30');
-    expect((decodeLogWire(await first.text()) as { result: { entries: unknown[] } }).result.entries).toHaveLength(3);
+    // The last page carries the watermark: it is kept one second, not Chronolog's 30
+    expect(first.headers.get('cache-control')).toBe('public, max-age=1');
+    const firstPull = decodeLogWire(await first.text()) as Pulled;
+    expect(firstPull.result.entries).toHaveLength(3);
     await write(3);
-    // The same pull, after a write: the edge cache answers it without the page object
+    // The same pull at once, after a write: the edge cache answers it without the page object
     const again = await get(`${a}&s=ring.1.0`);
-    expect((decodeLogWire(await again.text()) as { result: { entries: unknown[] } }).result.entries).toHaveLength(3);
+    expect((decodeLogWire(await again.text()) as Pulled).result.entries).toHaveLength(3);
+    // The same pull a moment later, with no other notice: the page object answers it with a later
+    // watermark, which is what settles the write for a reader with nothing else to pull
+    await new Promise(r => setTimeout(r, 1_100));
+    const settling = decodeLogWire(await (await get(`${a}&s=ring.1.0`)).text()) as Pulled;
+    expect(settling.result.entries).toHaveLength(4);
+    expect(settling.result.throughMs).toBeGreaterThan(firstPull.result.throughMs);
     // A pull naming a later notice reaches the page and sees the write
     const later = await get(`${a}&s=ring.2.0`);
     expect((decodeLogWire(await later.text()) as { result: { entries: unknown[] } }).result.entries).toHaveLength(4);

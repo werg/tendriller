@@ -1,4 +1,5 @@
 import { scheduleCentralAt } from './central-access';
+import { boundPullTail } from './log-edge';
 import { NotarySignalRoom } from './notary-signals';
 import { openStatelessLogHost, notaryIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage } from './notary-log';
 import { notaryLogBytes } from './log-r2-store';
@@ -1275,8 +1276,9 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   }
   // The cut of Home's list a publish changes: its push carries what changed since (home-delegation.ts)
   const changedFrom = method === 'publishExportedView' ? await delegationCutTime(tendril) : null;
-  const res = await handler(request);
-  if (res === null) throw new HttpError(404, 'not_found');
+  const answer = await handler(request);
+  if (answer === null) throw new HttpError(404, 'not_found');
+  const res = boundPullTail(answer);
   // A new cut of Home's list: the pages that follow it move to it
   if (method === 'publishExportedView' && res.ok) scheduleHomeDelegationPush(tendril, changedFrom);
   if (method === 'completeRestore' && res.ok && restoring !== null) await noteRestoredLog(tendril, restoring);

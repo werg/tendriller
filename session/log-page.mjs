@@ -344,11 +344,12 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  * watermark passes them, and a device that is pushed to does not poll. So the device's settled
  * history (`history`, an attached `watch --events`) and its view of others' writes stayed behind
  * until the next write anywhere on the log. Here the device pulls once, one lag after the latest
- * fact it holds that is not settled yet. It backs off while the watermark stays behind (offline,
- * or another clock). Nothing waits on this: it only brings the settled view up to date.
+ * fact it holds that is not settled yet, plus `marginMs`: past the second the host keeps a pull's
+ * last page (server/src/log-edge.ts). It backs off while the watermark stays behind (offline, or
+ * another clock). Nothing waits on this: it only brings the settled view up to date.
  * Returns a stop function.
  */
-export function followNotaryFinality(app, { marginMs = 250, maxDelayMs = 60_000 } = {}) {
+export function followNotaryFinality(app, { marginMs = 1_250, maxDelayMs = 60_000 } = {}) {
   const lag = app.genesis?.watermarkLagMs;
   if (!(lag > 0) || typeof app.session?.watermarkOf !== 'function') return () => {};
   const domains = ['authority', ...app.genesis.domains.map(d => d.domain)];

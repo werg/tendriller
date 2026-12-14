@@ -23,6 +23,7 @@ import {
   LOG_SIGNAL_PROTOCOL,
   LOG_STORAGE_SCHEMA_SQL,
   openLogServiceHost,
+  PULL_CACHE_TAIL_SECONDS,
 } from '@chronolog/peer-session/log-service';
 
 const proc = globalThis.process;
@@ -93,7 +94,16 @@ export async function createNodeLogServiceHandler(options = {}) {
     store: createSqlLogStorage(nodeSqlRunner(db)),
   });
   const serve = createLogServiceHandler(host, { prefix: '/log' });
+  // A pull's last page carries the watermark a fact settles at: a browser keeps it one second, not
+  // Chronolog's 30 s (server/src/log-edge.ts, PULL_TAIL_CACHE_SECONDS)
+  const boundPullTail = res => {
+    if (res.headers.get('cache-control') !== `public, max-age=${PULL_CACHE_TAIL_SECONDS}`) return res;
+    const headers = new Headers(res.headers);
+    headers.set('cache-control', 'public, max-age=1');
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  };
   const withCors = (req, res) => {
+    res = boundPullTail(res);
     const origin = req.headers.get('origin');
     if (!origin) return res;
     const headers = new Headers(res.headers);
