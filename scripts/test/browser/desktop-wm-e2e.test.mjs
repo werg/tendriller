@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium, expect } from '@playwright/test';
+import { checkChess } from './desktop-chess-scenario.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -37,9 +38,10 @@ const chatTest = process.env.DESKTOP_CHAT === "1";
 const piTest = process.env.DESKTOP_PI === '1';
 const shellTest = process.env.DESKTOP_SHELL === '1';
 const dungeon = process.env.DESKTOP_DUNGEON === '1';
+const chessTest = process.env.DESKTOP_CHESS === '1';
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -159,7 +161,7 @@ async function world(directory) {
         await writeFile(catalog,(await readFile(catalog,'utf8')) +
           "\ncatalog.push({id:'offline-form',title:'Sum',runtime:'controls',project:'json'});\n");
       }
-      if (controlsFile || reconcileGui || packageFile) {
+      if (controlsFile || reconcileGui || packageFile || chessTest) {
         const guiMarker = 'gui = sharedGui({os,session,tabId';
         assert.ok(fixture.includes(guiMarker));
         fixture = fixture.replace(guiMarker, `
@@ -248,6 +250,7 @@ const scenarioName = [
   [controlsFile, 'Desktop unmodified Wasm control app'],
   [chatTest, 'Desktop room, two peers and reviewed assistant files'],
   [reconcileGui, 'Desktop GUI reconciliation and durable conflict recovery'],
+  [chessTest, 'Desktop Chess: shared moves, a refused concurrent move, a verified engine move and a fork'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -808,6 +811,7 @@ async function exercisePeers(owner,visitor) {
   if(controlsFile)return await checkControls(owner,visitor);
   if(chatTest)return await checkRoom(owner,visitor);
   if(reconcileGui)return await checkGuiReconciliation(owner,visitor);
+  if(chessTest)return await checkChess(owner,visitor,{launch});
   if(packageFile)return await checkPackage(owner,visitor);
   return await checkCoop(owner, visitor);
 }

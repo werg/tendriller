@@ -13,5 +13,6 @@ export const puzzleGames = puzzles.map(({ id, title, description }) => id === 'p
 export const catalog = [
   ...simulations,
   { id: 'nethack', title: 'NetHack' },
+  { id: 'chess', title: 'Chess' },
   ...puzzleGames,
 ];
