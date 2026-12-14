@@ -569,11 +569,22 @@ test('a chess window has White and Black seats: only a side\'s holder saves its 
   assert.equal(save('c','e4','m:e2e4:w').code,'wm:not_your_seat','a watcher never moves');
   assert.equal(save('c','engine','e:e2e4:20000:16').code,'wm:not_seated','a watcher never asks the engine');
   state=save('a','e4','m:e2e4:w').state;
-  state=save('b','e5','e:e7e5:20000:16').state;
+  // Black answers a minute and a half later
+  state=wm.reduce(state,tx('b','saveGui',{id,build,base:'e4',point:point('e5','e4','e:e7e5:20000:16')},100_000),ctx()).state;
   assert.deepEqual(state.windows[id].points.map(p=>[p.id,p.author]),[['start','a'],['e4','a'],['e5','b']]);
+  // A holder who saved nothing for over ten minutes leaves the seat free to take; at ten minutes it stays theirs
+  const take=(slot,at)=>wm.reduce(state,tx('c','setSeat',{id,client:'c',slot,epoch:state.windows[id].epoch,join:true},at),ctx());
+  assert.equal(take(0,10_000+600_000).code,'wm:seat_taken');
+  assert.deepEqual(take(0,10_000+600_001).state.windows[id].seats.map(x=>x?.author),['c','b']);
+  assert.equal(take(1,10_000+600_001).code,'wm:seat_taken','Black saved since it sat, so its seat stays');
+  assert.deepEqual(take(1,100_000+600_001).state.windows[id].seats.map(x=>x?.author),['a','c']);
   // A fork of a chess window starts with free seats
   const fork=wm.reduce(state,tx('c','openWindow',{id:'chess-2',kind:'gui',appName:'chess',build,source:{id,point:'e5'}}),ctx()).state;
   assert.deepEqual(fork.windows['chess-2'].seats,[null,null]);
+  // Sitting down counts as activity: a new holder keeps the seat for ten minutes before saving anything
+  const sat=wm.reduce(fork,tx('c','setSeat',{id:'chess-2',client:'c',slot:0,epoch:fork.windows['chess-2'].epoch,join:true},700_000),ctx()).state;
+  const steal=wm.reduce(sat,tx('d','setSeat',{id:'chess-2',client:'d',slot:0,epoch:sat.windows['chess-2'].epoch,join:true},1_300_000),ctx());
+  assert.equal(steal.code,'wm:seat_taken');
 });
 
 test('small repetitive shared checkpoints compress, round trip and reject a false digest', async () => {

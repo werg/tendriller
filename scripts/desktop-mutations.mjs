@@ -96,6 +96,10 @@ export const sites = [
   ['scripts/test/turn-seats.test.mjs', 'either holder asks the engine, changes the settings or starts a new game; a watcher does none', 'docs/tutorial/templates/desktop/turn-seats.mjs', [
     ["    } else if (!seated) return 'wm:not_seated';", '    }', 'e:e2e4:20000:16 by a watcher'],
   ]],
+  ['scripts/test/turn-seats.test.mjs', 'a seat whose holder saved nothing for ten minutes is free to take; a busy one is not', 'docs/tutorial/templates/desktop/turn-seats.mjs', [
+    ['  if (!holder || (holder.activeMs ?? 0) + idleMs >= at) return w;', '  if (!holder) return w;', 'ten minutes exactly is not yet idle'],
+    ['s && s.author === author ? { ...s, activeMs: at } : s', 's', "a save marks its author's seat active"],
+  ]],
   // UX3: live presence, the tour, process windows and recordings of shared games
   [presenceTest, 'the room keeps each viewer\'s newest state, drops late and malformed frames, and forgets the silent', presence, [
     ['if (held && read.n <= held.n) return false;', '', 'an older frame arriving late changes nothing'],
@@ -125,7 +129,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 35;
+const EXPECTED = 37;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
