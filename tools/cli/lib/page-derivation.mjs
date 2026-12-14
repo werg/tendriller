@@ -692,7 +692,8 @@ async function start() {
       if (!unlockRequested || attachment.session.signal?.aborted) return;
       const shell = root.querySelector('#tendril-private-shell') || root;
       unlockDevicesHost = document.createElement('div');
-      unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left';
+      // The view's cards are light: keep their text dark on the shell's dark page
+      unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left;color-scheme:light;color:#1d2330';
       shell.append(unlockDevicesHost);
       unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url || location.href, configuration});
     }).catch(() => {
