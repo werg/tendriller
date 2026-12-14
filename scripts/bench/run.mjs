@@ -270,6 +270,19 @@ setInterval(() => {
     warm = await coldLoad('small', smallItems, 'warm');
     if (scenarios.includes('warm')) {
       const loads = [];
+      // A retained reload is one after the first visit saved the release (the runtime registers the
+      // page's Service Worker 3 s after ready, then on idle). A faster cold visit must not move the
+      // first reload ahead of that and measure a network document instead.
+      const savedAtMs = await warm.page.evaluate(async limit => {
+        const started = performance.now();
+        while (performance.now() - started < limit) {
+          const registration = await navigator.serviceWorker?.getRegistration?.().catch(() => null);
+          if (registration?.active?.state === 'activated') return Math.round(performance.now());
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        return null;
+      }, 60_000);
+      log(`bench: warm profile's release saved offline at ${savedAtMs ?? 'never (60 s)'} ms`);
       for (let index = 0; index < runs; index++) {
         // A provisional view can be usable before the device has verified its history.
         // Start each retained reload after the preceding visit has caught up.
@@ -280,6 +293,7 @@ setInterval(() => {
           ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, 'warm-reload') } : {}) }));
       }
       loadScenario('warm', loads);
+      result.scenarios.warm.releaseSavedAtMs = savedAtMs;
     }
   });
 
