@@ -50,7 +50,8 @@ shared with other agents. The load at start and end is in each result's `environ
 | warm-base-3, warm-int-4 | `node scripts/bench/run.mjs [--root ...] --scenarios warm --runs 5 --cpu-profile` | 5.8 -> 6.1, 5.9 -> 8.0 |
 | desktop smoke (int) | `node scripts/bench/desktop-os.mjs --runs 2 --commands 1` | 13.1 -> 17.2 |
 | desktop-int | `node scripts/bench/desktop-os.mjs --runs 3 --commands 5` | 5.9 -> 4.6 |
-| desktop-base | the same with `--root ~/tendriller-perf-base` | see the desktop A/B |
+| desktop-base | the same with `--root ~/tendriller-perf-base` | 4.6 -> 2.5 |
+| desktop-int-qw | desktop-int on a `dist` rebuilt with 64955482 and 21aba284 (int dist kept at scratchpad `dist-int-b03d1ad7`) | 4.6 -> 4.4 |
 | large-base, large-int | `node scripts/bench/run.mjs --scenarios large --runs 1 --large-runs 2 --large-ops 2000 --large-state-bytes 2097152` (reduced fixture: 2000 ops, 2 MiB state). The first attempt failed in setup on both builds (fixture notes above the app's 2,000-character limit; fixed in 68874ce9) | failed |
 | large-base2, large-int2 | the same after the fixture fix | 2.5 -> 6.2 (base), 3.4 -> 6.0 (int; its second warm reopen timed out) |
 | bench-os | chronolog-os `node scripts/bench-os.mjs --engines wasm,interp,jit --vm` (see chronolog-os `docs/PERFORMANCE.md`) | 18-50 |
@@ -382,8 +383,11 @@ above; wall-time gains were measured under heavy load and scale down on a quiet 
   already sent (`log-session.ts:1172`). Every reopened session therefore uploads again content the
   host already holds: 11.7 requests per warm reload. Rendezvous: the reload dials every online
   device (finding 3), and the private shell's commands trigger rendezvous too (presence or
-  group signals as the window changes). The 400s were not explained. The front now records
-  refusal bodies (9dff78c6) so the next run can say why.
+  group signals as the window changes). The 400s are `SIGNAL_UNAUTHORIZED`: the rerun with
+  refusal bodies (9dff78c6, desktop-int-qw) found 24 of 259, all in "cold load" (4 per visitor)
+  and "sign in to shared" (before the admission lands). A device that is not a reader yet
+  signs, sends and is refused rendezvous frames, at about 27 KB and 2 signatures each. It
+  should not signal until its admission is visible to it.
 - **Fix.** Ask the host which hashes it lacks before uploading: one request returning the missing
   set, or `putContent` answering "held" from the hash before the body is sent. Persist
   `#hostHolds` with the device's store so a reopen does not start empty. Findings 3 and 5 cover
@@ -500,8 +504,13 @@ Bench fix: 68874ce9 caps the large-page fixture's notes at the notes app's 2,000
 `putNote` limit. Before it, every `--scenarios large` run failed in setup (498 of 2,000 ops
 refused, `schema:max_length`).
 
-Neither Tendriller change is in the measured int `dist` (the A/B measured the integration build as it is); the
-desktop bench's `shared app window` step measures the second once `dist` is rebuilt. The harness
+Neither Tendriller change is in the int `dist` the A/B measured. Rebuilt with both
+(desktop-int-qw, load 4-6, against desktop-int): shared app window 496 -> 539 ms, warm reload
+7.2 -> 7.6 s, no significant change. That is expected: the bench page runs the debounced notary,
+which finalizes within the step. These changes matter where no notary or anchor quorum
+finalizes. There the old code never resolved, and the unit tests show that (the window and the
+file save resolve on the local fold, and `finalized()` is never called). n2 is the build to
+measure them on. The harness
 fixes found on the way (cost model ignoring pushes, mesh overlay expectation) are in "Harness
 extensions".
 
