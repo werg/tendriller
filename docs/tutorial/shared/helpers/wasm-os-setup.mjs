@@ -216,6 +216,17 @@ export async function upgradeWasmOsTopic(app, { name, domain = 'os', exceptions 
 }
 
 /**
+ * Bring the bound mail ledger and sudo vote of `os/<name>` to the installed wasm-os sources and to
+ * `rules` (`voters`, `minQuorum`), keeping their state: a page bound before a fix gets it. Binds
+ * nothing when they already match. Returns `{ upgraded: [topics] }`.
+ */
+export async function upgradeWasmOsServices(app, { name, mail = 'mail', sudo = 'sudo', ...rules } = {}, { callerDir = null } = {}) {
+  const wasmOsDir = resolveWasmOsDir({ callerDir });
+  const { upgradeOsServices } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  return upgradeOsServices(app, { name, mail, sudo, ...rules });
+}
+
+/**
  * Bind an `os/<name>` topic on `app` (idempotent) and pre-install `/pkg/tendril-build`,
  * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages.
  */

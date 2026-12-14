@@ -16,6 +16,7 @@ on:
       - 'scripts/test/sim-lobby.test.mjs'
       - 'scripts/test/simulation-runtime.test.mjs'
       - 'scripts/test/desktop-links.test.mjs'
+      - 'scripts/test/desktop-build-note.test.mjs'
       - 'test/artifacts/chronolog-peer-session-*'
       - '.github/workflows/desktop-peers.yml'
 
@@ -41,7 +42,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run build:artifacts
-      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload,sim-lobby,simulation-runtime,desktop-links}.test.mjs
+      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload,sim-lobby,simulation-runtime,desktop-links,desktop-build-note}.test.mjs
       - run: npm run test:desktop-peers
       - uses: actions/upload-artifact@v4
         if: always()

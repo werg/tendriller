@@ -10,7 +10,7 @@
 
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { createOutputAnnouncer } from './terminal-announcer.mjs';
+import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -152,6 +152,8 @@ export function createXtermTerminal(container, {
   srLog.setAttribute('aria-live', 'polite');
   srLog.setAttribute('aria-label', 'Terminal output');
   const sayOutput = createOutputAnnouncer(srLog, doc);
+  // Full-screen programs (nano, Pi): only the message line, the cursor's line and new text
+  const sayScreen = createScreenAnnouncer(srLog, doc);
 
   const hintEl = doc.createElement('div');
   hintEl.className = 'xt-hint cterm-hint';
@@ -343,13 +345,24 @@ export function createXtermTerminal(container, {
     srScreen.textContent = plainMirror;
   };
 
-  const appendPlainDelta = delta => {
+  // A program on the alternate screen (nano, Pi, less) redraws in place: speak what changed on
+  // the rendered screen. Otherwise speak the new output lines.
+  const speakAfterWrite = delta => {
+    const buffer = term.buffer?.active;
+    if (buffer?.type === 'alternate') {
+      const rows = [];
+      for (let i = 0; i < term.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
+      sayScreen(rows, buffer.cursorY);
+    } else if (delta) sayOutput(delta);
+  };
+
+  const appendPlainDelta = (delta, { speak = true } = {}) => {
     if (!delta) return;
     plainLog += delta;
     plainMirror += stripAnsi(delta);
     if (plainMirror.length > MAX_SR_CHARS) plainMirror = plainMirror.slice(-MAX_SR_CHARS);
     srScreen.textContent = plainMirror;
-    sayOutput(delta);
+    if (speak) sayOutput(delta);
   };
 
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
@@ -546,7 +559,7 @@ export function createXtermTerminal(container, {
           bodyLines = bodyLines.map(row => clipAnsiLine(row, term.cols));
         }
         frame = `${prefix}${bodyLines.join('\r\n')}`;
-        term.write(`\x1b[?2026h\x1b[?1049h${frame}\x1b[?2026l`);
+        term.write(`\x1b[?2026h\x1b[?1049h${frame}\x1b[?2026l`, () => speakAfterWrite(''));
         setPlainFull(frame);
         lastTuiText = next;
         return;
@@ -555,12 +568,12 @@ export function createXtermTerminal(container, {
     if (lastTuiText && next.startsWith(lastTuiText)) {
       const delta = next.slice(lastTuiText.length);
       if (delta) {
-        term.write(delta);
-        appendPlainDelta(delta);
+        term.write(delta, () => speakAfterWrite(delta));
+        appendPlainDelta(delta, { speak: false });
       }
     } else {
       term.reset();
-      if (next) term.write(next);
+      if (next) term.write(next, () => speakAfterWrite(''));
       setPlainFull(next);
     }
     lastTuiText = next;

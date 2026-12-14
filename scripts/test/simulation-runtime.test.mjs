@@ -237,7 +237,9 @@ test('tape compaction must match the reducer\'s own digest; snapshots and marks 
   const snap = { file: 'snap-1', size: 10, length: 20, digest: 'a'.repeat(64), gzip: true };
   assert.equal(ledger.snapshot(w, { tick: 5, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid');
   assert.equal(ledger.snapshot(w, { tick: 11 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_invalid', 'not yet sealed');
-  w = ledger.snapshot(w, { tick: 4 * S, state: 'ab', point: snap }, 'a', 1).w;
+  w = ledger.snapshot(w, { tick: 4 * S, state: 'ab', point: snap }, 'a', 1, 'sim.snap.snap-1').w;
+  assert.deepEqual(w.sim.snaps.at(-1), { tick: 4 * S, state: 'ab', file: 'snap-1', size: 10, length: 20,
+    digest: 'a'.repeat(64), gzip: true, time: 1, write: 'sim.snap.snap-1' }, 'a snapshot names the write that made it');
   assert.equal(ledger.snapshot(w, { tick: 3 * S, state: 'ab', point: snap }, 'a').code, 'wm:sim_stale');
   w = ledger.input(w, { seat: 0, k: 12, runs: [[S, [0, 0]]], mark: [4 * S, 'cd'] }, 'a').w;
   assert.equal(w.sim.split, 4 * S, 'a replica attested a different state at the snapshot tick');

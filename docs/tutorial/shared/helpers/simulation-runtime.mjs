@@ -448,7 +448,8 @@ export function simulationLedger(profiles, sha256) {
     return { ok: true, w: { ...w, sim: { ...sim, base: to, tail: sim.tail.slice(to - from), tape: [...sim.tape, record] } } };
   }
 
-  function snapshot(w, a, author, at) {
+  /** `write` is the operation id of the write that recorded the snapshot (its preview's fact). */
+  function snapshot(w, a, author, at, write) {
     const p = profiles[w.appName], sim = w.sim;
     if (!p || !sim) return fail('wm:sim_missing');
     if (!seated(w, author)) return fail('wm:sim_not_seated');
@@ -459,7 +460,7 @@ export function simulationLedger(profiles, sha256) {
     if (tick <= (sim.snaps.at(-1)?.tick ?? -1)) return fail('wm:sim_stale');
     if (sim.marks.some(m => m[0] === tick && m[1] !== state)) return fail('wm:sim_mismatch');
     const snaps = [...sim.snaps, { tick, state, file: point.file, size: point.size, length: point.length,
-      digest: point.digest, gzip: point.gzip, time: at }];
+      digest: point.digest, gzip: point.gzip, time: at, ...(typeof write === 'string' && write && { write }) }];
     while (snaps.length > SNAPS_MAX) {
       // Thin evenly: drop the snapshot whose neighbours are closest, never the first or the last
       let drop = 1;

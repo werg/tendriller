@@ -139,14 +139,17 @@ export function createMachineTimeline({ listMoments, openPast, onChange = () => 
   };
 }
 
-/** Background work that keeps running while a person looks at the past: process wake-ups. */
-export const backgroundWrite = submission => /^wake\./u.test(submission?.operationId ?? '');
+/**
+ * Background work that keeps running while a person looks at the past: process wake-ups that were
+ * due, and a shared simulation's clock (its segments and saves), which others are playing in.
+ */
+export const backgroundWrite = submission => /^(?:wake|sim)\./u.test(submission?.operationId ?? '');
 
 /**
  * `session` with its writes (`submit`, `write`, `command`) refused with `VIEWING_PAST` while
- * `timeline.canWrite()` is false, except `background(submission)` work (process wake-ups that
- * were due anyway). Everything else (reads, queries, branches) passes through. Restore and fork
- * use the session itself: they change the present, or a fork, on purpose.
+ * `timeline.canWrite()` is false, except `background(submission)` work (`backgroundWrite`).
+ * Everything else (reads, queries, branches) passes through. Restore and fork use the session
+ * itself: they change the present, or a fork, on purpose.
  */
 export function guardSession(session, timeline, { background = backgroundWrite } = {}) {
   const refuse = () => Promise.reject(viewingPastError());
