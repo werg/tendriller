@@ -459,7 +459,18 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
  * prepares a page before anyone claims it): one log per page, opened once.
  */
 /** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies. */
-const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'group_policy', 'admission_mode', 'owner_grant']);
+// What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
+// and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
+// session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis.
+const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode']);
+const AGENT_GENESIS_KEY_RELATIONS: Readonly<Record<string, number>> = { target_policy: 0, grant: 2 };
+const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }): boolean => {
+  const relation = String(part.relation);
+  if (AGENT_GENESIS_RELATIONS.has(relation)) return true;
+  const at = AGENT_GENESIS_KEY_RELATIONS[relation];
+  const target = at === undefined || !Array.isArray(part.tuple) ? undefined : part.tuple[at];
+  return typeof target === 'string' && target.startsWith('keys:');
+};
 /** The longest sign-in attestation a page log may accept (a day). */
 const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 
@@ -468,8 +479,8 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
  * log an agent opens starts with nothing but its key groups and their policies.
  */
-function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host'): string | null {
-  const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown }[] }[] } | null;
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host'): string | null {
+  const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
   if (genesis.creatorAccountId !== undefined && genesis.creatorAccountId !== accountId) return 'genesis.creatorAccountId must match the account opening the log';
@@ -482,7 +493,9 @@ function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string,
   if (accountId.startsWith(AGENT_ACCOUNT_PREFIX)) {
     for (const fact of p?.facts ?? []) {
       for (const part of fact.parts ?? []) {
-        if (part.kind === 'assertion' && !AGENT_GENESIS_RELATIONS.has(String(part.relation))) return `an agent opening a page log may not state ${String(part.relation)}`;
+        if (part.kind === 'assertion' && !agentMayState(part)) {
+          return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
+        }
       }
     }
   }
