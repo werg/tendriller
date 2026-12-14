@@ -274,6 +274,76 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(await refused.next(1)).toMatchObject({ error: expect.stringMatching(/SIGNAL_UNAUTHORIZED/u) });
   });
 
+  it('pushes and replays a guest only the public part of a change notice: no private domain, id or write count', async () => {
+    const h = await create();
+    const api = client(h);
+    const owner = createLogIdentity({ accountId: h.account! });
+    const member = createLogIdentity();
+    const guest = createLogIdentity();
+    const group = 'e'.repeat(64);
+    const key = generateEpochKey();
+    const memberPseudonym = createPseudonym();
+    const genesis = await createLog(api, {
+      creator: owner,
+      domains: [
+        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
+        { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },
+      ],
+      initialGroups: [groupEpoch(group, key, 1, [memberPseudonym.publicKey])],
+    });
+    const box = sealGroupLockbox({
+      logId: genesis.logId, group, epoch: 1, epochKey: key,
+      recipientPublicKeyHex: member.publicKeyHex, recipientWrapPublicKey: member.wrapPublicKey, pseudonymSeed: memberPseudonym.seed,
+    });
+    await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'writer', lockboxes: [await box] });
+    type Notice = { topic: string; payload: Record<string, unknown> };
+    const listen = async (who: LogPrincipalIdentity) => {
+      const res = await req(`${logBase(h)}/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });
+      expect(res.status).toBe(101);
+      const socket = res.webSocket!;
+      const frames: { signals?: Notice[]; error?: string }[] = [];
+      socket.addEventListener('message', event => { frames.push(decodeLogWire(String(event.data)) as never); });
+      socket.accept();
+      socket.send(encodeLogWire(signHostRequest({ action: 'signal_poll', logId: genesis.logId, body: { ring: null, after: 0 }, issuedAtMs: Date.now(), signer: who })));
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+      expect(frames[0]!.error).toBeUndefined();
+      const notices = () => frames.flatMap(f => f.signals ?? []).filter(s => s.topic === '$log').map(s => s.payload);
+      return { socket, notices };
+    };
+    const guestSocket = await listen(guest), ownerSocket = await listen(owner);
+
+    // One private and one public write
+    const session = new LogSession({
+      logId: genesis.logId, identity: member, host: client(h, true), domains: genesis.domains, programs: [notes],
+      initialBindings: [
+        { domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] },
+        { domain: 'team', topic: 'notes', programHash: notes.hash, initialState: [] },
+      ],
+    });
+    await session.bootFromHost();
+    await session.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { text: 'hidden' }, authorTimeMs: Date.now() });
+    await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { text: 'public' }, authorTimeMs: Date.now() });
+    expect((await session.syncWithHost()).pushedCount).toBe(2);
+
+    // The owner reads the log: its notices name the private domain's tags
+    await vi.waitFor(() => expect(ownerSocket.notices().some(n => n.sealed !== undefined)).toBe(true));
+    // Pushed to the guest: a mark and the public tags, nothing else
+    await vi.waitFor(() => expect(guestSocket.notices().length).toBeGreaterThan(0));
+    const onlyPublic = (notices: Record<string, unknown>[]) => {
+      for (const n of notices) expect(Object.keys(n).sort()).toEqual(['entries', 'mark']);
+      expect(notices.flatMap(n => (n.entries as string[] | null) ?? []).length).toBeGreaterThan(0);
+      expect(JSON.stringify(notices)).not.toMatch(/team|[0-9a-f]{64}/u);
+    };
+    onlyPublic(guestSocket.notices());
+    guestSocket.socket.close();
+    ownerSocket.socket.close();
+    // Replayed from the ring to a guest that connects later: the same
+    const later = await listen(createLogIdentity());
+    await vi.waitFor(() => expect(later.notices().length).toBeGreaterThan(0));
+    onlyPublic(later.notices());
+    later.socket.close();
+  });
+
   it('relays frames sent on an answered signal socket as it relays requests, refusing a removed member on its next frame', async () => {
     const h = await create();
     const api = client(h);
