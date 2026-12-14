@@ -292,9 +292,9 @@ test('source-qualified graph carries the current plugin guidance and detects ZIP
       'review/review-local.mjs', 'review/review-agent.mjs', 'review/review-setup.mjs', 'review/review-page.mjs',
       'review/review-worker.mjs', 'review/review-index.html',
       'review/support/participant-lifecycle.mjs', 'review/support/native-page.mjs', 'review/support/helpers/native-jets.mjs', 'review/native-page.mjs', 'review/helpers/native-jets.mjs',
-      'review/support/page-worker.mjs', 'review/support/local-sandbox.mjs', 'review/support/proc-operation.mjs', 'review/support/operation.mjs', 'review/support/boot-fetch.mjs', 'review/support/prepare-host.mjs',
+      'review/support/page-worker.mjs', 'review/support/lazy-counters.mjs', 'review/support/demand-worker.mjs', 'review/support/demand.mjs', 'review/support/demand-session.mjs', 'review/support/local-sandbox.mjs', 'review/support/proc-operation.mjs', 'review/support/operation.mjs', 'review/support/boot-fetch.mjs', 'review/support/prepare-host.mjs',
       'review/support/publish.mjs', 'review/support/helpers/public-links.mjs', 'review/support/page-data.mjs', 'review/support/page-api.mjs',
-      'review/support/browser-profile.mjs', 'review/connection.mjs', 'review/support/devices-view.mjs', 'review/support/name-line.mjs', 'review/support/member-names.mjs', 'review/helpers/member-names.mjs', 'review/support/access-feedback.mjs', 'review/ui/design.mjs', 'review/helpers/presence.mjs', 'review/helpers/router.mjs',
+      'review/support/browser-profile.mjs', 'review/connection.mjs', 'review/support/devices-view.mjs', 'review/support/name-line.mjs', 'review/support/member-names.mjs', 'review/helpers/member-names.mjs', 'review/support/access-feedback.mjs', 'review/ui/design.mjs', 'review/ui/foundation.mjs', 'review/helpers/presence.mjs', 'review/helpers/router.mjs',
       'review/support/passkey.mjs', 'review/support/hosted-mcp.mjs',
       'plugin.json', 'mcp.json', 'assets/icon.png', skill]);
   assert.deepEqual(execFileSync('unzip', ['-p', join(f.root,'dist',plugin.file), 'review/support/participant-lifecycle.mjs']), readFileSync(join(f.root,'docs/tutorial/shared/participant-lifecycle.mjs')));
