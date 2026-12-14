@@ -25,6 +25,15 @@ export interface ForkSeed {
     readonly branch: string; readonly entry: string; readonly css: readonly string[]; readonly params: Readonly<Record<string, unknown>>;
     readonly files: readonly { readonly path: string; readonly type: string; readonly bytes: Uint8Array }[];
   }[];
+  /** This page's topics and their programs (with the programs' content nodes), for a copy whose Worker names no topics. */
+  readonly layout?: {
+    readonly topics: Readonly<Record<string, {
+      readonly domain?: string; readonly module: string; readonly exportName: string;
+      readonly imports: Readonly<Record<string, string>>; readonly builtins: Readonly<Record<string, string>>;
+      readonly initialState?: unknown; readonly config?: unknown;
+    }>>;
+    readonly nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[];
+  };
   readonly parentUrl?: string;
   readonly publicCasRoots?: readonly string[];
   readonly publicBindings?: Readonly<Record<string, {
@@ -47,7 +56,11 @@ export declare function seedForkLog(app: LogApplicationSession, store: unknown, 
   readonly contentImports: (cas: unknown, imports: Record<string, string>) => Promise<Record<string, string>>;
   readonly parentUrl?: string | null;
   readonly fetch?: typeof fetch;
+  /** Bind the seed's `layout` programs: the copy's Worker names no topics of its own. */
+  readonly programs?: boolean;
 }): Promise<{ readonly seeded: readonly string[]; readonly finish?: () => Promise<void> }>;
+/** The topics a copy's log is created with, from its seed's layout. */
+export declare function layoutTopics(layout: ForkSeed['layout']): Record<string, { readonly module: null; readonly domain?: string }>;
 export declare function familyPlace(app: LogApplicationSession): FamilyPlace;
 /** The genesis `origin` of a copy made from `seed`: its parent and fork family. */
 export declare function forkOrigin(seed: ForkSeed): Promise<{ readonly parentLogId: string; readonly familyRootLogId?: string; readonly parentThroughMs: 0; readonly bootstrapDerivationHash: string; readonly forkMode: 'clean-fork' }>;

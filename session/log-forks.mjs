@@ -201,6 +201,48 @@ async function dumpDatabase(app, dbRoot, rootHash, partition) {
  * What this device can copy of the page (`starter: 'state'`), or nothing (`'clean'`): each topic
  * it can read, as a seed command. Topics of key groups it does not hold start empty in the copy.
  */
+/**
+ * This page's topics and the programs they are bound to, with the programs' content nodes: a copy
+ * opened by a Worker that names no topics of its own (the generic Worker of a private release)
+ * creates its log with these topics and binds them alike. A declared group's topics, the private
+ * releases and `$` topics stay with this page.
+ */
+async function forkLayout(app) {
+  const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
+  const own = app.genesis.domains.find(d => d.isDefaultDomain);
+  const defaultDomain = own?.domain ?? null;
+  // The page's own domains share its label (its key group, or `public`); a declared group's has its own
+  const pageDomains = new Set(app.genesis.domains.filter(d => d.label === own?.label).map(d => d.domain));
+  const topics = {}, nodes = [], seen = new Set();
+  let bytes = 0;
+  const collect = async ref => {
+    const pending = [CAS_REF_RE.exec(ref)?.[1] ?? ref];
+    while (pending.length) {
+      const hash = pending.pop();
+      if (!HEX64.test(hash ?? '') || seen.has(hash)) continue;
+      seen.add(hash);
+      const raw = await app.cas.getRaw(hash, 'public');
+      if (raw === null) throw refused('PAGE_FORK_DATA_MISSING', `This device lacks the program content ${hash.slice(0, 12)}. Reopen the page and retry.`);
+      bytes += raw.byteLength;
+      if (seen.size > FORK_MAX_CAS_NODES || bytes > FORK_MAX_CAS_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page\'s programs are too large to copy.');
+      nodes.push({ hash, bytes: raw });
+      pending.push(...((await app.cas.get(hash, 'public'))?.links ?? []));
+    }
+  };
+  for (const [topic, b] of [...bindings].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) {
+    if (RELEASES_TOPIC.test(topic) || topic.startsWith('$') || !pageDomains.has(b.domain)) continue;
+    topics[topic] = { ...(b.domain !== defaultDomain ? { domain: b.domain } : {}), module: b.module, exportName: b.exportName,
+      imports: b.imports ?? {}, builtins: b.builtins ?? {}, ...(b.initialState !== undefined ? { initialState: b.initialState } : {}),
+      ...(b.config !== undefined ? { config: b.config } : {}) };
+    for (const ref of [b.module, ...Object.values(b.imports ?? {})]) await collect(ref);
+  }
+  return { topics, nodes };
+}
+
+/** The topics a copy's log is created with, from its seed's layout (`pageLogDomains`' `topics`). */
+export const layoutTopics = layout => Object.fromEntries(Object.entries(layout?.topics ?? {})
+  .map(([topic, spec]) => [topic, spec.domain ? { module: null, domain: spec.domain } : { module: null }]));
+
 export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
@@ -276,6 +318,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     starter,
     seeds,
     skipped,
+    layout: await forkLayout(app),
     ...(releases.length > 0 ? { releases } : {}),
     ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
     ...(publicWrite ? { publicAccess: { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } } : {}),
@@ -346,7 +389,7 @@ const seedKey = logId => `tendriller/fork-seed/${logId}`;
  * its seed, and leave the app's bindings to `bindPageTopics` (they keep the seeded state). The
  * seed is kept on the device until every topic is seeded, so an interrupted copy resumes.
  */
-export async function seedForkLog(app, store, seed, { contentImports, parentUrl = null, fetch: doFetch } = {}) {
+export async function seedForkLog(app, store, seed, { contentImports, parentUrl = null, fetch: doFetch, programs: bindPrograms = false } = {}) {
   if (seed) await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(seed)));
   const kept = await store.get(seedKey(app.logId));
   if (!kept) return { seeded: [] };
@@ -364,10 +407,13 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   const map = await contentImports(app.cas, { [FORK_SEED_MODULE]: FORK_SEED_SOURCE });
   const module = map[FORK_SEED_MODULE];
   const seeded = [];
-  const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {})])].sort();
+  // A copy whose Worker names no topics binds the parent's programs (`layout`), their content first
+  const programs = bindPrograms ? pending.layout?.topics ?? null : null;
+  if (programs) for (const node of pending.layout.nodes ?? []) await app.cas.putRaw(node.hash, node.bytes, 'public');
+  const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {}), ...Object.keys(programs ?? {})])].sort();
   for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
-    const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain;
+    const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? programs?.[topic]?.domain;
     const group = app.groupOfTopic(topic);
     // A topic the copy lacks, or of a key group this device is not in (an agent's copy), starts empty
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
@@ -390,6 +436,14 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
         ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
       });
       if (!rebound.ok) throw refused(rebound.code, `Rebinding ${topic} was refused: ${rebound.code}`);
+    }
+    const program = programs?.[topic];
+    if (program) {
+      // A seeded topic keeps its seeded state; another starts from the parent program's initial state
+      const bound = await app.session.bindTopic({ domain, topic, module: program.module, exportName: program.exportName,
+        imports: program.imports, builtins: program.builtins, ...(program.config !== undefined ? { config: program.config } : {}),
+        ...(program.initialState !== undefined && !Object.hasOwn(pending.seeds, topic) ? { initialState: program.initialState } : {}) });
+      if (!bound.ok) throw refused(bound.code, `Binding ${topic} was refused: ${bound.code}`);
     }
     pending.done = [...(pending.done ?? []), topic];
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
