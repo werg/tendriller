@@ -115,10 +115,41 @@ test('the Desktop map: every key distinct, registered without conflicts, labelle
   const shown = keys.list({ focus: null });
   assert.deepEqual(shown.map(g => g.group), ['Desktop', 'Windows']);
   assert.deepEqual(Object.fromEntries(shown.flatMap(g => g.items).map(i => [i.id, i.keys.join(' ')])), {
-    palette: 'Ctrl+K', apps: 'Alt+Shift+A', help: 'Alt+Shift+/', taskbar: 'Alt+Shift+T',
+    palette: 'Ctrl+K', apps: 'Alt+Shift+A', help: 'Alt+Shift+/', taskbar: 'Alt+Shift+T', welcome: 'Alt+Shift+G',
     'window-next': 'Alt+Shift+↓', 'window-previous': 'Alt+Shift+↑', 'window-1': 'Alt+1',
     'window-left': 'Alt+Shift+←', 'window-right': 'Alt+Shift+→', 'split-narrower': 'Alt+Shift+−', 'split-wider': 'Alt+Shift+=',
     'window-maximize': 'Alt+Shift+M', 'window-minimize': 'Alt+Shift+H', 'window-close': 'Alt+Shift+W',
   });
   assert.equal(keyLabel('Mod+K', { mac: true }), '⌘K');
+});
+
+test('the Welcome guide: its key opens it with focus inside, and closing returns focus or falls back to its button', async () => {
+  const { toggleWelcome, welcomeClosed } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  const el = (id, extra = {}) => ({ id, isConnected: true, attrs: {}, focused: 0, hasAttribute(k) { return k in this.attrs; },
+    setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused++; doc.activeElement = this; }, ...extra });
+  const body = el('body');
+  const terminal = el('terminal');
+  const welcome = el('welcome', { hidden: true, contains: node => node === welcome });
+  const tour = el('open-tour', { click: () => { welcome.hidden = !welcome.hidden; if (welcome.hidden && doc.activeElement === welcome) doc.activeElement = body; } });
+  const doc = { body, activeElement: terminal, getElementById: id => ({ welcome, 'open-tour': tour })[id] ?? null };
+  assert.equal(toggleWelcome(doc), true);
+  assert.equal(welcome.hidden, false);
+  assert.equal(doc.activeElement, welcome, 'focus moves into the guide');
+  assert.equal(welcome.attrs.tabindex, '-1');
+  toggleWelcome(doc);
+  welcomeClosed(doc);
+  assert.equal(doc.activeElement, terminal, 'focus returns to the terminal');
+  // Opened from its button and closed by Escape: focus goes back to the button, not <body>
+  doc.activeElement = body;
+  tour.click();
+  doc.activeElement = welcome;
+  tour.click();
+  welcomeClosed(doc);
+  assert.equal(doc.activeElement, tour);
+  // Focus that is already somewhere else stays there
+  tour.click(); tour.click();
+  doc.activeElement = terminal;
+  welcomeClosed(doc);
+  assert.equal(doc.activeElement, terminal);
+  assert.equal(toggleWelcome({ getElementById: () => null }), false, 'no guide on the page');
 });

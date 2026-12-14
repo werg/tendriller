@@ -6,6 +6,10 @@
   <meta name="theme-color" content="#165c43" />
   <link rel="icon" type="image/png" sizes="192x192" href="./chronolog-icon.png" />
   <link rel="apple-touch-icon" href="./chronolog-icon.png" />
+  <!-- Added to the Home Screen, the Desktop opens on its own, without the browser's bars. -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Chronolog OS" />
   <title>Chronolog OS · A shared UNIX sandbox for coding agents</title>
   <style>
     :root {
@@ -801,7 +805,7 @@
       --tendril-utility-inset-bottom: 0px; --tendril-utility-inset-right: 0px; --tray-reserve: 124px;
       --wallpaper: url(./wallpaper-light.webp);
       --wall-color: #cfe3d8;
-      --glass: color-mix(in srgb, var(--deck-surface) 70%, transparent);
+      --glass: color-mix(in srgb, var(--deck-surface) 88%, transparent); /* text stays 4.5:1 over any wallpaper (desktop-design.test.mjs) */
       --glass-strong: color-mix(in srgb, var(--deck-surface) 88%, transparent);
       --glass-line: color-mix(in srgb, var(--deck-ink) 13%, transparent);
       --hover: var(--os-hover); --press: var(--os-press);

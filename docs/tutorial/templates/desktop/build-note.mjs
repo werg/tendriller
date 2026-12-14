@@ -96,9 +96,21 @@ export function buildNoteText({ ms = null, files = [], wheels = [] }) {
  */
 export async function claimCompile({ builds, spec, sha256 }) {
   const key = await builds.key(spec);
-  const claimed = (await builds.find(key)) ?? null;
+  if (!key) return null; // a session without builds: nothing is taken or claimed
+  // `find` answers this device's own build first: one made on this page is no one else's claim.
+  const found = builtHere.has(key) ? null : (await builds.find(key)) ?? null;
   await builds.built(key, `cas:sha256-${sha256}`, spec.format);
-  return { key, sha256, claimed, matches: claimed === null ? null : claimed === sha256 };
+  builtHere.add(key);
+  return { key, sha256, claimed: found, matches: found === null ? null : found === sha256 };
+}
+const builtHere = new Set();
+
+/**
+ * The `claims` of a Desktop terminal: `builds` (builds-session.mjs `sessionBuilds`), the OS image
+ * digest, read when a build needs it (`image()`), and build-claims' ccBuildSpec, loaded then too.
+ */
+export function desktopBuildClaims({ builds, image }) {
+  return { builds, image, buildSpec: async args => (await import('@chronolog/wasm-os/build-claims')).ccBuildSpec(args) };
 }
 
 const claimLine = ({ matches }) => matches === null ? null : matches
@@ -109,7 +121,8 @@ const claimLine = ({ matches }) => matches === null ? null : matches
  * The note for a finished terminal line, or null. `result` is the OS run's ({ accepted, exitCode,
  * reads }); `readBytes(drivePath)` reads a file the run wrote (null when it is not there). With
  * `claims` ({ builds, image, buildSpec }: `buildSpec` is build-claims' ccBuildSpec, `image` the OS
- * image digest), a single-output compile is also recorded as a build; `onBuild` hears about it.
+ * image digest or a function that reads it; desktopBuildClaims), a single-output compile is also
+ * recorded as a build; `onBuild` hears about it.
  */
 export async function compileNote({ line, cwd, ms, result, readBytes, claims = null, onBuild = null }) {
   const compiles = compilesOf(line);
@@ -123,11 +136,10 @@ export async function compileNote({ line, cwd, ms, result, readBytes, claims = n
   let claim = null;
   if (claims && compiles.length === 1 && files.length === 1 && result.reads && typeof result.reads === 'object') {
     const argv = words(String(line).split(/&&|\|\||;/u).find(segment => compilesOf(segment).length) ?? '');
-    const spec = await claims.buildSpec({ argv, cwd, image: claims.image, reads: result.reads, output: `/mnt${drivePath(cwd, files[0].path)}` });
-    if (spec) {
-      claim = await claimCompile({ builds: claims.builds, spec, sha256: files[0].sha256 });
-      onBuild?.({ ...claim, path: files[0].path });
-    }
+    const image = typeof claims.image === 'function' ? await claims.image() : claims.image;
+    const spec = await claims.buildSpec({ argv, cwd, image, reads: result.reads, output: `/mnt${drivePath(cwd, files[0].path)}` });
+    if (spec) claim = await claimCompile({ builds: claims.builds, spec, sha256: files[0].sha256 });
+    if (claim) onBuild?.({ ...claim, path: files[0].path });
   }
   const text = buildNoteText({ ms, files });
   const extra = claim && claimLine(claim);

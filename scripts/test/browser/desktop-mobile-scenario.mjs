@@ -105,4 +105,12 @@ export async function checkMobile(owner, phone, { launch }) {
   });
   await phone.keyboard.press('Enter');
   await shell.locator('.cterm-screen', { hasText: /\npasted-in\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
+
+  // In landscape the full-screen button shows. Where a page cannot go full screen (iPhone Safari
+  // has no element full screen), it says how to get there instead of doing nothing.
+  await phone.setViewportSize({ width: 844, height: 390 });
+  await phone.evaluate(() => Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: () => false, configurable: true }));
+  await phone.locator('#expand-deck').tap();
+  await expect(phone.locator('.os-toast', { hasText: 'Add to Home Screen' })).toBeVisible({ timeout: 10_000 });
+  assert.equal(await phone.evaluate(() => document.fullscreenElement), null);
 }

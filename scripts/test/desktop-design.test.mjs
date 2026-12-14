@@ -88,3 +88,22 @@ test('200% zoom and forced colours: the palette fits, narrow title bars keep Clo
   const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
   assert.match(forced, /\[aria-pressed=true\][^{]*\{ outline: 2px solid Highlight;/u);
 });
+
+// The see-through bars and panels sit over the wallpaper, any colour after blurring. Their tint is
+// `--glass*` (the surface at N% over the image); every text colour must reach 4.5:1 over the
+// darkest and the lightest wallpaper pixel, in both themes.
+test('text on the glass bars reaches 4.5:1 over any wallpaper, in both themes', () => {
+  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
+  const glass = name => Number(new RegExp(`${name}: color-mix\\(in srgb, var\\(--deck-surface\\) (\\d+)%, transparent\\)`, 'u').exec(html)?.[1]);
+  const worst = (opacity, keys) => Math.min(...['light', 'dark'].flatMap(theme => ['#000000', '#ffffff'].flatMap(pixel =>
+    keys.map(key => contrastRatio(PALETTE[theme][key], mixHex(PALETTE[theme].surface, pixel, 1 - opacity / 100))))));
+  const text = ['ink', 'muted', 'faint', 'accent'];
+  for (const name of ['--glass', '--glass-strong']) {
+    assert.ok(glass(name) > 0, `${name} is a surface tint`);
+    assert.ok(worst(glass(name), text) >= 4.5, `${name} at ${glass(name)}%: ${worst(glass(name), text).toFixed(2)}:1`);
+  }
+  assert.equal(worst(88, text).toFixed(2), '4.52');
+  // The old 70% tint let muted text fall to 2.97:1 over a white patch in the dark theme
+  assert.ok(worst(70, text) < 4.5);
+  assert.equal(worst(70, ['muted']).toFixed(2), '2.97');
+});

@@ -15,6 +15,10 @@ const timelineTest = 'scripts/test/machine-timeline.test.mjs';
 const forks = 'docs/tutorial/templates/desktop/machine-forks.mjs';
 const forksTest = 'scripts/test/machine-forks.test.mjs';
 
+const presence = 'docs/tutorial/shared/helpers/live-presence.mjs', presenceTest = 'scripts/test/live-presence.test.mjs';
+const recording = 'docs/tutorial/templates/desktop/sim-recording.mjs', recordingTape = 'docs/tutorial/templates/desktop/sim-tape.mjs';
+const recordingTest = 'scripts/test/sim-recording.test.mjs';
+
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
   [timelineTest, 'viewing a moment puts the whole Desktop in the past, where every shared write is refused, until Back to now', timeline, [
@@ -92,9 +96,36 @@ export const sites = [
   ['scripts/test/turn-seats.test.mjs', 'either holder asks the engine, changes the settings or starts a new game; a watcher does none', 'docs/tutorial/templates/desktop/turn-seats.mjs', [
     ["    } else if (!seated) return 'wm:not_seated';", '    }', 'e:e2e4:20000:16 by a watcher'],
   ]],
+  // UX3: live presence, the tour, process windows and recordings of shared games
+  [presenceTest, 'the room keeps each viewer\'s newest state, drops late and malformed frames, and forgets the silent', presence, [
+    ['if (held && read.n <= held.n) return false;', '', 'an older frame arriving late changes nothing'],
+    ['if (!read || read.tab === selfTab) return false;', 'if (!read) return false;', 'this tab\'s own frames are ignored'],
+  ]],
+  [presenceTest, 'two tabs see each other\'s pointer and typing, throttled, and nothing is sent while alone', presence, [
+    ['    if (!viewers()) return; // Nobody else here: keep the state for when someone comes\n', '', 'alone: the state is kept, not sent'],
+  ]],
+  ['scripts/test/desktop-tour.test.mjs', 'the built-in steps come in order and only when their app is here and the visitor can write', 'docs/tutorial/templates/desktop/tour.mjs', [
+    ['.filter(step => { try { return !step.available || Boolean(step.available(ctx)); } catch { return false; } })', '.filter(() => true)', 'a reader without apps is only invited'],
+  ]],
+  ['scripts/test/observed-window.test.mjs', 'a process window nobody shows is not mounted; it mounts on first show with the latest window', 'docs/tutorial/templates/desktop/observed-window.mjs', [
+    ['    runCommand(...args) { return ensure()?.runCommand?.(...args); },\n', '', 'shell.runCommand is not a function'],
+  ]],
+  // A recording is never live, is always titled as one, and plays only what the match sealed
+  [recordingTest, 'a recording plays the frames the players saw, tick for tick, and every sealed digest matches', recording, [
+    ['    live: false,\n  });\n}', '    live: value.live === true,\n  });\n}', 'a file that claims to be live is still a recording'],
+    ['  return `Recording · ${recording.appTitle}', '  return `${recording.appTitle}', 'its title always says Recording'],
+  ]],
+  [recordingTest, 'an altered recording is caught: changed inputs differ from the sealed digests, a changed start is refused', recording, [
+    ['        if (expected.get(t) !== got) { mismatch', '        if (false) { mismatch', 'caught at the end of the altered segment'],
+    ['    if (recording.base.digest && engine.stateDigest() !== recording.base.digest) {', '    if (false) {', 'a start that is not the state its digest names is refused'],
+  ]],
+  [recordingTest, 'a match saved from the log (inline segments, a compacted tape file, the players\' marks) plays as it was played', recordingTape, [
+    ['  const until = Math.min(sim.sealed * S, sim.split ?? Infinity);', '  const until = sim.sealed * S;', 'the recording stops where the replicas disagree'],
+    ['    at.set(tick, at.has(tick) && at.get(tick) !== digest ? null : digest);', '    at.set(tick, digest);', 'a disputed digest is not kept'],
+  ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 22;
+const EXPECTED = 35;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
