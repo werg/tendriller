@@ -26,7 +26,7 @@ test('every text colour reaches 4.5:1 on every surface, in both themes, with and
   }
   // Concrete values, so a palette change shows up in review.
   assert.equal(contrastRatio(PALETTE.light.ink, PALETTE.light.surface).toFixed(2), '12.66');
-  assert.equal(contrastRatio(PALETTE.dark.muted, PALETTE.dark['surface-3']).toFixed(2), '6.76');
+  assert.equal(contrastRatio(PALETTE.dark.muted, PALETTE.dark['surface-3']).toFixed(2), '6.30');
   assert.equal(PALETTE.light['accent-soft'], '#d9efe1');
   assert.equal(PALETTE.dark['accent-soft'], mixHex(PALETTE.dark.surface, PALETTE.dark.accent, .16));
 });
