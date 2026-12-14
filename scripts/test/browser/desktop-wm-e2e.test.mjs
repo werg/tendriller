@@ -1395,8 +1395,8 @@ async function checkAnonymous(browser, w, contexts, logs) {
     return tab;
   };
   const a = await open('anon-a', w.publicUrl);
-  // A stable, readable name from the device key
-  await expect(a.locator('#status')).toContainText(/guest-[0-9a-f]{4} · Sign in/);
+  // A stable, readable name from the device key, such as "Calm Otter 3f"
+  await expect(a.locator('#status')).toContainText(/[A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2} · Sign in/);
   const nameA = (await a.locator('#status').textContent()).split(' · ')[0];
   await a.reload();
   await expect(a.locator('#status')).toContainText(nameA + ' · Sign in', { timeout: 60_000 });

@@ -82,17 +82,12 @@ export const DESKTOP_SANDBOX = Object.freeze({
   ],
 });
 
-// A new desktop is a demo to share: unless `--access` says otherwise, anyone with the link can use
-// it without an account (write-anonymous). An existing page keeps the access its owner chose.
+// `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await prepareHost(context, { definition });
-  if (access === undefined && !browserFirst) {
-    const page = await context.host.request('/log/page', { signal: context.signal });
-    if (typeof page?.logId !== 'string') access = 'write-anonymous';
-  }
-  const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access: access ?? null, paranoid });
+  const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid });
   if (data.dataInitialized) await setUpDesktop(context);
-  return { ...prepared, ...data, ...(access ? { access } : {}) };
+  return { ...prepared, ...data };
 }
 
 async function setUpDesktop(context) {
