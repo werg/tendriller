@@ -18,6 +18,8 @@
 //   builds.find(at, key)              the program a build key names here: this device's own build,
 //                                     else one enough trusted signers claimed alike (hex sha256)
 //   builds.built(at, key, ref, fmt)   this device built `key` as `ref`: kept, and CLAIMED
+//   builds.claims(at, key)            who claimed a build of `key`, trusted or not, earliest first:
+//                                     `[{ signerHex, outputRoot, atMs }]` (at most 64)
 //
 // Chronolog's page client serves the same itself (`session.demand`, `session.attestation`, ...);
 // demand-session.mjs asks the client first and these only when it lacks a call.
@@ -51,6 +53,7 @@ const BUILD_FORMAT_PREFIX = 'chronolog-build/';
 const HEX64 = /^[0-9a-f]{64}$/u;
 const PROGRAM_REF = /^cas:sha256-[0-9a-f]{64}$/u;
 const KEYS_KEPT = 4096;
+const CLAIMS_KEPT = 64;
 const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** A build spec Chronolog's `buildKey` takes (`{ format, source, profile, limits }`), else null. */
@@ -173,6 +176,16 @@ export function demandExtensions(app, { buildKey = null } = {}) {
       if (typeof key !== 'string' || !HEX64.test(key)) throw failure('BUILD_KEY_INVALID');
       const held = await buildsAt(at);
       return held ? held.find(key) ?? null : null;
+    },
+    'builds.claims': async (raw, key) => {
+      const at = buildAtOf(raw);
+      if (!at) throw targetError();
+      if (typeof key !== 'string' || !HEX64.test(key)) throw failure('BUILD_KEY_INVALID');
+      const held = await buildsAt(at);
+      if (typeof held?.claims !== 'function') return null;
+      const list = held.claims(key);
+      return (Array.isArray(list) ? list : []).slice(0, CLAIMS_KEPT).filter(c => typeof c?.signerHex === 'string' && typeof c.outputRoot === 'string')
+        .map(c => ({ signerHex: c.signerHex, outputRoot: c.outputRoot, atMs: Number.isFinite(c.atMs) ? c.atMs : null }));
     },
     // Writes a claim: the page's own documents only (access below), for a key computed here
     'builds.built': async (raw, key, programRef, format) => {

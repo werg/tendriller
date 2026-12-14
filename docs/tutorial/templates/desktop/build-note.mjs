@@ -11,8 +11,10 @@
 // A compile is also a Chronolog build (`@chronolog/wasm-os/build-claims`, format
 // chronolog-build/cc/v1): with `claims`, the note looks up what others claimed for the same
 // inputs, records this device's own build (the session claims it when this device attests on a
-// public domain, and reports a claim it contradicts), and says whether the bytes match. A build
-// needs the run's whole drive read set (`result.reads`); without it nothing is claimed.
+// public domain, and reports a claim it contradicts), and says whether the bytes match, naming who
+// claimed it (`onBuild`'s `claimers`). A build needs the run's whole drive read set
+// (`result.reads`), and the line must be the compile alone, since the read set covers the whole
+// line; otherwise nothing is claimed. A run that read more than 64 paths keeps no read set.
 const COMPILERS = new Set(['cc', 'gcc', 'clang', 'c++', 'g++', 'clang++']);
 const NO_OUTPUT = new Set(['-E', '-S', '-fsyntax-only', '-M', '-MM', '--version', '--help', '-###', '-v']);
 
@@ -96,7 +98,7 @@ export function buildNoteText({ ms = null, files = [], wheels = [] }) {
  */
 export async function claimCompile({ builds, spec, sha256 }) {
   const key = await builds.key(spec);
-  if (!key) return null; // a session without builds: nothing is taken or claimed
+  if (!key) return { key: null, sha256, claimed: null, matches: null }; // a session without builds: nothing is taken or claimed
   // `find` answers this device's own build first: one made on this page is no one else's claim.
   const found = builtHere.has(key) ? null : (await builds.find(key)) ?? null;
   await builds.built(key, `cas:sha256-${sha256}`, spec.format);
@@ -104,6 +106,31 @@ export async function claimCompile({ builds, spec, sha256 }) {
   return { key, sha256, claimed: found, matches: found === null ? null : found === sha256 };
 }
 const builtHere = new Set();
+
+/**
+ * Who claimed the build `claim` found (`builds.claims(key)`, earliest first): `claim` with
+ * `claimers` (their signer keys), or, when the session lists claims and nobody claimed that output,
+ * with no comparison, since what was found is this device's own earlier build. As it was when the
+ * session cannot say.
+ */
+export async function withClaimers(builds, claim) {
+  if (!claim?.key || claim.claimed === null || typeof builds?.claims !== 'function') return claim;
+  const listed = await Promise.resolve(builds.claims(claim.key)).catch(() => null);
+  if (!Array.isArray(listed)) return claim;
+  const ref = `cas:sha256-${claim.claimed}`;
+  const claimers = [...new Set(listed.filter(c => c?.outputRoot === ref && typeof c.signerHex === 'string').map(c => c.signerHex))];
+  return claimers.length ? { ...claim, claimers } : { ...claim, claimed: null, matches: null };
+}
+
+/**
+ * Whether a terminal line is one compile and nothing else, its words as the compiler gets them: a
+ * run's read set covers its whole line, and a key names the words as typed, so no operators,
+ * redirections, variables, quotes, escapes or patterns the shell would change.
+ */
+export function compileAlone(line) {
+  const text = String(line ?? '');
+  return !/[|&;<>`$'"\\*?[\]{}()~\n]/u.test(text) && compilesOf(text).length === 1 && COMPILERS.has(words(text)[0]?.split('/').pop());
+}
 
 /**
  * The `claims` of a Desktop terminal: `builds` (builds-session.mjs `sessionBuilds`), the OS image
@@ -134,12 +161,15 @@ export async function compileNote({ line, cwd, ms, result, readBytes, claims = n
     if (bytes) files.push({ path: output, sha256: hex(await crypto.subtle.digest('SHA-256', bytes)) });
   }
   let claim = null;
-  if (claims && compiles.length === 1 && files.length === 1 && result.reads && typeof result.reads === 'object') {
-    const argv = words(String(line).split(/&&|\|\||;/u).find(segment => compilesOf(segment).length) ?? '');
+  // Only a line that is the compile alone: its read set (`/mnt/…` paths) is the compile's own.
+  if (claims && compileAlone(line) && files.length === 1 && result.reads && typeof result.reads === 'object') {
     const image = typeof claims.image === 'function' ? await claims.image() : claims.image;
-    const spec = await claims.buildSpec({ argv, cwd, image, reads: result.reads, output: `/mnt${drivePath(cwd, files[0].path)}` });
+    const spec = await claims.buildSpec({ argv: words(String(line)), cwd, image, reads: result.reads, output: `/mnt${drivePath(cwd, files[0].path)}` });
     if (spec) claim = await claimCompile({ builds: claims.builds, spec, sha256: files[0].sha256 });
-    if (claim) onBuild?.({ ...claim, path: files[0].path });
+    if (claim?.key) {
+      claim = await withClaimers(claims.builds, claim);
+      onBuild?.({ ...claim, path: files[0].path });
+    } else claim = null;
   }
   const text = buildNoteText({ ms, files });
   const extra = claim && claimLine(claim);

@@ -3,6 +3,7 @@
 // drive holds it, and the wheels pip built from source. A failed or refused build gets no note.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
   buildEnv, buildNoteText, claimCompile, compileNote, compilesOf, drivePath, pipNote, readBranchBytes, wheelsBuilt,
@@ -65,64 +66,124 @@ test('a private terminal\'s outputs are read from its branch', async () => {
 });
 
 // Chronolog's ProgramBuilds as builds-session.mjs gives it: claims by key, this device's own
-// builds first. Each stand-in names its keys apart (`salt`), as builds on separate pages would be.
+// builds first, and who claimed each key (`claims`, unless `listsClaims` is false, as in a session
+// that cannot say). Each stand-in names its keys apart (`salt`), as builds on separate pages would be.
 let salts = 0;
-function programBuilds(claimed = {}) {
+function programBuilds(claimed = {}, { signers = {}, listsClaims = true } = {}) {
   const salt = ++salts, own = new Map(), calls = [];
+  const sourceOf = key => key.slice(key.indexOf(':') + 1);
   return {
     calls, salt,
     key: async spec => `key${salt}:${spec.source}`,
-    find: async key => own.get(key) ?? claimed[key.slice(key.indexOf(':') + 1)] ?? null,
+    find: async key => own.get(key) ?? claimed[sourceOf(key)] ?? null,
     built: async (key, ref, format) => { calls.push([key, ref, format]); own.set(key, ref.slice('cas:sha256-'.length)); return true; },
+    ...(listsClaims ? { claims: async key => signers[sourceOf(key)] ?? [] } : {}),
   };
 }
 // build-claims' ccBuildSpec, as far as this note needs it: null without a read set.
 const buildSpec = async ({ argv, image, reads, output }) => reads ? { format: 'chronolog-build/cc/v1', source: JSON.stringify([argv, image, Object.keys(reads).filter(p => p !== output)]), profile: {}, limits: {} } : null;
+const BYTES = new Uint8Array([1, 2, 3]);
+const DIGEST = sha(BYTES);
+// A run's read set as the OS keeps it: absolute /mnt paths, the folder it ran in, the output not there before.
+const READS = { '/mnt/shared': { kind: 'dir', contentRef: null, size: 0 }, '/mnt/shared/hello.c': { kind: 'file', contentRef: 'cas:sha256-' + 'a'.repeat(64), size: 3 }, '/mnt/shared/hello': null };
+const SOURCE = JSON.stringify([['cc', 'hello.c', '-o', 'hello'], 'img', ['/mnt/shared', '/mnt/shared/hello.c']]);
+const claim = (signerHex, hex, atMs = 1) => ({ signerHex, outputRoot: `cas:sha256-${hex}`, atMs });
+async function compiled(builds, { line = 'cc hello.c -o hello', result = { accepted: true, exitCode: 0, reads: READS }, module = null } = {}) {
+  const heard = [];
+  let imageReads = 0;
+  const note = module?.compileNote ?? compileNote;
+  const text = await note({ line, cwd: '/mnt/shared', ms: 1000, result, readBytes: async () => BYTES,
+    claims: { builds, image: async () => (imageReads++, 'img'), buildSpec }, onBuild: b => heard.push(b) });
+  return { text, heard, imageReads };
+}
+const plainNote = `\x1b[32m✓ Compiled in your browser in 1.0 s\x1b[0m\n  hello  sha256 ${DIGEST}`;
 
-test('a single-output compile with a read set is recorded as a build, and the note says whether it matches the claimed bytes', async () => {
-  const bytes = new Uint8Array([1, 2, 3]);
-  const digest = sha(bytes);
-  const reads = { '/mnt/shared/hello.c': { kind: 'file', contentRef: 'cas:sha256-' + 'a'.repeat(64), size: 3 }, '/mnt/shared/hello': null };
-  const source = JSON.stringify([['cc', 'hello.c', '-o', 'hello'], 'img', ['/mnt/shared/hello.c']]);
-  const run = async (builds, extra = {}) => {
-    const heard = [];
-    let imageReads = 0;
-    const text = await compileNote({ line: 'cc hello.c -o hello && ./hello', cwd: '/mnt/shared', ms: 1000, result: { accepted: true, exitCode: 0, reads },
-      readBytes: async () => bytes, claims: { builds, image: async () => (imageReads++, 'img'), buildSpec }, onBuild: b => heard.push(b), ...extra });
-    return { text, heard, imageReads };
-  };
-  const same = programBuilds({ [source]: digest });
-  const matched = await run(same);
+test('a line that is one compile with a read set is recorded as a build; the note says whether it matches, and onBuild hears who claimed it', async () => {
+  const same = programBuilds({ [SOURCE]: DIGEST }, { signers: { [SOURCE]: [claim('ada', DIGEST, 5), claim('eve', 'f'.repeat(64), 6), claim('ada', DIGEST, 7)] } });
+  const matched = await compiled(same);
   assert.ok(matched.text.endsWith('\n  Same bytes as the build claimed for these inputs.'), matched.text);
   assert.equal(matched.imageReads, 1, 'the image digest is read when a build needs it');
-  assert.deepEqual(same.calls, [[`key${same.salt}:${source}`, `cas:sha256-${digest}`, 'chronolog-build/cc/v1']], 'the output of the compile, not of ./hello');
-  assert.deepEqual(matched.heard, [{ key: `key${same.salt}:${source}`, sha256: digest, claimed: digest, matches: true, path: 'hello' }]);
+  assert.deepEqual(same.calls, [[`key${same.salt}:${SOURCE}`, `cas:sha256-${DIGEST}`, 'chronolog-build/cc/v1']], 'the read set\'s /mnt paths, the output left out');
+  assert.deepEqual(matched.heard, [{ key: `key${same.salt}:${SOURCE}`, sha256: DIGEST, claimed: DIGEST, matches: true, claimers: ['ada'], path: 'hello' }],
+    'the claimers are those who claimed the bytes found');
   // Built again on this page: the build found is this device's own, not someone's claim.
-  const again = await run(same);
-  assert.equal(again.text, `\x1b[32m✓ Compiled in your browser in 1.0 s\x1b[0m\n  hello  sha256 ${digest}`);
-  assert.deepEqual(again.heard, [{ key: `key${same.salt}:${source}`, sha256: digest, claimed: null, matches: null, path: 'hello' }]);
+  const again = await compiled(same);
+  assert.equal(again.text, plainNote);
+  assert.deepEqual(again.heard, [{ key: `key${same.salt}:${SOURCE}`, sha256: DIGEST, claimed: null, matches: null, path: 'hello' }]);
 
-  const other = programBuilds({ [source]: 'f'.repeat(64) });
-  assert.match((await run(other)).text, /Not the bytes claimed for these inputs: your browser recorded the difference\./u);
+  const other = programBuilds({ [SOURCE]: 'f'.repeat(64) }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } });
+  const differs = await compiled(other);
+  assert.match(differs.text, /Not the bytes claimed for these inputs: your browser recorded the difference\./u);
+  assert.deepEqual(differs.heard[0].claimers, ['eve']);
   const first = programBuilds();
-  const alone = await run(first);
-  assert.equal(alone.text, `\x1b[32m✓ Compiled in your browser in 1.0 s\x1b[0m\n  hello  sha256 ${digest}`, 'no claim to compare with: no claim line');
+  const alone = await compiled(first);
+  assert.equal(alone.text, plainNote, 'no claim to compare with: no claim line');
   assert.equal(first.calls.length, 1, 'still recorded as this device\'s build');
+  // A session that cannot list claims: the build found is compared, with nobody named.
+  const unlisted = await compiled(programBuilds({ [SOURCE]: DIGEST }, { listsClaims: false }));
+  assert.equal(unlisted.heard[0].matches, true);
+  assert.equal(unlisted.heard[0].claimers, undefined);
 });
 
-test('nearest refusals: no read set, two compiles in one line, a failed compile or a session without builds record no build', async () => {
+test('nearest refusals: no read set or only its count, a line that does more than compile, a failed compile, or a session without builds record no build', async () => {
   const builds = programBuilds();
-  const base = { cwd: '/mnt/shared', ms: 10, readBytes: async () => new Uint8Array([1]), claims: { builds, image: 'img', buildSpec } };
-  await compileNote({ ...base, line: 'cc hello.c -o hello', result: { accepted: true, exitCode: 0 } });
-  await compileNote({ ...base, line: 'cc a.c -o a && cc b.c -o b', result: { accepted: true, exitCode: 0, reads: {} } });
-  await compileNote({ ...base, line: 'cc bad.c -o bad', result: { accepted: true, exitCode: 1, reads: {} } });
-  assert.deepEqual(builds.calls, []);
+  const ok = { accepted: true, exitCode: 0 };
+  for (const [line, result] of [['cc hello.c -o hello', ok], ['cc hello.c -o hello', { ...ok, readsOver: 70 }],
+    ['cc hello.c -o hello && ./hello', { ...ok, reads: READS }], ['cc a.c -o a && cc b.c -o b', { ...ok, reads: READS }],
+    ['cc $CFLAGS hello.c -o hello', { ...ok, reads: READS }], ['cc hello.c -o hello', { ...ok, exitCode: 1, reads: READS }]]) {
+    const { heard } = await compiled(builds, { line, result });
+    assert.deepEqual(heard, [], line);
+  }
+  assert.deepEqual(builds.calls, [], 'a line that does more than compile is not claimed');
+  // Found, but nobody claimed those bytes: this device's own earlier build, so no comparison.
+  const mine = await compiled(programBuilds({ [SOURCE]: DIGEST }, { signers: { [SOURCE]: [claim('eve', 'f'.repeat(64))] } }));
+  assert.equal(mine.text, plainNote, "a build found that nobody claimed is this device's own");
+  assert.deepEqual(mine.heard.map(b => [b.claimed, b.matches]), [[null, null]]);
   // builds-session's stand-in: no key, so nothing is looked up or claimed, and nobody hears of a build.
-  const heard = [];
-  const standIn = { key: async () => null, find: async () => assert.fail('no lookup'), built: async () => assert.fail('no claim') };
-  const text = await compileNote({ ...base, claims: { builds: standIn, image: 'img', buildSpec }, onBuild: b => heard.push(b),
-    line: 'cc hello.c -o hello', result: { accepted: true, exitCode: 0, reads: {} } });
-  assert.doesNotMatch(text, /claimed/u);
-  assert.deepEqual(heard, []);
-  assert.equal(await claimCompile({ builds: standIn, spec: { format: 'chronolog-build/cc/v1', source: 'x' }, sha256: 'a'.repeat(64) }), null);
+  const standIn = { key: async () => null, find: async () => assert.fail('no lookup'), built: async () => assert.fail('no claim'), claims: async () => assert.fail('no list') };
+  const quiet = await compiled(standIn);
+  assert.equal(quiet.text, plainNote);
+  assert.deepEqual(quiet.heard, []);
+  assert.deepEqual(await claimCompile({ builds: standIn, spec: { format: 'chronolog-build/cc/v1', source: 'x' }, sha256: 'a'.repeat(64) }),
+    { key: null, sha256: 'a'.repeat(64), claimed: null, matches: null });
+});
+
+// Guard mutations on build-note.mjs: each must be caught by its designated assertion.
+const NOTE = new URL('../../docs/tutorial/templates/desktop/build-note.mjs', import.meta.url);
+const GUARDS = {
+  'a line that does more than compile is not claimed': async mod => {
+    const builds = programBuilds();
+    for (const line of ['cc hello.c -o hello && ./hello', 'cc $CFLAGS hello.c -o hello']) await compiled(builds, { line, module: mod });
+    return builds.calls.length === 0;
+  },
+  'the claimers are those who claimed the bytes found': async mod => {
+    const b = await mod.withClaimers({ claims: async () => [claim('ada', DIGEST), claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: DIGEST, matches: true });
+    return JSON.stringify(b.claimers) === '["ada"]';
+  },
+  "a build found that nobody claimed is this device's own": async mod => {
+    const b = await mod.withClaimers({ claims: async () => [claim('eve', 'f'.repeat(64))] }, { key: 'k', sha256: DIGEST, claimed: DIGEST, matches: true });
+    return b.claimed === null && b.matches === null;
+  },
+};
+const MUTANTS = [
+  ["if (claims && compileAlone(line) && files.length === 1", "if (claims && files.length === 1", 'a line that does more than compile is not claimed'],
+  ["return !/[|&;<>`$'\"\\\\*?[\\]{}()~\\n]/u.test(text) && compilesOf(text).length === 1", 'return compilesOf(text).length >= 1', 'a line that does more than compile is not claimed'],
+  ["c?.outputRoot === ref && typeof c.signerHex === 'string'", "typeof c?.signerHex === 'string'", 'the claimers are those who claimed the bytes found'],
+  ["return claimers.length ? { ...claim, claimers } : { ...claim, claimed: null, matches: null };", 'return { ...claim, claimers };', "a build found that nobody claimed is this device's own"],
+];
+
+test('every claim guard holds, and each guard mutation is caught by its designated assertion', async () => {
+  const failing = async mod => {
+    const out = [];
+    for (const [label, holds] of Object.entries(GUARDS)) if (!(await holds(mod))) out.push(label);
+    return out;
+  };
+  assert.deepEqual(await failing(await import(NOTE)), [], 'the module as shipped keeps every guard');
+  const source = await readFile(NOTE, 'utf8');
+  for (const [from, to, designated] of MUTANTS) {
+    assert.equal(source.split(from).length - 1, 1, `the mutation site occurs once: ${from}`);
+    const mutant = await import('data:text/javascript,' + encodeURIComponent(source.replace(from, () => to)));
+    const caught = await failing(mutant);
+    assert.ok(caught.includes(designated), `"${designated}" catches: ${to} (caught: ${caught.join(', ') || 'nothing'})`);
+  }
 });
