@@ -17,6 +17,7 @@
 import { bytesToHex, decodeSignedFact, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
 import { connectLogService, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openPublicLog } from './log-public-reader.mjs';
+import { openPrivateRelease, publishPrivateRelease, readPrivateReleases } from './private-publication.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
 
 export const FORK_SEED_MODULE = 'tendriller/fork-seed';
@@ -28,6 +29,9 @@ const SEAL_DOMAIN = 'tendriller/page-fork-seed/v1';
 /** Bounds of one copy: the seed command of a topic, all topics, and a database's pages. */
 export const FORK_TOPIC_MAX_BYTES = 4 * 1024 * 1024;
 export const FORK_MAX_BYTES = 16 * 1024 * 1024;
+/** The page's own private releases (`releasesTopic('app')`), and any key group's. */
+const PAGE_RELEASES_TOPIC = 'tendriller.releases';
+const RELEASES_TOPIC = /^tendriller\.releases(?:\.|$)/u;
 const FORK_MAX_PAGES = 16_384;
 export const FORK_MAX_CAS_NODES = 16_384;
 export const FORK_MAX_CAS_BYTES = 64 * 1024 * 1024;
@@ -207,6 +211,9 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     for (const topic of [...bindings.keys()].sort()) {
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
+      // Private releases name content under this page's keys: the page's own is carried as files
+      // (below); a declared group's has no group of the copy to go to
+      if (RELEASES_TOPIC.test(topic)) { if (topic !== PAGE_RELEASES_TOPIC) skipped.push(topic); continue; }
       const b = bindings.get(topic);
       const canCarryCas = Boolean(parentUrl) && publicDomains.has(b.domain) && group === null;
       if (canCarryCas) {
@@ -245,6 +252,21 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   }
   if (casHashes.size > FORK_MAX_CAS_NODES) throw refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
   const publicCasRoots = [...casHashes].sort();
+  // The app of a private page is its private release, sealed under this page's keys: the copy
+  // takes its files, whichever data it starts with, and publishes them as its own release
+  const releases = [];
+  const own = readPrivateReleases(app).default?.branches ?? {};
+  for (const branch of Object.keys(own).sort()) {
+    const opened = await openPrivateRelease(app, own[branch].current);
+    const files = [...opened.files];
+    for (const lazy of opened.lazy) files.push(await opened.readFile(lazy.path));
+    for (const file of files) {
+      total += file.bytes.byteLength;
+      if (total > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page\'s app is too large to copy.');
+    }
+    releases.push({ branch, entry: opened.entry, css: opened.css, params: opened.params,
+      files: files.map(f => ({ path: f.path, type: f.type, bytes: f.bytes })) });
+  }
   // Where the parent's family facts stood when it was copied: a copy that follows takes what comes after
   return {
     v: 1,
@@ -254,6 +276,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     starter,
     seeds,
     skipped,
+    ...(releases.length > 0 ? { releases } : {}),
     ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
     ...(publicWrite ? { publicAccess: { guestWrites: { who: 'anyone', topics: null }, derivationDeciders: { roles: ['writer'], guests: 'anyone' } } } : {}),
   };
@@ -371,6 +394,13 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     pending.done = [...(pending.done ?? []), topic];
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
     seeded.push(topic);
+  }
+  // The parent's app, published as this copy's own private release (its content under the copy's keys)
+  for (const release of pending.releases ?? []) {
+    if (pending.releasesDone?.includes(release.branch)) continue;
+    await publishPrivateRelease(app, { files: release.files, entry: release.entry, css: release.css, params: release.params, branch: release.branch });
+    pending.releasesDone = [...(pending.releasesDone ?? []), release.branch];
+    await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
   if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
     if (typeof app.setGuestWrites === 'function' && pending.publicAccess.guestWrites) {
