@@ -22,6 +22,7 @@ import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
 import { checkOnboard } from './desktop-onboard-scenario.mjs';
 import { checkOffline } from './desktop-offline-scenario.mjs';
+import { checkA11y } from './desktop-a11y-scenario.mjs';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess,
@@ -52,9 +53,10 @@ const lazyTest = process.env.DESKTOP_LAZY === '1';
 const onboardTest = process.env.DESKTOP_ONBOARD === '1';
 // Edits made offline wait on the device and sync on reconnect
 const offlineTest = process.env.DESKTOP_OFFLINE === '1';
+const a11yTest = process.env.DESKTOP_A11Y === '1';
 // Two visitors without accounts on a write-anonymous page: shared by default, links, Invite
 const anonTest = process.env.DESKTOP_ANON === '1';
-const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || onboardTest || offlineTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
+const coop = !startupTest && !anonTest && (lifeTest || directTest || dungeon || shellTest || piTest || !!controlsFile || chatTest || reconcileGui || chessTest || notebookTest || lazyTest || onboardTest || offlineTest || a11yTest || process.env.DESKTOP_COOP === '1' || !!packageFile);
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -270,6 +272,7 @@ const scenarioName = [
   [lazyTest, 'Desktop lazy replicas: closed windows fold without running, opening renders, acting runs'],
   [onboardTest, 'Desktop onboarding: alone invitation, a second device joins, live presence and the tour'],
   [offlineTest, 'Desktop offline: edits wait on the device and sync on reconnect'],
+  [a11yTest, 'Desktop keyboard only: windows, terminal, help, panes, minimise, close and theme'],
   [packageFile, 'Desktop package installation, own-browser steps and recovery'],
   [coop, 'Desktop WM E2E co-op, admission, replay and disconnect'],
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
@@ -347,6 +350,11 @@ test(scenarioName, { timeout: 420_000 }, async () => {
       if (onboardTest) {
         // Bob opens the link Ada's invitation shows
         await checkOnboard(owner, link => openUser('bob', BOB.token, link), { launch });
+        assertHealthy();
+        return;
+      }
+      if (a11yTest) {
+        await checkA11y(owner);
         assertHealthy();
         return;
       }
