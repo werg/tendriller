@@ -204,9 +204,37 @@ function addBatch(map: RootMap, key: string, entries: readonly Entry[]): void {
   for (const entry of entries) if (!map.entries.has(entry[0])) map.entries.set(entry[0], entry);
 }
 
+/** Roots whose records and indexes are read at once (`loadRoots`). */
+export const SHARED_ROOT_LOAD_PARALLEL = 8;
+/** A root's record and node map being read (`loadRoots`): one read for every caller meanwhile. */
+const rootLoads = new Map<string, Promise<void>>();
+
+/**
+ * Read the record and node map of every root this host has into this isolate,
+ * SHARED_ROOT_LOAD_PARALLEL roots at once, so a cold isolate serving nodes of several roots reads
+ * their indexes side by side rather than one after another. A warm isolate reads nothing.
+ */
+async function loadRoots(env: Env, now: number): Promise<void> {
+  const roots = await rootList(env, now);
+  for (let at = 0; at < roots.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+    await Promise.all(roots.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(root => {
+      let load = rootLoads.get(root);
+      if (load === undefined) {
+        load = (async () => {
+          const record = await sharedRoot(env, root, now);
+          if (record !== null && record.state !== 'collecting') await rootMap(env, root, now);
+        })().finally(() => rootLoads.delete(root));
+        rootLoads.set(root, load);
+      }
+      return load;
+    }));
+  }
+}
+
 /** The live roots (not being collected) holding `hash`, with its entry in each. */
 async function holders(env: Env, hash: string, now: number): Promise<{ record: SharedRootRecord; entry: Entry }[]> {
   const out: { record: SharedRootRecord; entry: Entry }[] = [];
+  await loadRoots(env, now);
   for (const root of await rootList(env, now)) {
     const record = await sharedRoot(env, root, now);
     if (record === null || record.state === 'collecting') continue;
@@ -282,7 +310,8 @@ export const SHARED_RANGE_MAX_BYTES = LOG_SERVICE_CONTENT_BATCH_BYTES;
  * once. The host vouches for nothing: the reader checks each node against its hash.
  */
 export async function readSharedNodes(env: Env, hashes: readonly (string | null)[], now = Date.now()): Promise<(Uint8Array | null)[]> {
-  // One after another: the first reads the roots' indexes into this isolate, the rest find them there
+  // One after another: the first reads the roots' indexes into this isolate (side by side,
+  // `loadRoots`), the rest find them there
   const places: (SharedNodeLocation | null)[] = [];
   for (const hash of hashes) places.push(hash === null ? null : await serveSharedNode(env, hash, now));
   const byPack = new Map<string, { readonly offset: number; readonly length: number; readonly index: number }[]>();
