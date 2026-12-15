@@ -160,7 +160,8 @@ export default attestedBuilders;`;
 // a public cache hit. Check the live policy again before using a restored tree.
 export async function readPageBuilderPolicy(app) {
   if (app.genesis.domains.some(domain => domainLabel(domain) !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
-  await app.sync();
+  // The policy is read from the domain's final state: a new device's checkpoint included
+  await app.caughtUp();
   const topic = '$builders';
   const imports = await contentImports(app.cas, { 'page/builders': PAGE_BUILDERS_PROGRAM });
   const binding = app.session.authority?.latest().registers.bindings.get(topic);
