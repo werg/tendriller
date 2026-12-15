@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage } from '../lib/os-images.mjs';
@@ -214,7 +214,7 @@ async function graph(cas, root) {
   return seen;
 }
 
-test('a Desktop set up on a host that shares the OS image and the kit\'s content sends neither, and its tools and apps run from the host\'s copy', { timeout: 600_000 }, async t => {
+for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') + ' Desktop uses shared packages without uploading them and enforces the machine execution policy', { timeout: 600_000 }, async t => {
   const exceptions = DESKTOP_SANDBOX.exceptions;
   // The host's shared store: the release's image root and kit root, held whole
   const store = new MemoryBytesStore(), shared = new ContentAddressedStore({ store });
@@ -229,10 +229,13 @@ test('a Desktop set up on a host that shares the OS image and the kit\'s content
   const putContent = service.putContent.bind(service);
   service.putContent = async request => { sent.push(...request.body.nodes); return putContent(request); };
   const owner = createLogIdentity({ accountId: 'owner' });
-  const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const group = 'a'.repeat(64), key = generateEpochKey();
+  const genesis = await createLog(service, { creator: owner, ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
+    domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: [] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
   try {
+    if (encrypted) app.session.setGroupKey(group, 1, key);
     await app.sync();
     const host = { async request() { return { images: [{ root: image, admitted: true, state: 'complete' }] }; } };
     const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR, host }));
@@ -246,7 +249,12 @@ test('a Desktop set up on a host that shares the OS image and the kit\'s content
 
     // The tools run from the host's copy: a command that reads rg's module, and the builder's package
     const run = await step('shell command', () => os.runOnOs(app, { name: 'desktop', cmd: 'echo kit-content-ok | rg -c ok' }));
-    assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
+    if (encrypted) {
+      // Results, reads and checkpoints lack encryption. A private page must
+      // still refuse execution even though installing the public kit works.
+      assert.equal(run.result, null);
+      assert.match(run.code, /DERIVE_PRIVATE_DOMAIN_UNSUPPORTED/u);
+    } else assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run));
     const packages = (await app.query('os/desktop', null)).packages;
     for (const name of ['tendril-build', 'rg', 'jq', 'wcc']) assert.ok(packages[name], `/pkg/${name} is installed`);
   } finally {

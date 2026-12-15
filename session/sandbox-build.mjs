@@ -129,11 +129,13 @@ export async function installSandboxBuilder(session, {
   const pkgRef = await prepareSandboxBuilder(session.cas, { topic, pkgName, version, wasmBytes, wasmHash, ref });
   const op = await session.submit({
     domain,
+    content: [pkgRef.slice('cas:sha256-'.length)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     attest: true,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkgRef } }],
   });
-  await op.materialized();
+  const done = await op.materialized();
+  if (done.outcome !== 'accepted') throw new Error(`SANDBOX_PACKAGES_FAILED:${done.rejectionCode ?? 'refused'}`);
   if (typeof session.sync === 'function') await session.sync();
   return { installed: true, alreadyPresent: false, topic, pkgName, ref: pkgRef };
 }
@@ -179,11 +181,13 @@ export async function installTendrillerSdkPackage(session, {
   const pkg = await prepareTendrillerSdkPackage(session.cas, { pkgName, ...options });
   const op = await session.submit({
     domain,
+    content: [pkg.ref.slice('cas:sha256-'.length)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     attest: true,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref } }],
   });
-  await op.materialized();
+  const done = await op.materialized();
+  if (done.outcome !== 'accepted') throw new Error(`SANDBOX_PACKAGES_FAILED:${done.rejectionCode ?? 'refused'}`);
   if (typeof session.sync === 'function') await session.sync();
   return { installed: true, topic, pkgName, ...pkg };
 }

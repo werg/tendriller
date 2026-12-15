@@ -162,6 +162,9 @@ async function setUpDesktop(app, context) {
   if (registeredApps.length > 0) {
     const op = await traceSpan('desktop:register-apps', () => app.submit({
       domain: 'os',
+      // Public descriptors already bound to this page's process tree. A
+      // private command cannot rely on its encrypted arguments to declare them.
+      content: registeredApps.map(reg => reg.descriptorRef.slice('cas:sha256-'.length)),
       operationId: `wm.registerApps.${globalThis.crypto.randomUUID()}`,
       updates: registeredApps.map(reg => ({
         topic: 'wm',
@@ -169,7 +172,8 @@ async function setUpDesktop(app, context) {
         input: { command: 'registerApp', arguments: reg },
       })),
     }));
-    await traceSpan('desktop:register-apps-materialized', () => op.materialized());
+    const done = await traceSpan('desktop:register-apps-materialized', () => op.materialized());
+    if (done.outcome !== 'accepted') throw new Error(`DESKTOP_APPS_FAILED:${done.rejectionCode ?? 'refused'}`);
   }
   await traceSpan('desktop:sync', () => app.sync());
 }
