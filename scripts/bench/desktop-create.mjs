@@ -84,6 +84,7 @@ try {
       pulls: pullBreakdown({ records, start: started }),
       ownerOpens: records.filter(r => r.type === 'span' && r.name === 'session:open').length,
       publicationLogProbes: records.filter(r => r.type === 'span' && r.name === 'publish:log-probe').length,
+      separateOsServiceBinds: records.filter(r => r.type === 'span' && r.name === 'desktop:os-services').length,
       tracedFetches: records.filter(r => r.type === 'fetch').length,
       untraced: untracedRoutes({ records, requests: items }),
     };
@@ -108,10 +109,11 @@ try {
     console.error(`Pages after the first sent more than ${limit} bytes: ${over.map(p => `${p.slug} ${p.requestBytes}`).join(', ')}`);
   }
   if (!values['legacy-setup']) {
-    const redundant = result.pages.filter(p => p.ownerOpens !== 1 || p.publicationLogProbes !== 0);
+    const redundant = result.pages.filter(p => p.ownerOpens !== 1 || p.publicationLogProbes !== 0 || p.separateOsServiceBinds !== 0);
     if (redundant.length > 0) {
       process.exitCode = 1;
-      console.error(`Expected one owner open and zero publication log probes: ${redundant.map(p => `${p.slug} had ${p.ownerOpens} opens and ${p.publicationLogProbes} probes`).join(', ')}`);
+      console.error(`Expected one owner open, zero publication log probes and zero separate OS service binds: ${redundant.map(p =>
+        `${p.slug} had ${p.ownerOpens} opens, ${p.publicationLogProbes} probes and ${p.separateOsServiceBinds} service binds`).join(', ')}`);
     }
   }
 } finally {

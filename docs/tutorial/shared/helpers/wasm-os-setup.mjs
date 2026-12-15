@@ -448,7 +448,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
  * custom write topics, interactive Asyncify apps (`procs`), starter VFS dirs/files, and
  * CAS-native Git repos (`source/<name>`) directly in `tendril.json` without a custom `setup.mjs`.
  */
-export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true } = {}) {
+export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true, alsoBindOnCreate = null } = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
   const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
@@ -505,10 +505,14 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const prepared = !bindings()?.has(osTopic(name)) && !bindings()?.has(procOptions.topic) &&
     (procDomain === domain || (procDomain === undefined && wantsProcs([])))
     ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
-  const alsoBind = prepared && (config => {
+  const procBindings = config => {
     const jobs = jobDescriptors(config);
-    return wantsProcs(jobs) ? [procTreeBinding({ ...procOptions, ...prepared, descriptors: [...jobs, ...prepared.registeredApps.map(item => item.descriptorRef)] })] : [];
-  });
+    return prepared && wantsProcs(jobs)
+      ? [procTreeBinding({ ...procOptions, ...prepared, descriptors: [...jobs, ...prepared.registeredApps.map(item => item.descriptorRef)] })]
+      : [];
+  };
+  const alsoBind = alsoBindOnCreate ? async config => [...procBindings(config), ...await alsoBindOnCreate(config)]
+    : prepared ? procBindings : null;
   const { topic } = await traceSpan('sandbox:os-topic', () => ensureWasmOsTopic(app, {
     name,
     domain,
