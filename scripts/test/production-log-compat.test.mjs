@@ -4,7 +4,7 @@
 // scripts/compat/production.json names the production commit, its Chronolog pin and its storage
 // revision. A new revision needs only the record. When this checkout has the same revision (checked
 // against that commit's server/src/db.ts),
-// the pin's fixture maker (scripts/fixtures/make-<pin>-page-log.mjs) writes a page log with the
+// the fixture maker (scripts/fixtures/make-page-log.mjs, for any pin) writes a page log with the
 // production pin's tarball from that commit (never committed), and this deploy's service and session
 // code must open it: the log service starts from the stored records verbatim (the best case), the
 // owner reopens with its kept store, and a second device starts fresh. Each must sync, see both
