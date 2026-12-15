@@ -1662,3 +1662,6 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
   }
   return json({ok:true});
 }
+
+/** The log service's process-wide counters (queue hold and wait), for a request's Server-Timing. */
+export { perfCounters as logServicePerfCounters } from '@chronolog/peer-session/log-service';
