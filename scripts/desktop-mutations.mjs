@@ -131,6 +131,11 @@ export const sites = [
   ['scripts/test/desktop-tour.test.mjs', 'the built-in steps come in order and only when their app is here and the visitor can write', 'docs/tutorial/templates/desktop/tour.mjs', [
     ['.filter(step => { try { return !step.available || Boolean(step.available(ctx)); } catch { return false; } })', '.filter(() => true)', 'a reader without apps is only invited'],
   ]],
+  // An observed window a viewer opened stays open across a reload, for that viewer only
+  ['scripts/test/observed-window.test.mjs', 'a window a viewer chose to open stays open for that viewer after a reload, never for another viewer', 'docs/tutorial/templates/desktop/observed-window.mjs', [
+    ["      try { store.setItem(keyOf(who), JSON.stringify(ids)); }", "      try { void ids; }", 'an opened window stays open after a reload'],
+    ["  const keyOf = who => 'observed-opened:' + who;", "  const keyOf = () => 'observed-opened';", 'another viewer on this device chose nothing'],
+  ]],
   ['scripts/test/observed-window.test.mjs', 'a process window nobody shows is not mounted; it mounts on first show with the latest window', 'docs/tutorial/templates/desktop/observed-window.mjs', [
     ['    runCommand(...args) { return ensure()?.runCommand?.(...args); },\n', '', 'shell.runCommand is not a function'],
   ]],
@@ -168,7 +173,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib/wasm-os-runtime.mjs'];
-const EXPECTED = 47;
+const EXPECTED = 49;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

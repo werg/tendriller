@@ -15,6 +15,43 @@ export function partOfWindow(win, { me = [], opened = new Set() } = {}) {
   return Array.isArray(win.seats) && win.seats.some(seat => seat && mine.has(seat.author));
 }
 
+/**
+ * The shared windows a viewer chose to open on this device (Open, a tab, a link), remembered in the
+ * page's own storage (page-storage.mjs) under that viewer, so a reload never asks again. `viewer()`
+ * names who views (null before the session opens: remembered for this page view only), `storage()`
+ * is the page's storage (null until it opens). At most `limit` per viewer; the oldest go first.
+ */
+export function rememberedOpens({ storage, viewer, limit = 64 }) {
+  const views = new Map();
+  let cached = { key: null, raw: null, ids: [] };
+  const keyOf = who => 'observed-opened:' + who;
+  const stored = who => {
+    const store = who ? storage() : null;
+    if (!store) return [];
+    const raw = store.getItem(keyOf(who));
+    if (cached.key === who && cached.raw === raw) return cached.ids;
+    let ids = [];
+    try { const list = JSON.parse(raw ?? '[]'); if (Array.isArray(list)) ids = list.filter(id => typeof id === 'string'); } catch { /* A damaged entry opens nothing. */ }
+    cached = { key: who, raw, ids };
+    return ids;
+  };
+  return {
+    has(id) {
+      const who = viewer() ?? null;
+      return Boolean(views.get(who)?.has(id)) || stored(who).includes(id);
+    },
+    add(id) {
+      const who = viewer() ?? null;
+      if (!views.has(who)) views.set(who, new Set());
+      views.get(who).add(id);
+      const store = who ? storage() : null;
+      if (!store) return;
+      const ids = [...stored(who).filter(item => item !== id), id].slice(-limit);
+      try { store.setItem(keyOf(who), JSON.stringify(ids)); } catch { /* Storage full: this view still remembers. */ }
+    },
+  };
+}
+
 /** What the window shows before its app loads: plain text from the window record alone. */
 export function observedSummary(win, { who = shortId } = {}) {
   const point = win?.points?.at?.(-1) ?? null;

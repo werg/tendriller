@@ -1,7 +1,7 @@
 // A shared app window a peer opens loads its app only for those who open it or are part of it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mountObservedWindow, mountWhenShown, observedSummary, partOfWindow } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
+import { mountObservedWindow, mountWhenShown, observedSummary, partOfWindow, rememberedOpens } from '../../docs/tutorial/templates/desktop/observed-window.mjs';
 
 const fakeDocument = () => {
   const node = tag => ({ tag, children: [], dataset: {}, textContent: '', remove() { this.removed = true; }, removeAttribute(name) { delete this[name]; },
@@ -23,6 +23,32 @@ test('only the window\'s opener, a seated player, or a visitor who chose it is p
   assert.deepEqual(observedSummary(win, { who: x => x }).slice(0, 1), ['Latest: Moved e4']);
   assert.match(observedSummary(win, { who: x => x })[1], /^Signed by ada .* not replayed here$/u);
   assert.deepEqual(observedSummary({ ...win, points: [], seats: [{ author: 'ada' }, null] }, { who: x => x }), ['1 of 2 seats taken', 'Opened by ada']);
+});
+
+test('a window a viewer chose to open stays open for that viewer after a reload, never for another viewer', () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)) };
+  let who = 'bob';
+  const before = rememberedOpens({ storage: () => storage, viewer: () => who });
+  before.add('gui-1');
+  // The page reloads: a new page view reads the same storage
+  const reloaded = rememberedOpens({ storage: () => storage, viewer: () => who });
+  assert.equal(partOfWindow(win, { me: ['bob'], opened: reloaded }), true, 'an opened window stays open after a reload');
+  who = 'carol';
+  assert.equal(partOfWindow(win, { me: ['carol'], opened: reloaded }), false, 'another viewer on this device chose nothing');
+  // Before the session opens, a choice lasts for this page view only
+  who = null;
+  const early = rememberedOpens({ storage: () => null, viewer: () => who });
+  early.add('gui-2');
+  assert.equal(early.has('gui-2'), true);
+  assert.equal(rememberedOpens({ storage: () => storage, viewer: () => who }).has('gui-2'), false);
+  // At most `limit` per viewer: the oldest choice goes first
+  who = 'bob';
+  const few = rememberedOpens({ storage: () => storage, viewer: () => who, limit: 2 });
+  few.add('gui-3');
+  few.add('gui-4');
+  const again = rememberedOpens({ storage: () => storage, viewer: () => who, limit: 2 });
+  assert.deepEqual(['gui-1', 'gui-3', 'gui-4'].map(id => again.has(id)), [false, true, true]);
 });
 
 test('an observed window loads its app on Open or once the visitor is part of it, and not before', () => {
