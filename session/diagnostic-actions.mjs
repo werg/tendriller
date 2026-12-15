@@ -108,7 +108,6 @@ export const EXACT = Object.freeze({
   APPLICATION_SCHEMA_UNSUPPORTED: 'Correct the template command or query schema. Use the supported keyword subset; for example, use a string enum or a numeric minimum and maximum instead of a numeric enum.',
   APPLICATION_SCHEMA_INVALID: 'Correct the template command or query schema. For example, an object input needs a properties object, even when it is empty.',
   INTERPRETATION_PROPOSAL_BUDGET: 'The interpretation could not finish this proposal within its declared work budget. Reduce the proposed batch or continue from its verified progress; retain the original request identity.',
-  PROPOSAL_VERIFIED_VIEW_REQUIRED: 'SQL approval requires a verified captured read view. Update the session adapter and wait for replay verification before reviewing the proposal again.',
   PROPOSAL_OUTCOME_NOT_CURRENT: 'The reviewed proposal result is absent from the current interpretation. Refresh its operation and workflow state before deciding whether another approval is needed.',
 
   REQUEST_SELECTION_DUPLICATE_FACT: 'The interpretation input repeats a signed fact. Rebuild the input cut using each original fact ID once, then retry verification.',

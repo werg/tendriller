@@ -101,6 +101,12 @@ export const sites = [
     ["  if (missing.length === 0 && cached?.key === key && complete(cached))", "  if (cached?.key === key && complete(cached))", 'a key that cannot see peer-session is not trusted'],
     ["  if (missing.length > 0) return { osImages, kitContent: kitContentRoots, osImageBuilds };\n", "", 'nothing is cached under such a key'],
   ]],
+  // An approval checks its own item, never the whole review queue's last write
+  ['scripts/test/sql-proposals.test.mjs', 'an approval lands though another proposal entered the queue after the reviewer looked', 'docs/tutorial/shared/helpers/proposals.mjs', [
+    ['  const operation = await session.submit({\n    operationId,',
+      '  const operation = await session.submit({ assumes: [{ topic: workflowTopic, lastOpId: await (async () => { const v = await session.readView({ provisional: false }); try { return v.topicLastOpId(workflowTopic); } finally { await v.release(); } })() }],\n    operationId,',
+      'first holds the approval'],
+  ]],
   // A refusal after the tab showed the input stays on the pill until dismissed
   ['scripts/test/provisional-process.test.mjs', 'input the log refuses after this tab showed it stays on the pill until dismissed, never only a notice that times out',
     'docs/tutorial/shared/helpers/provisional-proc.mjs', [
@@ -247,7 +253,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 71;
+const EXPECTED = 72;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

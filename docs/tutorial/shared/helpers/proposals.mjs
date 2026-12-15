@@ -118,18 +118,17 @@ export async function approveSqlProposal(session, {
   operationId = crypto.randomUUID(),
 }) {
   const view = await session.readView({ provisional: false });
-  let item, lastOpId;
+  let item;
   try {
-    if (typeof view.topicLastOpId !== 'function') throw Object.assign(Error('Wait for a verified view before approving this proposal.'), { code: 'PROPOSAL_VERIFIED_VIEW_REQUIRED' });
     item = await view.query(workflowTopic, { query: 'item', arguments: { id } });
-    lastOpId = view.topicLastOpId(workflowTopic);
   } finally { await view.release(); }
   if (!item || item.payload?.kind !== 'sql-branch-proposal') throw Object.assign(Error('This proposal is no longer available. Refresh the review queue.'), { code: 'PROPOSAL_NOT_FOUND' });
   const { sqlTopic } = item.payload;
   const operation = await session.submit({
     operationId,
-    // Refused whole if the review queue moved since this view (`ASSUMPTION_FAILED:<topic>`)
-    assumes: [{ topic: workflowTopic, lastOpId }],
+    // No assumption on the queue: the programs check this item (the payload reviewed here, the
+    // approval in this same write, the SQL's guarded rows), so another proposal arriving meanwhile
+    // never refuses it
     updates: [
       { topic: workflowTopic, input: { command: 'transition', arguments: { id, transition: 'approve', ...(note ? { note } : {}) } } },
       { topic: sqlTopic, input: { command: 'applyProposal', arguments: { id, reviewedPayload: item.payload, recordConflictOnRace } } },
