@@ -52,7 +52,7 @@ import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { accountPrincipal } from './shared-files';
-import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
+import { centralAccessOffer, centralAccessStatus, centralKeysFor, handleCentralAccess, noteCentralAuthority } from './central-access';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
@@ -586,6 +586,9 @@ async function keyringSession(tendril: Tendril, logId: string, secretHex: string
   return session;
 }
 
+/** A group epoch's key sealed to one member (Chronolog's `GroupLockbox`). */
+export type GroupLockbox = Awaited<ReturnType<typeof sealGroupLockbox>>;
+
 /**
  * As a keyring whose secret the host keeps (central access): seal each group epoch to every current
  * member with a wrap key that the group's policy admits and that has no lockbox for it yet (keyrings
@@ -593,17 +596,17 @@ async function keyringSession(tendril: Tendril, logId: string, secretHex: string
  * presence requests (`lockboxPresence`), so a run with nothing missing makes no other call; only
  * then does the keyring take the keys sealed to it. A writer in a hidden-sender group's current
  * epoch needs a pseudonym an administrator's device lists with its lockbox: it waits for one.
- * Returns the lockboxes stored.
+ * Returns the lockboxes it sealed and stored (a join's answer carries the joiner's, central-access.ts).
  */
-export async function deliverKeyringKeys(tendril: Tendril, secretHex: string): Promise<number> {
+export async function sealKeyringKeys(tendril: Tendril, secretHex: string): Promise<GroupLockbox[]> {
   const logId = pageLogId(tendril);
-  if (logId === null) return 0;
+  if (logId === null) return [];
   const host = logServiceHost(tendril);
   const [regs, genesis] = await Promise.all([host.service.authorityRegisters(logId), cachedGenesis(host.service, logId)]);
   const session = await keyringSession(tendril, logId, secretHex);
   await session.bootFromHost();
   const view=session.authority;
-  if (!view) return 0;
+  if (!view) return [];
   // Keys go out as soon as an admission is seen and valid, provisionally: a new member never waits
   // for finality. Should the log later refuse the admission (late), the member is not one at the
   // final cut and the next key rotation leaves it out (docs/TIME_AND_FINALITY.md).
@@ -611,7 +614,7 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string): P
   // Every member (devices a delegation, Home's list, lets in among them) but keyrings, which their
   // admitter seals
   const members = pageMembers(genesis, regs).filter(m => m.publicKey !== keyringHex && m.keyringScope === null && regs.wrapKeys.has(m.publicKey));
-  if (!members.length) return 0;
+  if (!members.length) return [];
   const wanted: { group: string; epoch: number; recipientHex: string }[] = [];
   for (const [group, g] of regs.groups) {
     const admitted = members.filter(m => groupAdmits(genesis, regs, group, m.publicKey) && view.can(m.publicKey, 'read', logId, view.latestTimeMs));
@@ -626,10 +629,10 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string): P
   }
   const held = await session.lockboxPresence(wanted);
   const missing = wanted.filter(w => !held.has(`${w.group}@${w.epoch}:${w.recipientHex}`));
-  if (!missing.length) return 0;
+  if (!missing.length) return [];
   // Earlier epochs' keys too: a member reads in order, so one it lacks stops it before later facts
   await session.adoptGroupKeys(session.identity);
-  const lockboxes = [];
+  const lockboxes: GroupLockbox[] = [];
   for (const { group, epoch, recipientHex } of missing) {
     const key = session.getGroupKey(group, epoch);
     if (key === null || key.epoch !== epoch) continue;
@@ -639,7 +642,7 @@ export async function deliverKeyringKeys(tendril: Tendril, secretHex: string): P
     }));
   }
   for (let i = 0; i < lockboxes.length; i += 64) await session.storeLockboxes(lockboxes.slice(i, i + 64));
-  return lockboxes.length;
+  return lockboxes;
 }
 
 /** What a page reaches its Home's log with (home-delegation.ts): the calls an import needs. */
@@ -1655,7 +1658,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     if (view && p.role !== 'owner' && (!p.accountId || !await delegationViewLists(t,logId,p.accountId))) throw new HttpError(403,'forbidden');
     return json({ok:true});
   }
-  const body = await req.json<{delegation?:boolean;previousRequests?:string[]}>();
+  const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string}>();
   if (body.delegation) scheduleHomeDelegationPush(t);
   else {
     const regs = await pageLogRegisters(t);
@@ -1666,6 +1669,10 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
       noteOrgGroupRules(t,orgGroupGrantsOf(regs));
       noteCentralAuthority(t,regs);
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
+      // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
+      // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox
+      if (typeof body.keysFor === 'string' && /^[0-9a-f]{3904}$/u.test(body.keysFor))
+        return wire(200, { ok: true, lockboxes: await centralKeysFor(t, body.keysFor) });
     }
   }
   return json({ok:true});

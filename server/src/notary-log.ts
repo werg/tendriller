@@ -246,7 +246,8 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   );
 }
 
-import { createLogServiceHandler, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
+import { bytesToHex } from '@chronolog/peer-session';
 import { anchorDutyAfterWrite } from './log-anchors';
 import { guestContentStanding, isJoined, openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
@@ -383,6 +384,8 @@ export async function handleStatelessLogRoute(
   };
   let denied: Response | null = null;
   let effectiveLogId = index.log_id;
+  // The device a successful join (`selfAdmit`) admitted: its answer carries the keys sealed to it
+  let joiner: string | null = null;
   const handler = createLogServiceHandler(
     {
       async call(m, args) {
@@ -422,6 +425,8 @@ export async function handleStatelessLogRoute(
           }
         }
         const out = await host.call(m, args);
+        const author = m === 'selfAdmit' ? (args[1] as { joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
+        if (author instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) joiner = bytesToHex(author);
         if (m === 'publishExportedView' && (out as { viewName?: string })?.viewName === 'delegation')
           await room(env, tid, 'sync-authority', { method: 'POST', body: JSON.stringify({ delegation: true }) });
         if (m === 'deleteLog' || m === 'completeRestore') {
@@ -439,6 +444,7 @@ export async function handleStatelessLogRoute(
   if (denied) return denied;
   if (!res) throw new HttpError(404, 'not_found');
   let authorityMark: string | null = null;
+  let answer = res;
   if (authority) {
     const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
     authorityMark = crypto.randomUUID();
@@ -458,11 +464,15 @@ export async function handleStatelessLogRoute(
       changed(before.recoveryRequests, after.recoveryRequests) ||
       central
     ) {
+      // On a page with central access, a join's answer waits for the keys the host's keyring seals
+      // the new device (central-access.ts `centralKeysFor`): it reads at once, with nobody else online
+      const keysFor = central && joiner !== null && res.ok ? joiner : null;
       const sync = await room(env, tid, 'sync-authority', {
         method: 'POST',
-        body: JSON.stringify({ previousRequests: [...before.recoveryRequests.keys()] }),
+        body: JSON.stringify({ previousRequests: [...before.recoveryRequests.keys()], ...(keysFor ? { keysFor } : {}) }),
       });
       if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
+      if (keysFor) answer = await withJoinKeys(res, sync);
     }
   }
   // The page's object serves the relay from its memory. Every relay call the router forwards, and
@@ -487,5 +497,15 @@ export async function handleStatelessLogRoute(
     else await push;
   }
   if (cacheable) keepLogPull(env.PUBLIC_BASE, tid, page.key, url, res, context, accept);
-  return res;
+  return answer;
+}
+
+/** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */
+async function withJoinKeys(res: Response, sync: Response): Promise<Response> {
+  const sealed = (decodeLogWire(await sync.text()) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
+  if (!sealed.length) return res;
+  const body = decodeLogWire(await res.text()) as { result: { lockboxes?: { group: string; epoch: number }[] } };
+  const held = new Set((body.result.lockboxes ?? []).map(lb => `${lb.group}@${lb.epoch}`));
+  const lockboxes = [...(body.result.lockboxes ?? []), ...sealed.filter(lb => !held.has(`${lb.group}@${lb.epoch}`))];
+  return new Response(encodeLogWire({ ...body, result: { ...body.result, lockboxes } }), { status: res.status, headers: res.headers });
 }
