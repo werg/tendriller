@@ -70,3 +70,30 @@ test('a configuration or release that would name a keyed page link is refused be
   // A page addressed without a link (a bare-only page) has no key to leak.
   assert.doesNotThrow(() => refuseLinkKey(leaking, BARE));
 });
+
+test('building a release in memory checks the owner link and waits for setup before any upload', async t => {
+  const { registerHooks } = await import('node:module');
+  const hooks = registerHooks({ resolve(name, ctx, next) {
+    return name === '@tendriller/core/publication'
+      ? { shortCircuit: true, url: new URL('../../session/publication.mjs', import.meta.url).href }
+      : next(name, ctx);
+  } });
+  t.after(() => hooks.deregister());
+  const { preparePagePublisher } = await import('../../docs/tutorial/shared/publish.mjs');
+  const events = [];
+  const page = { ...context(), host: { async request(path, { body }) {
+    assert.equal(path, '/log/assets');
+    events.push(body.have ? 'probe' : 'upload');
+    return { missing: body.have };
+  } } };
+  const entry = text => new Map([['index.html', new TextEncoder().encode(text)]]);
+  await assert.rejects(preparePagePublisher(page, entry(OWNER_LINK)), { code: 'public_owner_link' });
+  const publish = await preparePagePublisher(page, entry('hello'));
+  assert.deepEqual(events, []);
+  const result = await publish({ logId: 'page', async publishRelease(data) {
+    events.push('release');
+    assert.equal(data.files['index.html'].size, 5);
+  } });
+  assert.equal(result.uploaded, 1);
+  assert.deepEqual(events, ['probe', 'upload', 'release']);
+});

@@ -1121,6 +1121,9 @@ async function publishBuildPlan(workspace, slug, page, plan, {
     if (preparedBuild) {
       const { writePageOutput } = await import('./page-derivation.mjs');
       await writePageOutput(plan.source.output, preparedBuild.files);
+      if (session && preparedBuild.publish) {
+        return timed(timings, 'publish', () => traceSpan('publish:page', () => preparedBuild.publish(session, branch)));
+      }
     } else {
       await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
     }
@@ -1169,9 +1172,16 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
           return { plan };
         // Keep the built files in memory until setup has succeeded.
         const { buildPageFiles } = await import('./page-derivation.mjs');
-        return { plan, built: await timed(timings, 'build', () => traceSpan('build:directory', () => buildPageFiles({
+        const built = await timed(timings, 'build', () => traceSpan('build:directory', () => buildPageFiles({
           ...plan.collect, mode: plan.mode, params: plan.params,
-        }))) };
+        })));
+        // A custom publisher owns its disk inputs. Only the standard kit can
+        // hash the in-memory outputs here and publish after setup succeeds.
+        if (!existsSync(join(plan.source.directory, 'publish.mjs'))) {
+          const kit = await importSharedKitModule(workspace.root, 'publish.mjs');
+          if (kit.preparePagePublisher) return { plan, built: { ...built, publish: await kit.preparePagePublisher(page, built.files) } };
+        }
+        return { plan, built };
       })();
       void preparation.catch(() => {});
     },
