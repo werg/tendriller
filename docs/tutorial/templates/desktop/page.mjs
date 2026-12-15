@@ -6,6 +6,7 @@ import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
+import { windowClosePlan } from './window-close.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -384,15 +385,19 @@ const boot = async () => {
   // A window and the process it shows share one fate (as they open together, submitProcessWindow):
   // closing the window ends its process unless another window still shows it, so Process Manager
   // lists only what still runs. A shared window closes for everyone, so its process ends with it in
-  // the same operation; only its opener or an administrator may close it.
+  // the same operation; only its opener or an administrator may close it. The window is read as it
+  // is now (window-close.mjs): a terminal's record names the job it started after it opened.
   const procRunning = proc => Boolean(proc) && !['exited', 'killed'].includes(proc.status);
-  async function closeWindowAndProcess(win) {
-    const ends = Boolean(win.pid) && procRunning(procOf(win)) &&
-      !allWindows().some(w => w.id !== win.id && w.pid === win.pid && w.isLocal === win.isLocal);
+  async function closeWindowAndProcess(id) {
+    const plan = windowClosePlan(allWindows(), id, procOf, procRunning);
+    if (plan === null) return;
+    const { win, ends } = plan;
     if (win.isLocal) {
       localWindows.delete(win.id);
       if (localFocusedId === win.id) localFocusedId = null;
-      if (ends) await localJob.kill(win.pid);
+      // The window goes at once; its process ends as the private sandbox folds the signal, which
+      // may wait behind a run there, so the close never waits on it
+      if (ends) void localJob.kill(win.pid).catch(reportError);
       return;
     }
     if (!ends) return wmCommand('closeWindow', { id: win.id });
@@ -1465,7 +1470,7 @@ const boot = async () => {
           closeBtn.title = 'Waiting for saves before closing';
           try {
             await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
-            await closeWindowAndProcess(win);
+            await closeWindowAndProcess(win.id);
             if (win.isLocal) renderStatus();
           } catch (error) { reportError(error); }
           finally {
