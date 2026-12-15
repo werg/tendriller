@@ -13,7 +13,7 @@ const SESSION = 'shell/chronolog-peer-session/universal';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function releaseEntries(bytes) {
-  const { format, source_commit: commitSha, version, artifacts } = JSON.parse(bytes);
+  const { format, source_commit: commitSha, version, artifacts, home } = JSON.parse(bytes);
   if (format !== 'tendriller-core-release' || !/^[a-f0-9]{40}$/u.test(commitSha) ||
       typeof version !== 'string' || !version || !Array.isArray(artifacts)) throw Error('Invalid release manifest');
   const root = `https://github.com/werg/tendriller/releases/download/source-${commitSha}/`;
@@ -28,6 +28,9 @@ export function releaseEntries(bytes) {
     entries.push({ key, version, commitSha, sha256: hash, urls: [url] });
   }
   for (const key of [KIT, SESSION]) if (!entries.some(item => item.key === key)) throw Error('Missing ' + key);
+  if (!/^cas:sha256-[a-f0-9]{64}$/u.test(home?.treeRoot) || !/^[a-f0-9]{64}$/u.test(home?.manifestHash))
+    throw Error('Missing Home template tree or manifest hash');
+  entries.push({ key: 'template/home', commitSha, version, treeRoot: home.treeRoot, manifestHash: home.manifestHash });
   return entries;
 }
 
@@ -47,10 +50,12 @@ export async function verifyDeployment(bytes, stream, pin, { fetcher, signal } =
     if (!actual) throw Error('Missing or malformed ' + expected.key);
     if (actual.revoked) throw Error('Revoked ' + expected.key);
     if (actual.commitSha !== expected.commitSha || actual.version !== expected.version ||
-        actual.sha256 !== expected.sha256 || !actual.urls?.includes(expected.urls[0]))
+        (expected.key === 'template/home'
+          ? actual.treeRoot !== expected.treeRoot || actual.manifestHash !== expected.manifestHash
+          : actual.sha256 !== expected.sha256 || !actual.urls?.includes(expected.urls[0])))
       throw Error('Release mismatch for ' + expected.key);
   }
-  return { logId: pin.logId, viewName, cutTimeMs: snapshot.cut.cutTimeMs, viewRoot: snapshot.cut.viewRoot,
+  return { logId: pin.logId, viewName, authoritySeq: snapshot.cut.auth.authoritySeq, cutTimeMs: snapshot.cut.cutTimeMs, viewRoot: snapshot.cut.viewRoot,
     source: entries[0].commitSha, sha256: entries[0].sha256 };
 }
 

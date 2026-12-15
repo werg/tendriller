@@ -668,3 +668,33 @@ test('attachOrOpenPageSession retries across BYTES_STORE_IN_USE and logs a singl
   assert.equal(notes.length, 1);
   assert.match(notes[0], /chronolog-os-demo/);
 });
+
+test('Home instances resolve the declarative build and owner-only groups from the installed template', async t => {
+  const root = await workspaceFolder(t);
+  const dir = join(root, 'pages', 'home');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'instance.json'), JSON.stringify({
+    format: 'tendriller-page-instance/v1', template: 'home', params: { scope: 'account' },
+  }));
+  const source = await pageSource(root, 'home');
+  assert.equal(source.kind, 'instance');
+  assert.equal(source.manifest.format, 'tendriller-page/v1');
+  assert.equal(source.manifest.groups.access.agents, false);
+  assert.equal(source.output, join(dir, 'dist'));
+});
+
+test('publish-only Home can read a release without a participant and closes the temporary session', async () => {
+  const page = { id: 'personal-home' };
+  const session = { releases: async () => ({ main: { treeRoot: 'verified-root' } }) };
+  let closed = 0;
+  const opened = await attachOrOpenPageSession({}, 'home', page, {
+    attachPage: async () => { throw Object.assign(Error('no participant'), { code: 'OWNER_UNREACHABLE' }); },
+    openNativePage: async context => {
+      assert.equal(context, page);
+      return { session, close: async () => { closed++; } };
+    },
+  });
+  assert.equal((await opened.session.releases()).main.treeRoot, 'verified-root');
+  await opened.detach();
+  assert.equal(closed, 1);
+});

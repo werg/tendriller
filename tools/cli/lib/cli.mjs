@@ -21,7 +21,7 @@ import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
-import { createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
+import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter } from './progress.mjs';
 
@@ -1462,7 +1462,10 @@ export async function main(argv, { attach } = {}) {
     : async options => {
       const workspace = await openWorkspace({ root: workspaceDir ?? findWorkspace() });
       return {
-        ...await attachPage(workspace, ref, options),
+        // Publish-only templates have no participant process to answer reads.
+        ...await (cmd === 'publication' && ref
+          ? attachOrOpenPageSession(workspace, ref, await workspace.pageContext(ref, options), options)
+          : attachPage(workspace, ref, options)),
         page: ref ?? null,
         inspectConversationDelivery: async declared => {
           const page = await workspace.page(ref);

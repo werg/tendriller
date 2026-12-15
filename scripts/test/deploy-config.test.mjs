@@ -31,6 +31,15 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
   // The build's identity is a config var of the deployed config, so every deploy of it reports it
   assert.deepEqual(config.vars, { SERVICE_SOURCE_COMMIT: identity.sourceCommit, SERVICE_COMPOSITION_ID: identity.compositionId });
   assert.deepEqual(config.assets, { directory: './public', binding: 'ASSETS', run_worker_first: assetRouting(id) });
+  const channel = { logId: '1'.repeat(64), logUrl: 'https://release.example/_tendril/log' };
+  const configure = channel => writeDeployConfig(source, { runtimeId: id, identity, channel });
+  assert.throws(() => configure({}), /Pin a release log/);
+  assert.throws(() => configure({ ...channel, logUrl: 'http://example.test/_tendril/log' }), /RPC URL/);
+  configure(channel);
+  const deployed = JSON.parse(readFileSync(path, 'utf8')).vars;
+  assert.equal(deployed.OFFICIAL_RELEASE_CHANNEL_VIEW, 'channel/staging');
+  assert.equal(deployed.OFFICIAL_RELEASE_CHANNEL_LOG_ID, channel.logId);
+  assert.equal(deployed.OFFICIAL_RELEASE_CHANNEL_LOG_URL, channel.logUrl);
   assert.throws(() => deployConfigPath(path), /checked-in/);
   assert.throws(() => assetRouting('not-an-id'), /runtime identity/);
 });

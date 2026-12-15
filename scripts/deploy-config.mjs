@@ -33,7 +33,7 @@ function checkIdentity(identity) {
   return identity;
 }
 
-export function writeDeployConfig(configPath, { runtimeId = builtRuntimeId(), expectedRuntimeId, identity = builtIdentity(), expectedIdentity } = {}) {
+export function writeDeployConfig(configPath, { runtimeId = builtRuntimeId(), expectedRuntimeId, identity = builtIdentity(), expectedIdentity, channel } = {}) {
   configPath = resolve(configPath);
   if (expectedRuntimeId !== undefined && expectedRuntimeId !== runtimeId)
     throw Error(`Built runtime ${runtimeId} differs from the expected ${expectedRuntimeId}`);
@@ -46,6 +46,16 @@ export function writeDeployConfig(configPath, { runtimeId = builtRuntimeId(), ex
   const output = deployConfigPath(configPath);
   // Same directory, so main/assets paths keep resolving relative to server/.
   const vars = { ...rawConfig.vars, SERVICE_SOURCE_COMMIT: identity.sourceCommit, SERVICE_COMPOSITION_ID: identity.compositionId };
+  if (channel) {
+    const { logId, logUrl } = channel;
+    const target = /^wrangler\.(staging|production)\.jsonc$/u.exec(basename(configPath))?.[1];
+    if (!target || !/^[a-f0-9]{64}$/u.test(logId) || !logUrl) throw Error('Pin a release log for this deployment');
+    const rpc = new URL(logUrl);
+    if (rpc.protocol !== 'https:' || rpc.username || rpc.password || rpc.search || rpc.hash ||
+        !rpc.pathname.endsWith('/_tendril/log')) throw Error('Invalid release channel RPC URL');
+    Object.assign(vars, { OFFICIAL_RELEASE_CHANNEL_LOG_ID: logId, OFFICIAL_RELEASE_CHANNEL_LOG_URL: logUrl,
+      OFFICIAL_RELEASE_CHANNEL_VIEW: 'channel/' + target });
+  }
   writeFileSync(output, JSON.stringify({ ...rawConfig, vars, assets: { ...rawConfig.assets, run_worker_first: assetRouting(runtimeId) } }, null, 2) + '\n');
   return { path: output, runtimeId, identity };
 }
@@ -55,6 +65,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const expected = process.env.TENDRILLER_EXPECTED_RUNTIME_ID || undefined;
   const expectedIdentity = { sourceCommit: process.env.TENDRILLER_EXPECTED_SOURCE_COMMIT || undefined,
     compositionId: process.env.TENDRILLER_EXPECTED_COMPOSITION_ID || undefined };
-  const { path, runtimeId, identity } = writeDeployConfig(process.argv[2], { expectedRuntimeId: expected, expectedIdentity });
+  const channel = /^wrangler\.(staging|production)\.jsonc$/u.test(basename(process.argv[2])) ?
+    { logId: process.env.TENDRIL_RELEASE_CHANNEL_LOG_ID, logUrl: process.env.TENDRIL_RELEASE_CHANNEL_URL } : undefined;
+  const { path, runtimeId, identity } = writeDeployConfig(process.argv[2], { expectedRuntimeId: expected, expectedIdentity, channel });
   console.log(`Wrote ${path} routing runtime ${runtimeId} statically, for source ${identity.sourceCommit} and composition ${identity.compositionId}`);
 }

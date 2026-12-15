@@ -97,10 +97,6 @@ export interface Env {
   POLAR_SERVER?: string;
   /** Optional override URL for the global template catalog index.json advertised in /.well-known/tendriller.json. */
   GLOBAL_TEMPLATE_CATALOG_URL?: string;
-  /** Optional canonical public Home Template Tendril URL (pinned via OFFICIAL_HOME_TEMPLATE_LOG_ID). */
-  OFFICIAL_HOME_TEMPLATE_URL?: string;
-  /** Optional 64-hex pinned logId of the canonical public Home Template Tendril. */
-  OFFICIAL_HOME_TEMPLATE_LOG_ID?: string;
   /** Optional explicit pin for the log that signs official Home bundle upgrades. */
   OFFICIAL_RELEASE_CHANNEL_LOG_ID?: string;
   /** Public RPC endpoint of the pinned release log. */

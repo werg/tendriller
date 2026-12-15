@@ -207,6 +207,8 @@ export async function homeCommand(workspace, args, flags, { signal, attach = att
     });
     const client = await workspace.client();
     const pointer = await client.home.set({ pageId: created.id, ...(org ? { org } : {}) }, { signal }).catch(err => ({ warning: err.message }));
+    if (pointer?.warning) return { ...created, scope: org ? `org:${org}` : 'account', pointerWarning: pointer.warning,
+      next: `Open the owner link and sign in. The page exists. Finish account setup with tendril home set ${slug}${org ? ' --org ' + org : ''} and verify using tendril home show.` };
     return { ...created, scope: org ? `org:${org}` : 'account', ...(pointer?.home ? { home: pointer.home } : { pointerWarning: pointer?.warning }) };
   }
   if (action === 'set') {

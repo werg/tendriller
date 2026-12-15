@@ -123,30 +123,16 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
     }));
   }
 
-  const officialHomeUrl = t.env.OFFICIAL_HOME_TEMPLATE_URL?.trim() || null;
-  const officialHomeLogId = t.env.OFFICIAL_HOME_TEMPLATE_LOG_ID?.trim() || null;
-  const upstreamSpec = officialHomeUrl
-    ? {
-        name: 'official-home',
-        kind: 'tendril',
-        url: officialHomeUrl,
-        ...(officialHomeLogId && /^[0-9a-f]{64}$/u.test(officialHomeLogId) ? { logId: officialHomeLogId } : {}),
-        branch: 'main',
-        ...(manifest.version ? { version: manifest.version } : {}),
-        ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
-        ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),
-        policy: 'prompt',
-      }
-    : {
-        name: 'official-home',
-        kind: 'home-bundle',
-        url: `${baseOrigin}/_tendril/home-bundle/manifest.json`,
-        ...(releaseChannel ? { releaseChannel, releaseKey: 'template/home' } : {}),
-        ...(manifest.version ? { version: manifest.version } : {}),
-        ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
-        ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),
-        policy: 'prompt',
-      };
+  const upstreamSpec = {
+    name: 'official-home',
+    kind: 'home-bundle',
+    url: `${baseOrigin}/_tendril/home-bundle/manifest.json`,
+    ...(releaseChannel ? { releaseChannel, releaseKey: 'template/home' } : {}),
+    ...(manifest.version ? { version: manifest.version } : {}),
+    ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
+    ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),
+    policy: 'prompt',
+  };
 
   const configObj: Record<string, unknown> = {
     applicationId: appId,

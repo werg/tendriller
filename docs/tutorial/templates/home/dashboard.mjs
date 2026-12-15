@@ -853,6 +853,7 @@ for (const [id, label, ic] of [
   ['pages', 'Pages', 'home'],
   ['templates', 'Templates', 'layers'],
   ['repositories', 'Repositories', 'branch'],
+  ['releases', 'Releases', 'layers'],
   ['unlock', 'Device access', 'devices'],
   ['team', 'Team & members', 'users'],
   ['account', 'Account & billing', 'sliders'],
@@ -861,7 +862,7 @@ for (const [id, label, ic] of [
     type: 'button',
     role: 'tab',
     'aria-selected': String(id === activeTab),
-    hidden: id === 'account' || id === 'team',
+    hidden: id === 'account' || id === 'team' || id === 'releases',
     onclick: () => switchTab(id),
   }, icon(ic), el('span', label), id === 'pages' ? pagesTabCount : null);
   tabButtons[id] = btn;
@@ -887,6 +888,7 @@ const noticesBannerSlot = el('div.home-card-stack');
 const heroSlot = el('div');
 const pagesWrap = el('div.home-card-stack');
 const extraPagesSlot = el('div.home-card-stack');
+const releasesWrap = el('div.home-card-stack', { hidden: true });
 const repositoriesWrap = el('div.home-card-stack', { hidden: true });
 const templatesWrap = el('div.home-card-stack', { hidden: true });
 const unlockWrap = el('div.home-card-stack', { hidden: true });
@@ -894,7 +896,7 @@ const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -1076,6 +1078,13 @@ function switchTab(next) {
   activeTab = next;
   for (const [id, btn] of Object.entries(tabButtons)) btn.setAttribute('aria-selected', String(id === next));
   pagesWrap.hidden = next !== 'pages';
+  releasesWrap.hidden = next !== 'releases';
+  if (next === 'releases' && scopeParam.startsWith('team:') && !releasesWrap.childNodes.length) {
+    releasesWrap.textContent = 'Opening release dashboard…';
+    void import('./release-report.mjs')
+      .then(({ mountTeamReleases }) => mountTeamReleases(releasesWrap, scopeParam.slice(5)))
+      .catch(error => { releasesWrap.textContent = error.message; });
+  }
   repositoriesWrap.hidden = next !== 'repositories';
   if (next === 'repositories' && session) void import('./repositories.mjs')
     .then(({ renderRepositories }) => renderRepositories(repositoriesWrap, session))
@@ -2837,6 +2846,7 @@ try {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
   scopeParam = configuration?.params?.scope || 'account';
+  tabButtons.releases.hidden = !scopeParam.startsWith('team:');
   document.getElementById('personal-home-recovery').hidden = scopeParam !== 'account';
   const bootTeamSlug = configuration?.params?.teamSlug || (scopeParam.startsWith('team:') ? scopeParam.slice('team:'.length) : '');
   shell.setSubtitle(

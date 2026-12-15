@@ -451,7 +451,7 @@ export async function pageSource(root, slug) {
   if (instance?.format === INSTANCE_FORMAT) {
     const templateRepo = instance.templateRepo ?? instance.session?.repo ?? undefined;
     const template = await loadTemplate(root, instance.template, { repoRoot: templateRepo });
-    return { kind: 'instance', directory: template.codeDirectory, output: join(root, 'pages', slug, 'dist'), instance, template, manifest: null };
+    return instanceSource(template, instance, join(root, 'pages', slug, 'dist'));
   }
   const directory = join(root, 'pages', slug);
   const manifest = await readJson(join(directory, PAGE_MANIFEST_FILE), true);
@@ -503,13 +503,22 @@ export async function importSharedKitModule(root, subpath) {
   }
 }
 
+// A template instance stores only its inputs. Its build declaration lives with
+// the template code, including when a Git commit supplies the instance.
+async function instanceSource(template, instance, output) {
+  const directory = template.codeDirectory;
+  const manifest = await readJson(join(directory, PAGE_MANIFEST_FILE), true);
+  return { kind: 'instance', directory, output, instance, template,
+    manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null };
+}
+
 async function pageSourceForDir(root, slug, dir) {
   const defaultDir = join(root, 'pages', slug);
   if (resolve(dir) === resolve(defaultDir)) return pageSource(root, slug);
   const instance = await readJson(join(dir, INSTANCE_FILE), true);
   if (instance?.format === INSTANCE_FORMAT) {
     const template = await loadTemplate(root, instance.template);
-    return { kind: 'instance', directory: template.codeDirectory, output: join(defaultDir, 'dist'), instance, template, manifest: null };
+    return instanceSource(template, instance, join(defaultDir, 'dist'));
   }
   const manifest = await readJson(join(dir, PAGE_MANIFEST_FILE), true);
   const origin = await readJson(join(dir, 'origin.json'), true);

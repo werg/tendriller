@@ -23,10 +23,11 @@ both streams and the real verification client. Never reuse test identities.
 | Page UI | A publish operation on that page log. Its encrypted branches retain their own membership rules. |
 | Reducers | A rule authorized by the page owner and a running follower for the applicable package keys, or explicit local administration. |
 
-This first channel covers distribution artifacts only. It does not publish
-`std/*`, `pkg/*`, or application templates. Do not promise automatic page updates
-until those entries, compatible migrations and a follower are running. A
-workspace pin alone never changes a page log.
+The same cut publishes `template/home` with the Home tree and manifest hash.
+Templates provide source, parameters and customization. Releases authorize
+an exact build for each environment. Other templates, `std/*` and `pkg/*`
+still need their own entries. A workspace pin alone never changes a page log.
+Verify the follower and migration policy before promising automatic updates.
 
 ## Establish the trust root
 
@@ -60,10 +61,8 @@ workspace pin alone never changes a page log.
    ending in `/_tendril/log`. The workflow chooses the view by environment
    and checks the sealed manifest before the first deployment write. Distribute
    the pin independently to clients as described in [the CLI guide](tools/CLI.md).
-   Keep the Worker's `OFFICIAL_RELEASE_CHANNEL_*` settings separate. Those
-   settings select a feed for Home templates and advisories, including a
-   required `template/home` tree and manifest hash. A distribution-only
-   channel cannot serve that feed.
+   The deploy script derives the Worker's `OFFICIAL_RELEASE_CHANNEL_*` settings
+   from the same pin and environment. The steward uses the channel when set.
    Never acquire the initial pin from the same untrusted download it will verify.
 
 ## Maintainer console
@@ -80,7 +79,10 @@ separate. Use an independently verified copy of the exact manifest.
 release() { node scripts/release-console.mjs ~/.release/device.json dist/manifest.json "$@"; }
 release status staging
 release stage staging
-# Wait for independent builders to record their own results.
+# On each enrolled builder, independently build and seal the same commit.
+# Use the builder's own checkout and device file for this command.
+release attest staging
+# Back on a maintainer device
 release status staging
 release prepare staging staging.json
 # On each maintainer's device, use the same draft and a different vote file.
@@ -101,7 +103,28 @@ Drafts expire after five minutes. Use fresh filenames for a retry. Publishing
 checks the result through the deployment reader. If that check fails after
 submission, verify the live channel before issuing another publication.
 The console does not build, review staging on your behalf or deploy a host.
-Builder and reviewer actions still use the APIs below.
+
+The unattended builder command verifies the local sealed deployment, its
+source tree, artifacts and staged hashes before recording any claims. Run
+it only on outputs produced by that builder. Downloading and restoring
+someone else’s archive cannot establish independent reproduction.
+
+### Open Releases from Team Home
+
+Add `teamSlug` (for example `tendriller`) and `teamHomeOrigin` (the exact
+HTTPS origin of the team page, without a path or trailing slash) to the
+private device file. Optionally add `targets.staging` and `targets.production`
+as HTTPS origins. The dashboard compares each host's reported commit with
+the candidate. Check the actual deployment and staging tests separately.
+
+Run `release serve` on that device. In Team Home open Releases and connect.
+Check the new window is at `http://127.0.0.1:8792` before entering the code
+printed by the terminal. Keep the code in the local window. Only a public
+status report goes back to Home. Review the commit, hashes, builder counts
+and outstanding votes in the local window before acting. Enrolled reviewers
+can record a staging verdict there. Exchange only public drafts and detached
+votes between devices. Stop the console when finished.
+
 
 ### Recover the release log's source repository
 
@@ -125,7 +148,7 @@ A compromised maintainer still requires quorum recovery as described below.
 
 1. Push the exact commit to a proposal branch of the release log's `source`
    topic and approve its merge into `main` using [protected merges](PROTECTED_MERGES.md).
-   The setup seals the source binding. Every signer checks the pinned server,
+   The setup seals both source and release bindings. Every signer checks the pinned server,
    the enrolling maintainer and the current main commit before signing. The service
    workflow produces a `channel-candidate` review artifact. Recompute it with
    `node scripts/release-channel.mjs plan dist/manifest.json`. This step only
@@ -158,22 +181,20 @@ A compromised maintainer still requires quorum recovery as described below.
 
 ## Operational limits and recovery
 
-The operator console currently administers service operations. It does not
-enroll release signers. Organization Home can provide the approval UI once
-its device enrollment is bound to the reviewed roster. Keep billing, system
-administration and release signatures separate. Environment review adds a
-deployment check and cannot substitute for the log quorum.
+To replace a maintainer, first recover source control if the departing
+maintainer owns protected main. In the local Releases window admit the
+verified replacement public key as an administrator. Prepare the replacement
+draft and have the outgoing quorum independently review and endorse that
+same draft. Collect the votes, apply the rotation and distribute the new
+public policy. Each signer checks the chain from the pinned genesis. Keep
+the device store and its rotation journal together across restarts.
 
-The signer library is for the initial authority sequence. Treat any roster
-change or lost key as a stop condition until a reviewed quorum rotation,
-recovery drill and client continuity check have completed. A log administrator
-can change the reducer configuration today. The signer checks the local
-roster and refuses drift. Requiring quorum for policy edits in the reducer
-itself and supporting a reviewed rotation chain in this publisher remain
-necessary before unattended administration. The deployment check uses a fresh
-reader per job. Persist a monotonic verified cut across runners before relying
-on it for cross-run rollback detection. Keep the existing deployment ancestry
-and manifest checks enabled.
+Roster size and threshold stay fixed. Repeat staging, build evidence and
+approvals after a rotation. Rotation changes release signing rights only.
+Review log membership and finality keys separately, including removal of
+the former administrator. Losing the outgoing quorum blocks rotation.
+A fresh deployment reader checks each job. Cross-run rollback detection
+still requires durable verified cuts. Keep deployment ancestry checks enabled.
 
 ## Extending protected merges to other operations
 
@@ -182,7 +203,7 @@ approval service. The distribution bootstrap still requires three maintainer
 keys for quorum publishing. The wider action policy below remains a design. The existing [passkey unlock](PASSKEY_UNLOCK.md)
 derives page keys and grants no per-action release approval.
 
-Personal Home presents the project, proposed change, evidence and decision
+Team Home presents the project, proposed change, evidence and decision
 history. Keep the public release authority in its own log so consumers can
 verify it without access to Home. An owner can opt a Tendril into the same
 policy for specific actions such as publishing a branch, adding an administrator

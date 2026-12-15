@@ -7,19 +7,21 @@ import { ReleaseChannelClient } from '@chronolog/pack';
 import { computeGenesisLogId, createLogIdentity, LogApplicationSession } from '@chronolog/peer-session';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { connectReleaseChannel } from '../session/release-channel.mjs';
+import { publishHomeTree } from './release-home.mjs';
 import { verifyDeployment } from './release-channel.mjs';
 import { checkAuthority, releasePolicy, prepareCut, publishReviewedCut, reviewDistribution, signReviewedCut } from './release-authority.mjs';
 
 export function releaseSummary({ items, status }) {
   const matches = items.length === Object.keys(status.builderParityByKey).length &&
-    items.every(item => status.builderParityByKey[item.key]?.agreedHash === item.sha256);
+    items.every(item => status.builderParityByKey[item.key]?.agreedHash === (item.sha256 ?? item.treeRoot.slice(11)));
   const lines = [
     'Source ' + items[0].commitSha + '   Version ' + JSON.stringify(items[0].version),
     'Candidate ' + status.candidateId,
-    ...items.map(({ key, sha256 }) => {
+    ...items.map(({ key, sha256, treeRoot }) => {
+      const digest = sha256 ?? treeRoot.slice(11);
       const row = status.builderParityByKey[key];
-      const count = row?.agreedHash === sha256 ? row.matchingBuilders : 0;
-      return key + '  ' + count + '/' + status.minBuilders + ' matching builds  ' + sha256;
+      const count = row?.agreedHash === digest ? row.matchingBuilders : 0;
+      return key + '  ' + count + '/' + status.minBuilders + ' matching builds  ' + digest;
     }),
     'Staging reviews   ' + status.passedAuditors.length + ' passed, ' + status.missingVerifiers.length +
       ' missing, ' + status.failedAuditors.length + ' failed',
@@ -37,8 +39,21 @@ export function releaseSummary({ items, status }) {
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
 const save = (file, data) => writeFile(file, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 
+// The builder runs in an isolated checkout with its own sealed outputs.
+export async function attestBuild(client, items, status, root = process.cwd()) {
+  const { verifyRestoredDeployment } = await import('./deployment-bundle.mjs');
+  verifyRestoredDeployment(root, items[0].sha256);
+  if (Object.keys(status.builderParityByKey).length !== items.length ||
+      items.some(item => status.builderParityByKey[item.key]?.agreedHash !== (item.sha256 ?? item.treeRoot.slice(11))))
+    throw Error('Staged entries differ from the independently built release');
+  for (const item of items) {
+    await client.recordBuild({ commitSha: item.commitSha, candidateId: status.candidateId,
+      key: item.key, artifactHash: item.sha256 ?? item.treeRoot.slice(11) });
+  }
+}
+
 export async function releaseAction({ client, host, signer, pin, bytes, action, stream, files, confirm,
-  report = console.log, transport }) {
+  report = console.log, transport, homeFolder }) {
   if (stream === 'source' && ['request', 'recover'].includes(action)) {
     const expected = await checkAuthority(client, pin);
     if (!expected.maintainers.includes(signer.publicKeyHex) || signer.publicKeyHex !== client.session.publicKeyHex)
@@ -68,11 +83,19 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
   review.candidateId = status.candidateId;
   report('Release log ' + pin.logId + '\n' + releaseSummary(distribution));
   if (action === 'status') return;
+  if (action === 'attest') {
+    if (stream !== 'staging' || files.length || !distribution.expected.builders.includes(signer.publicKeyHex) ||
+        client.session.publicKeyHex !== signer.publicKeyHex) throw Error('Use an enrolled builder on staging');
+    await attestBuild(client, items, status);
+    report('Recorded matching build for ' + status.candidateId);
+    return;
+  }
   if (!pin.policy.maintainers.includes(signer.publicKeyHex)) throw Error('Use an enrolled maintainer device');
   const [file, ...rest] = files;
   if (action === 'stage') {
     if (stream !== 'staging' || files.length) throw Error('Stage only into staging');
     await confirm('stage ' + items[0].sha256);
+    await publishHomeTree(client.session, items.find(e => e.key === 'template/home'), homeFolder);
     await client.stage('channel/staging', items);
     report('Staged locally. Check status and collect independent builds before publication.');
     return;
@@ -82,7 +105,8 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
       throw Error('Production approval requires matching builds and successful staging reviews');
     // Match all staging entries, including the manifest, before voting.
     await prepareCut(client, review, 'staging', Date.now());
-    await verifyDeployment(bytes, 'staging', pin, transport);
+    const staging = await verifyDeployment(bytes, 'staging', pin, transport);
+    if (staging.authoritySeq !== distribution.expected.authoritySeq) throw Error('Republish staging under the current quorum');
     await confirm('approve ' + status.candidateId);
     await client.approve({ commitSha: items[0].commitSha, candidateId: status.candidateId });
     report('Promotion vote submitted. Check status before preparing production.');
@@ -123,10 +147,10 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
   throw Error('Use prepare DRAFT, sign DRAFT VOTE or publish DRAFT VOTE... with a quorum');
 }
 
-const usage = 'node scripts/release-console.mjs DEVICE.json manifest.json status|stage|approve|prepare|sign|publish staging|production [DRAFT [VOTE...]]\nnode scripts/release-console.mjs DEVICE.json replacements.json request|recover source REQUEST_OR_SIGNATURE';
+const usage = 'node scripts/release-console.mjs DEVICE.json manifest.json serve\nnode scripts/release-console.mjs DEVICE.json manifest.json status|stage|attest|approve|prepare|sign|publish staging|production [DRAFT [VOTE...]]\nnode scripts/release-console.mjs DEVICE.json replacements.json request|recover source REQUEST_OR_SIGNATURE';
 async function main([config, manifest, action, stream, ...files]) {
   if (config === '--help') { console.log(usage); return; }
-  if (!stream) throw Error(usage);
+  if (!stream && action !== 'serve') throw Error(usage);
   if ((await stat(config)).mode & 0o077) throw Error('Use a private device configuration with mode 0600');
   const pin = await json(config);
   process.umask(0o077);
@@ -139,6 +163,12 @@ async function main([config, manifest, action, stream, ...files]) {
   let session;
   try {
     session = await LogApplicationSession.open({ genesis: pin.genesis, identity: signer, store, host, syncIntervalMs: 0 });
+    if (action === 'serve') {
+      const { serveDashboard } = await import('./release-dashboard.mjs');
+      return await serveDashboard({ client: new ReleaseChannelClient(session), host, signer, journal: pin.store,
+        pin: { logUrl: pin.logUrl, logId: pin.logId, policy: pin.policy, targets: pin.targets, teamSlug: pin.teamSlug, teamHomeOrigin: pin.teamHomeOrigin },
+        bytes: await readFile(manifest) });
+    }
     const confirm = async phrase => {
       if (!process.stdin.isTTY) throw Error('A maintainer must confirm in an interactive terminal');
       const terminal = createInterface({ input: process.stdin, output: process.stdout });
