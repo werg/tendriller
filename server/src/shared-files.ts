@@ -2,13 +2,19 @@
 //
 // Pages of one host publish many identical files (a template's bundles, its games and media): R2
 // holds each once, under `shared/files/v1/<sha256>`, written only after the bytes were checked
-// against the hash. A page that publishes a file the host already holds sends nothing: its
-// `log/assets` probe takes a reference and answers the file as held. The page keeps its own
-// `stored_files` row (counted against its storage and its account as before, and collected with
-// its versions), and a row in D1 `shared_file_refs`; the bytes are deleted when the last page lets
-// go. D1 orders a page taking a reference against the last page letting go: a reference is taken
-// only of a file that is not being deleted, and a file is marked for deletion only while no page
-// refers to it.
+// against the hash. The page keeps its own `stored_files` row (counted against its storage and its
+// account as before, and collected with its versions), and a row in D1 `shared_file_refs`; the
+// bytes are deleted when the last page lets go. D1 orders a page taking a reference against the
+// last page letting go: a reference is taken only of a file that is not being deleted, and a file
+// is marked for deletion only while no page refers to it.
+//
+// A probe never tells a page what another account's private pages hold. A page's `log/assets`
+// probe takes the host's copy without the bytes only of a file its caller can already read by
+// construction (`adoptable`): one a page published openly (`public`), or one a reference of the
+// caller's own holds (the caller's account sent or took it for one of its pages, and that
+// reference keeps the copy alive whatever other pages do). Every other file is answered missing
+// whether the host holds it or not, and its upload writes the bytes either way: the host still
+// keeps one copy, and only the upload's bandwidth is spent.
 //
 // Pages stored their files under `t/<page>/files/<sha256>` before: a read falls back to that copy.
 import type { Env } from './env';
@@ -27,30 +33,49 @@ const IN_CHUNK = 90;
 /** An unreferenced file younger than this is left to its writer (it may be between steps). */
 export const SHARED_FILE_GRACE_MS = 60 * 60_000;
 
-/** Which of `hashes` the host holds whole, with their sizes and screening scores. */
-export async function heldSharedFiles(env: Env, hashes: readonly string[]): Promise<Map<string, SharedFile>> {
+/**
+ * Who sent or took a file for a page: its account (`acct:<id>`), or an agent no account has
+ * claimed (`agent:<id>`). `null` (a fork's copy, the host's own files) adopts only public files.
+ */
+export type FilePrincipal = string | null;
+export const accountPrincipal = (accountId: string): string => `acct:${accountId}`;
+
+/** A file `principal` may take without sending it: public, or held by a reference of its own. */
+const ADOPTABLE = `f.state = 'ready' AND (f.public = 1 OR EXISTS (SELECT 1 FROM shared_file_refs o WHERE o.hash = f.hash AND o.principal = ?))`;
+
+/**
+ * Which of `hashes` `principal` may take from the host without sending them (`ADOPTABLE`), with
+ * their sizes and screening scores. A file another account's private page holds is not among them.
+ */
+export async function adoptableSharedFiles(env: Env, hashes: readonly string[], principal: FilePrincipal): Promise<Map<string, SharedFile>> {
   const held = new Map<string, SharedFile>();
   const unique = [...new Set(hashes)];
   for (let i = 0; i < unique.length; i += IN_CHUNK) {
     const part = unique.slice(i, i + IN_CHUNK);
-    const rows = await env.ACCOUNTS.prepare(`SELECT hash, size, risk_score FROM shared_files WHERE state = 'ready' AND hash IN (${part.map(() => '?').join(',')})`)
-      .bind(...part).all<{ hash: string; size: number; risk_score: number }>();
+    const rows = await env.ACCOUNTS.prepare(`SELECT f.hash, f.size, f.risk_score FROM shared_files f WHERE ${ADOPTABLE} AND f.hash IN (${part.map(() => '?').join(',')})`)
+      .bind(principal ?? '', ...part).all<{ hash: string; size: number; risk_score: number }>();
     for (const row of rows.results) held.set(row.hash, { hash: row.hash, size: row.size, riskScore: row.risk_score });
   }
   return held;
 }
 
 /**
- * Take `tid`'s reference to `file`. `ready`: the host holds the bytes. `writing`: the caller stores
- * them under `sharedFileKey`, then calls `sharedFileStored`. `absent` (only with `onlyHeld`): the
- * host does not hold them, and no reference was taken. `busy`: they are being deleted; ask again.
+ * Take `tid`'s reference to `file` for `principal`. `ready`: the host holds the bytes. `writing`:
+ * the caller stores them under `sharedFileKey`, then calls `sharedFileStored`. `absent` (only with
+ * `onlyHeld`): `principal` may not take the file without its bytes (`ADOPTABLE`, checked in the
+ * same statement as the reference is taken), or the host does not hold it; no reference was
+ * taken. `busy`: they are being deleted; ask again.
  */
-export async function takeSharedFile(env: Env, tid: string, file: SharedFile, { onlyHeld = false, now = Date.now() } = {}): Promise<'ready' | 'writing' | 'absent' | 'busy'> {
+export async function takeSharedFile(env: Env, tid: string, file: SharedFile,
+  { onlyHeld = false, principal = null, now = Date.now() }: { onlyHeld?: boolean; principal?: FilePrincipal; now?: number } = {}): Promise<'ready' | 'writing' | 'absent' | 'busy'> {
   const statements = [
     ...(onlyHeld ? [] : [env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_files (hash, size, risk_score, state, created_at) VALUES (?, ?, ?, 'writing', ?)`)
       .bind(file.hash, file.size, file.riskScore, now)]),
-    env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id) SELECT ?, ? WHERE EXISTS
-      (SELECT 1 FROM shared_files WHERE hash = ? AND ${onlyHeld ? "state = 'ready'" : "state != 'deleting'"})`).bind(file.hash, tid, file.hash),
+    onlyHeld
+      ? env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id, principal) SELECT ?, ?, ? WHERE EXISTS
+          (SELECT 1 FROM shared_files f WHERE f.hash = ? AND ${ADOPTABLE})`).bind(file.hash, tid, principal, file.hash, principal ?? '')
+      : env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id, principal) SELECT ?, ?, ? WHERE EXISTS
+          (SELECT 1 FROM shared_files WHERE hash = ? AND state != 'deleting')`).bind(file.hash, tid, principal, file.hash),
     env.ACCOUNTS.prepare(`SELECT f.size, f.state, EXISTS (SELECT 1 FROM shared_file_refs r WHERE r.hash = f.hash AND r.page_id = ?) AS referenced
       FROM shared_files f WHERE f.hash = ?`).bind(tid, file.hash),
   ];
@@ -62,6 +87,18 @@ export async function takeSharedFile(env: Env, tid: string, file: SharedFile, { 
     throw new HttpError(422, 'digest_size_mismatch', 'Stored content has a different size');
   }
   return row.state === 'ready' ? 'ready' : 'writing';
+}
+
+/**
+ * Files a page published openly (a release anyone may read): any page may take them without
+ * sending them. Never unset: what was public stays known.
+ */
+export async function markPublicFiles(env: Env, hashes: readonly string[]): Promise<void> {
+  const unique = [...new Set(hashes)];
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const part = unique.slice(i, i + IN_CHUNK);
+    await env.ACCOUNTS.prepare(`UPDATE shared_files SET public = 1 WHERE public = 0 AND hash IN (${part.map(() => '?').join(',')})`).bind(...part).run();
+  }
 }
 
 /** The bytes of `hash` are stored under `sharedFileKey`: other pages may take them. */
@@ -114,7 +151,11 @@ export async function storedFileObject(env: Env, tid: string, hash: string, opti
   return (await env.FILES.get(sharedFileKey(hash), options)) ?? env.FILES.get(pageFileKey(tid, hash), options);
 }
 
-/** `immutableObject` of a page's stored file, read as `storedFileObject` reads it. */
+/**
+ * `immutableObject` of a page's stored file, read as `storedFileObject` reads it. Its edge cache
+ * entry is the page's own (as when each page kept its own copy), so a read is no probe of what
+ * other pages read; only an open publication's (`sharedPublicContent`) is shared by hash.
+ */
 export async function storedFileImmutable(env: Env, tid: string, hash: string, options: Parameters<typeof immutableObject>[2] = {}): Promise<Response | null> {
-  return (await immutableObject(env, sharedFileKey(hash), options)) ?? immutableObject(env, pageFileKey(tid, hash), options);
+  return (await immutableObject(env, sharedFileKey(hash), { ...options, cacheScope: pageFileKey(tid, hash) })) ?? immutableObject(env, pageFileKey(tid, hash), options);
 }

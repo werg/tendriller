@@ -1,23 +1,29 @@
-// The host's one copy of each publication file (server/src/shared-files.ts): a second page that
-// publishes a file the host holds for another page sends none of it, serves it, and keeps its own
-// reference; the copy outlives every page but the last that refers to it.
+// The host's one copy of each publication file (server/src/shared-files.ts): a second page of the
+// same account that publishes a file the host holds sends none of it, serves it, and keeps its own
+// reference; the copy outlives every page but the last that refers to it. A page of another
+// account learns nothing of a private page's files: it is asked for the bytes as if the host held
+// none, and its upload does the same work either way; only openly published files are shared unsent.
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import {
   LogApplicationSession, MemoryBytesStore, QuickJsSandbox, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
+import { createAuthorityFact } from '@chronolog/peer-session';
 import { preparePublication } from '../../session/publication.mjs';
 import { deleteUnreferencedContent, servedVersion, storeContent } from '../src/files';
-import { releasePageFiles, sharedFileKey, sweepSharedFiles, takeSharedFile } from '../src/shared-files';
-import { create, inDO, req, type Handle } from './helpers';
+import { releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeSharedFile } from '../src/shared-files';
+import { api, create, createPage, inDO, req, type Handle } from './helpers';
 
 type Prepared = Awaited<ReturnType<typeof preparePublication>>;
 
-async function openPageLog(h: Handle) {
+/** The page's log, opened by its owner; `open`: anyone may read the page. */
+async function openPageLog(h: Handle, { open = false } = {}) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity({ accountId: h.account! });
   const genesis = await createLog(host, { creator: owner });
+  if (open) expect(await host.submitAuthorityFact(genesis.logId, createAuthorityFact({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(),
+    assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] }))).toMatchObject({ ok: true });
   return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 }
@@ -27,6 +33,16 @@ const assets = async (h: Handle, body: unknown) => {
   expect(response.status).toBe(200);
   return response.json() as Promise<{ missing?: string[]; stored?: number }>;
 };
+/** `log/assets` through the page's agent API (an agent its account claimed). */
+const agentAssets = async (h: Handle, body: unknown) => {
+  const response = await api(h, 'POST', 'log/assets', body);
+  expect(response.status).toBe(200);
+  return response.json() as Promise<{ missing?: string[]; stored?: number }>;
+};
+/** A second page of `h`'s account, created by its claimed agent. */
+const sibling = (h: Handle) => createPage({ token: h.token, agent: h.agent });
+const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+const sha = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
 const typedAssets = (release: Prepared) => release.assets.map((asset: { hash: string; bytes: string }) =>
   ({ ...asset, type: release.files.find((file: { hash: string }) => file.hash === asset.hash)!.type }));
 const releaseFiles = (release: Prepared) => Object.fromEntries(release.files.map((f: { path: string; hash: string; size: number; type: string }) =>
@@ -38,8 +54,9 @@ const unique = (label: string) => new TextEncoder().encode(`${label} ${crypto.ra
 const bytesOf = (bytes: Uint8Array) => bytes.slice().buffer as ArrayBuffer;
 
 describe('shared publication files', () => {
-  it('a second page publishing the same files sends none of them, serves them and holds its own reference', async () => {
-    const [first, second] = [await create(), await create()];
+  it('a second page of the same account publishing the same files sends none of them, serves them and holds its own reference', async () => {
+    const second = await create();
+    const first = await sibling(second);
     const media = unique('media');
     const release = await preparePublication([
       { path: 'index.html', bytes: new TextEncoder().encode('<!doctype html><title>Shared</title><script src="media.js"></script>') },
@@ -48,9 +65,9 @@ describe('shared publication files', () => {
     const hashes = release.assets.map((a: { hash: string }) => a.hash);
     const mediaHash = release.files.find((f: { path: string }) => f.path === 'media.js')!.hash;
 
-    // The first page lacks every file and sends them; the host keeps one copy
-    expect((await assets(first, { have: hashes })).missing!.sort()).toEqual([...hashes].sort());
-    expect((await assets(first, { assets: typedAssets(release) })).stored).toBe(hashes.length);
+    // The first page (through the account's agent) lacks every file and sends them; the host keeps one copy
+    expect((await agentAssets(first, { have: hashes })).missing!.sort()).toEqual([...hashes].sort());
+    expect((await agentAssets(first, { assets: typedAssets(release) })).stored).toBe(hashes.length);
     expect(await env.FILES.head(sharedFileKey(mediaHash))).not.toBeNull();
     expect(await env.FILES.head(`t/${first.id}/files/${mediaHash}`)).toBeNull();
 
@@ -75,8 +92,8 @@ describe('shared publication files', () => {
     const [first, second, third] = [await create(), await create(), await create()];
     const bytes = unique('kept');
     const { hash } = await inDO(first.id, t => storeContent(t, bytesOf(bytes), 'text/plain'));
-    expect((await assets(second, { have: [hash] })).missing).toEqual([]);
-    expect((await assets(third, { have: [hash] })).missing).toEqual([]);
+    await inDO(second.id, t => storeContent(t, bytesOf(bytes), 'text/plain'));
+    await inDO(third.id, t => storeContent(t, bytesOf(bytes), 'text/plain'));
     expect(await refs(hash)).toEqual([first.id, second.id, third.id].sort());
 
     // The first page lets go (nothing of it is published): the others still read the copy
@@ -101,7 +118,8 @@ describe('shared publication files', () => {
     const { hash } = await inDO(first.id, t => storeContent(t, bytesOf(unique('deleting')), 'text/plain'));
     // As a page that let go last and stopped between marking the copy and deleting its bytes
     await env.ACCOUNTS.prepare('DELETE FROM shared_file_refs WHERE hash = ?').bind(hash).run();
-    await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'deleting' WHERE hash = ?`).bind(hash).run();
+    // (public, so that only its deletion keeps another page from taking it unsent)
+    await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'deleting', public = 1 WHERE hash = ?`).bind(hash).run();
     expect((await assets(second, { have: [hash] })).missing).toEqual([hash]);
     expect(await refs(hash)).toEqual([]);
     expect(await inDO(second.id, t => t.db.one('SELECT 1 AS x FROM stored_files WHERE hash = ?', hash))).toBeNull();
@@ -130,5 +148,82 @@ describe('shared publication files', () => {
     // Letting go deletes the page's own copy too
     await inDO(h.id, t => deleteUnreferencedContent(t, hash));
     expect(await env.FILES.head(`t/${h.id}/files/${hash}`)).toBeNull();
+  });
+
+  it('a page of another account learns nothing of a private page\'s file: it is asked for the bytes either way, and its upload does the same work', async () => {
+    const owner = await create(), other = await create();
+    const ownerSibling = await sibling(owner);
+    const secret = unique('private'), absent = unique('never stored');
+    const [secretHash, absentHash] = [await sha(secret), await sha(absent)];
+    await inDO(owner.id, t => storeContent(t, bytesOf(secret), 'text/plain', { principal: `acct:${owner.account}` }));
+
+    // Held for another account's private page, or not held at all: the same answer, and no reference
+    expect((await assets(other, { have: [secretHash, absentHash] })).missing!.sort()).toEqual([secretHash, absentHash].sort());
+    expect(await refs(secretHash)).toEqual([owner.id]);
+    expect(await inDO(other.id, t => t.db.one('SELECT 1 AS x FROM stored_files WHERE hash = ?', secretHash))).toBeNull();
+    // The owner's own account takes it unsent
+    expect((await agentAssets(ownerSibling, { have: [secretHash] })).missing).toEqual([]);
+
+    // The other page sends the bytes; the host writes them as it would a file it lacked, and keeps one copy
+    const before = (await env.FILES.head(sharedFileKey(secretHash)))!.uploaded.getTime();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect((await assets(other, { assets: [{ hash: secretHash, bytes: base64(secret), type: 'text/plain' }] })).stored).toBe(1);
+    expect((await env.FILES.head(sharedFileKey(secretHash)))!.uploaded.getTime()).toBeGreaterThan(before);
+    expect(await env.FILES.head(`t/${other.id}/files/${secretHash}`)).toBeNull();
+    expect(await refs(secretHash)).toEqual([owner.id, ownerSibling.id, other.id].sort());
+    expect(new Uint8Array(await (await storedFileObject(env, other.id, secretHash))!.arrayBuffer())).toEqual(secret);
+
+    // A reference that is gone is no way to ask: once the owner's pages let go, the copy the other
+    // page keeps is not the owner's to take unsent
+    await inDO(owner.id, t => deleteUnreferencedContent(t, secretHash));
+    await inDO(ownerSibling.id, t => deleteUnreferencedContent(t, secretHash));
+    expect(await refs(secretHash)).toEqual([other.id]);
+    expect((await assets(owner, { have: [secretHash] })).missing).toEqual([secretHash]);
+    expect(await takeSharedFile(env, owner.id, { hash: secretHash, size: secret.byteLength, riskScore: 0 }, { onlyHeld: true, principal: `acct:${owner.account}` })).toBe('absent');
+    expect(await refs(secretHash)).toEqual([other.id]);
+  });
+
+  it('a file an open page released is taken unsent by any page; one it only uploaded is not', async () => {
+    const open = await create(), other = await create();
+    const released = unique('released'), unreleased = unique('uploaded ahead');
+    const release = await preparePublication([
+      { path: 'index.html', bytes: new TextEncoder().encode('<!doctype html><title>Open</title>') },
+      { path: 'media.js', bytes: released },
+    ]);
+    const mediaHash = release.files.find((f: { path: string }) => f.path === 'media.js')!.hash;
+    const unreleasedHash = await sha(unreleased);
+    expect((await assets(open, { assets: [...typedAssets(release), { hash: unreleasedHash, bytes: base64(unreleased), type: 'text/plain' }] })).stored).toBe(3);
+    // Uploaded, not yet released: private still
+    expect((await assets(other, { have: [mediaHash, unreleasedHash] })).missing!.sort()).toEqual([mediaHash, unreleasedHash].sort());
+
+    const app = await openPageLog(open, { open: true });
+    try {
+      await app.publishRelease({ entry: 'index.html', files: releaseFiles(release), treeRoot: release.treeRoot });
+      const version = await inDO(open.id, t => servedVersion(t, 'main'));
+      expect((await req(`${open.page_url}_publications/${version}/media.js`)).status).toBe(200);
+    } finally { await app.close(); }
+    // Released openly: public; the file it only uploaded is not
+    expect((await assets(other, { have: [mediaHash, unreleasedHash] })).missing).toEqual([unreleasedHash]);
+    expect(await refs(mediaHash)).toEqual([open.id, other.id].sort());
+  }, 120_000);
+
+  it('a page\'s read of a shared file is cached for that page alone', async () => {
+    const first = await create(), second = await create();
+    const bytes = unique('cached');
+    const { hash } = await inDO(first.id, t => storeContent(t, bytesOf(bytes), 'text/plain'));
+    await inDO(second.id, t => storeContent(t, bytesOf(bytes), 'text/plain'));
+    const read = async (tid: string) => {
+      const response = await storedFileImmutable(env, tid, hash, { sha256: hash, expectedBytes: bytes.byteLength });
+      return response === null ? null : new Uint8Array(await response.arrayBuffer());
+    };
+    expect(await read(first.id)).toEqual(bytes);
+    // Without the stored bytes, only a read the cache answers succeeds: the first page's, not the second's
+    const stored = await env.FILES.get(sharedFileKey(hash));
+    const copy = new Uint8Array(await stored!.arrayBuffer());
+    await env.FILES.delete(sharedFileKey(hash));
+    try {
+      expect(await read(first.id)).toEqual(bytes);
+      expect(await read(second.id)).toBeNull();
+    } finally { await env.FILES.put(sharedFileKey(hash), copy); }
   });
 });

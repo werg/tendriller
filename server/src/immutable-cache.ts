@@ -15,6 +15,8 @@ export async function immutableObject(env: Env, key: string, options: {
   expectedBytes?: number;
   javascriptSha256?: string;
   sharedPublicContent?: boolean;
+  /** The cache entry's key in place of `key` (a page's own entry for an object pages share). */
+  cacheScope?: string;
   context?: CacheContext;
   /** Only these bytes of the object (a node in a pack): cached as their own entry. */
   range?: { readonly offset: number; readonly length: number };
@@ -29,7 +31,7 @@ export async function immutableObject(env: Env, key: string, options: {
     : options.sha256 ? `sha256:${options.sha256}`
       : options.javascriptSha256 ? `javascript-sha256:${options.javascriptSha256}` : 'trusted-object';
   const range = options.range;
-  const identity = [verification, ...(publicHash ? [] : key.split('/')), ...(range ? [`${range.offset}+${range.length}`] : [])].map(encodeURIComponent).join('/');
+  const identity = [verification, ...(publicHash ? [] : (options.cacheScope ?? key).split('/')), ...(range ? [`${range.offset}+${range.length}`] : [])].map(encodeURIComponent).join('/');
   const cacheKey = new Request(new URL('/_tendril/_cached-bytes/v1/' + identity, env.PUBLIC_BASE));
   let cache: Cache | undefined;
   try {

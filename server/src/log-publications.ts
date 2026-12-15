@@ -7,6 +7,7 @@
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { DEFAULT_BRANCH } from './branch-delivery';
 import { createVersion, storeContent, takeHeldContent, type VersionFile } from './files';
+import { markPublicFiles, type FilePrincipal } from './shared-files';
 import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { notifyPublicationWatchers } from './publication-watch';
@@ -53,19 +54,21 @@ function base64Bytes(value: unknown): Uint8Array {
 
 /**
  * `POST …/log/assets`: `{ have: [hash] }` answers which are missing, after taking those the host
- * already holds for other pages (shared-files.ts); `{ assets: [{ hash, bytes, type }] }` stores them
- * (each checked against its sha256). Only a principal that may publish to the page calls
- * it (the page owner, or a granted agent with `publication:write`).
+ * holds that `principal` may take without sending them (shared-files.ts: public files, and those
+ * its own references hold; any other file is missing whether the host holds it or not);
+ * `{ assets: [{ hash, bytes, type }] }` stores them (each checked against its sha256). Only a
+ * principal that may publish to the page calls it (the page owner, or a granted agent with
+ * `publication:write`).
  */
-export async function handleLogAssets(t: Tendril, req: Request): Promise<Response> {
+export async function handleLogAssets(t: Tendril, req: Request, principal: FilePrincipal): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   const body = await readJson<{ have?: unknown; assets?: unknown }>(req, Math.ceil(LOG_ASSET_REQUEST_BYTES / 3) * 4 + 64 * 1024);
   if (Array.isArray(body.have)) {
     if (body.have.length > RESOURCE_LIMITS.files_per_publication) throw new HttpError(400, 'release_assets_invalid', 'Too many hashes');
-    // A file the host holds for another page is taken from there (shared-files.ts): not sent again
+    // A file the host holds that this caller may take is taken from there (shared-files.ts): not sent again
     const owner = t.db.get<string | null>('owner_account', null);
     const pageLimit = owner ? (await cachedAccountEntitlements(t.env, owner).catch(() => null))?.quotas.pageStorageBytes : undefined;
-    const missing = await takeHeldContent(t, body.have.filter((h): h is string => typeof h === 'string' && HASH.test(h)), { pageLimit });
+    const missing = await takeHeldContent(t, body.have.filter((h): h is string => typeof h === 'string' && HASH.test(h)), { pageLimit, principal });
     return json({ missing });
   }
   if (!Array.isArray(body.assets)) throw new HttpError(400, 'release_assets_invalid', 'Send { have } or { assets }');
@@ -96,7 +99,7 @@ export async function handleLogAssets(t: Tendril, req: Request): Promise<Respons
       if (idx >= decoded.length) return;
       const item = decoded[idx]!;
       try {
-        await storeContent(t, item.buffer, item.type, { pageLimit });
+        await storeContent(t, item.buffer, item.type, { pageLimit, principal });
         stored += 1;
       } catch (err) {
         if (firstError === null) firstError = err;
@@ -151,11 +154,14 @@ export function noteLogAuthorityChange(t: Tendril, before: AuthorityView, after:
  * Serve each branch's current release from the page log's registers: a new tree becomes a version
  * (once its files are stored); a withdrawn release stops being served. The selected version is the
  * default branch's (`defaultBranch`: the log's `default` route), wherever that route points now.
+ * A release anyone may read (`openBranch`: the page's readers are open and the branch reads as the
+ * page does) that screening does not restrict makes its files public (shared-files.ts).
  */
 export async function servePageLogReleases(
   t: Tendril,
   releases: ReadonlyMap<string, ReleaseLike>,
   defaultBranch: string,
+  openBranch: (branch: string) => boolean = () => false,
 ): Promise<{ served: number; waiting: string[] }> {
   if (!t.db.get<boolean>(RELEASES_DIRTY, false)) return { served: 0, waiting: [] };
   let served = 0;
@@ -163,8 +169,10 @@ export async function servePageLogReleases(
   for (const [branch, release] of releases) {
     if (t.db.get<{ treeRoot: string } | null>(RELEASE_KEY(branch), null)?.treeRoot === release.treeRoot) continue;
     const version = await serveRelease(t, branch, release, release.author ? `pk:${release.author.slice(0, 16)}` : null, branch === defaultBranch);
-    if (version === null) waiting.push(branch);
-    else served += 1;
+    if (version === null) { waiting.push(branch); continue; }
+    served += 1;
+    if (openBranch(branch) && (t.db.one<{ risk_score: number }>('SELECT risk_score FROM versions WHERE version = ?', version)?.risk_score ?? 0) < 5)
+      await markPublicFiles(t.env, Object.values(release.files).map(file => file.hash));
   }
   for (const row of t.db.all<{ k: string }>("SELECT k FROM meta WHERE k LIKE 'log_release:%'")) {
     const branch = row.k.slice('log_release:'.length);

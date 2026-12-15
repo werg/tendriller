@@ -23,7 +23,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
-import { heldSharedFiles, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeSharedFile, type SharedFile } from "./shared-files";
+import { adoptableSharedFiles, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeSharedFile, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -145,18 +145,20 @@ export async function pruneOldestNonCurrentVersion(t: Tendril): Promise<{ pruned
 }
 
 /**
- * Stores the bytes content-addressed: the host's one copy (shared-files.ts), written only when the
- * host does not hold it yet, and this page's reference to it. Prunes the oldest non-current
+ * Stores the bytes content-addressed: the host's one copy (shared-files.ts) and this page's
+ * reference to it, for `principal` (who sent them). The bytes are written whether or not the host
+ * held them already (the same bytes, checked against the hash), so an upload takes as long and does
+ * as much either way: it tells no one whether another page held them. Prunes the oldest non-current
  * versions under storage pressure.
  */
 export async function storeContent(
   t: Tendril,
   body: ArrayBuffer,
   type: string,
-  options?: { pageLimit?: number | null },
+  options?: { pageLimit?: number | null; principal?: FilePrincipal },
 ): Promise<{ hash: string; size: number }> {
   const hash = await sha256Hex(body);
-  return storeObject(t, { hash, size: body.byteLength, riskScore: () => scanContent(body),
+  return storeObject(t, { hash, size: body.byteLength, riskScore: () => scanContent(body), rewrite: true,
     put: key => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }).then(() => undefined) }, options);
 }
 
@@ -183,12 +185,14 @@ export async function copyContent(
 
 /**
  * Of `hashes` (publication files this page is about to publish), take those the page does not hold
- * from the host's copies, as storing them would; returns the ones the host does not hold either,
- * which the publisher sends. Nothing of a file the host holds is sent again.
+ * from the host's copies that `principal` may take without sending them (public files, and those
+ * its own references hold: shared-files.ts), as storing them would; returns the rest, which the
+ * publisher sends. A file only another account's private page holds is among the rest, as if the
+ * host did not hold it.
  */
-export async function takeHeldContent(t: Tendril, hashes: readonly string[], options?: { pageLimit?: number | null }): Promise<string[]> {
+export async function takeHeldContent(t: Tendril, hashes: readonly string[], options: { pageLimit?: number | null; principal: FilePrincipal }): Promise<string[]> {
   const lacking = [...new Set(hashes)].filter(hash => !storedReady(t, hash));
-  const held = lacking.length === 0 ? new Map<string, SharedFile>() : await heldSharedFiles(t.env, lacking);
+  const held = lacking.length === 0 ? new Map<string, SharedFile>() : await adoptableSharedFiles(t.env, lacking, options.principal);
   const taken = new Set<string>();
   const files = [...held.values()];
   let next = 0;
@@ -214,9 +218,12 @@ function storedReady(t: Tendril, hash: string): boolean {
 
 async function storeObject(
   t: Tendril,
-  /** `put` stores the bytes under a key; null takes the host's copy only, or fails `shared_file_absent`. */
-  file: { hash: string; size: number; riskScore: () => number; put: ((key: string) => Promise<void>) | null },
-  options?: { pageLimit?: number | null },
+  /**
+   * `put` stores the bytes under a key; null takes the host's copy only (as `principal` may), or
+   * fails `shared_file_absent`. `rewrite`: put them even when the host holds them.
+   */
+  file: { hash: string; size: number; riskScore: () => number; put: ((key: string) => Promise<void>) | null; rewrite?: boolean },
+  options?: { pageLimit?: number | null; principal?: FilePrincipal },
 ): Promise<{ hash: string; size: number }> {
   const { hash, size } = file;
   const pageLimit = options && 'pageLimit' in options
@@ -241,13 +248,14 @@ async function storeObject(
             await t.reserveGlobalBytes(size);
             globalReserved = true;
           }
-          const state = await takeShared(t, { hash, size, riskScore }, file.put === null);
+          const state = await takeShared(t, { hash, size, riskScore }, file.put === null, options?.principal ?? null);
           if (state === 'absent') throw new HttpError(404, 'shared_file_absent', 'The host does not hold this file');
           referenced = true;
-          if (state === 'writing') {
+          // An upload writes its bytes whether the host held them or not (the same steps either way)
+          if (state === 'writing' || (file.rewrite && file.put !== null)) {
             const key = sharedFileKey(hash);
             const head = await retryPublicationStorage(() => t.env.FILES.head(key));
-            if (!head) await retryPublicationStorage(() => file.put!(key));
+            if (!head || state === 'ready') await retryPublicationStorage(() => file.put!(key));
             await sharedFileStored(t.env, hash);
           }
           t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", hash);
@@ -273,9 +281,9 @@ async function storeObject(
 }
 
 /** Take this page's reference to the host's copy; a copy being deleted is asked for again shortly. */
-async function takeShared(t: Tendril, file: SharedFile, onlyHeld: boolean): Promise<'ready' | 'writing' | 'absent'> {
+async function takeShared(t: Tendril, file: SharedFile, onlyHeld: boolean, principal: FilePrincipal): Promise<'ready' | 'writing' | 'absent'> {
   for (let attempt = 0; ; attempt++) {
-    const state = await takeSharedFile(t.env, t.tid, file, { onlyHeld, now: t.now() });
+    const state = await takeSharedFile(t.env, t.tid, file, { onlyHeld, principal, now: t.now() });
     if (state !== 'busy') return state;
     if (attempt === 4) throw new HttpError(503, 'storage_unavailable', 'File storage is temporarily unavailable. Retry the same publication.');
     await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
