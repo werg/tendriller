@@ -51,6 +51,7 @@ import { handleDefinition, statedDefinitionDigest } from './log-definition';
 import { homeInboxKey, noteTeamHomeLog } from './home-tendrils';
 import { HOME_SETUP_KEY } from '../../contract/home-setup.mjs';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
+import { accountPrincipal } from './shared-files';
 import { centralAccessOffer, centralAccessStatus, handleCentralAccess, noteCentralAuthority } from './central-access';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
@@ -1076,7 +1077,9 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
   if (rest === 'log/assets') {
     if (!agent.publish) throw new HttpError(403, 'forbidden', 'Uploading release files needs the publication:write scope');
     await requireWritesOpen(tendril.env);
-    const res = await handleLogAssets(tendril, req);
+    // The agent's account once one claimed it: what that account's pages hold, it may take unsent
+    const claimed = await tendril.env.ACCOUNTS.prepare('SELECT account_id FROM agents WHERE id = ?').bind(agent.agentId).first<{ account_id: string | null }>();
+    const res = await handleLogAssets(tendril, req, claimed?.account_id ? accountPrincipal(claimed.account_id) : `agent:${agent.agentId}`);
     // A release waiting for these files (a restored log's, say) is served now
     await serveSettledReleases(tendril);
     return res;
@@ -1355,7 +1358,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const principal = await pagePrincipal(tendril, req);
     if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner uploads release files here');
     await requireWritesOpen(tendril.env);
-    const res = await handleLogAssets(tendril, req);
+    const res = await handleLogAssets(tendril, req, accountPrincipal(principal.accountId));
     await serveSettledReleases(tendril);
     return res;
   }
@@ -1612,7 +1615,12 @@ export async function serveSettledReleases(tendril: Tendril): Promise<void> {
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
   if (logId === null || !tendril.db.get<boolean>('log_releases_dirty', false)) return;
   const registers = await logServiceHost(tendril).service.authorityRegisters(logId);
-  await servePageLogReleases(tendril, registers.releases, registers.routes.get('default') ?? DEFAULT_BRANCH);
+  // A branch anyone may read: the log opens the page's reads (as its registers say now, whether or
+  // not `open_readers` mirrors them yet), and the branch's policy reads as the page does
+  const policies: ReadonlyMap<string, BranchPolicyLike> = (registers as { branchPolicies?: ReadonlyMap<string, BranchPolicyLike> }).branchPolicies ?? new Map();
+  const openPage = openReads(openRolesOf(registers));
+  const openBranch = (branch: string) => openPage && ((policies.get(branch) as { read?: { mode?: string } } | undefined)?.read?.mode ?? 'all') === 'all';
+  await servePageLogReleases(tendril, registers.releases, registers.routes.get('default') ?? DEFAULT_BRANCH, openBranch);
 }
 
 /** Refresh DO-owned projections only when a consumer actually wakes the page. */
