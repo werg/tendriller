@@ -3,11 +3,17 @@
 // lacks them, and a device without the image package names the host's copy.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ContentAddressedStore, MemoryBytesStore, decodeCasNode } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, MemoryBytesStore, compressedCasBodyPlainLength, decodeCasBody, decodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { sharedOsImage, uploadSharedImage } from '../../docs/tutorial/shared/helpers/shared-os-image.mjs';
 import { putOsImageRoot, readOsImageRoot } from '@chronolog/wasm-os/browser';
 
 const utf8 = text => new TextEncoder().encode(text);
+/** A sent node body's canonical bytes, as the host inflates it (`decodeCasBody`): they must hash to the node's name. */
+const plainOf = (hash, bytes) => {
+  const plain = decodeCasBody(bytes, 256 * 1024 * 1024);
+  assert.equal(hashCasNode(plain), hash, `the body sent for ${hash} inflates to it`);
+  return plain;
+};
 
 /** An image: a root over packages over chunks, in a device's store. */
 async function image(cas) {
@@ -29,7 +35,7 @@ function fakeHost({ admitted, held = new Map(), answerNodes = 64 }) {
       seen.add(hash);
       const bytes = held.get(hash);
       if (bytes === undefined) { missing.push(hash); return; }
-      for (const link of decodeCasNode(bytes).links) walk(link);
+      for (const link of decodeCasNode(plainOf(hash, bytes)).links) walk(link);
     };
     walk(root);
     return missing;
@@ -381,7 +387,7 @@ test('acceptance waits until the host holds every admitted image root whole, and
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 32 MiB route', async () => {
+test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 32 MiB route, as sent and as inflated', async () => {
   const { fillSharedImage, FILL_BYTES } = await import('../fill-shared-images.mjs');
   const { UPLOAD_BYTES } = await import('../../docs/tutorial/shared/helpers/shared-os-image.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -410,17 +416,24 @@ test('an image of large nodes goes up in calls the host takes: the setup under i
     assert.ok(body.byteLength <= 32 * 1024 * 1024, `a fill call of ${body.byteLength} bytes`);
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const frames = [];
+    let plain = 0;
     for (let at = 0; at < body.byteLength;) {
       const length = view.getUint32(at + 32);
-      frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
+      const bytes = body.subarray(at + 36, at + 36 + length);
+      plain += compressedCasBodyPlainLength(bytes) ?? bytes.byteLength;
+      frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(bytes).toString('base64') });
       at += 36 + length;
     }
+    // The host inflates at most 32 MiB a call (SHARED_CALL_PLAIN_BYTES)
+    assert.ok(plain <= 32 * 1024 * 1024, `a fill call inflating to ${plain} bytes`);
     posts.push(body.byteLength);
     return Response.json(await host.request(new URL(url).pathname.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
   };
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), chunks.length + 1);
   for (const hash of [root, ...chunks]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
-  assert.ok(posts.filter(size => size > 0).length > 1 && Math.max(...posts) <= FILL_BYTES, 'the fill split the image under FILL_BYTES a call');
+  assert.ok(posts.filter(size => size > 0).length > 1 && Math.max(...posts) <= FILL_BYTES, 'the fill split the image under FILL_BYTES and FILL_PLAIN_BYTES a call');
+  // Its chunks compress: the fill sent frames, far less than the image
+  assert.ok(posts.reduce((a, b) => a + b, 0) < 1024 * 1024, `the fill sent ${posts.reduce((a, b) => a + b, 0)} bytes`);
 });
 
 test('a host that answers more than 1024 missing nodes at once still gets at most 1024 a call', async () => {
@@ -557,7 +570,7 @@ test('the fill sends what the host names missing, several calls at once, each no
       sent.push(hash);
       if (!pending.has(hash)) { refused.push(hash); continue; }
       pending.delete(hash); held.add(hash);
-      for (const link of decodeCasNode(bytes).links) if (!held.has(link)) pending.add(link);
+      for (const link of decodeCasNode(plainOf(hash, bytes)).links) if (!held.has(link)) pending.add(link);
     }
     assert.ok(count <= FILL_NODES, `at most ${FILL_NODES} nodes a call`);
     inFlight--;

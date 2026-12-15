@@ -2,7 +2,7 @@
 // asks the host (`context.host`) which images its release admits and holds, sends the nodes of the
 // image this device ships only when the host lacks them (once for every page of the host), and
 // names the root; a device without the image package names the host's copy.
-import { encodeCasNode } from '@chronolog/peer-session/kernel';
+import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
 
 const toBase64 = bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 
@@ -13,6 +13,8 @@ const toBase64 = bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byte
  */
 /** Node bytes per setup upload call: base64 of this stays under the host route's 12 MB body. */
 export const UPLOAD_BYTES = 7 * 1024 * 1024;
+/** Canonical bytes per setup upload call, as its nodes inflate: the host takes 32 MiB (SHARED_CALL_PLAIN_BYTES). */
+export const UPLOAD_PLAIN_BYTES = 32 * 1024 * 1024;
 /** Nodes per setup upload call: the host takes at most 1024 (server/src/shared-content.ts SHARED_BATCH_NODES). */
 export const UPLOAD_NODES = 1024;
 
@@ -23,16 +25,19 @@ export async function uploadSharedImage(cas, host, root) {
     if (rounds > 100_000) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
     // The host's route takes 12 MB of JSON a call: send at most UPLOAD_BYTES of nodes (base64
     // grows them by a third); what is not sent stays missing and the next answer asks again
+    // Nodes go as Chronolog stores them (`encodeCasBody`), and the host keeps them so
     const nodes = [];
-    let bytes = 0;
+    let bytes = 0, plainBytes = 0;
     for (const hash of answer.missing.slice(0, UPLOAD_NODES)) {
       const node = await cas.get(hash, 'public');
       if (node === null) throw new Error(`SHARED_IMAGE_NODE_MISSING:${hash}`);
-      const encoded = encodeCasNode(node.bytes, node.links);
-      if (nodes.length > 0 && bytes + encoded.byteLength > UPLOAD_BYTES) break;
+      const plain = encodeCasNode(node.bytes, node.links);
+      const encoded = encodeCasBody(plain);
+      if (nodes.length > 0 && (bytes + encoded.byteLength > UPLOAD_BYTES || plainBytes + plain.byteLength > UPLOAD_PLAIN_BYTES)) break;
       if (encoded.byteLength > UPLOAD_BYTES) throw new Error(`SHARED_IMAGE_NODE_TOO_LARGE:${hash}:${encoded.byteLength}`);
       nodes.push({ hash, bytes: toBase64(encoded) });
       bytes += encoded.byteLength;
+      plainBytes += plain.byteLength;
     }
     answer = await send(nodes);
   }
