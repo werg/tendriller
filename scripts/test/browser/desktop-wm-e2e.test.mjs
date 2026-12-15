@@ -175,10 +175,12 @@ async function world(directory) {
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,
         }),`));
-      // The page's session (guarded while the History bar shows the past) is what the fixtures use
-      const marker = 'session = timeTravel.guard(attachment.session);';
+      // The page's session (guarded while the History bar shows the past) is what the fixtures use.
+      // The hooks go after the whole statement that assigns it, whatever wraps the guard: since
+      // 62f85bee it is followRefusals(timeTravel.guard(...), ...), which an exact marker missed.
       const source = await readFile(page, 'utf8');
-      assert.ok(source.includes(marker));
+      const marker = source.match(/^[ \t]*session = [^\n]*timeTravel\.guard\(attachment\.session\)[^\n]*;[ \t]*$/m)?.[0];
+      assert.ok(marker, 'page.mjs assigns its session from timeTravel.guard(attachment.session) in one statement');
       let fixture = source.replace(marker,marker + `
         window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
         window.fixtureKey = session.publicKeyHex;
@@ -207,6 +209,18 @@ async function world(directory) {
           return ids;
         };
         window.fixtureWriter = () => session.can('write');
+        // The forks the page log's history lists: the child, its fold outcome and whether it is final
+        window.fixtureForks = async () => {
+          const forks = [];
+          for (let cursor, page; !page || page.more; cursor = page.next) {
+            page = await session.history({ topics: ['procs'], limit: 200, ...(cursor ? { cursor } : {}) });
+            for (const command of page.commands ?? []) for (const part of command.parts ?? []) {
+              const args = part.input?.arguments ?? part.input;
+              if (!command.withdrawn && part.command === 'fork' && args?.childPid) forks.push({ childPid: args.childPid, outcome: part.outcome ?? null, final: command.final });
+            }
+          }
+          return forks;
+        };
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
         window.fixtureProcRoots = () => Object.values(snapshot.procs ?? {}).map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
         window.fixtureLocalProcs = () => Object.values(localProcs).map(p => ({pid:p.pid,status:p.status}));
@@ -704,18 +718,24 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await piWinA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
     const forkButton = piWinB.locator('button[data-action="fork"]');
     const forkedWinB = tabB.locator(`.wm-window.shared[data-app-name="pi"]:not([data-pid="${origPid}"])`).first();
+    // Ada lets Bob in while his fork is still on its way to the host. The host judges a guest's write
+    // by who it was at the write's author time, so an admission after it takes nothing back (Chronolog
+    // 6df87076; before it, the fork vanished from both tabs and from history): the fork lands in both
+    // tabs and in the page's history, final, and nothing is refused (refused-writes.mjs).
+    const bobKey = await tabB.evaluate(() => window.fixtureKey);
     assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
     await forkButton.click();
+    await tabA.evaluate(key => window.fixtureAdmit(key), bobKey);
     await forkedWinB.waitFor({ timeout: 60_000 });
     await forkedWinB.locator('.cterm-screen', { hasText: 'model:alpha' }).waitFor({ state: 'attached', timeout: 60_000 });
-    // Ada sees the guest's fork, then makes Bob a writer (3c takes over as one).
-    // TODO(DX19, a71584c8e536795f1): a guest write is lost when its author is admitted before it reaches
-    // the host (the fork vanished from both tabs and from history, wm11/wm13). Once that Chronolog fix
-    // lands, add the immediate variant: admit Bob before his fork reaches the host; the fork must survive.
-    await tabA.locator(`.wm-window.shared[data-app-name="pi"]:not([data-pid="${origPid}"])`).first().waitFor({ timeout: 60_000 });
-    const bobKey = await tabB.evaluate(() => window.fixtureKey);
-    await tabA.evaluate(key => window.fixtureAdmit(key), bobKey);
+    const guestForkPid = await forkedWinB.getAttribute('data-pid');
     await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
+    for (const tab of [tabA, tabB]) {
+      await tab.waitForFunction(async pid => (await window.fixtureForks()).some(f => f.childPid === pid && f.outcome === 'accepted' && f.final),
+        guestForkPid, { timeout: 90_000 });
+      await tab.locator(`.wm-window.shared[data-pid="${guestForkPid}"]`).waitFor({ timeout: 30_000 });
+    }
+    await expect(tabB.locator('#sb-refused')).toBeHidden();
 
     // Change the FORKED agent's model -> the fork says beta while the original keeps alpha
     await piModel(tabB, forkedWinB, 'beta');
