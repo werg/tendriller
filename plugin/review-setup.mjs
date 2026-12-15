@@ -16,3 +16,6 @@ export async function registerAgentThroughMcp(origin, accessToken, args, { fetch
   if (!response.ok || body?.error || body?.result?.isError || !body?.result?.structuredContent?.token) throw Error('The linked account refused register_agent');
   return body.result.structuredContent;
 }
+
+// The browser gets its page origin from the document. The workspace URL stays private.
+export const publicReviewConfiguration = page => ({ applicationId: page.applicationId });
