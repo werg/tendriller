@@ -261,7 +261,9 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
     one taken earlier in the call, links it), and only if its body inflates (one node at a time,
     at most 2 MiB, nothing kept but its links) to canonical bytes that hash to its name.
   - A node another complete image holds is recorded pointing into that image's pack: neither
-    sent nor stored again.
+    sent nor stored again. Each walk lists the published indexes once and loads cold indexes
+    eight at a time. Only an index containing a requested node needs a live root state check.
+    A root marked for collection cannot lend its nodes, even if its index is cached.
   - A call that takes every node it sent, in order, stores its body as the pack, without a
     second copy. The fill sends 8 MiB a call (and at most 32 MiB of canonical bytes,
     `FILL_PLAIN_BYTES`), four at once, so calls sharing one Worker isolate hold about 32 MiB

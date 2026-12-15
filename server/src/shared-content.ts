@@ -495,22 +495,35 @@ export async function putSharedNodes(
 }
 
 /**
- * Where a node `root` lacks is held by another complete image: its entry there, or undefined. The
- * images are read when first asked, not from a cache, so a root a sweep has marked for collection
- * gives nothing (SHARED_COLLECT_DELAY_MS covers a call that read it just before).
+ * List immutable indexes once per walk. Read a root's live state only if its index contains
+ * a requested hash. An index can outlive the transition to collecting, so its presence alone
+ * never authorizes borrowing. SHARED_COLLECT_DELAY_MS covers a sweep after the state check.
  */
 function donorsOf(env: Env, root: string, now: number): (hash: string) => Promise<Entry | undefined> {
-  let donors: Promise<RootMap[]> | null = null;
+  const checked = new Map<string, boolean>();
+  async function load() {
+    const roots = (await listKeys(env, INDEX)).map(nameOf).filter(other => other !== root);
+    const donors: { root: string; map: RootMap }[] = [];
+    // Bound cold index reads and preserve the listing order when multiple donors match.
+    for (let at = 0; at < roots.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+      const group = roots.slice(at, at + SHARED_ROOT_LOAD_PARALLEL);
+      const maps = await Promise.all(group.map(other => rootMap(env, other, now)));
+      group.forEach((other, i) => donors.push({ root: other, map: maps[i]! }));
+    }
+    return donors;
+  }
+  let donors: ReturnType<typeof load> | undefined;
   return async hash => {
-    donors ??= (async () => {
-      const out: RootMap[] = [];
-      for (const other of await rootList(env, now, true)) {
-        if (other === root || (await readJson<SharedRootRecord>(env, ROOTS + other))?.state !== 'complete') continue;
-        out.push(await rootMap(env, other, now));
+    donors ??= load();
+    for (const donor of await donors) {
+      const entry = donor.map.entries.get(hash);
+      if (entry === undefined) continue;
+      if (!checked.has(donor.root)) {
+        const record = await readJson<SharedRootRecord>(env, ROOTS + donor.root);
+        checked.set(donor.root, record?.state === 'complete');
       }
-      return out;
-    })();
-    for (const donor of await donors) { const entry = donor.entries.get(hash); if (entry !== undefined) return entry; }
+      if (checked.get(donor.root)) return entry;
+    }
     return undefined;
   };
 }
