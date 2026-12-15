@@ -1223,6 +1223,7 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
  * same session asks again.
  */
 export async function createPageFromTemplate(workspace, { template: name, preset, slug, params: raw = {}, session, name: pageName, icon, themeColor, subdomain, agentHandle: pageAgentHandle, agentBio: pageAgentBio, publishOnly = false, repoRoot: givenRepoRoot, genesis = {}, publish = true, signal } = {}) {
+  if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), {code:'home_setup_required', exit:64});
   const timings = {}, started = performance.now();
   const effectiveRepo = givenRepoRoot ?? session?.repo ?? detectRepoRoot();
   const template = await loadTemplate(workspace.root, name, { repoRoot: effectiveRepo, preset });

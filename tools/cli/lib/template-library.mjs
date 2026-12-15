@@ -468,7 +468,7 @@ export async function searchTemplates({
 
   const tendrilTargets = [];
   if (from === 'account' || (from === 'all' && homeInfo?.account)) {
-    if (!homeInfo?.account) throw failure('home_not_configured', 'No personal Home Tendril is configured yet. Run `tendril home init` first.');
+    if (!homeInfo?.account) throw failure('home_not_configured', 'No personal Home Tendril is configured yet. Run `tendril home init` for the setup link.');
     tendrilTargets.push({ label: 'account', target: homeInfo.account });
   } else if (from.startsWith('org:')) {
     const orgScope = from.slice(4);
