@@ -49,7 +49,9 @@ export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-pho
 export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
 /**
  * Memory budgeted (the worst run): the page's JS heap, and what the bench process retains after a
- * full collection. Its RSS is the allocator's high-water mark (freed buffers stay mapped), which
+ * full collection: the packed host, Miniflare and the HTTP/2 front (Playwright's browser server
+ * runs in its own process, and the owner's profile records no requests, so no browser request
+ * body is kept there; scripts/bench/browser.mjs `launchBrowser`). Its RSS is the allocator's high-water mark (freed buffers stay mapped), which
  * follows the bytes its HTTP/2 front carried rather than what it holds, so it is only reported
  * (`HOST_REPORTED_METRICS`), with those bytes.
  */

@@ -10,8 +10,11 @@
 //   firstItem        first #notes li rendered
 //   dataRendered     #notes li count >= the expected number of existing notes (at most the shown page)
 //   usable           current first view ready, existing records shown and authoring enabled
-// Every request of the context (page and workers) is recorded through Playwright.
+// Every request of a recording profile (page and workers) is recorded through Playwright; the
+// browsers run behind a Playwright server in its own process (`launchBrowser`).
 import { chromium } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { setImmediate as nextTick } from 'node:timers/promises';
@@ -72,13 +75,53 @@ export function instrument({ expected }) {
   });
 }
 
-/** `frontPort`: reach the host through its HTTP/2 front (scripts/harness/h2-front.mjs), as browsers reach Cloudflare. */
-export async function launchBrowser({ certificatePin, port, frontPort, headless = true }) {
-  return chromium.launch({ ...fixtureBrowserOptions({ certificatePin, port, frontPort }), headless });
+/**
+ * Launch Chromium behind a Playwright browser server in its own process (browser-server.mjs) and
+ * connect to it, so the bench process holds only Playwright's client side: the server keeps every
+ * request's body and its network records, which would otherwise count as the host's memory.
+ * Closing the browser stops the server process. `frontPort`: reach the host through its HTTP/2
+ * front (scripts/harness/h2-front.mjs), as browsers reach Cloudflare.
+ */
+export async function launchBrowser({ certificatePin, port, frontPort, headless = true, launchOptions = fixtureBrowserOptions({ certificatePin, port, frontPort }) }) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./browser-server.mjs', import.meta.url)), JSON.stringify({ ...launchOptions, headless })],
+    { stdio: ['pipe', 'pipe', 'inherit'] });
+  const stop = () => { try { child.stdin.end(); } catch {} };
+  let started;
+  try {
+    started = await new Promise((resolve, reject) => {
+      let buffered = '';
+      const timer = setTimeout(() => reject(Error('The browser server did not start within 60 s')), 60_000);
+      child.once('exit', code => { clearTimeout(timer); reject(Error(`The browser server exited (${code}) before it listened`)); });
+      child.stdout.on('data', chunk => {
+        buffered += chunk;
+        const end = buffered.indexOf('\n');
+        if (end < 0) return;
+        clearTimeout(timer);
+        try { resolve(JSON.parse(buffered.slice(0, end))); } catch (error) { reject(error); }
+      });
+    });
+  } catch (error) { stop(); child.kill(); throw error; }
+  const browser = await chromium.connect(started.wsEndpoint).catch(error => { stop(); throw error; });
+  const exited = new Promise(resolve => child.once('exit', resolve));
+  const close = browser.close.bind(browser);
+  browser.close = async options => {
+    await close(options).catch(() => {});
+    stop();
+    // Bounded: a server that does not stop when asked is killed
+    await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 10_000))]);
+    if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
+  };
+  browser.serverPid = started.pid;
+  return browser;
 }
 
-/** A fresh browser profile (new device) signed in as the synthetic owner account. */
-export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState } = {}) {
+/**
+ * A fresh browser profile (new device) signed in as the synthetic owner account. `recordRequests`
+ * (default true): record each request's timing and sizes (`requests`). Playwright's client then
+ * keeps every request of the profile, its body included, in this process until the page closes,
+ * so a profile whose requests no measurement reads (the owner's, which seeds the pages) leaves it off.
+ */
+export async function newProfile(browser, { expected = 0, viewport = { width: 1280, height: 900 }, label = 'profile', storageState, recordRequests = true } = {}) {
   // `storageState` (e.g. a captured staging sign-in) replaces the loopback owner cookie.
   const context = await browser.newContext({ viewport, ignoreHTTPSErrors: false, ...(storageState ? { storageState } : {}) });
   if (!storageState) await context.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/',
@@ -96,8 +139,10 @@ export async function newProfile(browser, { expected = 0, viewport = { width: 12
       serverTiming: response ? (await response.headerValue('server-timing').catch(() => null)) : null,
       bytes: sizes ? sizes.responseBodySize + sizes.responseHeadersSize : null });
   };
-  context.on('requestfinished', request => { void finish(request); });
-  context.on('requestfailed', request => { void finish(request, request.failure()?.errorText ?? 'failed'); });
+  if (recordRequests) {
+    context.on('requestfinished', request => { void finish(request); });
+    context.on('requestfailed', request => { void finish(request, request.failure()?.errorText ?? 'failed'); });
+  }
   context.on('weberror', error => { if (errors.length < 20) errors.push(String(error.error()?.message ?? error.error()).slice(0, 300)); });
   return { context, requests, errors, label };
 }
