@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session
 import { parseCasRef } from '@chronolog/peer-session/kernel';
 import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.mjs';
 import { onProgress } from '../lib/progress.mjs';
+import { INSTANCE_FORMAT, copyTemplateToPage, pageSource } from '../lib/templates.mjs';
 
 // The pinned esbuild-wasm ships with @chronolog/pack.
 const builder = await loadPageBuilder();
@@ -83,6 +84,55 @@ test('a page build from the same commit is byte-identical in another folder and 
   } finally {
     rmSync(a, { recursive: true, force: true }); rmSync(b, { recursive: true, force: true });
   }
+});
+
+/** A page folder's regular files, as its commit holds them. */
+function folderFiles(dir, prefix = '', out = new Map()) {
+  for (const item of readdirSync(dir, { withFileTypes: true })) {
+    if (item.isDirectory()) folderFiles(join(dir, item.name), `${prefix}${item.name}/`, out);
+    else out.set(prefix + item.name, new Uint8Array(readFileSync(join(dir, item.name))));
+  }
+  return out;
+}
+
+test('a template builds to the same bytes under the same names whether a page follows it (page new --template, the official pages) or copies it (setup.mjs)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tendril-build-t-'));
+  try {
+    // The fixture page's source as a workspace template
+    const fixture = workspace(root), template = join(root, 'templates', 'demo');
+    mkdirSync(join(template, 'lib'), { recursive: true });
+    for (const path of PAGE_FILES) writeFileSync(join(template, path), readFileSync(join(fixture, path)));
+    // A declarative page source (tendril.json + domain.mjs), as templates are
+    writeFileSync(join(template, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'demo' }));
+    writeFileSync(join(template, 'domain.mjs'), 'export const imports = {}; export const topics = {};\n');
+    writeFileSync(join(template, 'template.json'), JSON.stringify({ format: 'tendriller-template/v1', name: 'demo', version: '1.0.0', title: 'Demo', description: 'A test template.',
+      params: { title: { type: 'string', default: 'Demo' } }, page: { name: '{{title}}' } }));
+    rmSync(fixture, { recursive: true, force: true });
+    // One page follows it, one copies it as setup.mjs does
+    const official = join(root, 'pages', 'template-demo');
+    mkdirSync(official, { recursive: true });
+    writeFileSync(join(official, 'instance.json'), JSON.stringify({ format: INSTANCE_FORMAT, template: 'demo', templateVersion: '1.0.0', params: { title: 'Demo' } }));
+    await copyTemplateToPage(root, 'mine', 'demo', { params: { title: 'Demo' } });
+    const sources = { official: await pageSource(root, 'template-demo'), copied: await pageSource(root, 'mine') };
+    assert.equal(sources.official.kind, 'instance');
+    assert.equal(sources.copied.directory, join(root, 'pages', 'mine'));
+
+    for (const runtime of [{}, { sharedRuntime: true, runtimeGroups: 1 }]) {
+      const builds = {};
+      for (const [name, slug] of [['official', 'template-demo'], ['copied', 'mine']]) {
+        const pageDir = join(root, 'pages', slug), cas = scratchCas(), commitFiles = folderFiles(pageDir);
+        builds[name] = { cas, commitFiles, build: await pinnedPageBuild({ cas, commitFiles, mode: 'bundle', params: { ...params, ...runtime },
+          collect: { workspaceRoot: root, pageDir, rootDir: sources[name].directory, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') } }) };
+      }
+      const [a, b] = [builds.official.build.files, builds.copied.build.files];
+      assert.ok([...a.keys()].some(path => /^(?:chunks\/|runtime-)/u.test(path)), 'the build has hashed chunk names');
+      assert.deepEqual([...a.keys()].sort(), [...b.keys()].sort(), 'the same names');
+      for (const [path, bytes] of a) assert.equal(Buffer.compare(Buffer.from(bytes), Buffer.from(b.get(path))), 0, `the same bytes: ${path}`);
+      assert.equal(builds.official.build.treeRoot, builds.copied.build.treeRoot);
+      // The instance's template files are recorded inputs: a verifier derives its tree from them
+      assert.equal(await rederive(builds.official.cas, builds.official.build, builds.official.commitFiles), builds.official.build.treeRoot);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a page with no build step is a pinned copy of its committed files', async () => {
