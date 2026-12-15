@@ -347,6 +347,7 @@ export async function ensureProcTreeTopic(app, {
   artifactsDir = null,
   wasmOsDir = null,
   allowPublicWrite = true,
+  // An app's descriptor's memory when its program declares less (or none)
   maxMemoryBytes = 4 * 1024 * 1024,
   maxFuel = 5_000_000,
   // Descriptors already stored that processes may run, such as an OS's job builds.
@@ -363,7 +364,9 @@ export async function ensureProcTreeTopic(app, {
             format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
             profile: WASI_PROC_V3_PROFILE,
             program: progRef,
-            maxMemoryBytes,
+            // The descriptor admits what its program declares (pi takes 8 MiB): Chronolog refuses a
+            // program whose memory exceeds its descriptor's
+            maxMemoryBytes: Number.isSafeInteger(prog.maxMemoryBytes) ? Math.max(prog.maxMemoryBytes, maxMemoryBytes) : maxMemoryBytes,
             maxFuel,
           });
           return { name, kind, descriptorRef: descRef };
