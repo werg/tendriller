@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Publish canonical Tendriller official templates (`home`, `project-hub`, `session`,
+ * Publish canonical Tendriller official templates (`home`, `project-hub`, `session`, `desktop`,
  * `code-review`, `feature-run`, `release-ship`) as public `openRead` Template Tendrils
  * and emit a pinned `official-templates.json` manifest (URL + 64-hex `logId` + commit SHA).
  *
@@ -11,7 +11,7 @@
  * `source push`, `page publish`) over each template's own `chronolog/source` repository.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -20,6 +20,10 @@ const OFFICIAL_TEMPLATES = Object.freeze([
   { id: 'home', slug: 'template-home', dir: 'docs/tutorial/templates/home', title: 'Official Home Template' },
   { id: 'project-hub', slug: 'template-project-hub', dir: 'docs/tutorial/templates/project-hub', title: 'Official Project Command Center Template' },
   { id: 'session', slug: 'template-session', dir: 'docs/tutorial/templates/session', title: 'Official Session Companion Template' },
+  // An open Desktop page: its release makes the template's files public, so a Desktop any account
+  // creates on the host takes them from the host unsent (docs/design/SHARED_OS_IMAGE.md#publication-files).
+  // The kit ships the Desktop without its game payloads: the workspace takes the checkout's copy.
+  { id: 'desktop', slug: 'template-desktop', dir: 'docs/tutorial/templates/desktop', title: 'Official Chronolog Desktop Template', workspaceCopy: true },
   { id: 'code-review', slug: 'template-code-review', dir: '.tendriller/templates/code-review', title: 'Official Code Review Template' },
   { id: 'feature-run', slug: 'template-feature-run', dir: '.tendriller/templates/feature-run', title: 'Official Feature Run Template' },
   { id: 'release-ship', slug: 'template-release-ship', dir: '.tendriller/templates/release-ship', title: 'Official Release Ship Template' },
@@ -48,6 +52,20 @@ export function buildOfficialTemplateManifest(entries, { sourceCommit = null, ge
       sourceCommit: e.sourceCommit ?? sourceCommit ?? null,
     }])),
   };
+}
+
+/**
+ * Put the checkout's copy of `tpl` in the workspace's templates/ (where `page new --template` and
+ * `page sync-template` find it first after the repository's own) when the kit's built-in copy is
+ * not the whole template (`workspaceCopy`). Returns whether it copied.
+ */
+export function syncWorkspaceTemplate(workspace, tpl, repoRoot = ROOT) {
+  if (!tpl.workspaceCopy) return false;
+  const target = join(workspace, 'templates', tpl.id);
+  rmSync(target, { recursive: true, force: true });
+  mkdirSync(dirname(target), { recursive: true });
+  cpSync(resolve(repoRoot, tpl.dir), target, { recursive: true });
+  return true;
 }
 
 export function officialTemplateCreateArgs(tpl) {
@@ -104,6 +122,7 @@ async function main() {
   const workspace = resolve(values.workspace);
   const published = [];
   for (const tpl of templates) {
+    syncWorkspaceTemplate(workspace, tpl);
     if (!readOfficialPageMetadata(workspace,tpl.slug)) {
       runTendril(workspace,officialTemplateCreateArgs(tpl));
     } else {

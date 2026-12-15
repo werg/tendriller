@@ -1,14 +1,18 @@
 #!/usr/bin/env node
-// Bytes per new Desktop page (docs/design/SHARED_OS_IMAGE.md): fill the bench's isolated packed
-// host with the release's OS images as a deploy does (scripts/fill-shared-images.mjs, recorded as
-// `fill`), then create Desktop pages one after another, as a workspace agent does (setup new, init,
-// deploy), from a workspace that, like a user's, has no image package. Each page records what its
-// creation sent the host: requests, request bytes, the bytes of the shared image routes and the
-// routes it used. No page should send any of the image, and a page after the first sends only what
-// is its own: the host holds the template's files and the kit's tools from the first (its shared
-// publication files and kit content).
+// Bytes per new Desktop page (docs/design/SHARED_OS_IMAGE.md), in a deploy's order: fill the
+// bench's isolated packed host with the release's OS images (scripts/fill-shared-images.mjs,
+// recorded as `fill`), publish the official open Desktop template page as the operator
+// (scripts/publish-official-templates.mjs; its release makes the template's files public), then
+// create private Desktop pages one after another, as workspace agents of `--accounts` accounts do
+// in turn (setup new, init, deploy), each from a workspace that, like a user's, has no image
+// package. Each page records what its creation sent the host: requests, request bytes, the bytes of
+// the shared image routes and the routes it used. No page should send any of the image, and every
+// page after the first (the template page; without it, the first Desktop) sends only what is its
+// own: the host holds the template's files as public files and the kit's tools as kit content, and
+// a page takes another account's private files only by sending them.
 //
-//   node scripts/bench/desktop-create.mjs [--root DIR] [--pages 3] [--out FILE] [--max-page-bytes N]
+//   node scripts/bench/desktop-create.mjs [--root DIR] [--pages 3] [--accounts 1] [--access private]
+//     [--no-official-template] [--out FILE] [--max-page-bytes N]
 //
 // The run fails when a page after the first sent more than --max-page-bytes request bytes
 // (default MAX_LATER_PAGE_BYTES).
@@ -36,8 +40,11 @@ const MAX_LATER_PAGE_BYTES = 1_000_000;
 const { values } = parseArgs({ options: {
   root: { type: 'string' }, port: { type: 'string', default: '8798' }, pages: { type: 'string', default: '3' }, out: { type: 'string' },
   keep: { type: 'boolean' }, 'max-page-bytes': { type: 'string', default: String(MAX_LATER_PAGE_BYTES) },
-} });
-const count = Number(values.pages), port = Number(values.port);
+  accounts: { type: 'string', default: '1' }, access: { type: 'string', default: 'private' }, 'official-template': { type: 'boolean', default: true },
+}, allowNegative: true });
+const count = Number(values.pages), port = Number(values.port), accounts = Number(values.accounts);
+if (!(Number.isSafeInteger(accounts) && accounts >= 1)) throw new Error(`--accounts must be a positive whole number, not ${values.accounts}`);
+const official = values['official-template'];
 const limit = Number(values['max-page-bytes']);
 if (!(limit > 0)) throw new Error(`--max-page-bytes must be a positive number of bytes, not ${values['max-page-bytes']}`);
 const measured = resolve(values.root ?? root);
@@ -50,7 +57,9 @@ const result = { format: 'tendriller-bench-desktop-create-v1', startedAt: new Da
 const directory = await mkdtemp(join(tmpdir(), 'tbc-'));
 let world;
 try {
-  const pages = Array.from({ length: count }, (_, i) => ({ slug: `desktop-${i}`, template: 'desktop', browserFirst: false, access: 'write' }));
+  // Desktops of accounts 1..N in turn after the operator's template page (account 0's own without it)
+  const pages = [...(official ? [{ official: 'desktop' }] : []), ...Array.from({ length: count }, (_, i) =>
+    ({ slug: `desktop-${i}`, template: 'desktop', browserFirst: false, access: values.access, account: (official ? 1 : 0) + (i % accounts) }))];
   const tracePreload = join(import.meta.dirname, 'trace-preload.mjs');
   world = await prepareWorld({ root: measured, directory, port, pages, log, tracePreload, aroundPage: async (slug, service, work) => {
     const hostLog = createHostLog(service);
@@ -66,9 +75,10 @@ try {
     await copyFile(trace, `${outPath.replace(/\.json$/u, '')}.${slug}.trace.jsonl`).catch(() => {});
     const image = items.filter(item => /\/shared-images(\/|$)|\/_tendril\/shared\//u.test(item.route ?? ''));
     const sample = {
-      slug, ms: ended - started, requests: items.length, requestBytes: sum(items, 'requestBytes'), responseBytes: sum(items, 'bytes'),
+      slug, account: pages.find(p => p.slug === slug)?.account ?? 0, official: !pages.some(p => p.slug === slug),
+      ms: ended - started, requests: items.length, requestBytes: sum(items, 'requestBytes'), responseBytes: sum(items, 'bytes'),
       imageRequests: image.length, imageRequestBytes: sum(image, 'requestBytes'),
-      routes: aggregateRoutes(items).slice(0, 10).map(({ endpoint, count, bytes, requestBytes }) => ({ endpoint, count, bytes, requestBytes })),
+      routes: aggregateRoutes(items).sort((a, b) => b.requestBytes - a.requestBytes).slice(0, 10).map(({ endpoint, count, bytes, requestBytes }) => ({ endpoint, count, bytes, requestBytes })),
       phases: phaseBreakdown({ records, requests: items, start: started, end: ended }),
       pulls: pullBreakdown({ records, start: started }),
       tracedFetches: records.filter(r => r.type === 'fetch').length,
@@ -83,6 +93,7 @@ try {
   result.fill = world.fill;
   const later = result.pages.slice(1);
   result.summary = {
+    officialTemplate: official, accounts, access: values.access,
     firstPageRequestBytes: result.pages[0]?.requestBytes ?? null,
     laterPageRequestBytes: later.length ? Math.max(...later.map(p => p.requestBytes)) : null,
     maxLaterPageBytes: limit,

@@ -344,6 +344,12 @@ games and media, its bundles and the kit's runtime. The host keeps one copy of e
   hash. So a second Desktop of the same account, or one whose files an open page (an open
   Desktop, an official template page) released, sends none of them; another account's first
   Desktop on a host where no open page released them sends them once.
+- **The official Desktop page** makes the template's files public on every host: the operator
+  publishes it open (`scripts/publish-official-templates.mjs`, `template-desktop`, `--access read`,
+  from the checkout's whole template, which the kit ships without its game payloads) after the
+  fill. The bench does the same in the same order (fill, the template page, then Desktops of
+  `--accounts` accounts, private by default) and fails when a Desktop after the template page sends
+  more than `--max-page-bytes`.
 - **The OS image and kit store** answers only for the roots a release admits and the nodes under
   them, all public by construction; a page log's content probes (`putContent`, `holdsContent`)
   answer from that log's own store and that public store, never another page's.
