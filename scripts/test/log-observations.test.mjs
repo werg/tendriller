@@ -157,7 +157,7 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
   const extensions = pageOwnerExtensions(opened.app, { observations: poll.observations });
   await extensions.observationsReady;
   const [tally] = await extensions.methods['observations.exports']();
-  assert.deepEqual([tally.name, tally.domain, tally.projection.kind], ['tally', ballots, 'page-sequence']);
+  assert.deepEqual([tally.name, tally.domain, tally.projection.kind, tally.evidence], ['tally', ballots, 'page-sequence', 'proof']);
   // The declaration installed the outbox in the public domain and consented to share the tally with anyone
   assert.ok(opened.app.session.authority.latest().registers.bindings.has('chronolog.outbox'));
   assert.equal((await extensions.methods['observations.consentOf']('tally')).to, '*');

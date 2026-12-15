@@ -48,6 +48,7 @@ export function observationPageUrl(raw) {
 /**
  * Normalize a declared export (`{ name, domain?, topic, path? }` or `{ name, domain?, topic, query }`)
  * to `{ name, domain, projection }`. `domain` defaults to the domain that holds `topic`.
+ * `evidence: 'proof'` (a page program only) declares a proved export: it is never shared by replay.
  */
 export function normalizeObservationExport(app, raw) {
   if (!raw || typeof raw !== 'object' || !NAME.test(String(raw.name ?? ''))) throw refused('OBSERVATION_EXPORT_INVALID', 'An export has a name (letters, digits, . _ -) and a projection.');
@@ -59,7 +60,8 @@ export function normalizeObservationExport(app, raw) {
   if (!projection || (typeof topic !== 'string' && typeof raw.domain !== 'string')) throw refused('OBSERVATION_EXPORT_INVALID', `Export ${raw.name} names no topic.`);
   const domain = typeof raw.domain === 'string' ? raw.domain : app.session.domainOfTopic(topic);
   if (!domain || !app.genesis.domains.some(d => d.domain === domain)) throw refused('OBSERVATION_EXPORT_DOMAIN', `Topic ${topic} is in none of this page's domains.`);
-  return { name: raw.name, domain, projection };
+  if (raw.evidence !== undefined && raw.evidence !== 'proof') throw refused('OBSERVATION_EXPORT_INVALID', `Export ${raw.name}: evidence is 'proof' or unset.`);
+  return { name: raw.name, domain, projection, ...(raw.evidence === 'proof' ? { evidence: 'proof' } : {}) };
 }
 
 /** A declared export's recipients: `'*'`, `'self'` (this page's own log) or page log ids. */
@@ -254,7 +256,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     const have = new Map((await app.observations.exports()).map(e => [e.name, JSON.stringify(e)]));
     for (const raw of declared.exports ?? []) {
       const spec = normalizeObservationExport(app, raw);
-      if (have.get(spec.name) !== JSON.stringify({ name: spec.name, domain: spec.domain, projection: spec.projection })) await app.observations.defineExport(spec);
+      if (have.get(spec.name) !== JSON.stringify(spec)) await app.observations.defineExport(spec);
     }
     if (declared.outbox && app.can?.('admin')) {
       const domain = typeof declared.outbox === 'string' ? declared.outbox : publicDomainOf(app.genesis);
