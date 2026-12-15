@@ -261,6 +261,7 @@ export async function ensureWasmOsTopic(app, {
   host = null,
   // Topics to bind with a new OS, in its fact, given its binding's config (`createOs`)
   alsoBind = null,
+  policy = {},
 }) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
@@ -281,6 +282,7 @@ export async function ensureWasmOsTopic(app, {
   }
   // The tools' and the builder's modules are the kit's content (kit-content.mjs): a host that
   // shares them holds them for the page, and this device sends only their package nodes
+  const updates = [];
   if (installBuilder || tools.length) {
     const { packages = {} } = await app.query(topic, null);
     const builder = installBuilder && !packages['tendril-build'];
@@ -302,15 +304,21 @@ export async function ensureWasmOsTopic(app, {
     ]);
     const inputs = missing.map(({ pkgName, description }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}) }));
     if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
-    if (inputs.length) {
-      const op = await app.submit({
-        domain,
-        operationId: `pkg.batch.${globalThis.crypto.randomUUID()}`,
-        attest: true,
-        updates: inputs.map(input => ({ topic, command: 'installPackage', input })),
-      });
-      const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw new Error(`SANDBOX_PACKAGES_FAILED:${done.rejectionCode ?? 'refused'}`);
+    for (const input of inputs) updates.push({ topic, command: 'installPackage', input });
+  }
+  const installing = updates.length > 0;
+  if (Object.keys(policy).length > 0) {
+    const cur = await app.query(topic, { query: 'environment' });
+    if (JSON.stringify(cur?.policy ?? {}) !== JSON.stringify(policy)) {
+      updates.push({ topic, command: 'applyEnv', input: { packages: {}, remove: [], expected: {}, policy } });
+    }
+  }
+  if (updates.length) {
+    const op = await app.submit({ domain, operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates });
+    const done = await traceSpan('sandbox:setup-materialized', () => op.materialized());
+    if (done.outcome !== 'accepted') {
+      const code = installing ? 'SANDBOX_PACKAGES_FAILED' : 'SANDBOX_POLICY_FAILED';
+      throw new Error(`${code}:${done.rejectionCode ?? 'refused'}`);
     }
   }
   return { topic, wasmOsDir, artifactsDir: join(wasmOsDir, 'artifacts') };
@@ -473,10 +481,33 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
 
   // 3. Seed starter directories and files on the VFS drive.
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
-  await traceSpan('sandbox:dirs', () => ensureVfsDirs(app, dirs, { vfsTopic: drive, domain }));
-  if (Array.isArray(spec.seed) && spec.seed.length > 0) {
-    await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, spec.seed, { vfsTopic: drive, domain }));
+  const files = Array.isArray(spec.seed) ? spec.seed : [];
+  if (dirs.length && files.length && typeof app.submit === 'function') {
+    // Preserve user files on retries. A failed stat cannot establish that a path is missing.
+    await traceSpan('sandbox:seed-files', async () => {
+      const entries = [
+        ...dirs.map(path => ({ command: 'mkdir', arguments: { path } })),
+        ...files.map(({ path, text, mediaType = 'text/plain' }) => ({ command: 'writeFile', arguments: { path, text, mediaType } })),
+      ];
+      const stats = await Promise.all(entries.map(({ arguments: { path } }) => app.query(drive, { query: 'stat', arguments: { path } })));
+      const updates = entries.flatMap((input, i) => stats[i] ? [] : [{ topic: drive, command: input.command, input }]);
+      if (!updates.length) return;
+      const op = await app.submit({ domain, operationId: `setup.seed.${globalThis.crypto.randomUUID()}`, updates });
+      const done = await op.materialized();
+      if (done.outcome !== 'accepted') throw new Error(`SANDBOX_SEED_FAILED:${done.rejectionCode ?? 'refused'}`);
+    });
+  } else {
+    await traceSpan('sandbox:dirs', () => ensureVfsDirs(app, dirs, { vfsTopic: drive, domain }));
+    if (files.length) await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, files, { vfsTopic: drive, domain }));
   }
+
+  // Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
+  //    not OS policy: each request's owner approves it in their own tab (helpers/http-egress.mjs).
+  const policy = {};
+  if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
+  if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;
+  if (Number.isSafeInteger(spec.limits?.maxFuel) && spec.limits.maxFuel > 0) policy.maxFuel = spec.limits.maxFuel;
+  if (spec.egress !== undefined) throw new Error('DESKTOP_SANDBOX egress was removed: programs ask their owner per origin.');
 
   // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.
   //    The process tree (`procs`, `chronolog/proc-tree`, when requested via `topics` or `apps` or
@@ -512,6 +543,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     name,
     domain,
     drive,
+    policy,
     claimedAccounts: Boolean(spec.claimedAccounts),
     anonymousNames: spec.anonymousNames === 'allow' ? 'allow' : 'generated',
     installBuilder: spec.installBuilder !== false,
@@ -522,32 +554,6 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     host,
     ...(alsoBind ? { alsoBind } : {}),
   }));
-
-  // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
-  //    not OS policy: each request's owner approves it in their own tab (helpers/http-egress.mjs).
-  const policy = {};
-  if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
-  if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;
-  if (Number.isSafeInteger(spec.limits?.maxFuel) && spec.limits.maxFuel > 0) policy.maxFuel = spec.limits.maxFuel;
-  if (spec.egress !== undefined) throw new Error('DESKTOP_SANDBOX egress was removed: programs ask their owner per origin.');
-  if (Object.keys(policy).length > 0) {
-    const cur = await app.query(topic, { query: 'environment' }).catch(() => null);
-    const same = JSON.stringify(cur?.policy ?? {}) === JSON.stringify(policy);
-    if (!same) {
-      const op = await app.submit({
-        domain,
-        operationId: `sandbox.policy.${name}.${globalThis.crypto.randomUUID()}`,
-        attest: true,
-        updates: [{
-          topic,
-          command: 'applyEnv',
-          input: { packages: {}, remove: [], expected: {}, policy },
-        }],
-      });
-      const done = await traceSpan('sandbox:policy-materialized', () => op.materialized());
-      if (done.outcome !== 'accepted') throw new Error(`SANDBOX_POLICY_FAILED:${done.rejectionCode ?? 'refused'}`);
-    }
-  }
 
   // 6. Bind `procs` (`chronolog/proc-tree`) if requested via `topics` or `apps`: nothing to submit
   //    when the OS bound it (an OS package without `alsoBind` did not)

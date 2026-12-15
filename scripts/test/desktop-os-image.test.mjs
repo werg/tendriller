@@ -68,14 +68,27 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       else spec.exceptions = exceptions;
       // The Desktop's own options: its tools, its process tree and its apps (pi)
       const installs = [];
+      const batches = [];
+      let rejectInstall = exceptions === undefined;
       const submit = app.submit.bind(app);
       app.submit = async request => {
         const names = request.updates?.filter(u => u.command === 'installPackage').map(u => u.input.name);
+        if (names?.length && rejectInstall) {
+          rejectInstall = false;
+          return { materialized: async () => ({ outcome: 'rejected', rejectionCode: 'test_refusal' }) };
+        }
         if (names?.length) installs.push(names);
+        batches.push(request.updates.map(u => u.command));
         return submit(request);
       };
+      if (rejectInstall) {
+        await assert.rejects(provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host }), /SANDBOX_PACKAGES_FAILED:test_refusal/);
+        assert.equal((await app.query('os/desktop', null)).packages?.['tendril-build'], undefined);
+      }
       const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host }));
       assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name)]]);
+      assert.ok(batches.some(commands => commands.includes('mkdir') && commands.includes('writeFile')), 'seed directories and files together');
+      assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv')), 'install packages and policy together');
       await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
       assert.equal(installs.length, 1, 'a repeated setup installs nothing');
       const config = app.session.authority.latest().registers.bindings.get('os/desktop').config;
