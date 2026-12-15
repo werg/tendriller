@@ -284,7 +284,9 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
     of at most 64 KiB (`SHARED_RANGE_GAP_BYTES`), each read at most 2 MiB
     (`SHARED_RANGE_MAX_BYTES`, an answer's byte budget). An answer of about 160 nodes takes at most
     three reads (server/test/shared-content-reads.public.test.ts). The answer carries each body as
-    stored, and Chronolog checks every node against its hash as it reads it.
+    stored, and Chronolog checks every node against its hash as it reads it. A cold isolate reads
+    the records and indexes of its roots 8 at a time (`SHARED_ROOT_LOAD_PARALLEL`), not one root
+    after another.
   - It is limited per requester address (`SHARED_RATE`, 3,000 a minute).
   - It answers 404 for a node of no live root, including one being collected, so the reader
     asks a peer.

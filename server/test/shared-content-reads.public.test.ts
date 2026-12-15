@@ -42,6 +42,24 @@ function countingPacks(): { env: Env; packReads: () => number } {
   return { env: { ...env, FILES: files } as Env, packReads: () => packReads };
 }
 
+/** `env` whose FILES waits `ms` on each read and records the most index reads in flight at once, and their count. */
+function slowIndexes(ms: number): { env: Env; indexReads: () => number; mostAtOnce: () => number } {
+  let reads = 0, out = 0, most = 0;
+  const files = new Proxy(env.FILES, { get(target, name) {
+    const value = Reflect.get(target, name, target) as unknown;
+    if (typeof value !== 'function') return value;
+    return async (...args: unknown[]) => {
+      const index = name === 'get' && String(args[0]).startsWith('shared/index/');
+      if (index) { reads++; out++; most = Math.max(most, out); }
+      try {
+        if (name === 'get') await new Promise(resolve => setTimeout(resolve, ms));
+        return await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+      } finally { if (index) out--; }
+    };
+  } });
+  return { env: { ...env, FILES: files } as Env, indexReads: () => reads, mostAtOnce: () => most };
+}
+
 /** Fill `root` as the fill does: what the host names missing, in that order, one call (one pack) at a time. */
 async function fill(root: Node, nodes: readonly Node[], callNodes = 1024) {
   const byHash = new Map([root, ...nodes].map(n => [n.hash, n]));
@@ -85,6 +103,20 @@ describe('a content answer from the shared store', () => {
     expect(answer.nodes.map(n => n.hash)).toEqual(asked.slice(0, answer.nodes.length).map(n => n.hash));
     for (const [i, n] of answer.nodes.entries()) expect(n.encoded).toEqual(asked[i]!.bytes);
     expect(counted.packReads() - before).toBeLessThanOrEqual(3);
+  });
+
+  it('reads the indexes of the roots a cold isolate serves from side by side, each once', async () => {
+    const images = Array.from({ length: 3 }, (_, i) => {
+      const leaves = [node(random(2048)), node(random(2048))];
+      return { root: node(new TextEncoder().encode(`image ${i}`), leaves), leaves };
+    });
+    for (const { root, leaves } of images) await fill(root, leaves);
+    clearSharedContentCaches();
+    const slow = slowIndexes(20);
+    const asked = images.map(({ leaves }) => leaves[0]!);
+    expect(await readSharedNodes(slow.env, asked.map(n => n.hash), T0)).toEqual(asked.map(n => n.bytes));
+    expect(slow.indexReads()).toBe(3);
+    expect(slow.mostAtOnce()).toBe(3);
   });
 
   it('reads a pack in runs: across a gap of at most SHARED_RANGE_GAP_BYTES, at most SHARED_RANGE_MAX_BYTES a read; a node it lacks is null', async () => {
