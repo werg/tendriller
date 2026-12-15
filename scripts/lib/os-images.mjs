@@ -82,28 +82,48 @@ export async function sharedRootsInputs() {
   return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
 }
 
-/** Compute the release's roots from the installed packages. */
+/** A build that cannot compute a root fails, naming why: a release without it ships no shared copy. */
+const unavailable = (what, why) => Object.assign(new Error(`SHARED_ROOTS_UNAVAILABLE: ${what}: ${why}. `
+  + 'The installed packages do not match package-lock.json: run npm ci (after node scripts/fetch-artifacts.mjs if test/artifacts/external lacks a tarball).'), { code: 'SHARED_ROOTS_UNAVAILABLE' });
+
+/** Compute the release's roots from the installed packages; throws when one cannot be computed. */
 async function computeSharedRoots() {
+  const wasmOsDir = resolveWasmOsDir();
+  const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const version = (() => { try { return JSON.parse(readFileSync(join(wasmOsDir, 'package.json'), 'utf8')).version; } catch { return 'unknown'; } })();
+  if (typeof os.osImageRoot !== 'function')
+    throw unavailable('no OS image roots', `the installed @chronolog/wasm-os ${version} (${wasmOsDir}) has no osImageRoot, so it is older than the release's`);
   const osImages = [];
   for (const exceptions of OS_IMAGE_PROFILES) {
     const image = await osImage({ exceptions });
-    if (image !== null) osImages.push(image.ref.slice('cas:sha256-'.length));
+    if (image === null) throw unavailable(`no ${exceptions ?? 'base'} OS image root`, `@chronolog/wasm-os-nixpkgs is not installed beside @chronolog/wasm-os ${version} (${wasmOsDir})`);
+    osImages.push(image.ref.slice('cas:sha256-'.length));
   }
   const kit = await kitContent();
-  return { osImages, kitContent: kit === null ? [] : [kit.ref.slice('cas:sha256-'.length)] };
+  if (kit === null) throw unavailable('no kit content root', `neither @chronolog/wasm-os-tools nor @chronolog/wasm-os-apps has artifacts beside ${wasmOsDir}`);
+  return { osImages, kitContent: [kit.ref.slice('cas:sha256-'.length)] };
 }
+
+const HEX = /^[0-9a-f]{64}$/u;
+/** Whether `roots` names a root for every OS image profile and one kit content root. */
+const complete = roots => Array.isArray(roots?.osImages) && roots.osImages.length === OS_IMAGE_PROFILES.length && roots.osImages.every(r => HEX.test(r))
+  && Array.isArray(roots?.kitContent) && roots.kitContent.length === 1 && HEX.test(roots.kitContent[0]);
 
 /**
  * The release's shared roots (64-hex hashes), `{ osImages, kitContent }`: from `root`'s cache when
  * what they are computed from is unchanged (`sharedRootsInputs`), otherwise computed (`compute`)
- * and cached.
+ * and cached. Every OS image profile's root and the kit content root, or a SHARED_ROOTS_UNAVAILABLE
+ * error naming what is missing: never an empty list a deploy would ship.
  */
 export async function releaseSharedRoots(root, { compute = computeSharedRoots } = {}) {
   const key = await sharedRootsInputs();
   const cachePath = join(root, '.cache/os-images.json');
   const cached = existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, 'utf8')) : null;
-  if (cached?.key === key && Array.isArray(cached.osImages) && Array.isArray(cached.kitContent)) return { osImages: cached.osImages, kitContent: cached.kitContent };
-  const { osImages, kitContent: kitContentRoots } = await compute();
+  // An incomplete cache (written before builds refused one) is computed again
+  if (cached?.key === key && complete(cached)) return { osImages: cached.osImages, kitContent: cached.kitContent };
+  const computed = await compute();
+  if (!complete(computed)) throw unavailable('incomplete roots', `computed ${JSON.stringify(computed)}`);
+  const { osImages, kitContent: kitContentRoots } = computed;
   mkdirSync(join(root, '.cache'), { recursive: true });
   writeFileSync(cachePath, JSON.stringify({ key, osImages, kitContent: kitContentRoots }, null, 2) + '\n');
   return { osImages, kitContent: kitContentRoots };
