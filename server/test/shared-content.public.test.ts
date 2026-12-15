@@ -15,7 +15,7 @@ import { agentReq, create, req } from './helpers';
 
 const DAY = 86_400_000;
 const T0 = Date.parse('2027-01-01T12:00:00Z');
-const release = runtimeRelease as { osImages?: string[]; kitContent?: string[] };
+const release = runtimeRelease as { osImages?: string[]; kitContent?: string[]; osImageBuilds?: string[] };
 
 interface Node { readonly hash: string; readonly bytes: Uint8Array }
 const node = (bytes: Uint8Array, links: readonly Node[] = []): Node => {
@@ -255,7 +255,7 @@ describe('the kit\'s content', () => {
     expect(await refs(kit.root.hash)).toEqual([h.id]);
     expect(await refs(img.root.hash)).toEqual([]);
     // Listed by the release for fills, beside the images
-    expect(await (await req('/_tendril/shared/roots')).json()).toEqual({ images: [img.root.hash, kit.root.hash] });
+    expect(await (await req('/_tendril/shared/roots')).json()).toEqual({ images: [img.root.hash, kit.root.hash, ...(release.osImageBuilds ?? [])] });
 
     // Out of the release and unused for a long time, it stays while the page refers to it
     const later = T0 + 400 * DAY;
