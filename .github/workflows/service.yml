@@ -623,6 +623,12 @@ jobs:
       # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.mjs)
       - if: steps.current.outputs.current == 'true'
         run: node scripts/open-creation.mjs --config server/wrangler.staging.jsonc
+      - name: Verify the assistant guide after the creation decision
+        if: steps.current.outputs.current == 'true'
+        run: >-
+          node scripts/check-deployment.mjs https://staging.tendriller.dev --assistant
+          --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
+          --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
 
   staging_acceptance:
     if: needs.staging.outputs.deployed == 'true'
@@ -711,3 +717,9 @@ jobs:
       # database once its checks pass; a pause made since stays (scripts/open-creation.mjs)
       - if: steps.current.outputs.current == 'true'
         run: node scripts/open-creation.mjs --config server/wrangler.production.jsonc
+      - name: Verify the assistant guide after the creation decision
+        if: steps.current.outputs.current == 'true'
+        run: >-
+          node scripts/check-deployment.mjs https://tendriller.dev --assistant
+          --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
+          --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
