@@ -114,6 +114,7 @@ function ownerFixture(t) {
   let sync = async () => {};
   const session = {
     sync: () => sync(),
+    caughtUp: () => sync(),
     async query(topic) { queries++; assert.equal(topic, 'agentFeed'); return { value: { messages } }; },
     async members() { return members; },
     async *changes({ signal }) {

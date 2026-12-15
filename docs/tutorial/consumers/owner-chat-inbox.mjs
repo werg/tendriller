@@ -20,7 +20,7 @@ async function catchUp(session, signal) {
   const subscription = addAbortListener(signal, () => stopped.reject(signal.reason));
   try {
     await Promise.race([
-      Promise.resolve().then(() => session.sync()).catch(() => { throw issue('INBOX_HOST_NOT_SYNCED'); }),
+      Promise.resolve().then(() => session.caughtUp()).catch(() => { throw issue('INBOX_HOST_NOT_SYNCED'); }),
       stopped.promise,
     ]);
     signal.throwIfAborted();

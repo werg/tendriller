@@ -10,6 +10,7 @@ const checkpoint = join(process.cwd(), 'checkpoint');
 const projection = () => readFile('projection.json', 'utf8').then(JSON.parse);
 const session = {
   async sync() {},
+  async caughtUp() {},
   async query(topic) {
     if (topic !== 'agentFeed') throw Error('Unexpected query');
     return { value: { messages: (await projection()).messages } };

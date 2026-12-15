@@ -142,8 +142,9 @@ export async function withHostedLogSession<T>(
       // Joined with the host's own attestation of this connection's account
       const attestation = service.issueJoinAttestation(logId, { deviceHex: identity.publicKeyHex, accountId, issuedAtMs: t.now() });
       await app.join({ accountId, attestation });
-      await app.sync();
     }
+    // A tool reads the page's data: a new device's checkpoint, read in the background, included
+    await app.caughtUp();
     const value = await work(app, store);
     await app.sync();
     ensureCurrent();

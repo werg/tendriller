@@ -56,7 +56,8 @@ export async function openPublicLog(pageUrl, logId, { fetch: doFetch = globalThi
     ...(builtins ? { builtins } : {}),
     ...(checkpoints ? { checkpoints } : {}),
   });
-  const sync = () => app.sync();
+  // A reader reads: its sync waits for the checkpoint it starts from too (`caughtUp`)
+  const sync = () => app.caughtUp();
   try { await sync(); } catch (error) { await app.close().catch(() => {}); throw error; }
   return {
     logId, genesis, app, sync,
