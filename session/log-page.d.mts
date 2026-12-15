@@ -8,6 +8,8 @@ import type {
 
 /** What the page host tells a device about the page's log. */
 export interface PageLogInfo {
+  /** Service time for dating the first log, from the fresh page response. */
+  readonly nowMs?: number;
   /** The service accepts the creator's own wrap key and display name in the first signed fact. */
   readonly creatorProfile?: boolean;
   readonly logId: string | null;
