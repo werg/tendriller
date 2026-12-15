@@ -164,7 +164,7 @@
       }
     },
     "large": {
-      "//": "memory (every scenario): hostHeapUsedAfterGcMiB and hostArrayBuffersAfterGcMiB are what the bench process retains after a full collection, from CI 49474294044 (7ebce3cf) by the gate's rule, max(1.5x, +32 MiB) of the worst run. hostRssMiB is reported, not budgeted: it is the allocator's high-water mark and follows the bytes the HTTP/2 front carried. The bench runs Playwright's server in its own process and records no owner request: before that (CI 49460500056) the large page's ArrayBuffers were 186 MiB, two thirds of them the browsers' request bodies kept by Playwright; now every scenario retains about 21 MiB.",
+      "//": "Large-page and phone limits come from the sealed a01e56ba baseline in Public service run 49483263345. Retained host memory is measured after full GC. RSS is reported separately because it follows the HTTP/2 front’s allocator high-water mark.",
       "optional": true,
       "fixture": {
         "ops": 2000,
@@ -178,7 +178,7 @@
         "maxNoteBytes": 2000,
         "stateBytes": 2097152,
         "seed": 1,
-        "runs": 2,
+        "runs": 1,
         "phoneCpu": 4,
         "expectedNotes": 1180
       },
@@ -187,39 +187,51 @@
         "floorMs": 1000
       },
       "times": {
-        "tendrilReady": 3827,
-        "dataRendered": 33863,
-        "usable": 33863,
-        "historyCurrent": 3757
+        "tendrilReady": 2661,
+        "dataRendered": 7422,
+        "usable": 7422,
+        "historyCurrent": 2569
       },
       "memory": {
-        "jsHeapUsedMiB": 43,
+        "jsHeapUsedMiB": 42,
         "hostHeapUsedAfterGcMiB": 169,
         "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cbor.decode": 3172,
-        "cbor.encode": 5711,
+        "cas.fault": 49,
+        "cbor.decode": 128,
+        "cbor.encode": 400,
+        "finality.evaluations": 18,
+        "finality.jetHits": 18,
+        "finality.verifierCalls": 18,
+        "fold.authority": 17,
+        "fold.authority.at": 20,
+        "fold.rebuild:app": 17,
+        "jet.hit": 18,
+        "jet.resolve": 18,
         "mldsa65.keygen": 22,
-        "mldsa65.memo": 17,
-        "mldsa65.memo:chronolog/fact/v1": 17,
-        "mldsa65.sign": 36,
-        "mldsa65.sign:chronolog/boot-auth/v3": 18,
+        "mldsa65.sign": 24,
+        "mldsa65.sign:chronolog/boot-auth/v3": 17,
         "mldsa65.sign:chronolog/fact/v1": 17,
-        "mldsa65.sign:chronolog/host-request/v3": 24,
-        "mldsa65.verify": 169,
-        "mldsa65.verify:chronolog/anchor/v1": 138,
-        "mldsa65.verify:chronolog/fact/v1": 24,
+        "mldsa65.sign:chronolog/host-request/v3": 21,
+        "mldsa65.verify": 32,
+        "mldsa65.verify:chronolog/anchor/v1": 24,
+        "mldsa65.verify:chronolog/fact/v1": 22,
         "mldsa65.verify:chronolog/join-attestation/v4": 17,
-        "sha256Sync": 4901,
-        "mldsa65.sign:chronolog/log-signal/v1": 24,
-        "mldsa65.verify:chronolog/log-checkpoint/v1": 17,
-        "mldsa65.verify:chronolog/log-signal/v1": 22,
+        "noticeTag": 22,
+        "programs.loads": 17,
+        "session.checkpoint.held": 18,
         "session.live-fold.refolded": 15,
-        "signal.sign:chronolog:presence": 18,
-        "signal.sign:rtc": 21,
-        "signal.verify:chronolog:presence": 17,
-        "signal.verify:rtc": 21
+        "session.pull.entries": 22,
+        "session.pull.pages": 21,
+        "sha256Many": 21,
+        "sha256Sync": 188,
+        "wasm.compile.async": 18,
+        "wasm.compile.async:builtin-provider": 17,
+        "wasm.compile.async:pinned": 17,
+        "wasm.compile.sync": 17,
+        "wasm.compile.sync-large": 17,
+        "wasm.compile.sync-large:mldsa65": 17
       }
     },
     "large-warm": {
@@ -236,7 +248,7 @@
         "maxNoteBytes": 2000,
         "stateBytes": 2097152,
         "seed": 1,
-        "runs": 2,
+        "runs": 1,
         "phoneCpu": 4,
         "expectedNotes": 1180
       },
@@ -245,18 +257,27 @@
         "floorMs": 1000
       },
       "times": {
-        "tendrilReady": 30648,
-        "dataRendered": 30648,
-        "usable": 30648
+        "tendrilReady": 2708,
+        "dataRendered": 2708,
+        "usable": 2708
       },
       "memory": {
-        "jsHeapUsedMiB": 44,
+        "jsHeapUsedMiB": 45,
         "hostHeapUsedAfterGcMiB": 166,
-        "hostArrayBuffersAfterGcMiB": 53
+        "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cbor.decode": 406,
-        "cbor.encode": 878,
+        "cas.fault": 49,
+        "cbor.decode": 83,
+        "cbor.encode": 308,
+        "finality.evaluations": 18,
+        "finality.jetHits": 30,
+        "finality.verifierCalls": 30,
+        "fold.authority": 17,
+        "fold.authority.at": 18,
+        "fold.rebuild:app": 17,
+        "jet.hit": 30,
+        "jet.resolve": 30,
         "mldsa65.keygen": 18,
         "mldsa65.sign": 20,
         "mldsa65.sign:chronolog/boot-auth/v3": 17,
@@ -264,9 +285,15 @@
         "mldsa65.sign:chronolog/log-signal/v1": 17,
         "mldsa65.verify": 17,
         "mldsa65.verify:chronolog/join-attestation/v4": 17,
+        "noticeTag": 24,
+        "programs.loads": 17,
         "session.live-fold.refolded": 15,
-        "sha256Sync": 458,
-        "signal.sign:chronolog:presence": 17
+        "sha256Sync": 160,
+        "signal.sign:chronolog:presence": 17,
+        "wasm.compile.async": 20,
+        "wasm.compile.async:builtin-provider": 17,
+        "wasm.compile.async:mldsa65": 17,
+        "wasm.compile.async:pinned": 17
       }
     },
     "large-phone": {
@@ -283,7 +310,7 @@
         "maxNoteBytes": 2000,
         "stateBytes": 2097152,
         "seed": 1,
-        "runs": 2,
+        "runs": 1,
         "phoneCpu": 4,
         "expectedNotes": 1180
       },
@@ -292,36 +319,56 @@
         "floorMs": 1000
       },
       "times": {
-        "tendrilReady": 3494,
-        "dataRendered": 32470,
-        "usable": 32470,
-        "historyCurrent": 3424
+        "tendrilReady": 4242,
+        "dataRendered": 8205,
+        "usable": 8205,
+        "historyCurrent": 4085
       },
       "memory": {
-        "jsHeapUsedMiB": 44,
-        "hostHeapUsedAfterGcMiB": 169,
+        "jsHeapUsedMiB": 43,
+        "hostHeapUsedAfterGcMiB": 171,
         "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cbor.decode": 3179,
-        "cbor.encode": 5430,
+        "cas.fault": 49,
+        "cbor.decode": 134,
+        "cbor.encode": 495,
+        "decrypt.lockbox": 18,
+        "finality.evaluations": 18,
+        "finality.jetHits": 18,
+        "finality.verifierCalls": 18,
+        "fold.authority": 17,
+        "fold.authority.at": 21,
+        "fold.rebuild:app": 17,
+        "jet.hit": 18,
+        "jet.resolve": 18,
         "mldsa65.keygen": 24,
-        "mldsa65.memo": 17,
-        "mldsa65.memo:chronolog/fact/v1": 17,
-        "mldsa65.sign": 28,
+        "mldsa65.sign": 24,
         "mldsa65.sign:chronolog/boot-auth/v3": 18,
         "mldsa65.sign:chronolog/fact/v1": 17,
-        "mldsa65.sign:chronolog/host-request/v3": 24,
-        "mldsa65.verify": 169,
-        "mldsa65.verify:chronolog/anchor/v1": 138,
-        "mldsa65.verify:chronolog/fact/v1": 26,
+        "mldsa65.sign:chronolog/host-request/v3": 20,
+        "mldsa65.verify": 47,
+        "mldsa65.verify:chronolog/anchor/v1": 26,
+        "mldsa65.verify:chronolog/fact/v1": 25,
         "mldsa65.verify:chronolog/join-attestation/v4": 18,
-        "mldsa65.verify:chronolog/log-checkpoint/v1": 17,
-        "mldsa65.verify:chronolog/log-signal/v1": 32,
+        "mldsa65.verify:chronolog/log-signal/v1": 24,
+        "noticeTag": 25,
+        "programs.loads": 17,
+        "session.checkpoint.due": 17,
+        "session.checkpoint.held": 18,
         "session.live-fold.refolded": 15,
-        "sha256Sync": 4631,
-        "signal.verify:chronolog:presence": 29,
-        "signal.verify:dev/telemetry": 18
+        "session.pull.entries": 25,
+        "session.pull.pages": 21,
+        "sha256Many": 20,
+        "sha256Sync": 281,
+        "signal.verify:chronolog:presence": 22,
+        "signal.verify:dev/telemetry": 17,
+        "wasm.compile.async": 18,
+        "wasm.compile.async:builtin-provider": 17,
+        "wasm.compile.async:pinned": 17,
+        "wasm.compile.sync": 17,
+        "wasm.compile.sync-large": 17,
+        "wasm.compile.sync-large:mldsa65": 17
       }
     },
     "large-phone-warm": {
@@ -338,7 +385,7 @@
         "maxNoteBytes": 2000,
         "stateBytes": 2097152,
         "seed": 1,
-        "runs": 2,
+        "runs": 1,
         "phoneCpu": 4,
         "expectedNotes": 1180
       },
@@ -347,37 +394,105 @@
         "floorMs": 1000
       },
       "times": {
-        "tendrilReady": 32430,
-        "dataRendered": 32430,
-        "usable": 32430
+        "tendrilReady": 3415,
+        "dataRendered": 3415,
+        "usable": 3415
       },
       "memory": {
         "jsHeapUsedMiB": 45,
-        "hostHeapUsedAfterGcMiB": 167,
-        "hostArrayBuffersAfterGcMiB": 53
+        "hostHeapUsedAfterGcMiB": 168,
+        "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cbor.decode": 591,
-        "cbor.encode": 1271,
-        "mldsa65.keygen": 20,
+        "cas.fault": 49,
+        "cbor.decode": 86,
+        "cbor.encode": 321,
+        "finality.evaluations": 18,
+        "finality.jetHits": 32,
+        "finality.verifierCalls": 32,
+        "fold.authority": 17,
+        "fold.authority.at": 18,
+        "fold.rebuild:app": 17,
+        "jet.hit": 32,
+        "jet.resolve": 32,
+        "mldsa65.keygen": 18,
         "mldsa65.sign": 20,
         "mldsa65.sign:chronolog/boot-auth/v3": 17,
         "mldsa65.sign:chronolog/host-request/v3": 17,
         "mldsa65.sign:chronolog/log-signal/v1": 17,
-        "mldsa65.verify": 29,
+        "mldsa65.verify": 18,
         "mldsa65.verify:chronolog/join-attestation/v4": 18,
+        "noticeTag": 25,
+        "programs.loads": 17,
         "session.live-fold.refolded": 15,
-        "sha256Sync": 666,
+        "sha256Sync": 167,
         "signal.sign:chronolog:presence": 17,
-        "mldsa65.verify:chronolog/log-signal/v1": 26,
-        "signal.verify:chronolog:presence": 21,
-        "signal.verify:rtc": 21
+        "wasm.compile.async": 20,
+        "wasm.compile.async:builtin-provider": 17,
+        "wasm.compile.async:mldsa65": 17,
+        "wasm.compile.async:pinned": 17
       }
     },
     "solo-join": {
-      "//": "Written by hand before its first baseline (no counters yet): canAuthor is cold-agent's p90 x 2, rounded. A baseline rewrite (--write-budgets --scenarios solo-join) replaces it with measured times and counters.",
+      "//": "Baseline: Public service run 49483263345 at a01e56ba, 5 runs. Time follows the 2x p90 rule, with memory and counters from the worst runs.",
       "times": {
-        "canAuthor": 6000
+        "canAuthor": 6527
+      },
+      "memory": {
+        "jsHeapUsedMiB": 43,
+        "hostHeapUsedAfterGcMiB": 170,
+        "hostArrayBuffersAfterGcMiB": 53
+      },
+      "counters": {
+        "cas.fault": 49,
+        "cbor.decode": 192,
+        "cbor.encode": 1137,
+        "decrypt.fact": 29,
+        "decrypt.lockbox": 18,
+        "finality.evaluations": 21,
+        "finality.jetHits": 45,
+        "finality.verifierCalls": 45,
+        "fold.authority": 17,
+        "fold.authority.at": 34,
+        "fold.rebuild:app": 18,
+        "jet.hit": 45,
+        "jet.resolve": 45,
+        "mldsa65.keygen": 44,
+        "mldsa65.sign": 26,
+        "mldsa65.sign:chronolog/boot-auth/v3": 18,
+        "mldsa65.sign:chronolog/fact/v1": 17,
+        "mldsa65.sign:chronolog/host-request/v3": 22,
+        "mldsa65.verify": 164,
+        "mldsa65.verify:chronolog/anchor/v1": 41,
+        "mldsa65.verify:chronolog/enc-fact-outer/v1": 29,
+        "mldsa65.verify:chronolog/fact/v1": 59,
+        "mldsa65.verify:chronolog/join-attestation/v4": 38,
+        "mldsa65.verify:chronolog/log-signal/v1": 59,
+        "noticeTag": 59,
+        "programs.loads": 17,
+        "session.checkpoint.due": 17,
+        "session.checkpoint.held": 18,
+        "session.checkpoint.replayFromGenesis": 17,
+        "session.live-fold.refolded": 15,
+        "session.pull.entries": 45,
+        "session.pull.pages": 22,
+        "sha256Many": 20,
+        "sha256Sync": 867,
+        "signal.verify:chronolog:presence": 47,
+        "signal.verify:dev/telemetry": 28,
+        "vm.bridge.host": 84,
+        "vm.bridge.member": 29,
+        "vm.bridge.view": 42,
+        "vm.image.capture": 17,
+        "vm.image.restore": 28,
+        "vm.newContext": 17,
+        "vm.reduce": 29,
+        "wasm.compile.async": 18,
+        "wasm.compile.async:builtin-provider": 17,
+        "wasm.compile.async:pinned": 17,
+        "wasm.compile.sync": 17,
+        "wasm.compile.sync-large": 17,
+        "wasm.compile.sync-large:mldsa65": 17
       }
     }
   },
@@ -446,9 +561,9 @@
     }
   },
   "pinnedCounts": {
-    "//": "Ceilings no baseline rewrite changes (gate.mjs), on a load metric's worst run. solo-join: a new device of the owner's account, with nobody else online (owner browser closed, agent stopped), admits itself with the host's attestation and can author after at most this many page-log requests (/_tendril/log/*, sockets excluded): attest, genesis, boot, pulls, the join and its sync. Provisional until its first measured run: then pinned near the measured worst run.",
+    "//": "Ceilings no baseline rewrite changes (gate.mjs), on a load metric’s worst run. A solo join has no existing member device online. All five runs on a01e56ba took 16 page-log HTTP requests until write readiness. The ceiling of 20 allows four extra requests.",
     "solo-join": {
-      "logRequestsUntilWritable": 30
+      "logRequestsUntilWritable": 20
     }
   },
   "checkpoints": {
