@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { REVIEW_SLUG, createReviewPage, registerAgentThroughMcp } from '../../plugin/review-setup.mjs';
+import { REVIEW_SLUG, createReviewPage, registerAgentThroughMcp, publicReviewConfiguration } from '../../plugin/review-setup.mjs';
 import { cleanupFixturePage, readFixtureHandle } from '../review/fixture.mjs';
 
 const service = 'https://selected.example', agent = { id: 'ag_' + 'a'.repeat(26) }, other = 'f'.repeat(64);
@@ -47,4 +47,16 @@ test('cleanup of an uncertain creation deletes only the page with the exact reta
   };
   assert.deepEqual(await cleanupFixturePage({ project, origin: service, creationAttempted: true, fetch }), []);
   assert.deepEqual(calls.filter(call => call.startsWith('DELETE')), ['DELETE ' + service + '/api/agent/pages/bbbbbbbbbbbb', 'DELETE ' + service + '/api/agent']);
+});
+
+test('the review release provides the Worker a bare page URL even when setup has an owner link', async () => {
+  const { refuseLinkKey } = await import('../../docs/tutorial/shared/helpers/public-links.mjs');
+  const page = { applicationId: '12'.repeat(32), pageUrl: 'https://page.example/s/example-owner-key/' };
+  const config = publicReviewConfiguration(page);
+  const { pageApiBase } = await import('../../docs/tutorial/shared/helpers/page-api.mjs');
+  assert.equal(pageApiBase(config, null), 'https://page.example/');
+  assert.deepEqual(config, { applicationId: page.applicationId, page_url: 'https://page.example/' });
+  const check = value => refuseLinkKey([{ path: 'configuration.json', bytes: Buffer.from(JSON.stringify(value)) }], page.pageUrl);
+  check(config);
+  assert.throws(() => check({ ...config, page_url: page.pageUrl }), { code: 'public_owner_link' });
 });
