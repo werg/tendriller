@@ -4,7 +4,7 @@ import { testWorkers } from "../../scripts/lib/test-workers.mjs";
 
 export default defineConfig({
   testDir: ".",
-  testMatch: ["runtime.spec.ts", "boot-retry.spec.ts", "removal-boot.spec.ts", "removal-tabs.spec.ts", "updates.spec.ts", "document-navigation.spec.ts", "transport-inspector.spec.ts", "utility-layout.spec.ts"],
+  testMatch: ["runtime.spec.ts", "boot-retry.spec.ts", "removal-boot.spec.ts", "removal-tabs.spec.ts", "updates.spec.ts", "document-navigation.spec.ts", "transport-inspector.spec.ts", "utility-layout.spec.ts", "slots-facets.spec.ts"],
   testIgnore: ["**/tts/**"],
   timeout: 30_000,
   fullyParallel: false,

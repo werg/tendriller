@@ -18,15 +18,6 @@ import { SUITES, suiteFiles } from '../test-cache/suites.mjs';
  * Never add to this list to make the inventory test pass; run the file instead.
  */
 export const KNOWN_UNRUN = [
-  'runtime/test/slots-facets.spec.ts',
-  'scripts/test/browser/branch-views.test.mjs',
-  'scripts/test/browser/gui-runtime.test.mjs',
-  'scripts/test/browser/names-ui.test.mjs',
-  'scripts/test/browser/private-publication.test.mjs',
-  'scripts/test/browser/sandbox-build-e2e.test.mjs',
-  'scripts/test/browser/trusted-contacts.test.mjs',
-  'scripts/test/browser/update-recovery.test.mjs',
-  'tools/cli/test/integration/chronolog-os.test.mjs',
 ];
 
 const TEST_FILES = ['*.test.mjs', '*.test.ts', '*.spec.ts', '*.spec.mjs'];

@@ -564,10 +564,11 @@ test('Desktop appearance reaches the launcher, windows, app panels and dialogs i
   await check('dark');
   await page.emulateMedia({colorScheme:'light'});
   await page.waitForSelector('html[data-theme=light]');
+  // Settings' Theme choice (appearance.mjs): an explicit theme holds whatever the system says
   await page.click('#sb-settings');
-  await page.locator('#settings-pop [data-theme-toggle]').click();
+  await page.locator('#settings-pop input[name=os-theme][value=dark]').check();
   await check('dark');
-  await page.locator('#settings-pop [data-theme-toggle]').click();
+  await page.locator('#settings-pop input[name=os-theme][value=light]').check();
   await check('light');
   await page.emulateMedia({colorScheme:'dark'});
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -608,12 +609,16 @@ test('two browsers share a dungeon at idle turns without manual saves',{timeout:
   assert.equal(digest(document),asset.digest);
   await withStudio({id:'nethack',title:'NetHack',build:asset.digest,document},async({pages:[a,b],points})=>{
     const turn=(page,t)=>frame(page).locator('.status').getByText('T:'+t,{exact:true}).waitFor();
+    // A rest that always takes a turn: a bare '.' is refused while a monster stands next to the
+    // hero (safe_wait: "Are you waiting to get hit?"), which depends on the random dungeon.
+    const rest=async page=>{ await page.keyboard.press('m'); await page.keyboard.press('.'); };
     await turn(b,1);
+    await turn(a,1);
     await frame(a).locator('body').evaluate(body=>body.ownerDocument.defaultView.focus());
-    await a.keyboard.press('.');
+    await rest(a);
     await turn(b,2);
     await frame(b).locator('body').evaluate(body=>body.ownerDocument.defaultView.focus());
-    await b.keyboard.press('.');
+    await rest(b);
     await turn(b,3);
     await turn(a,3);
     await a.reload();
