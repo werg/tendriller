@@ -438,18 +438,6 @@ export async function ensureProcTreeTopic(app, {
   return registeredApps;
 }
 
-/**
- * Bind `binds` (`bindTopic`'s parameters each): the new bindings in one authority fact and what
- * they name published in one round (`LogSession.bindTopics`). A Chronolog without `bindTopics`
- * binds them one by one. Results in order.
- */
-async function bindTopicsOf(session, binds) {
-  if (binds.length > 1 && typeof session.bindTopics === 'function') return session.bindTopics(binds);
-  const results = [];
-  for (const params of binds) results.push(await session.bindTopic(params));
-  return results;
-}
-
 /** Bind a CAS-native `chronolog/source` Git repository topic (idempotent). */
 export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPublicPush = true }) {
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
@@ -507,7 +495,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const bindRemaining = async () => {
     const missing = pending();
     if (!missing.length) return;
-    const results = await traceSpan('sandbox:bind-topics', () => bindTopicsOf(app.session, missing.map(b => b.params)));
+    const results = await traceSpan('sandbox:bind-topics', () => app.session.bindTopics(missing.map(b => b.params)));
     for (const [i, bound] of results.entries()) {
       if (!bound.ok) throw new Error(`${missing[i].code}:${missing[i].params.topic}:${bound.code ?? 'refused'}`);
     }

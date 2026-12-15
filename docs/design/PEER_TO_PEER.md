@@ -143,12 +143,9 @@ server), the extra process schedulers and the compute runners that execute other
 (owner, 2026-12-13). Every browser runs and attests its own operations. AI agents taking part
 through Room Chat or MCP are unaffected.
 
-Internet access stays, in the browser: the tab of the person whose process asks releases the
-request with its own `fetch`, after a per-origin prompt, and records a signed receipt so every
-replica replays the same response. The browser fetches directly first. Only when an origin
-refuses cross-origin requests does it fall back to the Tendriller host's fetch relay (members only,
-SSRF-checked, no cookies, metered like TURN), and the receipt records that the response came
-through the relay.
+The requesting user's tab asks for permission per origin, calls `fetch` directly and records
+a signed receipt for replay. If an origin refuses a cross-origin request, the tab records
+the error. The host never relays the request.
 
 ## Verification
 
