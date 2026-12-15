@@ -1,0 +1,71 @@
+// The release's shared roots are cached under what they are computed from (scripts/lib/os-images.mjs):
+// a package tarball swapped in place under an unchanged lockfile, then installed, computes new
+// roots; an unchanged install reuses them.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+
+const { releaseSharedRoots } = await import('../lib/os-images.mjs');
+
+test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, and an unchanged install reuses them', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'os-images-cache-'));
+  const saved = process.env.TENDRIL_SANDBOX_ROOT;
+  try {
+    // A workspace with this checkout's wasm-os, tools and apps, and an image package installed
+    // from a tarball the lockfile names by path (its integrity never changes here)
+    const modules = join(directory, 'node_modules'), chronolog = join(modules, '@chronolog');
+    mkdirSync(chronolog, { recursive: true });
+    const source = resolveWasmOsDir();
+    cpSync(join(source, 'src'), join(chronolog, 'wasm-os/src'), { recursive: true });
+    cpSync(join(source, 'package.json'), join(chronolog, 'wasm-os/package.json'));
+    cpSync(join(source, 'artifacts'), join(chronolog, 'wasm-os/artifacts'), { recursive: true });
+    for (const name of ['wasm-os-tools', 'wasm-os-apps', 'peer-session']) symlinkSync(join(source, '..', name), join(chronolog, name));
+    for (const name of readdirSync(join(source, '../../'))) if (name !== '@chronolog' && name !== '.bin') symlinkSync(join(source, '../..', name), join(modules, name));
+    const lock = { lockfileVersion: 3, packages: { 'node_modules/@chronolog/wasm-os-nixpkgs': { resolved: 'file:image.tgz', integrity: 'sha512-unchanged' } } };
+    writeFileSync(join(directory, 'package-lock.json'), JSON.stringify(lock));
+
+    const tarball = join(directory, 'image.tgz'), staging = join(directory, 'staging');
+    const install = programs => {
+      // npm packs every file with one fixed time; an install unpacks it
+      rmSync(staging, { recursive: true, force: true });
+      mkdirSync(join(staging, 'package/artifacts'), { recursive: true });
+      writeFileSync(join(staging, 'package/package.json'), JSON.stringify({ name: '@chronolog/wasm-os-nixpkgs', version: '0.1.0' }));
+      writeFileSync(join(staging, 'package/preinstalled.json'), JSON.stringify({ programs }));
+      writeFileSync(join(staging, 'package/artifacts/program.wasm'), programs);
+      for (const file of ['package/package.json', 'package/preinstalled.json', 'package/artifacts/program.wasm']) utimesSync(join(staging, file), 499162500, 499162500);
+      execFileSync('tar', ['-czf', tarball, '-C', staging, 'package']);
+      const target = join(chronolog, 'wasm-os-nixpkgs');
+      rmSync(target, { recursive: true, force: true });
+      mkdirSync(target);
+      execFileSync('tar', ['-xzf', tarball, '-C', target, '--strip-components=1']);
+    };
+    process.env.TENDRIL_SANDBOX_ROOT = join(chronolog, 'wasm-os');
+    assert.equal(resolveWasmOsDir(), process.env.TENDRIL_SANDBOX_ROOT);
+
+    let computed = 0;
+    const compute = roots => async () => { computed++; return roots; };
+    const first = { osImages: ['a1'.repeat(32)], kitContent: ['c1'.repeat(32)] };
+    const second = { osImages: ['a2'.repeat(32)], kitContent: ['c1'.repeat(32)] };
+
+    install('version one');
+    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(first) }), first);
+    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(second) }), first, 'an unchanged install reuses its roots');
+    assert.equal(computed, 1);
+
+    // The same lockfile, the same sizes and times: another tarball's contents
+    const size = statSync(tarball).size;
+    install('version two');
+    assert.ok(Math.abs(statSync(tarball).size - size) < 64);
+    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(second) }), second, 'new image contents compute new roots');
+    assert.equal(computed, 2);
+    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(first) }), second);
+    assert.equal(computed, 2);
+  } finally {
+    if (saved === undefined) delete process.env.TENDRIL_SANDBOX_ROOT; else process.env.TENDRIL_SANDBOX_ROOT = saved;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
