@@ -42,6 +42,7 @@ export function describeWrite(submission) {
   const title = argsOf(open).title;
   if (fork) return title ? `Fork “${title}”` : 'Fork';
   if (title) return `Open “${title}”`;
+  if (updates.length && updates.every(typedInput)) return 'Typed input';
   const end = updates.find(u => is(u, 'procs', 'signal'));
   if (end && updates.length === 1) return `End ${argsOf(end).pid ?? 'a process'}`;
   const names = [...new Set(updates.map(commandOf).filter(Boolean))];
@@ -49,16 +50,16 @@ export function describeWrite(submission) {
 }
 
 // Writes reported where they were made, not here: background work (due wake-ups and a shared
-// simulation's clock, which another device may have done first) and typed process input, which
-// the terminal's own outbox follows and flags in the window when the log refuses it
-// (proc-operation.mjs). The keys' signals (^C, ^\) are typed input too; ending a process
-// (SIGTERM, SIGKILL) is not, and its refusal is told here.
+// simulation's clock, which another device may have done first). Typed process input refused at
+// once is told by its terminal, which never shows it (proc-operation.mjs); refused after the
+// terminal showed it, it is kept here too, so it outlives the window's pill. The keys' signals
+// (^C, ^\) are typed input too; ending a process (SIGTERM, SIGKILL) is not, and its refusal is
+// always told here.
 const PROCESS_INPUT = new Set(['deliver', 'resize', 'step']);
 const TERMINAL_SIGNALS = new Set(['SIGINT', 'SIGQUIT']);
 const typedInput = u => u?.topic === 'procs' && (PROCESS_INPUT.has(commandOf(u)) ||
   commandOf(u) === 'signal' && TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);
-const followed = submission => !backgroundWrite(submission) &&
-  !(submission?.updates?.length && submission.updates.every(typedInput));
+const typedOnly = submission => submission?.updates?.length > 0 && submission.updates.every(typedInput);
 
 /**
  * `session` with every write it returns (`submit`, `command`, `write`) followed: a write
@@ -72,9 +73,9 @@ export function followRefusals(session, { onRefused, explain } = {}) {
     onRefused?.({ id: op.id, label: describeWrite(submission), late, ...refusalWords(outcome.rejectionCode, explain) });
   };
   const follow = (op, submission) => {
-    if (!op || typeof op.materialized !== 'function' || !followed(submission)) return op;
+    if (!op || typeof op.materialized !== 'function' || backgroundWrite(submission)) return op;
     void Promise.resolve().then(() => op.materialized()).then(done => {
-      if (done?.outcome === 'rejected') return report(op, submission, done, false);
+      if (done?.outcome === 'rejected') return typedOnly(submission) ? undefined : report(op, submission, done, false);
       // A provisional acceptance: the service's verdict may still refuse it (a listener, never a wait)
       if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));
     }).catch(() => {});

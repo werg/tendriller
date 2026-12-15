@@ -1381,19 +1381,27 @@ const boot = async () => {
         syncPill.className = 'wm-sync-pill';
         syncPill.hidden = true;
         syncPill.title = 'Process input and delivery status';
-        syncPill.onclick = () => void mounted.get(win.id)?.controller?.flush?.();
+        // A refused input stays on the pill until clicked; otherwise a click sends what waits
+        syncPill.onclick = () => {
+          const controller = mounted.get(win.id)?.controller;
+          if (syncPill.dataset.refused === 'true' && controller?.dismissRefusal?.()) return;
+          void controller?.flush?.();
+        };
         const onSyncStatus = st => {
           if (!st || st.phase === 'idle' || !st.text) {
             syncPill.hidden = true;
             syncPill.textContent = '';
             delete syncPill.dataset.phase;
+            delete syncPill.dataset.refused;
             return;
           }
           syncPill.hidden = false;
           syncPill.dataset.phase = st.phase;
           syncPill.title = st.receiptUnknown ? 'Check and retry the original operation' : 'Process input and delivery status';
           syncPill.textContent = st.text;
-          syncPill.disabled = !st.canFlushNow;
+          syncPill.disabled = !st.canFlushNow && !st.refused;
+          if (st.refused) syncPill.dataset.refused = 'true';
+          else delete syncPill.dataset.refused;
         };
 
         let shareBtn = null;
