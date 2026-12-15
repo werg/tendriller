@@ -140,11 +140,25 @@ async function setUpDesktop(app, context) {
     mail: bindings().has('mail') ? null : 'mail',
     sudo: bindings().has('sudo') ? null : 'sudo',
   });
-  const { registeredApps } = await traceSpan('desktop:sandbox', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
+  await traceSpan('desktop:sandbox', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
     callerDir: import.meta.dirname,
     // The host's one shared copy of the OS image: the page stores and uploads none of it
     host: context.host,
     sync: false,
+    setupUpdates: apps => {
+      // The notebook uses the same CPython job as the terminal. Only
+      // descriptors already public in the bindings are declared here.
+      const python = bindings().get('os/desktop')?.config?.jobs?.python3;
+      const descriptorRef = typeof python === 'string' ? python : python?.descriptor;
+      const registrations = typeof descriptorRef === 'string'
+        ? [...apps, { name: 'python-kernel', kind: 'kernel', descriptorRef }] : apps;
+      return {
+        content: registrations.map(reg => reg.descriptorRef.slice('cas:sha256-'.length)),
+        updates: registrations.map(reg => ({
+          topic: 'wm', command: 'registerApp', input: { command: 'registerApp', arguments: reg },
+        })),
+      };
+    },
     alsoBindOnCreate: () => {
       const { mail, sudo } = missingServices();
       return mail || sudo ? prepareOsServiceBindings(app, { name: 'desktop', mail, sudo, pendingAccounts: true, ...DESKTOP_SUDO }) : [];
@@ -156,26 +170,5 @@ async function setUpDesktop(app, context) {
   // trusting readers): the owner opts them in
   const guestWho = guestsOf(app)?.who ?? null;
   if (guestWho !== null) await traceSpan('desktop:guest-deciders', () => setGuestDeciders(app, guestWho));
-  // The notebook kernel (`python3 -u -m chronolog_kernel`) runs on the OS's CPython process
-  // program: the same descriptor, packages and per-input budget as `python` in a terminal.
-  const python = bindings().get('os/desktop')?.config?.jobs?.python3;
-  const pythonDescriptor = typeof python === 'string' ? python : python?.descriptor;
-  if (typeof pythonDescriptor === 'string') registeredApps.push({ name: 'python-kernel', kind: 'kernel', descriptorRef: pythonDescriptor });
-  if (registeredApps.length > 0) {
-    const op = await traceSpan('desktop:register-apps', () => app.submit({
-      domain: 'os',
-      // Public descriptors already bound to this page's process tree. A
-      // private command cannot rely on its encrypted arguments to declare them.
-      content: registeredApps.map(reg => reg.descriptorRef.slice('cas:sha256-'.length)),
-      operationId: `wm.registerApps.${globalThis.crypto.randomUUID()}`,
-      updates: registeredApps.map(reg => ({
-        topic: 'wm',
-        command: 'registerApp',
-        input: { command: 'registerApp', arguments: reg },
-      })),
-    }));
-    const done = await traceSpan('desktop:register-apps-materialized', () => op.materialized());
-    if (done.outcome !== 'accepted') throw new Error(`DESKTOP_APPS_FAILED:${done.rejectionCode ?? 'refused'}`);
-  }
   await traceSpan('desktop:sync', () => app.sync());
 }

@@ -249,7 +249,13 @@ export async function upgradeWasmOsServices(app, { name, mail = 'mail', sudo = '
  * context's), the OS names the host's shared copy of its image (`sharedOsImage`): the page stores
  * and uploads none of it.
  */
-export async function ensureWasmOsTopic(app, {
+export async function ensureWasmOsTopic(app, options) {
+  const { commit, ...result } = await prepareWasmOsTopic(app, options);
+  await commit();
+  return result;
+}
+
+async function prepareWasmOsTopic(app, {
   name,
   domain = 'os',
   drive = 'vfs',
@@ -315,18 +321,21 @@ export async function ensureWasmOsTopic(app, {
       updates.push({ topic, command: 'applyEnv', input: { packages: {}, remove: [], expected: {}, policy } });
     }
   }
-  if (updates.length) {
-    // Private commands hide their arguments. Declare only the public kit packages
-    // so replicas can resolve them without exposing policy or private file inputs.
-    const content = updates.filter(u => u.command === 'installPackage').map(u => parseCasRef(u.input.ref));
-    const op = await app.submit({ domain, ...(content.length ? { content } : {}), operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates });
+  // The caller can finish binding the process tree before registering its
+  // apps in this same fact. Private arguments never become declarations by default.
+  async function commit(extra = {}) {
+    const commands = [...updates, ...(extra.updates ?? [])];
+    if (!commands.length) return;
+    const packages = updates.filter(u => u.command === 'installPackage').map(u => parseCasRef(u.input.ref));
+    const content = [...new Set([...packages, ...(extra.content ?? [])])];
+    const op = await app.submit({ domain, ...(content.length ? { content } : {}), operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates: commands });
     const done = await traceSpan('sandbox:setup-materialized', () => op.materialized());
     if (done.outcome !== 'accepted') {
-      const code = installing ? 'SANDBOX_PACKAGES_FAILED' : 'SANDBOX_POLICY_FAILED';
+      const code = installing ? 'SANDBOX_PACKAGES_FAILED' : updates.length ? 'SANDBOX_POLICY_FAILED' : 'SANDBOX_APPS_FAILED';
       throw new Error(`${code}:${done.rejectionCode ?? 'refused'}`);
     }
   }
-  return { topic, wasmOsDir, artifactsDir: join(wasmOsDir, 'artifacts') };
+  return { topic, wasmOsDir, artifactsDir: join(wasmOsDir, 'artifacts'), commit };
 }
 
 /** Read a pre-instrumented Asyncify continuation bundle (`<name>.continuation.{wasm,json}`). */
@@ -456,7 +465,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
  * custom write topics, interactive Asyncify apps (`procs`), starter VFS dirs/files, and
  * CAS-native Git repos (`source/<name>`) directly in `tendril.json` without a custom `setup.mjs`.
  */
-export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true, alsoBindOnCreate = null } = {}) {
+export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true, alsoBindOnCreate = null, setupUpdates = null } = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
   const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
@@ -544,7 +553,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   };
   const alsoBind = alsoBindOnCreate ? async config => [...procBindings(config), ...await alsoBindOnCreate(config)]
     : prepared ? procBindings : null;
-  const { topic } = await traceSpan('sandbox:os-topic', () => ensureWasmOsTopic(app, {
+  const { topic, commit } = await traceSpan('sandbox:os-topic', () => prepareWasmOsTopic(app, {
     name,
     domain,
     drive,
@@ -567,6 +576,8 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   if (wantsProcs(jobs)) {
     registeredApps = await traceSpan('sandbox:proc-tree', () => ensureProcTreeTopic(app, { ...procOptions, extraDescriptors: jobs, ...(prepared ? { prepared } : {}) }));
   }
+
+  await commit(setupUpdates?.(registeredApps));
 
   // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):
   // members decide by their role (`writer` holds `decide`); guests only by the page's `decider` grant
