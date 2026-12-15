@@ -119,7 +119,8 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
             size += node.bytes.byteLength + 36;
             plainSize += node.plainBytes;
           }
-          stored += (await send(nodes, false)).stored;
+          const uploaded = await send(nodes, false);
+          stored += uploaded.stored;
           sent += nodes.length;
           bytes += size;
           if (tally !== null) { tally.nodes += nodes.length; tally.bytes += size; }
@@ -133,7 +134,7 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
     answer = await send([]);
     // Every node named missing is one the host waits for: a round that stores none is stuck
     if (stored > 0) idle = 0;
-    else if (++idle >= 3) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
+    else if (++idle >= 3) throw new Error(`SHARED_IMAGE_STALLED:${root}:missing=${answer.missing.length}:first=${answer.missing[0]}`);
   }
   if (!quiet) log(`${root}: complete, ${sent} nodes (${Math.round(bytes / 1048576)} MiB) sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
   return sent;
