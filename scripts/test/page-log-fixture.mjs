@@ -143,7 +143,9 @@ export function pageLogHost({ owner = 'acct:owner' } = {}) {
         // devices hold the `agent` capability
         pageInfo: async () => {
           const role = account === owner ? 'owner' : account?.startsWith('agent:') ? 'agent' : account ? 'guest' : null;
-          return { logId, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
+          // The production page response includes the signed genesis when the host still has it.
+          const genesisWire = logId ? await service.genesisOf(logId).then(encodeLogWire, () => undefined) : undefined;
+          return { logId, genesisWire, issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account, role, ...(role === 'agent' && logId === null ? { mayCreate: true } : {}) };
         },
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: account, issuedAtMs: Date.now() }),
         homeSeal: async () => null,

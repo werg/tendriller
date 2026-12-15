@@ -21,11 +21,9 @@ const topics = { book: { module: 'app/book', initialState: [] } };
 
 /**
  * Log-service requests a visitor's device makes from opening the page until its first write is
- * accepted on the device (the write reaches the host afterwards, from the outbox). Measured: a
- * guest 6, with or without an account (genesisOf, boot, pullAfter, getContent x2 for the page's
- * programs, pullAfter; the sign-in attestation is the page host's, not the log service's);
- * a signed-in joiner 10 (the same, then selfAdmit and the three pulls of the join's sync). A change
- * that adds a round trip before a solo visitor can write raises this, on purpose.
+ * accepted on the device (the write reaches the host afterwards, from the outbox). The page
+ * response carries the genesis. Guests need boot, two pulls and at most three content reads.
+ * A signed-in joiner has four more requests for admission and synchronization.
  */
 const SOLO_JOIN_LOG_REQUESTS = { guest: 6, joined: 10 };
 
@@ -43,6 +41,7 @@ async function ownerGone(access) {
 async function writeAlone(host, account, text) {
   const requests = [];
   const visitor = await host.open({ account, imports, topics, privateLog: false, requests });
+  assert.equal(requests.includes(`${account} genesisOf`), false, 'use the genesis included by the page host');
   const op = await visitor.app.write('book', 'sign', { text });
   assert.equal((await op.materialized()).outcome, 'accepted', 'accepted on the device at once');
   const asked = requests.filter(line => line.startsWith(`${account} `)).map(line => line.split(' ')[1]);
