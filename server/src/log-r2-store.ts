@@ -10,6 +10,10 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 type Value = { data: string } | { object: string; size: number };
 type Leaf = [string, Value][];
 type Garbage = { name: string; key?: string };
+// Pack small records together without increasing the old worst-case leaf payload
+// (96 base64 strings of 384 raw bytes each). Existing leaves use the same format.
+const INLINE_BYTES = 4096;
+const LEAF_PAYLOAD = 48 * 1024;
 const STAGE_WRITE_PARALLEL = 4;
 const READER_GRACE_MS = 10 * 60_000;
 type Boundary = [string, string];
@@ -158,7 +162,7 @@ async function snapshot(env: Env, tid: string) {
           if (old && 'object' in old) garbage.push({ name: old.object, key: k });
           total += (v?.length ?? 0) - length(old);
           if (!v) rows.delete(k);
-          else if (v.length <= 384) rows.set(k, { data: btoa(String.fromCharCode(...v)) });
+          else if (v.length <= INLINE_BYTES) rows.set(k, { data: btoa(String.fromCharCode(...v)) });
           else {
             const name = (k.startsWith('c:') ? `t/${tid}/log-cas/` : base) + crypto.randomUUID();
             pending.push({ name, value: v });
@@ -171,10 +175,18 @@ async function snapshot(env: Env, tid: string) {
           if (leaves[i]) garbage.push({ name: base + leaves[i]![1] });
           const sorted = [...rows].sort(([a], [b]) => cmp(a, b));
           const ranges: Boundary[] = [];
-          for (let j = 0; j < sorted.length; j += 96) {
+          for (let j = 0; j < sorted.length;) {
+            let end = j, payload = 0;
+            while (end < sorted.length && end - j < 96) {
+              const value = sorted[end]![1];
+              payload += 'data' in value ? value.data.length : 0;
+              if (end > j && payload > LEAF_PAYLOAD) break;
+              end++;
+            }
             const id = 'index/' + crypto.randomUUID();
-            pending.push({ name: base + id, value: JSON.stringify(sorted.slice(j, j + 96)) });
+            pending.push({ name: base + id, value: JSON.stringify(sorted.slice(j, end)) });
             ranges.push([sorted[j]![0], id]);
+            j = end;
           }
           replacement.set(i, ranges);
         }
