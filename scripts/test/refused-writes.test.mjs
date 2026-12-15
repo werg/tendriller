@@ -116,3 +116,24 @@ test('a guest\'s kill of someone else\'s process is refused and told; its ^C is 
     ['End adas-shell', 'proc:signal_denied', 'You cannot stop this program.'],
   ], 'a refused kill is told; a refused interrupt key is left to the terminal that sent it');
 });
+
+test('typed input this device showed and the log refused later is told once and kept in the tray; refused at once, its terminal tells it', async () => {
+  // A terminal's pill shows a late refusal only while its window is open, and a reload loses it:
+  // the tray keeps it (the Desktop e2e lost a guest's '/model beta' this way, refused after it showed)
+  const { session, ops } = fakeSession(submission => {
+    const { data } = submission.updates[0].input.arguments;
+    if (data === 'now') return { materialized: { outcome: 'rejected', rejectionCode: 'proc:deliver_denied' } };
+    return { materialized: { outcome: 'accepted' }, finalized: data === 'late' ? { outcome: 'rejected', rejectionCode: 'proc:deliver_denied' } : { outcome: 'accepted' } };
+  });
+  const log = refusalLog();
+  const followed = followRefusals(session, { explain: friendlyError, onRefused: log.add });
+  const typed = data => ({ domain: 'os', updates: [update('procs', 'deliver', { pid: 'pi', kind: 'stdin', data, step: true })] });
+  await followed.submit(typed('now'));
+  await followed.submit(typed('late'));
+  await followed.submit(typed('fine'));
+  for (const { decide } of ops) decide();
+  await settle();
+  await settle();
+  assert.deepEqual(log.list().map(r => [r.label, r.code, r.late]), [['Typed input', 'proc:deliver_denied', true]], 'only the input refused after it showed is told');
+  assert.equal(ops[0].op.finalizedCalls, 0, 'input its terminal never showed is not followed further');
+});

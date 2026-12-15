@@ -244,6 +244,9 @@ export function createProvisionalProcController({
   let remotePruneTimer = null;
   let noticeTimer = null;
   let transientNotice = null;   // { kind: 'rebased' | 'conflict' | 'queued', text: string }
+  // Signed input the log refused after this tab showed it: it stays on the pill until the user
+  // dismisses it (dismissRefusal), never only a notice that times out
+  let refusedInput = null;      // { id, text }
 
   let previewInFlight = false;
   let previewDirty = false;
@@ -302,6 +305,9 @@ export function createProvisionalProcController({
     if (delivery?.unreadable || delivery?.unknown) {
       phase = 'conflict';
       text = delivery.unreadable ? 'Saved input unavailable' : 'Receipt unknown · retry delivery';
+    } else if (refusedInput) {
+      phase = 'conflict';
+      text = refusedInput.text;
     } else if (suspendedBatch) {
       phase = 'conflict';
       text = 'Input unsent · retry send';
@@ -343,6 +349,7 @@ export function createProvisionalProcController({
       canFlushNow: Boolean(!delivery?.unreadable && (delivery?.unknown || !staleDraft && (suspendedBatch || localDraft?.ops.length) && !isCommitting)),
       hasDraft: Boolean(suspendedBatch || localDraft?.ops.length),
       receiptUnknown: Boolean(delivery?.unknown),
+      refused: Boolean(refusedInput),
       pendingReceipts: delivery?.pending ?? 0,
     });
   };
@@ -966,7 +973,12 @@ export function createProvisionalProcController({
       }
     }
     if (staleDraft) setNotice('conflict', 'Input refused · review the terminal before continuing');
-    else if (reason) setNotice('conflict', `⚠ Input refused · ${String(reason).replace(/^proc:/u, '').slice(0, 60)}`);
+    else if (reason) refuseInput(null, `⚠ Input refused · ${String(reason).replace(/^proc:/u, '').slice(0, 60)}`);
+  }
+
+  function refuseInput(id, text) {
+    refusedInput = { id, text };
+    emitStatus();
   }
 
   async function resendSigned(entry) {
@@ -997,7 +1009,7 @@ export function createProvisionalProcController({
         if (localDraft.dependsOn?.some(id => receipt.affected?.includes(id)) ||
             parent && (receipt.id === parent || receipt.id.startsWith(parent + '.'))) staleDraft = true;
       }
-      setNotice('conflict', receipt.status === 'excluded'
+      refuseInput(receipt.id, receipt.status === 'excluded'
         ? 'Process input was excluded by settlement'
         : receipt.status === 'conflicted' ? 'Process input conflicted at settlement' : 'Process input was rejected at settlement' + (receipt.reason ? ' · ' + receipt.reason : ''));
       lastPreviewSig = '';
@@ -1355,6 +1367,14 @@ export function createProvisionalProcController({
 
     onOperationSettled: operationSettled,
 
+    /** The user saw the refused input on the pill: it goes, until the next refusal. */
+    dismissRefusal() {
+      if (!refusedInput) return false;
+      refusedInput = null;
+      emitStatus();
+      return true;
+    },
+
     /**
      * Force-promote all active provisional ops to committed cascade operations now.
      * `requireSaved` (fork, share, close): throw unless every draft is signed and in the
@@ -1405,6 +1425,7 @@ export function createProvisionalProcController({
         // Signed input the session refused against its own order, waiting to be planned again
         heldInputs: signedBatches.filter(entry => entry.retry || entry.held).length,
         staleDraft,
+        refusedInput: refusedInput ? { ...refusedInput } : null,
         remoteCount: remoteBatches.size,
       };
     },

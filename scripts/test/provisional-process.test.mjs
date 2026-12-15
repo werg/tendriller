@@ -124,9 +124,8 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   assert.deepEqual(simulations.at(-1), task.intent.submission);
   assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]),
     [['procs', 'deliver'], ['vfs', 'applyFrom']]);
-  assert.deepEqual(task.intent.submission.assumes, [
-    { topic: 'procs', lastOpId: null }, { topic: 'vfs', lastOpId: null },
-  ]);
+  // Typed input is an append and assumes no topic's last write (Chronolog bc14fd9c, TerminalInput.tla)
+  assert.deepEqual(task.intent.submission.assumes, []);
 
   const queue = createProcOutbox({
     storage, key, scope: app.applicationId, pid, author: app.publicKeyHex,
@@ -162,7 +161,7 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   assert.deepEqual(await getSaved(replica), await getSaved(reopened));
 });
 
-test('missing receipt retries the identical prepared submission and excludes a terminal command at a changed prompt', async t => {
+test('missing receipt retries the identical prepared submission, which lands after input authored before it; nothing new is planned on the moved prompt', async t => {
   const { app } = await makeLog(t);
   const storage = webStorage();
   const before = await read(app);
@@ -188,10 +187,13 @@ test('missing receipt retries the identical prepared submission and excludes a t
     if (receipt.outcome !== 'accepted') throw Object.assign(Error(receipt.rejectionCode), { outcome: receipt.outcome });
     return receipt;
   }, event => outcomes.push(event.status));
-  await assert.rejects(recovered.recover({ resend: true }), /ASSUMPTION_FAILED|assumption_failed/iu);
+  // Input is an append ordered by the log (Chronolog bc14fd9c): the resent input lands after the
+  // one authored before it, once. Before, it assumed the procs topic and was refused.
+  await recovered.recover({ resend: true });
+  await recovered.recover();
   assert.deepEqual(submitted, first.intent.submission);
-  assert.deepEqual(outcomes, ['rejected']);
-  assert.equal((await read(app)).proc.stdout, 'peer advanced\n');
+  assert.deepEqual(outcomes, ['accepted']);
+  assert.equal((await read(app)).proc.stdout, 'peer advanced\noriginal\n');
   await assert.rejects(planProcOperation({ ...options, id: 'proc.changed', updates: build('unsafe suffix\n') }), /proc:prompt_changed/);
 });
 
@@ -608,10 +610,10 @@ test('a dependent terminal batch follows its predecessor in typing order past a 
   assert.equal(journal.status().pending, 0);
 });
 
-test('a write the session refuses locally because the topic moved before it was authored is planned again once', { timeout: 60_000 }, async t => {
+test('a write to another process authored earlier, reaching this device between planning and signing, refuses nothing: each input is signed once and runs once', { timeout: 60_000 }, async t => {
   // The peer's write is authored before ours and reaches this device between planning and
-  // signing: our planned basis is stale, the session refuses the write locally, and the
-  // controller plans it again on the moved topic.
+  // signing. Input assumes no topic's last write (Chronolog bc14fd9c), so nothing is refused or
+  // planned again; before, the moved procs topic refused it locally and it was planned again.
   let env, typedAt;
   const shared = await sharedTerminal(t, { interleave: async () => {
     await env.peerWrite('other', 'unrelated\r', { authorTimeMs: typedAt - 1 });
@@ -622,16 +624,14 @@ test('a write the session refuses locally because the topic moved before it was 
   typedAt = Date.now();
   ctrl.enqueue({ opKind: 'stdin', data: 'calc 6 * 7\r', barrier: true });
   await until(() => submitted.length >= 1 && !ctrl.getState().committingBatch);
-  // Custody is established; the input is not reported as an unknown receipt.
   assert.equal(journal.status().unknown, false);
   assert.ok(!statuses.includes('Receipt unknown · retry delivery'));
   ctrl.enqueue({ opKind: 'stdin', data: 'two\r', barrier: true });
   await untilSettled(ctrl, journal);
-  const [original, , next] = submitted;
-  assert.deepEqual(submitted, [original, original + '.a1', next]);
-  assert.deepEqual(settled.map(([id, status]) => [id, status]),
-    [[original, 'rejected'], [original + '.a1', 'accepted'], [next, 'accepted']]);
-  assert.match(settled[0][2] ?? '', /ASSUMPTION_FAILED/u);
+  const [original, next] = submitted;
+  assert.equal(submitted.length, 2, 'each batch is signed once');
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted'], [next, 'accepted']]);
+  assert.ok(!statuses.includes('↻ Resending input after a concurrent change…'));
   assert.equal((await procOf(app, pid)).stdout, 'calc 6 * 7\rtwo\r', 'each input runs exactly once');
   assert.equal((await procOf(app, 'other')).stdout, 'unrelated\r');
   assert.equal(ctrl.getState().staleDraft, false);
@@ -650,11 +650,14 @@ test('input typed before a peer\'s input to the same terminal runs first; the pe
   assert.equal(journal.status().pending, 0);
 });
 
-test('a peer\'s input to the same terminal authored earlier but arriving later revises the local outcome; nothing runs twice', { timeout: 60_000 }, async t => {
+// Two people typing into one terminal is the core multiplayer case: as on a tty, their input
+// interleaves and neither is refused (Chronolog bc14fd9c, TerminalInput.tla AppendsLand). Before,
+// ours assumed the procs topic and the peer's earlier input refused it after this device showed it.
+test('a peer\'s input to the same terminal authored earlier but arriving later runs first and ours after it, once each; nothing is refused', { timeout: 60_000 }, async t => {
   const shared = await sharedTerminal(t);
   const { app, ctrl, submitted, settled, statuses, peerWrite, procOf, sync } = shared;
   const typedAt = Date.now();
-  ctrl.enqueue({ opKind: 'stdin', data: 'rm -rf build\r', barrier: true });
+  ctrl.enqueue({ opKind: 'stdin', data: 'ls build\r', barrier: true });
   await until(() => submitted.length === 1);
   await untilSettled(ctrl, shared.journal);
   const [original] = submitted;
@@ -664,17 +667,11 @@ test('a peer\'s input to the same terminal authored earlier but arriving later r
   await peerWrite(pid, 'cd /\r', { authorTimeMs: typedAt - 1 });
   await sync();
   const revised = await (await app.operations.get(original)).inspect();
-  assert.equal(revised.materialized.outcome, 'rejected', 'our input no longer applies at its authored place');
-  assert.match(revised.materialized.rejectionCode ?? '', /ASSUMPTION_FAILED/u);
-  assert.equal((await procOf(app, pid)).stdout, 'cd /\r', 'the peer\'s input ran once; ours did not run on a moved prompt');
-  // The journal kept following the provisional input and reports the revised outcome, so the
-  // controller flags the input instead of losing it silently
-  assert.equal(shared.journal.status().watching, 1, 'a provisional input stays watched until final');
+  assert.equal(revised.materialized.outcome, 'accepted', 'our input still lands, after the peer\'s');
+  assert.equal((await procOf(app, pid)).stdout, 'cd /\rls build\r', 'both inputs run once, in authored order');
   await shared.journal.recover();
-  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted'], [original, 'rejected']],
-    'a revised rejection is reported again');
-  assert.match(settled[1][2] ?? '', /ASSUMPTION_FAILED/u);
-  await until(() => statuses.some(text => /rejected at settlement/u.test(text)));
+  assert.deepEqual(settled.map(([id, status]) => [id, status]), [[original, 'accepted']], 'nothing is reported again');
+  assert.ok(!statuses.some(text => /rejected at settlement/u.test(text)));
   assert.equal(submitted.length, 1, 'never signed again');
 });
 
@@ -755,4 +752,63 @@ test('a private Pi window runs a command typed while the previous one commits, o
   assert.equal(ctrl.getState().staleDraft, false, 'the next command is not held as a changed prompt');
   assert.equal(sent.length, 2);
   assert.match(procs[pid].stdout, /Model set to alpha[\s\S]*Model set to beta/u);
+});
+
+// The pill is the person's only sign that typed input is not yet safe. It hides once the input is
+// durable on this device (the session's submit resolves only then), so a reload at any point after
+// keeps it; a refusal after the tab showed the input brings it back until dismissed.
+test('the pill hides only once typed input is durable here: a reopen from the store at any point after holds it', { timeout: 60_000 }, async t => {
+  const log = await makeLog(t);
+  const { app } = log;
+  let committed = (await read(app)).proc;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const statuses = [];
+  let ctrl;
+  const journal = outbox(app, webStorage(), async submission => {
+    await gate;
+    return (await app.submit({ ...submission, attest: true })).materialized();
+  }, event => ctrl.onOperationSettled(event));
+  ctrl = createProvisionalProcController({
+    pid, authorId: 'tab', orderedInput: true, operationJournal: journal,
+    getCommittedProc: () => committed,
+    refreshCommitted: async () => (committed = (await read(app)).proc),
+    previewProvisional: async ({ batches }) => ({ proc: committed, batchResults: batches.map(batch => ({ batchId: batch.batchId, accepted: true })) }),
+    prepareOperation: async ({ operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: app.applicationId, pid,
+      read: () => read(app), simulate: submission => app.simulate(submission) }),
+    onStatus: status => statuses.push(status),
+  });
+  t.after(() => ctrl.destroy());
+  ctrl.enqueue({ opKind: 'stdin', data: 'saved\r', barrier: true });
+  const flushed = ctrl.flush();
+  await until(() => statuses.at(-1)?.phase === 'committing');
+  // Not yet in the session's custody: the pill shows it, and the store does not hold it
+  assert.match(statuses.at(-1).text, /Committing/u);
+  const early = await log.open(log.identity, log.store);
+  assert.equal((await read(early)).proc.stdout, '', 'nothing durable before the pill could hide');
+  release();
+  await flushed;
+  assert.equal(statuses.at(-1).phase, 'idle', 'the pill hides once the input is durable');
+  const reopened = await log.open(log.identity, log.store);
+  assert.equal((await read(reopened)).proc.stdout, 'saved\r', 'a reload right after the pill hid keeps the input');
+});
+
+test('input the log refuses after this tab showed it stays on the pill until dismissed, never only a notice that times out', async t => {
+  const statuses = [];
+  const proc = { step: 0, checkpointRoot: 'zero' };
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'tab', noticeTtlMs: 5, getCommittedProc: () => proc,
+    previewProvisional: async () => ({ proc }), commitUpdates: async () => {},
+    onStatus: status => statuses.push(status),
+  });
+  t.after(() => ctrl.destroy());
+  ctrl.onOperationSettled({ id: 'proc.typed', status: 'rejected', affected: ['proc.typed'], ordered: false, reason: 'proc:deliver_denied', revised: true });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(statuses.at(-1).phase, 'conflict', 'still shown past the notice time');
+  assert.match(statuses.at(-1).text, /rejected at settlement · proc:deliver_denied/u);
+  assert.equal(statuses.at(-1).refused, true);
+  assert.equal(ctrl.getState().refusedInput?.id, 'proc.typed');
+  assert.equal(ctrl.dismissRefusal(), true);
+  assert.equal(statuses.at(-1).phase, 'idle');
+  assert.equal(ctrl.dismissRefusal(), false);
 });

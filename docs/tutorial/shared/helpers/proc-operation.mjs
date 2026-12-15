@@ -27,10 +27,13 @@ export async function planProcOperation({
   if (!proc || (ordered && !sameProcBasis(expected, basis))) {
     throw processRefusal('proc:prompt_changed');
   }
-  const submission = {
-    updates, operationId: id, authorTimeMs,
-    assumes: Object.entries(reads).map(([topic, lastOpId]) => ({ topic, lastOpId })),
-  };
+  // Typed input is an append to its process's input stream, ordered by the log: it assumes no
+  // topic's last write, so another tab's resize or step, another process's write or someone else
+  // typing into the same terminal never refuses it (Chronolog TerminalInput.tla, AppendsLand). Before,
+  // it assumed the procs and vfs topics, and the host refused input any unseen earlier procs write
+  // had moved, after this device had shown it. A step's execution claim still names the state it
+  // ran on: a moved state fails the claim, the input lands, and the next stepper derives it again.
+  const submission = { updates, operationId: id, authorTimeMs, assumes: [] };
   if (effectFree && (!simulate || proc.httpRequest || proc.frame?.request)) throw processRefusal('proc:effect_boundary');
   let projection = null;
   if (simulate) {

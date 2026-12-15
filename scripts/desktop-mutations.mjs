@@ -76,9 +76,27 @@ export const sites = [
     ["TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);", 'TERMINAL_SIGNALS.has(argsOf(u).signal));', 'a refused kill is told'],
   ]],
   [refusalsTest, 'a write refused as it folds is told in the OS\'s words without following it further; accepted, background and typed writes tell nothing', refusals, [
-    ['const followed = submission => !backgroundWrite(submission) &&', 'const followed = submission =>',
+    ["typeof op.materialized !== 'function' || backgroundWrite(submission)) return op;", "typeof op.materialized !== 'function') return op;",
+      'only the refused fork is told here'],
+    ['return typedOnly(submission) ? undefined : report(op, submission, done, false);', 'return report(op, submission, done, false);',
       'only the refused fork is told here'],
   ]],
+  // Typed input refused after its terminal showed it is kept in the tray; refused at once, the terminal tells it
+  [refusalsTest, 'typed input this device showed and the log refused later is told once and kept in the tray; refused at once, its terminal tells it', refusals, [
+    ["const PROCESS_INPUT = new Set(['deliver', 'resize', 'step']);", "const PROCESS_INPUT = new Set(['resize', 'step']);",
+      'only the input refused after it showed is told'],
+  ]],
+  // Typed input is an append: it assumes no topic's last write, so others' writes never refuse it (Chronolog bc14fd9c)
+  ['scripts/test/terminal-admission.test.mjs', 'a write typed right after admission survives a reload, in the second tab too', 'docs/tutorial/shared/helpers/proc-operation.mjs', [
+    ['const submission = { updates, operationId: id, authorTimeMs, assumes: [] };',
+      'const submission = { updates, operationId: id, authorTimeMs, assumes: Object.entries(reads).map(([topic, lastOpId]) => ({ topic, lastOpId })) };',
+      "Bob's input is not refused for others' input"],
+  ]],
+  // A refusal after the tab showed the input stays on the pill until dismissed
+  ['scripts/test/provisional-process.test.mjs', 'input the log refuses after this tab showed it stays on the pill until dismissed, never only a notice that times out',
+    'docs/tutorial/shared/helpers/provisional-proc.mjs', [
+      ["      refuseInput(receipt.id, receipt.status === 'excluded'", "      setNotice('conflict', receipt.status === 'excluded'", 'still shown past the notice time'],
+    ]],
   // A copy shared from a private window is used by the room as any shared window is (596751b6)
   [domainTest, 'desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay', sandbox, [
     ["roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers'))",
@@ -220,7 +238,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 63;
+const EXPECTED = 66;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

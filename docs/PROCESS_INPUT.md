@@ -10,7 +10,9 @@ drive writes.
 
 The Desktop’s high trust preference (**Settings → When my edits conflict → Apply them in order**) allows one retry of plain printable text after a cursor move within a retained process incarnation. The whole batch must simulate successfully without a pending request, staged topic or filesystem write. The ordinary submission still checks the current process basis and read versions. A new cursor can change where text lands. Choose **Ask me to review** to hold that input. Both policies hold prompts, Enter, control keys and signals on conflict.
 
-Every process and file write moves the `procs` and `vfs` topic versions that an input assumes. When the folded outcome refuses an input only for that reason, Desktop plans the same input again under a new operation ID. It uses the original process basis, so the new plan is refused if this process changed meanwhile. Later input waits until that input is resent, and the process receives both in typing order. If the session refuses an input against its local pending order, Desktop waits for its folded outcome before planning it again. The original write might still be accepted.
+Typed input is an append to its process's input stream, ordered by the log, as keys from two people interleave on a tty. It assumes no topic version, so another tab's resize or step, a write to another process, or someone else typing into the same terminal never refuses it: input typed first runs first, wherever it arrives (Chronolog's `TerminalInput.tla`). A step's execution claim names the state it ran on; when that state moved, the claim fails, the input still lands, and the next stepper derives the step again. Input whose meaning depends on the prompt can name the input it follows (proc-tree's `inputAfter`) and then lands only right after it.
+
+Input the log refuses after the window showed it (a permission withdrawn earlier than it was typed, a ban) stays on the window's pill until clicked, and the tray's **Refused changes** keeps it after the window closes or the page reloads. The pill hides only once the input is durable on this device, so a reload after that keeps it.
 
 ## Terminal controls
 
@@ -54,10 +56,9 @@ published if the subsequent transaction fails.
 
 Desktop captures the process incarnation, step, checkpoint and state roots
 alongside the process and VFS topic versions. It simulates a single frozen
-batch with the operation ID, timestamp and topic assumptions it will submit.
+batch with the operation ID and timestamp it will submit.
 When the process stages drive writes, Desktop adds `vfs.applyFrom` to that
-same batch and simulates the final batch before submission. The log checks the
-assumptions before applying any input or drive write.
+same batch and simulates the final batch before submission.
 
 Live previews expire and can be superseded. A preview dependent on a refused
 predecessor is discarded. Independent canvas operations can be probed as a
