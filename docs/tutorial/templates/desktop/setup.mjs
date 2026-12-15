@@ -112,9 +112,9 @@ export async function initializePage(context, { groups = null, browserFirst = fa
   // This owner only provisions and publishes. Probing the job descriptors
   // for future machine runs adds one request per job to this short session.
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
-    open: { definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false },
+    open: { deferInitialBindings: true, definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false },
     withOwner: async owner => {
-      await traceSpan('init:desktop', () => setUpDesktop(owner.app, context));
+      await traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings));
       setUp = true;
     },
     ...(publication ? { withInitializedOwner: owner => publication.publish(owner.session) } : {}),
@@ -133,7 +133,7 @@ async function openForDesktop(context) {
   }
 }
 
-async function setUpDesktop(app, context) {
+async function setUpDesktop(app, context, initialBindings) {
   const { bindOsServices, prepareOsServiceBindings } = await importWasmOs('os.mjs', { callerDir: import.meta.dirname });
   const bindings = () => app.session.authority.latest().registers.bindings;
   const missingServices = () => ({
@@ -144,7 +144,7 @@ async function setUpDesktop(app, context) {
     callerDir: import.meta.dirname,
     // The host's one shared copy of the OS image: the page stores and uploads none of it
     host: context.host,
-    sync: false,
+    sync: false, initialBindings,
     setupUpdates: apps => {
       // The notebook uses the same CPython job as the terminal. Only
       // descriptors already public in the bindings are declared here.

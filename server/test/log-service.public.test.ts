@@ -489,7 +489,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const pageRes = await api(h, 'GET', 'log/page');
     expect(pageRes.status).toBe(200);
     const page = await pageRes.json() as { logId: string | null; accountId: string; role: string };
-    expect(page).toMatchObject({ logId: null, accountId: `agent:${h.agent.id}`, role: 'agent' });
+    expect(page).toMatchObject({ logId: null, accountId: `agent:${h.agent.id}`, role: 'agent', nowMs: expect.any(Number) });
     const device = createLogIdentity();
     expect((await api(h, 'POST', 'log/attest', { deviceHex: device.publicKeyHex })).status).toBe(404);
     await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
