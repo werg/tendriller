@@ -46,6 +46,11 @@ export const sites = [
       'a write refused after this device showed it is told'],
     ['    button.hidden = entries.length === 0;', '    button.hidden = true;', 'a refused write leaves a trace in the tray'],
   ]],
+  [refusalsTest, 'a guest\'s kill of someone else\'s process is refused and told; its ^C is typed input the terminal reports', refusals, [
+    ["  commandOf(u) === 'signal' && TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);", "  commandOf(u) === 'signal');",
+      'a refused kill is told'],
+    ["TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);", 'TERMINAL_SIGNALS.has(argsOf(u).signal));', 'a refused kill is told'],
+  ]],
   [refusalsTest, 'a write refused as it folds is told in the OS\'s words without following it further; accepted, background and typed writes tell nothing', refusals, [
     ['const followed = submission => !backgroundWrite(submission) &&', 'const followed = submission =>',
       'only the refused fork is told here'],
@@ -190,7 +195,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session'];
-const EXPECTED = 53;
+const EXPECTED = 55;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

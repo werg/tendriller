@@ -288,7 +288,9 @@ function validSubmission(task) {
 // rule excludes guests even on a public writable topic. When guests may write
 // processes, the admitted audience of a shared window may type into it and fork
 // it (a fork is a new process of the forker's own). Ending a process is for its
-// owner or an administrator, so guests can end what they started but nothing else.
+// owner or an administrator, so guests can end what they started but nothing else. A terminal's
+// interrupt keys (^C, ^\) are typed input: the process tree lets whoever may deliver send them
+// (Chronolog 48f5e9e1).
 export function roomProcessPermissions(guests, rules = {
   compute:'writers', deliver:'writers', signal:'writers', fork:'writers',
 }) {
