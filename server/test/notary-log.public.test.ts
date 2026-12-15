@@ -14,7 +14,12 @@ import {
   publishCheckpointClaim,
   signHostRequest,
   notaryPolicy,
+  LogApplicationSession,
+  MemoryBytesStore,
+  QuickJsSandbox,
+  ContentAddressedStore,
 } from '@chronolog/peer-session/log-service';
+import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame, signalKeyId } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
@@ -487,6 +492,62 @@ it('signs the closing statement once the window behind the last write passes, th
     await inDO(h.id, (t) => runPageAnchorDuty(t));
     expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
   }, { timeout: 10_000, interval: 250 });
+});
+
+it('settles application writes on the page object\'s own alarm: a statement lists each, and the closing one seals the cut past them', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
+  const { anchorKeyHex } = await host.info();
+  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
+  const slackMs = 1_500;
+  const { logId, domains: made } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
+  const session = new LogSession({ logId, host, identity: owner, domains: made, programs: [topic], initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
+  const fact = async (n: number) => (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact;
+  // Writes as a page's devices send them: one at a time, then a batch, a moment apart
+  expect((await host.submitEntry(logId, { domain: 'feed', publicFact: await fact(1) })).ok).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect((await host.submitEntries(logId, { domain: 'feed', items: [{ publicFact: await fact(2) }, { publicFact: await fact(3) }] })).every((r) => r.ok)).toBe(true);
+  const writtenAt = Date.now();
+  const written = (await host.pullAfter(logId, 'feed', '')).entries.map((e) => e.factId);
+  expect(written).toHaveLength(3);
+  const statements = async () => (await host.anchorsAfter(logId, 'feed', '')).anchors;
+  // The page object's duty (its alarm, or this run) lists every write, then closes the window behind the last
+  await vi.waitFor(async () => {
+    const listed = (await statements()).flatMap((a) => a.covers.map((c) => c[0]));
+    expect(written.filter((id) => !listed.includes(id))).toEqual([]);
+  }, { timeout: 10_000, interval: 100 });
+  await vi.waitFor(async () => {
+    expect((await statements()).some((a) => a.atMs >= writtenAt + slackMs)).toBe(true);
+  }, { timeout: 15_000, interval: 250 });
+});
+
+it('a device\'s writes on a private page the host anchors become final on the device within the window', { timeout: 60_000 }, async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! });
+  const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
+  const { anchorKeyHex } = await host.info();
+  const group = 'a'.repeat(64);
+  const genesis = await createLog(host, { creator: owner, initialGroups: [groupEpoch(group, generateEpochKey())],
+    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['notes'] }], finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs: 1_500 }) });
+  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
+  await setup.bootFromHost();
+  const program = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
+  const module = `cas:sha256-${await cas.put(new TextEncoder().encode(program), [], 'public')}`;
+  expect((await setup.bindTopic({ domain: 'app', topic: 'notes', module, initialState: [] })).ok).toBe(true);
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+  try {
+    await app.sync();
+    const op = await app.write('notes', 'add', 'one');
+    expect((await op.materialized()).outcome).toBe('accepted');
+    await vi.waitFor(async () => {
+      await app.sync();
+      expect((await op.inspect()).finalized, JSON.stringify(app.session.finality('app'))).toBe(true);
+    }, { timeout: 30_000, interval: 500 });
+  } finally { await app.close(); }
 });
 
 it('signs nothing for a page log its owners anchor, and refuses to be named its signer there', async () => {
