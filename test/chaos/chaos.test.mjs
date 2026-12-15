@@ -550,6 +550,20 @@ test('not-stuck-connecting rejects tabs stuck with pendingOperations > 0 or a sy
   assert.equal(isConnectedAndReady({ ...ready, syncPillKind: 'syncing' }), false);
 });
 
+test('a stuck tab recovers on reload only once it is ready and, when peers are expected, linked to one', async () => {
+  const { reloadRecovery } = await import('./driver.mjs');
+  const linked = { peer: 'Local signing and storage ready · 1 connected peers · database ready', data: '25 notes · local snapshot d8b802bfd90f · revisable',
+    viewError: null, pendingOperations: 0, syncPillKind: 'current' };
+  // As chaos #63 saw it: ready after the reload, but linked to nobody
+  const unlinked = { ...linked, peer: 'Local signing and storage ready · 0 connected peers · database ready' };
+  assert.deepEqual(reloadRecovery(linked), { recovered: true });
+  assert.deepEqual(reloadRecovery(unlinked), { recovered: false, reason: 'no-peer', peer: unlinked.peer });
+  assert.deepEqual(reloadRecovery(unlinked, { peers: false }), { recovered: true });
+  assert.equal(reloadRecovery({ ...linked, pendingOperations: 3 }).reason, 'not-ready');
+  assert.equal(reloadRecovery({ error: 'Target closed' }).reason, 'not-ready');
+  assert.equal(reloadRecovery(undefined).reason, 'not-ready');
+});
+
 test('a failed heal records how the agent sees key delivery: sync error, keying right, candidates, stuck devices', async () => {
   const { summarizeAgentKeys } = await import('./agent-keys.mjs');
   const agent = 'a'.repeat(64), owner = 'b'.repeat(64), stuck = 'c'.repeat(64), unknown = 'd'.repeat(64);

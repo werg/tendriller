@@ -81,6 +81,16 @@ export const isConnectedAndReady = view => !view.error && CONNECTED.test(view.pe
 export const isLocallyReady = view => !view.error && AUTHOR_READY.test(view.peer ?? '') && SNAPSHOT_CURRENT.test(view.data ?? '') && !view.viewError && (view.pendingOperations ?? 0) === 0 && view.syncPillKind !== 'syncing';
 /** At least one connected peer (only the profile's network leader tab participates). */
 export const hasConnectedPeers = view => !view?.error && CONNECTED.test(view?.peer ?? '');
+/**
+ * A stuck tab after a reload (a failed heal's `recoversOnReload`): recovered only once it is locally
+ * ready and, when the heal expects peers (`peers`, as it does of every tab), linked to at least one.
+ * A tab that comes back ready but links to nobody is not recovered: it is stuck the same way.
+ */
+export function reloadRecovery(view, { peers = true } = {}) {
+  if (!view || !isLocallyReady(view)) return { recovered: false, reason: 'not-ready', peer: view?.peer ?? null, data: view?.data ?? null, error: view?.error ?? null };
+  if (peers && !hasConnectedPeers(view)) return { recovered: false, reason: 'no-peer', peer: view.peer ?? null };
+  return { recovered: true };
+}
 const isSqlWorld = world => world?.golden?.profile === 'sql';
 
 export async function poll(read, done, { timeoutMs, intervalMs = 250 }) {
