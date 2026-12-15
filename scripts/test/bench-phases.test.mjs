@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatPhases, phaseBreakdown, pullBreakdown, untracedRoutes } from '../bench/phases.mjs';
+import { desktopRequestFailures, formatPhases, phaseBreakdown, pullBreakdown, untracedRoutes } from '../bench/phases.mjs';
 import { pullArgs, pullShape, traceFrames, traceRoute } from '../bench/trace-preload.mjs';
 import { traceSpan } from '../../tools/cli/lib/trace.mjs';
 
@@ -81,3 +81,9 @@ test('without a tracer, a phase is a plain call of its function', async () => {
   assert.equal(await traceSpan('publish', async () => 7), 7);
   assert.throws(() => traceSpan('x', () => { throw Error('boom'); }), /boom/);
 });
+
+test('private Desktop creation counts all requests after the operator has published the template', () => {
+  const pages = [{ official: true, requests: 85 }, { slug: 'exact', requests: 70 },
+    { slug: 'extra', requests: 71 }, { slug: 'old', requests: 113 }, { slug: 'missing' }]
+  assert.deepEqual(desktopRequestFailures(pages).map(page => page.slug), ['extra', 'old', 'missing'])
+})
