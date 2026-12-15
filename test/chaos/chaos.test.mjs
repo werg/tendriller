@@ -588,3 +588,24 @@ test('a failed heal records how the agent sees key delivery: sync error, keying 
   assert.deepEqual(courier.status, { error: 'timeout' });
   assert.deepEqual(summarizeAgentKeys({ status: {}, admission: { error: 'no agent' } }).members, { error: 'no agent' });
 });
+
+test('a save skipped for an unusable composer records what the tab shows, and does not wait on a missing status', async () => {
+  const { composerUnusable } = await import('./driver.mjs');
+  // A tab that left the app: an "Opening this page" document, reloaded, with no composer
+  const shown = { location: { href: 'https://journal.pages.localhost:8791/s/abcdefabcdef/' }, document: { title: 'Opening…', body: { innerText: 'Opening this page\n  The connection to this page is not working right now.' },
+    querySelector: () => null }, window: {} };
+  const saved = Object.fromEntries(Object.keys(shown).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const page = { locator: () => ({ textContent: async ({ timeout }) => { assert.ok(timeout <= 1_000); throw Error('Timeout 1000ms exceeded'); } }),
+    evaluate: async fn => { Object.assign(globalThis, shown); try { return fn(); } finally {
+      for (const [key, descriptor] of Object.entries(saved)) descriptor ? Object.defineProperty(globalThis, key, descriptor) : delete globalThis[key]; } } };
+  const left = await composerUnusable(page);
+  assert.equal(left.submission, null);
+  assert.deepEqual({ ...left.tab, navigation: undefined }, { url: 'https://journal.pages.localhost:8791/s/:token/', title: 'Opening…', onLine: undefined,
+    text: 'Opening this page The connection to this page is not working right now.', navigation: undefined, app: false, release: null, updateAvailable: null,
+    serviceWorker: false, submit: null, status: null });
+  // A tab that does not answer is recorded as such within the bound
+  const started = Date.now();
+  const hung = await composerUnusable({ locator: () => ({ textContent: async () => 'Saving…' }), evaluate: () => new Promise(() => {}) }, { timeoutMs: 50 });
+  assert.deepEqual(hung, { submission: 'Saving…', tab: { error: 'page did not answer' } });
+  assert.ok(Date.now() - started < 1_000);
+});

@@ -641,6 +641,34 @@ async function dismissComposerOverlay(page) {
   }
 }
 
+/**
+ * What a tab shows when its composer would not take a save: its submission status, and enough of
+ * the page to tell an app that is still running (offline, deferring a newer release) from a tab
+ * that left it (reloaded into an error or "Opening this page" document: `navigation` says when
+ * and how this document was opened, on the tab's clock).
+ */
+export async function composerUnusable(page, { timeoutMs = 5_000 } = {}) {
+  const submission = await page.locator('#submission-status').textContent({ timeout: 1_000 }).catch(() => null);
+  const shown = page.evaluate(() => {
+    const navigation = performance.getEntriesByType('navigation')[0];
+    const publication = window.tendril?.publication;
+    const submit = document.querySelector('#submit');
+    return {
+      url: location.href.replace(/\/s\/[^/]+\//, '/s/:token/'), title: document.title, onLine: navigator.onLine,
+      text: (document.body?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 300),
+      navigation: navigation ? { type: navigation.type, openedAt: Math.round(performance.timeOrigin), ms: Math.round(performance.now()) } : null,
+      app: Boolean(window.tendril), release: publication?.current?.id?.slice(0, 16) ?? null, updateAvailable: publication?.updateAvailable ?? null,
+      serviceWorker: Boolean(navigator.serviceWorker?.controller),
+      submit: submit ? { disabled: submit.disabled } : null,
+      status: document.querySelector('#connection-status')?.textContent?.trim().slice(0, 200) ?? null,
+    };
+  }).catch(error => ({ error: String(error?.message ?? error).split('\n')[0].slice(0, 200) }));
+  let timer;
+  const tab = await Promise.race([shown, new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'page did not answer' }), timeoutMs); })]);
+  clearTimeout(timer);
+  return { submission, tab };
+}
+
 /** Type and save one note in a tab (the notes or SQL inventory template). */
 /**
  * Times of one save, apart: `usableMs` from the action's start until the composer takes a save (an
@@ -653,7 +681,7 @@ async function addNoteIn(world, page, params) {
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
-    if (!enabled.ok) return { skipped: 'submit-disabled', usableMs: null, submission: await page.locator('#submission-status').textContent().catch(() => null) };
+    if (!enabled.ok) return { skipped: 'submit-disabled', usableMs: null, ...await composerUnusable(page) };
     const usableMs = Date.now() - startedAt;
     const before = await page.locator('#op-id').inputValue();
     const binId = params.token;
@@ -679,7 +707,7 @@ async function addNoteIn(world, page, params) {
     return { operationId, saved, savedShown: shown, retained: binId, retainedLength: binId.length, typedLength: binId.length, status: status?.slice(0, 300), settled: settled.ok, usableMs, storedMs };
   }
   const enabled = await poll(() => page.locator('#submit').isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
-  if (!enabled.ok) return { skipped: 'submit-disabled', usableMs: null, submission: await page.locator('#submission-status').textContent().catch(() => null) };
+  if (!enabled.ok) return { skipped: 'submit-disabled', usableMs: null, ...await composerUnusable(page) };
   const usableMs = Date.now() - startedAt;
   // The composer names each save it sends on #form[data-last-operation] before dispatch; whether an
   // operation was actually created is the local journal's answer. A save that could not be stored is
