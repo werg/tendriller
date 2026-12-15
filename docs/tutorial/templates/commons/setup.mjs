@@ -27,7 +27,12 @@ export async function initializePage(context, { groups = null, browserFirst = fa
 async function setUpMachine(context) {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters' });
   try {
-    await provisionDeclarativeSandbox(owner.app, COMMONS_SANDBOX, { callerDir: import.meta.dirname });
+    await provisionDeclarativeSandbox(owner.app, COMMONS_SANDBOX, {
+      callerDir: import.meta.dirname,
+      // The host's one shared copy of the OS image, as the Desktop names it: the page stores and
+      // uploads none of it, and a workspace needs no image package (docs/design/SHARED_OS_IMAGE.md)
+      host: context.host,
+    });
   } finally {
     await owner.close();
   }

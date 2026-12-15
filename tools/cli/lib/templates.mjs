@@ -751,7 +751,8 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
         derive: 'submitters',
       });
       try {
-        await provisionDeclarativeSandbox(owner.app, manifest.sandbox, { callerDir: resolved.directory });
+        // The host's shared copy of the OS image, as the Desktop's and Commons' setups name it
+        await provisionDeclarativeSandbox(owner.app, manifest.sandbox, { callerDir: resolved.directory, host: page.host ?? null });
       } finally {
         await owner.close();
       }

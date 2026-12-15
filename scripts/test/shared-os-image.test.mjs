@@ -202,3 +202,31 @@ test('a host that answers more than 64 missing nodes at once still gets at most 
   await uploadSharedImage(cas, wide, root);
   for (const hash of [root, ...chunks]) assert.ok(wide.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
 });
+
+// Every setup that provisions a page's OS names the host's shared image (as the Desktop does), so no
+// template makes its workspace need the image package: a call without `host` pins the image in the
+// page, and a workspace without @chronolog/wasm-os-nixpkgs fails PREINSTALLED_IMAGE_MISSING.
+test('every template setup that provisions an OS passes the host its shared image comes from', async () => {
+  const { readdirSync, readFileSync, existsSync } = await import('node:fs');
+  const root = new URL('../../', import.meta.url);
+  const templates = new URL('docs/tutorial/templates/', root);
+  const files = [
+    ...readdirSync(templates).map(name => `docs/tutorial/templates/${name}/setup.mjs`).filter(path => existsSync(new URL(path, root))),
+    'tools/cli/lib/templates.mjs',
+  ];
+  const calls = [];
+  for (const path of files) {
+    const text = readFileSync(new URL(path, root), 'utf8');
+    for (const match of text.matchAll(/\b(provisionDeclarativeSandbox|ensureWasmOsTopic)\(/gu)) {
+      if (/function\s+$/u.test(text.slice(Math.max(0, match.index - 9), match.index))) continue;
+      let depth = 0, end = match.index + match[0].length - 1;
+      for (; end < text.length; end++) {
+        if (text[end] === '(') depth++;
+        else if (text[end] === ')' && --depth === 0) break;
+      }
+      calls.push({ path, call: match[1], host: /\bhost\s*:/u.test(text.slice(match.index, end)) });
+    }
+  }
+  assert.ok(calls.some(c => c.path.includes('/commons/')) && calls.some(c => c.path.includes('/desktop/')), 'the Desktop and Commons provision an OS');
+  assert.deepEqual(calls.filter(c => !c.host), [], 'name the host (`host: context.host`) in each OS setup');
+});
