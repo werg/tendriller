@@ -24,11 +24,17 @@ async function fakeHost(t, release = {}) {
   const origin = () => `http://127.0.0.1:${server.address().port}`;
   const pages = [];
   const server = createServer(async (request, response) => {
-    let body = ''; for await (const chunk of request) body += chunk;
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const body = chunks.length ? Buffer.concat(chunks) : undefined;
     const json = (status, value) => { response.statusCode = status; response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(value)); };
-    // The release the service names for `tendril upgrade` (`release.files` is replaceable by the test).
-    if (request.url === '/.well-known/tendriller.json' && release.files) return json(200, { core_release: release.version, cli: { binary: {
-      version: release.version, checksums: `${origin()}/release/SHA256SUMS`, assets: { [platform]: `${origin()}/release/${release.file}` }, executables: { [platform]: release.executable } } } });
+    if (request.url.startsWith('/_tendril/log') && release.log) {
+      const rpc = await release.log.fetch(origin() + request.url, {
+        method: request.method, headers: request.headers, body: body || undefined,
+      });
+      response.writeHead(rpc.status, Object.fromEntries(rpc.headers));
+      response.end(Buffer.from(await rpc.arrayBuffer()));
+      return;
+    }
     if (request.url.startsWith('/release/') && release.files?.has(request.url.slice('/release/'.length))) { response.end(release.files.get(request.url.slice('/release/'.length))); return; }
     const readiness = { schemaVersion: 1, serviceOrigin: origin(), mode: 'open', environment: { id: origin(), kind: 'local', label: 'Local test' },
       build: { coreRelease: 'test', runtimeId: 'a'.repeat(64), sourceCommit: null }, creation: { available: true, code: null, message: 'Open.', nextAction: 'Create.' },
@@ -114,26 +120,34 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
     assert.ok(readFileSync(join(source, 'dist', file)).length > 0, file);
   assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /built inside the executable/);
 
-  // `tendril upgrade`: a service whose release names this very executable reports it current; one naming a newer
-  // executable has it downloaded, checked against SHA256SUMS and swapped in place of the running file.
+  // Real executable, quorum-signed platform entries and a local archive mirror.
+  const { releaseChannelFixture } = await import('../../../tools/cli/test/fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture();
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
   const assetBytes = readFileSync(join(work, 'out', asset.file));
-  const release = { version: version.tendril, file: asset.file, executable: asset.executable,
-    files: new Map([['SHA256SUMS', `${sha256(assetBytes)}  ${asset.file}\n`], [asset.file, assetBytes]]) };
+  const release = { log, files: new Map([[asset.file, assetBytes]]) };
   const upgradeHost = await fakeHost(t, release);
-  const current = JSON.parse((await tendril(['upgrade', '--server', upgradeHost])).stdout);
+  const upgradeEnv = { ...env, TENDRIL_RELEASE_CHANNEL_LOG_ID: log.source.logId,
+    TENDRIL_RELEASE_CHANNEL_URL: upgradeHost + '/_tendril/log' };
+  const publish = (seq, digest) => log.publish({ [`shell/tendril-cli/${platform}`]: {
+    seq, version: version.tendril, security: 'normal', publishedAtMs: Date.now(), revoked: false,
+    executable: asset.executable, urls: [upgradeHost + '/release/' + asset.file], sha256: digest,
+  } });
+  await publish(1, sha256(assetBytes));
+  const current = JSON.parse((await run(binary, ['upgrade', '--server', upgradeHost], { cwd: directory, env: upgradeEnv, maxBuffer: 64 * 1024 * 1024 })).stdout);
   assert.deepEqual({ upgraded: current.binary.upgraded, current: current.binary.current }, { upgraded: false, current: true });
   const installed = join(work, 'installed-tendril'); copyFileSync(binary, installed); chmodSync(installed, 0o755);
   const newer = Buffer.concat([readFileSync(binary), Buffer.from('\n')]);   // a different executable that still runs
   const newerAsset = Buffer.from(packTarGz([{ path: asset.executable, bytes: newer, mode: 0o755 }]));
-  release.files = new Map([['SHA256SUMS', `${sha256(newerAsset)}  ${asset.file}\n`], [asset.file, newerAsset]]);
-  const checked = JSON.parse((await run(installed, ['upgrade', '--check', '--server', upgradeHost], { cwd: directory, env, maxBuffer: 64 * 1024 * 1024 })).stdout);
+  release.files.set(asset.file, newerAsset);
+  await publish(2, sha256(newerAsset));
+  const checked = JSON.parse((await run(installed, ['upgrade', '--check', '--server', upgradeHost], { cwd: directory, env: upgradeEnv, maxBuffer: 64 * 1024 * 1024 })).stdout);
   assert.deepEqual({ upgraded: checked.binary.upgraded, available: checked.binary.available }, { upgraded: false, available: true });
-  const upgraded = JSON.parse((await run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env, maxBuffer: 64 * 1024 * 1024 })).stdout);
+  const upgraded = JSON.parse((await run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env: upgradeEnv, maxBuffer: 64 * 1024 * 1024 })).stdout);
   assert.equal(upgraded.binary.upgraded, true);
   assert.equal(sha256(readFileSync(installed)), sha256(newer), 'the running executable was replaced by the verified one');
   assert.equal(JSON.parse((await run(installed, ['--version'], { env })).stdout).tendril, version.tendril, 'the replaced executable runs');
-  release.files = new Map([['SHA256SUMS', `${'0'.repeat(64)}  ${asset.file}\n`], [asset.file, assetBytes]]);
-  await assert.rejects(run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env }), error => /upgrade_binary_checksum_mismatch/.test(error.stderr));
+  await publish(3, '0'.repeat(64));
+  await assert.rejects(run(installed, ['upgrade', '--server', upgradeHost], { cwd: directory, env: upgradeEnv }), error => /upgrade_binary_checksum_mismatch/.test(error.stderr));
   assert.equal(sha256(readFileSync(installed)), sha256(newer), 'a checksum mismatch changes nothing');
 });
