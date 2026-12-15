@@ -591,6 +591,7 @@ export async function openLogPage({
     : await deviceLogIdentity(store, { accountId: page.accountId ?? undefined });
   // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
   // device kept it: an administrator's device that holds the whole history gives it back
+  let createdKeys = [];
   let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
   // The log this device kept for the page, if it trusts this page's host for its sign-ins
   const keptLog = async logId => {
@@ -674,6 +675,7 @@ export async function openLogPage({
       ...(keys.length ? { initialGroups: keys.map(k => groupEpoch(k.group, k.key)) } : {}),
     });
     if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));
+    createdKeys = keys;
     // Where the parent stood when it was copied: a copy that follows takes what came after
     if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
@@ -708,10 +710,9 @@ export async function openLogPage({
     ...(now !== undefined ? { now } : {}),
   });
   try {
-    if (created) {
-      const kept = await store.get(`${PAGE_GROUP_KEY}/${genesis.logId}`);
-      if (kept) for (const { group, key } of decodeLogWire(new TextDecoder().decode(kept))) app.session.setGroupKey(group, 1, key);
-    }
+    // open() schedules boot immediately. Install the keys we just persisted
+    // before yielding to a storage read, so boot never asks for our own keys.
+    for (const { group, key } of createdKeys) app.session.setGroupKey(group, 1, key);
     if (restoring) {
       // Only an administrator opens a restored log (Chronolog `completeRestore`); a device that does
       // not hold the whole history, or is no administrator, opens from its store and waits
