@@ -36,6 +36,10 @@ and the Private Sandbox stay in the current tab. The scratchpad's signer
 controls its private processes without requiring shared writer access.
 Sharing a checkpoint creates a new process with the room's rules for any
 shared window: guests who may write processes type into it and fork it.
+Ctrl-C and Ctrl-\ are typed input: whoever may type into a process may
+interrupt it with them. Ending it (SIGTERM, SIGKILL, closing its window)
+stays with its owner or an administrator, and a refused end is reported
+in the Desktop's Refused changes list.
 
 ## Shared process windows
 

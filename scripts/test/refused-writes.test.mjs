@@ -95,3 +95,24 @@ test('a write names its window, or its commands; an unknown code still reads in 
   assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
   assert.equal(refusalWords('wm:window_limit', friendlyError).title, 'You have as many shared windows as you can have.');
 });
+
+test('a guest\'s kill of someone else\'s process is refused and told; its ^C is typed input the terminal reports', async () => {
+  // Since Chronolog 48f5e9e1 the interrupt keys follow the deliver rule, so a guest who types into a
+  // shared terminal interrupts it too; ending a process stays with its owner (roomProcessPermissions)
+  const { session } = fakeSession(submission => {
+    const { signal, immediate } = submission.updates[0].input.arguments;
+    return { materialized: signal === 'SIGINT' && !immediate ? { outcome: 'accepted' } : { outcome: 'rejected', rejectionCode: 'proc:signal_denied' }, finalized: { outcome: 'accepted' } };
+  });
+  const told = [];
+  const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal) });
+  const signal = (pid, name, extra = {}) => ({ domain: 'os', updates: [update('procs', 'signal', { pid, signal: name, ...extra })] });
+  await followed.submit(signal('adas-shell', 'SIGKILL'));
+  await followed.submit(signal('adas-shell', 'SIGQUIT'));
+  await followed.submit(signal('adas-shell', 'SIGINT', { immediate: true }));
+  await followed.submit(signal('adas-shell', 'SIGINT'));
+  await settle();
+  assert.deepEqual(told.map(r => [r.label, r.code, r.title]), [
+    ['End adas-shell', 'proc:signal_denied', 'You cannot stop this program.'],
+    ['End adas-shell', 'proc:signal_denied', 'You cannot stop this program.'],
+  ], 'a refused kill is told; a refused interrupt key is left to the terminal that sent it');
+});

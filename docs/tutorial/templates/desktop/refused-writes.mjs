@@ -42,6 +42,8 @@ export function describeWrite(submission) {
   const title = argsOf(open).title;
   if (fork) return title ? `Fork “${title}”` : 'Fork';
   if (title) return `Open “${title}”`;
+  const end = updates.find(u => is(u, 'procs', 'signal'));
+  if (end && updates.length === 1) return `End ${argsOf(end).pid ?? 'a process'}`;
   const names = [...new Set(updates.map(commandOf).filter(Boolean))];
   return names.length ? `Change (${names.join(', ')})` : 'Change';
 }
@@ -49,10 +51,14 @@ export function describeWrite(submission) {
 // Writes reported where they were made, not here: background work (due wake-ups and a shared
 // simulation's clock, which another device may have done first) and typed process input, which
 // the terminal's own outbox follows and flags in the window when the log refuses it
-// (proc-operation.mjs).
-const PROCESS_INPUT = new Set(['deliver', 'signal', 'resize', 'step']);
+// (proc-operation.mjs). The keys' signals (^C, ^\) are typed input too; ending a process
+// (SIGTERM, SIGKILL) is not, and its refusal is told here.
+const PROCESS_INPUT = new Set(['deliver', 'resize', 'step']);
+const TERMINAL_SIGNALS = new Set(['SIGINT', 'SIGQUIT']);
+const typedInput = u => u?.topic === 'procs' && (PROCESS_INPUT.has(commandOf(u)) ||
+  commandOf(u) === 'signal' && TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);
 const followed = submission => !backgroundWrite(submission) &&
-  !(submission?.updates?.length && submission.updates.every(u => u?.topic === 'procs' && PROCESS_INPUT.has(commandOf(u))));
+  !(submission?.updates?.length && submission.updates.every(typedInput));
 
 /**
  * `session` with every write it returns (`submit`, `command`, `write`) followed: a write
