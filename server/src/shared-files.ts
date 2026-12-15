@@ -159,9 +159,22 @@ async function collectSharedFile(env: Env, hash: string, { resume = false } = {}
 /** A deleted page's references, all let go of. */
 export async function releasePageFiles(env: Env, tid: string): Promise<void> {
   for (;;) {
-    const rows = await env.ACCOUNTS.prepare('SELECT hash FROM shared_file_refs WHERE page_id = ? LIMIT 500').bind(tid).all<{ hash: string }>();
-    if (rows.results.length === 0) return;
-    for (const { hash } of rows.results) await releaseSharedFile(env, tid, hash);
+    const released = await env.ACCOUNTS.prepare(`DELETE FROM shared_file_refs WHERE page_id = ?
+      AND hash IN (SELECT hash FROM shared_file_refs WHERE page_id = ? LIMIT ?)
+      RETURNING hash`).bind(tid, tid, IN_CHUNK).all<{ hash: string }>();
+    if (!released.results.length) return;
+    // A concurrent adoption before the mark keeps the file. Once marked,
+    // takeSharedFile refuses it and the sweep can finish an interrupted delete.
+    const hashes = released.results.map(row => row.hash);
+    const marked = await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'deleting'
+      WHERE hash IN (${hashes.map(() => '?').join(',')}) AND state != 'deleting'
+      AND NOT EXISTS (SELECT 1 FROM shared_file_refs r WHERE r.hash = shared_files.hash)
+      RETURNING hash`).bind(...hashes).all<{ hash: string }>();
+    if (!marked.results.length) continue;
+    const deleting = marked.results.map(row => row.hash);
+    await env.FILES.delete(deleting.map(sharedFileKey));
+    await env.ACCOUNTS.prepare(`DELETE FROM shared_files WHERE state = 'deleting'
+      AND hash IN (${deleting.map(() => '?').join(',')})`).bind(...deleting).run();
   }
 }
 
