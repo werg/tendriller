@@ -724,9 +724,10 @@ export async function openLogPage({
     // before yielding to a storage read, so boot never asks for our own keys.
     for (const { group, key } of createdKeys) app.session.setGroupKey(group, 1, key);
     if (restoring) {
-      // Only an administrator opens a restored log (Chronolog `completeRestore`); a device that does
-      // not hold the whole history, or is no administrator, opens from its store and waits
-      if (app.status.canRestoreHost && app.isAdministrator()) {
+      // Chronolog completeRestore also accepts the original creator device.
+      // After handover it can still administer the page without owning it.
+      const managingCreator = app.publicKeyHex === genesis.creatorPublicKeyHex && app.can('administrator');
+      if (app.status.canRestoreHost && (app.isAdministrator() || managingCreator)) {
         try {
           restored = await app.restoreHost();
           page = { ...page, logId: genesis.logId };

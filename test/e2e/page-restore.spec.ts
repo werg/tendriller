@@ -92,7 +92,10 @@ test('an archived page whose host copy was deleted is re-seeded by tendril page 
 
     // Restore from the agent: the running agent program re-seeds the log, envelopes and publication.
     program.from = events.length;
-    const restored = await tendril('page', 'restore', SLUG);
+    const restored = await tendril('page', 'restore', SLUG).catch((error: Error) => {
+      const timeline = events.slice(program!.from).map(({ state, code, restore, reseed, hub }) => ({ state, code, restore, reseed, hub }));
+      throw Error(`${error.message.split('\n')[0]}\nAgent restore events ${JSON.stringify(timeline.slice(-20))}`);
+    });
     expect(restored).toMatchObject({ lifecycle: 'active', reseed: 'complete' });
     await waitFor(e => e.page === pageId && e.state === 'reseeded' && e.republished === true, 'the publication is re-sent', 60_000);
 
