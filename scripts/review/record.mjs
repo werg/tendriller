@@ -119,7 +119,7 @@ export async function recordReview({ project, accessPath, output, composition, v
     });
     await positive(5, async () => {
       const result = await call('tendril_guide', { topic: 'start' }); assert(result.structuredContent.text.includes('before asking'));
-      const build = await call('tendril_guide', { topic: 'build' }); assert(build.structuredContent.text.includes('npm run init'));
+      const build = await call('tendril_guide', { topic: 'build' }); assertReviewBuildGuide(build.structuredContent.text);
       return { serviceOrigin: result.structuredContent.serviceOrigin, instructions: result.structuredContent.text.slice(0, 1800), buildGuide: build.structuredContent.url };
     });
     const unchanged = await query();
@@ -176,4 +176,11 @@ export async function recordReview({ project, accessPath, output, composition, v
   }
 
   return report;
+}
+
+export function assertReviewBuildGuide(text) {
+  const init = 'tendril page init <slug>';
+  const publish = 'tendril page publish <slug>';
+  const start = text.indexOf(init);
+  assert(start >= 0 && text.includes(publish, start + init.length), 'Build guide must initialize and publish the page with the current CLI');
 }

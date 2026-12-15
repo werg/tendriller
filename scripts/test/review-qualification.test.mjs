@@ -117,3 +117,11 @@ test('the MCP phase renews the grant\'s access token with its refresh token and 
   const refused = { request: { post: async () => ({ ok: () => false, status: () => 400, json: async () => ({}) }) } };
   await assert.rejects(renewReviewToken(refused, access, authorized), error => error.status === 400 && !error.message.includes('rt_PRIVATE'));
 });
+
+test('the MCP build guide tells reviewers to initialize and publish using the current CLI', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { assertReviewBuildGuide } = await import('../review/record.mjs');
+  assertReviewBuildGuide(readFileSync(new URL('../../docs/BUILD_AN_APP.md', import.meta.url), 'utf8'));
+  for (const obsolete of ['npm run init', 'tendril page init <slug>', 'tendril page publish <slug> then tendril page init <slug>'])
+    assert.throws(() => assertReviewBuildGuide(obsolete), /initialize and publish/);
+});
