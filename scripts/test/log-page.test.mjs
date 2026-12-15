@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { deviceSubjectOf, domainLabel } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
-import { PAGE_HOST_SETTLEMENT, bindPageTopics, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { PAGE_HOST_SETTLEMENT, bindPageTopics, bindTopicsOf, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
@@ -110,6 +110,22 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
     assert.deepEqual(other.app.topic('notes').map(n => n.text), ['hello']);
     for (const s of [owner, other]) await s.app.close();
   }
+});
+
+test('bindTopicsOf: several bindings go to bindTopics at once, in order; one, or a Chronolog without it, binds one by one', async () => {
+  const calls = [];
+  const batched = {
+    bindTopics: async list => { calls.push(['bindTopics', list.map(b => b.topic)]); return list.map(b => ({ ok: b.topic !== 'refused', topic: b.topic })); },
+    bindTopic: async b => { calls.push(['bindTopic', b.topic]); return { ok: true, topic: b.topic }; },
+  };
+  assert.deepEqual(await bindTopicsOf(batched, [{ topic: 'a' }, { topic: 'refused' }, { topic: 'c' }]), [{ ok: true, topic: 'a' }, { ok: false, topic: 'refused' }, { ok: true, topic: 'c' }]);
+  assert.deepEqual(await bindTopicsOf(batched, [{ topic: 'one' }]), [{ ok: true, topic: 'one' }]);
+  assert.deepEqual(await bindTopicsOf(batched, []), []);
+  assert.deepEqual(calls, [['bindTopics', ['a', 'refused', 'c']], ['bindTopic', 'one']]);
+  const { bindTopics: _none, ...older } = batched;
+  calls.length = 0;
+  assert.deepEqual((await bindTopicsOf(older, [{ topic: 'a' }, { topic: 'b' }])).map(r => r.topic), ['a', 'b']);
+  assert.deepEqual(calls, [['bindTopic', 'a'], ['bindTopic', 'b']]);
 });
 
 test('pageSettlement: a test host\'s windows (`settlementWindows`) replace the default; the page\'s own windows still win; an owners page never takes them', () => {

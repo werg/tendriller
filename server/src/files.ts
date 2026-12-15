@@ -23,7 +23,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
-import { adoptableSharedFiles, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeSharedFile, type FilePrincipal, type SharedFile } from "./shared-files";
+import { adoptableSharedFiles, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFile, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -60,6 +60,20 @@ async function contentOperation<T>(t: Tendril, hash: string, operation: () => Pr
   t.contentOperations.set(hash, current);
   try { return await current; }
   finally { if (t.contentOperations.get(hash) === current) t.contentOperations.delete(hash); }
+}
+
+/**
+ * `contentOperation` for several hashes at once: runs after the operations under way on any of
+ * them, and the next on any of them runs after it. Queued at once for all, so it never waits on
+ * one that waits on it.
+ */
+async function contentOperations<T>(t: Tendril, hashes: readonly string[], operation: () => Promise<T>): Promise<T> {
+  const unique = [...new Set(hashes)];
+  const previous = unique.map(hash => (t.contentOperations.get(hash) ?? Promise.resolve()).catch(() => {}));
+  const current = Promise.all(previous).then(operation);
+  for (const hash of unique) t.contentOperations.set(hash, current);
+  try { return await current; }
+  finally { for (const hash of unique) if (t.contentOperations.get(hash) === current) t.contentOperations.delete(hash); }
 }
 
 /** Called in the transaction that creates a durable reference to content. */
@@ -193,23 +207,92 @@ export async function copyContent(
 export async function takeHeldContent(t: Tendril, hashes: readonly string[], options: { pageLimit?: number | null; principal: FilePrincipal }): Promise<string[]> {
   const lacking = [...new Set(hashes)].filter(hash => !storedReady(t, hash));
   const held = lacking.length === 0 ? new Map<string, SharedFile>() : await adoptableSharedFiles(t.env, lacking, options.principal);
-  const taken = new Set<string>();
-  const files = [...held.values()];
-  let next = 0;
-  // Bounded like uploads (log-publications.ts): each file is a few D1 calls
-  await Promise.all(Array.from({ length: Math.min(6, files.length) }, async () => {
-    while (next < files.length) {
-      const file = files[next++]!;
-      try {
-        await storeObject(t, { hash: file.hash, size: file.size, riskScore: () => file.riskScore, put: null }, options);
-        taken.add(file.hash);
-      } catch (error) {
-        // Not held after all (deleted meanwhile): the publisher sends it
-        if (!(error instanceof HttpError && error.code === 'shared_file_absent')) throw error;
-      }
-    }
-  }));
+  const taken = held.size === 0 ? new Set<string>() : await takeHeldFiles(t, [...held.values()], options);
   return lacking.filter(hash => !taken.has(hash));
+}
+
+/**
+ * Store `files` (host copies `principal` may adopt) as `storeObject` with no bytes would, file by
+ * file, but together: under every file's content lock at once, each file reserved in this page's
+ * storage, the new bytes in the account's storage with one reservation, and every reference taken
+ * in one D1 batch per `IN_CHUNK` files, instead of two D1 round trips for each file. A file the host
+ * no longer holds (deleted meanwhile) is not taken and is undone alone; the publisher sends it.
+ * Any other failure undoes them all. Under storage pressure the oldest non-current version is
+ * pruned and the whole set is tried again. Returns the hashes taken.
+ */
+async function takeHeldFiles(t: Tendril, files: readonly SharedFile[], options: { pageLimit?: number | null; principal: FilePrincipal }): Promise<Set<string>> {
+  const pageLimit = await resolvePageLimit(t, options);
+  const hashes = files.map(file => file.hash);
+  for (;;) {
+    try {
+      return await contentOperations(t, hashes, async () => {
+        const reserved: SharedFile[] = [];
+        let globalBytes = 0;
+        let referenced: string[] = [];
+        try {
+          for (const file of files) if (t.reserveStoredFile(file.hash, file.size, file.riskScore, pageLimit)) reserved.push(file);
+          const bytes = reserved.reduce((sum, file) => sum + file.size, 0);
+          if (bytes > 0) {
+            await t.reserveGlobalBytes(bytes);
+            globalBytes = bytes;
+          }
+          const { states, mismatched } = await takeHeldSharedFiles(t.env, t.tid, files, options.principal);
+          referenced = [...states].filter(([, state]) => state !== 'absent').map(([hash]) => hash);
+          if (mismatched.length > 0) throw new HttpError(422, 'digest_size_mismatch', 'Stored content has a different size');
+          const taken = new Set<string>();
+          for (const file of files) {
+            let state = states.get(file.hash);
+            // A host copy still being written: taken once its bytes are there, as `storeObject` does
+            if (state === 'writing') {
+              if (await retryPublicationStorage(() => t.env.FILES.head(sharedFileKey(file.hash)))) {
+                await sharedFileStored(t.env, file.hash);
+                state = 'ready';
+              } else {
+                await releaseSharedFile(t.env, t.tid, file.hash);
+                referenced = referenced.filter(hash => hash !== file.hash);
+              }
+            }
+            if (state === 'ready') taken.add(file.hash);
+          }
+          for (const hash of taken) t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", hash);
+          // What was not taken is undone alone: its row and its bytes
+          const undone = reserved.filter(file => !taken.has(file.hash));
+          for (const file of undone) t.db.run("DELETE FROM stored_files WHERE hash = ?", file.hash);
+          const freed = undone.reduce((sum, file) => sum + file.size, 0);
+          if (freed > 0) await t.releaseGlobalBytes(freed);
+          return taken;
+        } catch (err) {
+          for (const file of reserved) t.db.run("DELETE FROM stored_files WHERE hash = ?", file.hash);
+          // The host's copy goes with the last reference
+          for (const hash of referenced) {
+            if (!reserved.some(file => file.hash === hash)) continue;
+            try { await releaseSharedFile(t.env, t.tid, hash); } catch { /* the shared-file sweep can retry */ }
+          }
+          if (globalBytes > 0) await t.releaseGlobalBytes(globalBytes);
+          throw err;
+        }
+      });
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 413 && (err.code === "quota" || err.code === "quota_exceeded")) {
+        const { prunedVersion } = await pruneOldestNonCurrentVersion(t);
+        if (prunedVersion !== null) continue;
+      }
+      throw err;
+    }
+  }
+}
+
+/** The page's storage limit `options` give, or its owner's plan's. */
+async function resolvePageLimit(t: Tendril, options?: { pageLimit?: number | null }): Promise<number | undefined> {
+  const pageLimit = options && 'pageLimit' in options
+    ? options.pageLimit
+    : await (() => {
+        const owner = t.db.get<string | null>("owner_account", null);
+        return owner
+          ? cachedAccountEntitlements(t.env, owner).then(e => e.quotas.pageStorageBytes, () => undefined)
+          : Promise.resolve(undefined);
+      })();
+  return pageLimit ?? undefined;
 }
 
 function storedReady(t: Tendril, hash: string): boolean {
@@ -226,15 +309,7 @@ async function storeObject(
   options?: { pageLimit?: number | null; principal?: FilePrincipal },
 ): Promise<{ hash: string; size: number }> {
   const { hash, size } = file;
-  const pageLimit = options && 'pageLimit' in options
-    ? options.pageLimit
-    : await (() => {
-        const owner = t.db.get<string | null>("owner_account", null);
-        return owner
-          ? cachedAccountEntitlements(t.env, owner).then(e => e.quotas.pageStorageBytes, () => undefined)
-          : Promise.resolve(undefined);
-      })();
-  const resolvedPageLimit = pageLimit ?? undefined;
+  const resolvedPageLimit = await resolvePageLimit(t, options);
 
   for (;;) {
     try {

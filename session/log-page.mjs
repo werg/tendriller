@@ -272,7 +272,7 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
   // New topics follow the declared domain. Preserve existing placements on upgrades.
   const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
   const domainOf = topic => app.session.domainOfTopic(topic) ?? topics[topic]?.domain ?? fallback;
-  let bound = 0;
+  const binds = [];
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     // Provisioners can reserve a domain slot for a package they bind after log creation.
     if (spec.module === null) continue;
@@ -284,12 +284,27 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
       configText(have.config) === configText(spec.config)) continue;
     const domain = domainOf(topic);
     if (!domain) throw Object.assign(Error(`Topic ${topic} is in none of the log's domains`), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
-    const res = await app.session.bindTopic({ domain, topic, module, exportName, imports: map,
+    binds.push({ domain, topic, module, exportName, imports: map,
       ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}), ...(spec.config != null ? { config: spec.config } : {}) });
-    if (!res.ok) throw Object.assign(Error(`Binding ${topic} was refused: ${res.code}`), { code: res.code });
-    bound += 1;
   }
-  return bound;
+  const results = await bindTopicsOf(app.session, binds);
+  for (const [i, res] of results.entries()) {
+    if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
+  }
+  return binds.length;
+}
+
+/**
+ * Bind `binds` (`bindTopic`'s parameters each): the new bindings in one authority fact and what
+ * they name published in one round (`LogSession.bindTopics`), a bound topic rebound on its own.
+ * A Chronolog without `bindTopics` binds them one by one. Results in order.
+ */
+export async function bindTopicsOf(session, binds) {
+  if (binds.length === 0) return [];
+  if (binds.length > 1 && typeof session.bindTopics === 'function') return session.bindTopics(binds);
+  const results = [];
+  for (const params of binds) results.push(await session.bindTopic(params));
+  return results;
 }
 
 /** The page's agents and hosted connections, as a key group declared for `agents` names them. */

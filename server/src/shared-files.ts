@@ -90,6 +90,37 @@ export async function takeSharedFile(env: Env, tid: string, file: SharedFile,
 }
 
 /**
+ * `takeSharedFile` with `onlyHeld` for many files at once: one D1 batch (one transaction) per
+ * `IN_CHUNK` files takes `tid`'s reference to each that `principal` may adopt (`ADOPTABLE`) and
+ * reads back each one's state. Returns each hash's state ('absent': not taken) and, apart, the
+ * files whose host copy has another size than given (their reference is let go of, as
+ * `takeSharedFile` does).
+ */
+export async function takeHeldSharedFiles(env: Env, tid: string, files: readonly SharedFile[], principal: FilePrincipal):
+  Promise<{ states: Map<string, 'ready' | 'writing' | 'absent'>; mismatched: string[] }> {
+  const states = new Map<string, 'ready' | 'writing' | 'absent'>();
+  const mismatched: string[] = [];
+  for (let i = 0; i < files.length; i += IN_CHUNK) {
+    const part = files.slice(i, i + IN_CHUNK);
+    const results = await env.ACCOUNTS.batch([
+      ...part.map(file => env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id, principal) SELECT ?, ?, ? WHERE EXISTS
+          (SELECT 1 FROM shared_files f WHERE f.hash = ? AND ${ADOPTABLE})`).bind(file.hash, tid, principal, file.hash, principal ?? '')),
+      env.ACCOUNTS.prepare(`SELECT f.hash, f.size, f.state FROM shared_files f WHERE f.hash IN (${part.map(() => '?').join(',')})
+        AND EXISTS (SELECT 1 FROM shared_file_refs r WHERE r.hash = f.hash AND r.page_id = ?)`).bind(...part.map(file => file.hash), tid),
+    ]);
+    const rows = new Map((results.at(-1)!.results as { hash: string; size: number; state: string }[]).map(row => [row.hash, row]));
+    for (const file of part) {
+      const row = rows.get(file.hash);
+      if (row === undefined) states.set(file.hash, 'absent');
+      else if (row.size !== file.size) mismatched.push(file.hash);
+      else states.set(file.hash, row.state === 'ready' ? 'ready' : 'writing');
+    }
+  }
+  for (const hash of mismatched) await releaseSharedFile(env, tid, hash);
+  return { states, mismatched };
+}
+
+/**
  * Files a page published openly (a release anyone may read): any page may take them without
  * sending them. Never unset: what was public stays known.
  */
