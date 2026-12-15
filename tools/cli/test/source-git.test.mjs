@@ -12,7 +12,7 @@ import {
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
 import { createSourceRepo } from '@tendriller/core/source';
-import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper } from '../lib/source-git.mjs';
+import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper, stageGitRelease } from '../lib/source-git.mjs';
 import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
 
@@ -53,12 +53,12 @@ async function openSourceLog({ privateLog = false } = {}) {
 }
 
 /** Drive the remote helper in-process, as git would through `git-remote-tendril`. */
-async function helper(session, cwd, lines) {
+async function helper(session, cwd, lines, options = {}) {
   const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
   let out = '', err = '';
   stdout.on('data', chunk => { out += chunk; });
   stderr.on('data', chunk => { err += chunk; });
-  const done = runGitRemoteHelper({ remoteName: 'origin', remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session) });
+  const done = runGitRemoteHelper({ remoteName: 'origin', remoteUrl: 'tendril://page/notes', stdin, stdout, stderr, cwd, withTargetSession: (_target, fn) => fn(session), ...options });
   stdin.end(lines.join('\n') + '\n\n');
   await done;
   return { out, err };
@@ -92,6 +92,73 @@ function sampleRepo(root) {
   git(dir, ['tag', 'v1', signed]);
   return { dir, signed };
 }
+
+test('unsupported release options leave the ref untouched and propose records the pushed commit', async () => {
+  const { session } = await openSourceLog();
+  const root = mkdtempSync(join(tmpdir(), 'tendril-git-release-'));
+  cleanups.push(async () => rmSync(root, { force: true, recursive: true }));
+  const { dir, signed } = sampleRepo(root);
+  const repo = createSourceRepo(session);
+  const push = 'push refs/heads/main:refs/heads/feature';
+  const refused = await helper(session, dir, ['option push-option ci', 'list for-push', push]);
+  assert.match(refused.out, /error refs\/heads\/feature release_ci_unavailable/u);
+  for (const option of ['publish', 'stage=staging']) {
+    const conflicting = await helper(session, dir, ['option push-option propose', `option push-option ${option}`, 'list for-push', push]);
+    assert.match(conflicting.out, /error refs\/heads\/feature release_push_option_conflict/u);
+  }
+  const streams = await helper(session, dir, ['option push-option stage=staging', 'option push-option stage=dev', 'list for-push', push]);
+  assert.match(streams.out, /error refs\/heads\/feature release_stream_conflict/u);
+  assert.equal(await repo.resolve('refs/heads/feature'), null);
+  const proposal = await helper(session, dir, ['option push-option propose', 'list for-push', push]);
+  assert.match(proposal.out, /ok refs\/heads\/feature/u);
+  assert.equal(await repo.resolve('refs/heads/feature'), signed);
+  assert.equal(await repo.resolve('refs/proposals/feature'), signed);
+});
+
+test('staging a pushed manifest updates the release stream and both staging refs', async () => {
+  const { ReleaseChannelClient, createReleaseChannelLog } = await import('@chronolog/pack');
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity();
+  const genesis = await createReleaseChannelLog(host, { creator: identity });
+  const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  cleanups.push(() => app.close());
+  await app.sync();
+  const releases = await ReleaseChannelClient.bind(app);
+  const session = await ownerPort(app);
+  const root = mkdtempSync(join(tmpdir(), 'tendril-git-stage-'));
+  cleanups.push(async () => rmSync(root, { force: true, recursive: true }));
+  const moduleHash = await app.cas.put(new TextEncoder().encode('export default { reduce(state) { return { state }; } };'), [], 'public');
+  await app.session.publishContent([moduleHash]);
+  git(root, ['init', '-q', '-b', 'main']);
+  mkdirSync(join(root, '.chronolog'));
+  const manifestPath = join(root, '.chronolog', 'release.json');
+  const manifest = { format: 'chronolog-release-manifest/v1', entries: [{ key: 'std/notes', version: '1.0.0', pkgRef: 'cas:sha256-' + moduleHash }] };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  git(root, ['add', '.chronolog/release.json']);
+  git(root, ['commit', '-qm', 'Pin release artifacts']);
+  const sha = git(root, ['rev-parse', 'HEAD']);
+  // The working copy differs from the pushed commit. Stage uses the commit's bytes.
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, entries: [{ ...manifest.entries[0], version: '9.9.9' }] }));
+  const repo = createSourceRepo(session);
+  const push = 'push refs/heads/main:refs/heads/main';
+  const run = (stream, options = []) =>
+    helper(session, root, [`option push-option stage=${stream}`, ...options, 'list for-push', push], {
+      onStage: ({ session: remote, stream: dest, entries }) => stageGitRelease(remote, dest, entries),
+    });
+  assert.match((await run('production')).out, /error refs\/heads\/main release_production_requires_quorum/u);
+  assert.equal(await repo.resolve('refs/heads/main'), null);
+  assert.match((await run('staging', ['option dry-run true'])).out, /ok refs\/heads\/main/u);
+  assert.equal(await repo.resolve('refs/heads/staging'), null);
+  const result = await run('staging');
+  assert.match(result.out, /ok refs\/heads\/main/u, result.err);
+  await app.sync();
+  const staged = Object.fromEntries(await releases.streamEntries('channel/staging'));
+  assert.equal(await repo.resolve('refs/heads/staging'), sha);
+  assert.equal(await repo.resolve('refs/releases/staging'), sha);
+  assert.equal(staged['std/notes'].commitSha, sha);
+  assert.equal(staged['std/notes'].version, '1.0.0');
+  assert.deepEqual(await releases.streamEntries('channel/production'), []);
+});
 
 test('git push and fetch through git-remote-tendril keep every commit id, signature, mergetag, mode and symlink', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tendril-source-git-'));

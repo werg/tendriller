@@ -257,7 +257,7 @@ export async function ensureWasmOsTopic(app, options) {
 
 // Prepare public package nodes independently of the OS binding. The caller
 // checks the installed names again after binding, including a concurrent create.
-async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, tools }, packages = {}) {
+async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdkReleaseChannel, tools }, packages = {}) {
   const builder = installBuilder && !packages['tendril-build'];
   const sdk = installBuilder && installSdk && !packages['tendriller-sdk'];
   const missing = [];
@@ -273,7 +273,7 @@ async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, too
   }
   const [refs, sdkPackage] = await Promise.all([
     putToolPackages(app, missing),
-    sdk ? prepareTendrillerSdkPackage(app.cas) : null,
+    sdk ? prepareTendrillerSdkPackage(app.cas, { releaseChannel: sdkReleaseChannel }) : null,
   ]);
   const inputs = missing.map(({ pkgName, description }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}) }));
   if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
@@ -288,6 +288,7 @@ async function prepareWasmOsTopic(app, {
   anonymousNames = 'generated',
   installBuilder = true,
   installSdk = true,
+  sdkReleaseChannel = null,
   tools = [],
   exceptions,
   callerDir = null,
@@ -318,7 +319,7 @@ async function prepareWasmOsTopic(app, {
   const updates = [];
   if (installBuilder || tools.length) {
     const { packages = {} } = await app.query(topic, null);
-    const inputs = preparedPackages ?? await preparePackages(app, wasmOsDir, { installBuilder, installSdk, tools }, packages);
+    const inputs = preparedPackages ?? await preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdkReleaseChannel, tools }, packages);
     for (const input of inputs) if (!packages[input.name]) updates.push({ topic, command: 'installPackage', input });
   }
   const installing = updates.length > 0;
@@ -546,6 +547,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const packageOptions = {
     installBuilder: spec.installBuilder !== false,
     installSdk: spec.installSdk !== false,
+    sdkReleaseChannel: spec.sdkReleaseChannel ?? null,
     tools: Array.isArray(spec.tools) ? spec.tools : [],
   };
   const creating = !bindings()?.has(osTopic(name));

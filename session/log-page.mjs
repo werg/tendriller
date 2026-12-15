@@ -532,7 +532,7 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, peers = {}, fetchIce, presenceTtlMs, now, runLane, processProofs,
@@ -661,6 +661,7 @@ export async function openLogPage({
       creator: identity,
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       finality: pageSettlement(page, settlement),
+      ...(track !== undefined ? { track } : {}),
       domains: layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds }),
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,

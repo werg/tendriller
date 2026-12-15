@@ -6,9 +6,9 @@ const stable = value => JSON.stringify(value, (_key, v) => v && typeof v === 'ob
 const freeze = value => { if (value && typeof value === 'object') { for (const v of Object.values(value)) freeze(v); Object.freeze(value); } return value; };
 
 /** A local verifier receipt binds every returned field; it is not a transferable trust flag. */
-export function bindUpstreamDescriptor(remote, binding) {
+export function bindUpstreamDescriptor(remote, binding, upstream) {
   const descriptor = freeze(remote);
-  receipts.set(descriptor, { ...binding, fingerprint: stable(descriptor) });
+  receipts.set(descriptor, { ...binding, fingerprint: stable(descriptor), upstream: stable(upstream) });
   return descriptor;
 }
 
@@ -18,6 +18,6 @@ export function bindUpstreamDescriptor(remote, binding) {
  */
 export async function assertUpstreamApplicable(_session, upstream, descriptor) {
   const receipt = receipts.get(descriptor);
-  if (!receipt || receipt.fingerprint !== stable(descriptor) || receipt.source !== upstream.logId || receipt.url !== upstream.url) throw fail('UPSTREAM_VERIFICATION_REQUIRED');
+  if (!receipt || receipt.fingerprint !== stable(descriptor) || receipt.source !== upstream.logId || receipt.url !== upstream.url || receipt.upstream !== stable(upstream)) throw fail('UPSTREAM_VERIFICATION_REQUIRED');
   if (descriptor.kind !== 'home-bundle' && descriptor.kind !== 'tendril') throw fail('UPSTREAM_KIND_UNKNOWN', `Unknown upstream kind ${descriptor.kind}.`);
 }

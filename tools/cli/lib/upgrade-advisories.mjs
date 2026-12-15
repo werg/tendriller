@@ -1,19 +1,22 @@
 /**
  * Proactive upgrade-advisory collector for Tendriller CLI commands and coding agents.
  *
- * Aggregates every local and cached upgrade signal into one deterministic, non-throwing
- * payload so agents are informed immediately on `tendril status`, `tendril session start`,
- * `tendril hub join`, and `tendril agent run`:
+ * Aggregates every local and cached sovereign release-channel upgrade signal into one
+ * deterministic, non-throwing payload so agents are informed immediately on `tendril status`,
+ * `tendril session start`, `tendril hub join`, and `tendril agent run`:
  *   1. Outer-shell workspace drift (`catchup`: core behind host, composition/archive mismatch, fallow).
  *   2. Template instance drift (`pages/<slug>/instance.json` digest behind local template).
  *   3. Upstream template/page divergence (`pages/<slug>/tendril.json` `upstream` entries).
- *   4. Active matched host broadcasts of kind `upgrade` / `security` (or critical/warning severity).
+ *   4. Quorum-verified Release Channel advisories and stale-channel notices cached locally
+ *      after verification by `ChannelFollowerPool` (`.tendriller/agent/channel-advisories.json`).
  */
 
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { listInstances, loadTemplate } from './templates.mjs';
+import { evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
+import { refreshReleaseAdvisories, sameAdvisorySource, workspaceReleaseChannel } from './release-channels.mjs';
 
 async function readJsonSafe(filePath) {
   if (!filePath) return null;
@@ -32,35 +35,62 @@ async function detectInstalledChronologVersion(workspace, versions) {
   return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
 }
 
-async function readLocalBroadcastAdvisories(workspace, broadcasts) {
-  let items = null;
-  if (broadcasts && Array.isArray(broadcasts.active)) {
-    items = broadcasts.active;
-  } else if (workspace?.paths?.broadcasts) {
-    const saved = await readJsonSafe(workspace.paths.broadcasts);
-    if (saved && Array.isArray(saved.items)) {
-      const ack = new Set(Array.isArray(saved.acknowledged) ? saved.acknowledged : []);
-      items = saved.items.filter(item => item?.matched && !ack.has(item.id));
-    }
+/**
+ * Read cached advisories and stale-channel notices written after verification
+ * (`.tendriller/agent/channel-advisories.json`) without making any network requests.
+ */
+async function readChannelFollowerCache(workspace, { channelAdvisories, refreshChannel, versions, fetcher, signal }) {
+  let raw = channelAdvisories;
+  let source;
+  try { source = workspaceReleaseChannel(workspace); } catch {
+    return { advisories: [], staleChannels: [{ alias: 'release', viewName: 'channel/production', ageMs: 0, reason: 'release_channel_config' }] };
   }
-  if (!Array.isArray(items)) return [];
-  const relevant = [];
+  if (!raw && workspace?.paths?.agent) {
+    if (source && refreshChannel) raw = await refreshReleaseAdvisories(workspace, { fetcher, signal }).catch(() => null);
+    raw ??= await readJsonSafe(join(workspace.paths.agent, 'channel-advisories.json'));
+    if (!source || !sameAdvisorySource(raw, source)) raw = null;
+  }
+  if (!raw || typeof raw !== 'object') return { advisories: [], staleChannels: [] };
+  const ack = new Set(Array.isArray(raw.acknowledged) ? raw.acknowledged : []);
+  const items = Array.isArray(raw.advisories) ? raw.advisories : (Array.isArray(raw) ? raw : []);
+  const advisories = [];
   for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    const isUpgradeOrUrgent = item.kind === 'upgrade'
+    if (!item || typeof item !== 'object' || item.revoked === true) continue;
+    const id = String(item.id ?? '');
+    if (!id || ack.has(id)) continue;
+    const match = evaluateBroadcastMatch({ ...item, expires_at: item.expiresAtMs, audiences: item.audiences ?? ['agents', 'mcp'] },
+      { audiences: ['agents', 'mcp'], versions });
+    if (!match.matched) continue;
+    const isRelevant = item.kind === 'upgrade'
       || item.kind === 'security'
       || item.severity === 'critical'
       || item.severity === 'warning';
-    if (!isUpgradeOrUrgent) continue;
-    relevant.push({
-      id: String(item.id ?? ''),
-      kind: String(item.kind ?? 'notice'),
+    if (!isRelevant) continue;
+    advisories.push({
+      id,
+      kind: String(item.kind ?? 'upgrade'),
       severity: String(item.severity ?? 'info'),
-      title: String(item.title ?? item.summary ?? item.id ?? 'Host advisory'),
+      title: String(item.title ?? item.summary ?? id),
       action: typeof item.action === 'string' && item.action.trim() ? item.action.trim() : null,
+      channel: typeof item.channel === 'string' ? item.channel : 'channel/production',
     });
   }
-  return relevant;
+  const staleChannels = Array.isArray(raw.staleChannels)
+    ? raw.staleChannels
+        .filter(s => s && typeof s === 'object' && typeof s.alias === 'string')
+        .map(s => ({
+          alias: s.alias,
+          viewName: typeof s.viewName === 'string' ? s.viewName : 'channel/production',
+          ageMs: Number.isFinite(s.ageMs) ? s.ageMs : 0,
+          nextAction: 'tendril status',
+        }))
+    : [];
+  const cadence = source?.expectedCadenceMs ?? raw.source?.expectedCadenceMs;
+  const ageMs = Number.isSafeInteger(raw.cut?.cutTimeMs) ? Math.max(0, Date.now() - raw.cut.cutTimeMs) : 0;
+  if (Number.isFinite(cadence) && ageMs > cadence && staleChannels.length === 0) {
+    staleChannels.push({ alias: 'release', viewName: raw.source?.viewName ?? 'channel/production', ageMs, nextAction: 'tendril status' });
+  }
+  return { advisories, staleChannels };
 }
 
 async function detectTemplatesBehind(workspace) {
@@ -186,23 +216,28 @@ function formatUpstreamEntry(item) {
 }
 
 /**
- * Collect structured upgrade advisories for a Tendriller workspace without throwing.
+ * Collect structured sovereign upgrade advisories for a Tendriller workspace without throwing.
  */
 export async function collectUpgradeAdvisories(workspace, {
   versions = null,
   catchup = null,
-  broadcasts = null,
+  channelAdvisories = null,
+  refreshChannel = false,
+  signal,
   checkTemplates = true,
   checkUpstream = false,
   upstreamInspections = null,
   fetcher = globalThis.fetch,
 } = {}) {
-  const [chronologVersion, activeBroadcasts, templatesBehind, upstreamPages] = await Promise.all([
-    detectInstalledChronologVersion(workspace, versions),
-    readLocalBroadcastAdvisories(workspace, broadcasts),
+  const chronologVersion = await detectInstalledChronologVersion(workspace, versions);
+  const [channelCache, templatesBehind, upstreamPages] = await Promise.all([
+    readChannelFollowerCache(workspace, { channelAdvisories, refreshChannel, versions: { ...versions, chronolog: chronologVersion }, fetcher, signal }),
     checkTemplates ? detectTemplatesBehind(workspace) : Promise.resolve([]),
     detectUpstreamPages(workspace, { checkUpstream, upstreamInspections, fetcher }),
   ]);
+
+  const advisories = channelCache.advisories;
+  const staleChannels = channelCache.staleChannels;
 
   const workspaceUpgrade = catchup?.stale
     ? {
@@ -241,8 +276,8 @@ export async function collectUpgradeAdvisories(workspace, {
   for (const up of actionableUpstream) {
     addAction(up.nextAction);
   }
-  for (const b of activeBroadcasts) {
-    if (b.action) addAction(b.action);
+  for (const adv of advisories) {
+    if (adv.action) addAction(adv.action);
   }
 
   const nextActions = [...actionSet];
@@ -260,8 +295,11 @@ export async function collectUpgradeAdvisories(workspace, {
   if (actionableUpstream.length > 0) {
     parts.push(`${actionableUpstream.length} upstream page${actionableUpstream.length === 1 ? '' : 's'} have updates`);
   }
-  if (activeBroadcasts.length > 0) {
-    parts.push(`${activeBroadcasts.length} host upgrade/security broadcast${activeBroadcasts.length === 1 ? '' : 's'}`);
+  if (advisories.length > 0) {
+    parts.push(`${advisories.length} release-channel upgrade/security advisor${advisories.length === 1 ? 'y' : 'ies'}`);
+  }
+  if (staleChannels.length > 0) {
+    parts.push(`${staleChannels.length} stale release channel${staleChannels.length === 1 ? '' : 's'} (no recent verified cut)`);
   }
 
   const hasUpdates = parts.length > 0;
@@ -275,7 +313,8 @@ export async function collectUpgradeAdvisories(workspace, {
     workspaceUpgrade,
     templatesBehind,
     upstreamPages: actionableUpstream,
-    activeBroadcasts,
+    advisories,
+    staleChannels,
     nextActions,
     summary,
   };

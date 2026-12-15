@@ -138,6 +138,12 @@ describe("Home's list of people and the team's roster, followed by the account's
       expect((await read()).status).toBe(200);
       const cut = await homeSide.client.readExportedView(homeApp.logId, 'delegation');
       expect(cut.entries.length).toBe(2);
+      const range = (anonymous: boolean) => req(`${logBase(h)}/proveExportedViewRange`, {
+        method: 'POST', anonymous, body: JSON.stringify([homeApp.logId, 'delegation', {}]),
+        headers: { 'Content-Type': 'application/json' },
+      });
+      expect((await range(true)).status).toBe(403);
+      expect((await range(false)).status).toBe(200);
 
       // The page: its owner is told Home's log, and reaches it through its own host
       const pageInfo = (await pageSide.json('page')).body;

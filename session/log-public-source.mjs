@@ -16,12 +16,16 @@ const HEX64 = /^[0-9a-f]{64}$/u;
  * always omitted), `store`, `sandbox`, `builtins`, `checkpoints` (as for `openPublicLog`).
  * Returns `{ logId, app, session, close() }`; `session` is a read-only source session.
  */
-export async function openPublicSource(pageUrl, { fetch: doFetch = globalThis.fetch, ...options } = {}) {
-  const anonymous = (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' });
-  const res = await anonymous(new URL('_tendril/log/page', pageUrl).href, { headers: { accept: 'application/json' } });
-  if (!res.ok) throw refused('PUBLIC_SOURCE_UNAVAILABLE', `${pageUrl} did not answer for its page log (${res.status}).`);
-  const { logId } = await res.json();
-  if (!HEX64.test(logId ?? '')) throw refused('PUBLIC_SOURCE_NO_LOG', `${pageUrl} has no page log yet.`);
+export async function openPublicSource(pageUrl, { fetch: doFetch = globalThis.fetch, logId: pinnedLogId, ...options } = {}) {
+  let logId = pinnedLogId;
+  if (logId === undefined) {
+    const res = await doFetch(new URL('_tendril/log/page', pageUrl).href, {
+      headers: { accept: 'application/json' }, credentials: 'omit', cache: 'no-store',
+    });
+    if (!res.ok) throw refused('PUBLIC_SOURCE_UNAVAILABLE', `${pageUrl} did not answer for its page log (${res.status}).`);
+    ({ logId } = await res.json());
+    if (!HEX64.test(logId ?? '')) throw refused('PUBLIC_SOURCE_NO_LOG', `${pageUrl} has no page log yet.`);
+  }
   const reader = await openPublicLog(pageUrl, logId, { fetch: doFetch, ...options });
   const { app } = reader;
   const methods = { ...sourceExtensions(app).methods, ...branchExtensions(app).methods };

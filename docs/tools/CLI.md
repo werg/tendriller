@@ -28,9 +28,8 @@ powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | 
 Use your own service's origin in place of `https://tendriller.dev` (its `/.well-known/tendriller.json` lists the same
 commands under `cli.binary.install`). Then `tendril --version`.
 
-**Upgrade:** `tendril upgrade` replaces the binary with the service's current release binary, verified the same way
-(`--check` only reports); inside a workspace, `tendril workspace upgrade` does the same and then upgrades anything else the
-workspace holds. Rerunning the install command also upgrades. Restart a running `tendril agent run` afterwards.
+Run `tendril upgrade --check` to see which release and verification method the standalone binary would use.
+Apply it with `tendril upgrade`, then restart any running `tendril agent run` process.
 
 **Offline or by hand:** every release carries `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`,
 `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`; release role `sea-<os>-<arch>`), listed in its `manifest.json`
@@ -74,17 +73,24 @@ refetches from sequence 0; only `tendril broadcasts --ack ID` acknowledges.
 ## Upgrade, export, or re-enroll a workspace
 
 ```sh
-tendril upgrade [--check]
+tendril upgrade [--channel production|staging|dev] [--check]
 tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export] [--no-binary]
 tendril workspace export [OUT_DIR]
 tendril workspace verify
 tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
 ```
 
-With the standalone binary, `tendril upgrade` and `tendril workspace upgrade` replace the binary with the service's current
-release binary for this platform (from `<service>/.well-known/tendriller.json`), accepted only when its SHA-256 equals the
-release's `SHA256SUMS` entry and swapped in with one rename; a workspace the binary made has nothing else to upgrade, since
-its templates and helpers are inside the binary. `--no-binary` skips the binary.
+Pin a trusted release log with `releaseChannel: { logId, logUrl }` in the workspace or set both
+`TENDRIL_RELEASE_CHANNEL_LOG_ID` and `TENDRIL_RELEASE_CHANNEL_URL` in the environment. The URL is the full
+HTTPS log RPC endpoint ending in `/_tendril/log`. Obtain the log ID independently. The environment takes precedence.
+With a pin, the standalone binary reports `verification: "release-channel"` and checks the archive against the
+signed `shell/tendril-cli/<platform>` digest. A failed verification stops the upgrade. Select a different
+stream with `tendril upgrade --channel staging --check` or `--channel dev`. Online status and the agent
+refresh signed advisories. Offline status can display cached advisories from the same source.
+
+Without a pin, production reports `verification: "legacy-service"` and checks the download against the
+service release’s `SHA256SUMS`. Both paths replace the binary in one rename. A binary workspace carries
+templates and helpers in that executable. Pass `--no-binary` to skip this step during a workspace upgrade.
 
 A workspace installed from the npm kit (it has `composition.json`) also has its kit upgraded: when `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
 

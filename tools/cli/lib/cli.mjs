@@ -34,8 +34,9 @@ Start with a service origin (no workspace required):
   broadcasts [--server URL] [--audience A] [--all] [--ack ID] [--ack-all]  Read & verify signed system broadcasts (dependency upgrades, security advisories)
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
-  upgrade [--server URL] [--check]      Standalone binary: replace it with the service's current release binary for this
-                                        platform, verified against the release SHA256SUMS (--check only reports)
+  upgrade [--server URL] [--channel dev|staging|production] [--check]
+                                        Standalone binary: upgrade from the pinned release log when configured
+                                        (--check only reports, default channel: production)
 
 Workspace (one agent credential and signing key for many pages):
   workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO] [--force]  Register a new agent in this folder (--force adopts existing pages/)
@@ -246,8 +247,8 @@ const flagsByCommand = {
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
-  upgrade: ['server', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  upgrade: ['server', 'channel', 'check'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -274,10 +275,18 @@ async function upgradeStandaloneBinary(flags, signal, { workspaceRoot, check = f
   const { runningAsBinary, upgradeBinary } = await import('./binary-upgrade.mjs');
   if (!runningAsBinary()) throw Object.assign(Error('This tendril is the npm kit\'s CLI: `tendril workspace upgrade` updates it with the kit (npm, Node 24+). ' +
     'To use the standalone binary instead, run the install command in https://tendriller.dev/docs/tools/CLI.md#install.'), { code: 'not_the_binary', exit: 64 });
-  let service = flags.server || process.env.TENDRIL_SERVER || null;
-  const root = workspaceRoot ?? (service ? null : (process.env.TENDRIL_WORKSPACE || findWorkspace()));
-  if (!service && root) service = (await openWorkspace({ root }).catch(() => null))?.config?.service ?? null;
-  return upgradeBinary({ service: publicServiceOrigin(service || serverBase(process.env, {})), check, signal });
+  const { workspaceReleaseChannel } = await import('./release-channels.mjs');
+  const root = workspaceRoot ?? flags.workspace ?? (process.env.TENDRIL_WORKSPACE || findWorkspace());
+  const workspace = root ? await openWorkspace({ root }) : null;
+  const service = flags.server || process.env.TENDRIL_SERVER || workspace?.config?.service;
+  return upgradeBinary({
+    service: publicServiceOrigin(service || serverBase(process.env, {})),
+    workspace,
+    releaseSource: workspaceReleaseChannel(workspace),
+    ...(typeof flags.channel === 'string' && flags.channel.trim() ? { channel: flags.channel.trim() } : {}),
+    check,
+    signal,
+  });
 }
 const invalid = message => Object.assign(Error(message), { exit: 64 });
 const checkedName = value => { if (!value) throw invalid('Supply an identity'); return encodeURIComponent(value); };

@@ -1246,6 +1246,7 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'canNotify',
   'badNoticeStatus',
   'proveExportedViewLookup',
+  'proveExportedViewRange',
   'genesisOf',
   'hasCasNode',
   'holdsContent',
@@ -1453,7 +1454,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (guarded instanceof Response) return guarded;
     request = guarded;
   }
-  if (method === 'readExportedView' || method === 'proveExportedViewLookup') {
+  if (method === 'readExportedView' || method === 'proveExportedViewLookup' || method === 'proveExportedViewRange') {
     const guarded = await guardDelegationRead(tendril, request);
     if (guarded instanceof Response) return guarded;
     request = guarded;

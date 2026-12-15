@@ -255,13 +255,22 @@ export async function runAgent(workspace, {
     detectWorkspaceVersions(workspace.root, workspace.config.kit),
     readBroadcastState(workspace),
   ]);
-  void collectUpgradeAdvisories(workspace, { versions })
-    .then(advisories => {
-      if (!stopping && advisories?.hasUpdates) {
+  let lastUpgradeNotice = null;
+  let upgradingAdvisories = false;
+  async function reportUpgradeAdvisories() {
+    if (stopping || signal?.aborted || upgradingAdvisories) return;
+    upgradingAdvisories = true;
+    try {
+      const advisories = await collectUpgradeAdvisories(workspace, { versions, refreshChannel: true, signal });
+      const notice = advisories?.hasUpdates ? JSON.stringify([advisories.summary, advisories.advisories]) : null;
+      if (!stopping && notice !== null && notice !== lastUpgradeNotice) {
         report({ event: 'upgrade_advisories', advisories });
       }
-    })
-    .catch(() => {});
+      lastUpgradeNotice = notice;
+    } catch { /* advisory discovery must not interrupt page residency */ }
+    finally { upgradingAdvisories = false; }
+  }
+  void reportUpgradeAdvisories();
   const broadcastListeners = new Set();
   const broadcastCache = {
     lastSeq: broadcastState.lastSeq,
@@ -381,7 +390,10 @@ export async function runAgent(workspace, {
       }
     } catch { /* non-fatal: hub hello remains the primary delivery channel */ }
   };
-  const broadcastPollTimer = setInterval(() => { void pollBroadcasts(); }, 15 * 60_000);
+  const broadcastPollTimer = setInterval(() => {
+    void pollBroadcasts();
+    void reportUpgradeAdvisories();
+  }, 15 * 60_000);
   broadcastPollTimer.unref?.();
   const stopStatus = hub.onStatus(status => {
     report({ hub: status.state, ...(status.retryInMs === undefined ? {} : { retryInMs: status.retryInMs }) });

@@ -491,6 +491,8 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     topics: domainMod.topics ?? {},
     groups: tendrilManifest.groups ?? {},
   });
+  const { computeBlobDagHash, computeCasHash, encodeTreeNode } = await import("@chronolog/peer-session/kernel");
+  const treeEntries = Object.create(null);
   const staticFiles = filesUnder(homeOut)
     .map(p => relative(homeOut, p).replaceAll("\\", "/"))
     .filter(p => p !== "manifest.json" && p !== "definition.json")
@@ -498,14 +500,18 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
       const data = readFileSync(join(homeOut, rel));
       const ext = rel.slice(rel.lastIndexOf("."));
       const type = ext === ".html" ? "text/html; charset=utf-8" : contentType(rel);
+      treeEntries[rel] = `cas:sha256-${computeBlobDagHash(data)}`;
       return { path: rel, type, size: data.length, sha256: sha256(data) };
     });
+  const tree = encodeTreeNode({ format: "chronolog-tree/v1", entries: treeEntries });
+  const treeRoot = `cas:sha256-${computeCasHash(tree.bytes, tree.links)}`;
   const bundleHash = sha256(JSON.stringify(staticFiles.map(f => [f.path, f.sha256])));
   writeJson(join(homeOut, "manifest.json"), {
     format: "tendriller-home-bundle/v1",
     version: CORE_RELEASE,
     sourceCommit: releaseSource,
     bundleHash,
+    treeRoot,
     entry: "index.html",
     files: staticFiles,
     definition: "definition.json",

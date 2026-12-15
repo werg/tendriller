@@ -9,11 +9,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
 import {
-  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
+  LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, createLogServiceHandler, encodeLogWire, openLogServiceHost, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
 import { createSourceRepo } from '@tendriller/core/source';
+import { openPublicSource } from '@tendriller/core/log-public-source';
 import {
   checkoutSourceToDirectory, formatTendrilRemoteUrl, mirrorSourceWithGitRemote, parseTendrilRemoteUrl,
 } from '../lib/source-git.mjs';
@@ -127,6 +128,15 @@ test('URL parser and formatter support clean tendril://, tendril::, .git suffix,
   assert.deepEqual(parseTendrilRemoteUrl('tendril://https/abc.pages.example/s/key/'), { kind: 'url', url: 'https://abc.pages.example/s/key/' });
   assert.equal(formatTendrilRemoteUrl('notes'), 'tendril://notes');
   assert.equal(formatTendrilRemoteUrl('https://abc.pages.example/s/key/'), 'tendril::https://abc.pages.example/s/key/');
+  const logId = 'a'.repeat(64);
+  assert.equal(formatTendrilRemoteUrl(`chronolog://${logId}/feat/test`), `tendril::chronolog://${logId}/feat/test`);
+  assert.deepEqual(parseTendrilRemoteUrl(`tendril::chronolog+peer://${logId}/feat/test`), {
+    kind: 'chronolog', transport: 'peer', logId, hostUrl: null, branch: 'feat/test',
+  });
+  assert.throws(() => parseTendrilRemoteUrl(`chronolog+https://user:password@chronolog.example/${logId}`), {
+    code: 'chronolog_git_url_invalid',
+  });
+  assert.throws(() => parseTendrilRemoteUrl('chronolog://notes'), { code: 'chronolog_git_url_invalid' });
 });
 
 test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->A->B re-push, delete/recreate/delete, and conflict auto-fetch', async () => {
@@ -156,8 +166,9 @@ test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->
     assert.equal(git(cloneA, ['ls-remote', 'origin', 'refs/heads/main'], gitEnv).split(/\s+/)[0], initial.commitSha);
 
     // 3. Real `git push` actually updates remote to B, then `A -> B -> A -> B` re-push (idempotency guard!).
-    git(cloneA, ['push', '-q', 'origin', 'main'], gitEnv);
+    git(cloneA, ['push', '-q', '-o', 'propose', 'origin', 'main'], gitEnv);
     assert.equal(git(cloneA, ['ls-remote', 'origin', 'refs/heads/main'], gitEnv).split(/\s+/)[0], shaB);
+    assert.equal(git(cloneA, ['ls-remote', 'origin', 'refs/proposals/main'], gitEnv).split(/\s+/)[0], shaB);
 
     // Force-push back to A (initial), then push B again — MUST NOT be skipped by idempotency!
     git(cloneA, ['push', '-q', '--force-with-lease', 'origin', `${initial.commitSha}:refs/heads/main`], gitEnv);
@@ -227,6 +238,41 @@ test('a page URL outside every workspace is read anonymously: an unreachable ser
       /git-remote-tendril: fetch failed/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a pinned public source reads its log by ID and refuses a substituted genesis', async () => {
+  const host = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity();
+  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }] });
+  const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  let reader;
+  try {
+    const { port1, port2 } = new MessageChannel();
+    const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });
+    const session = await connectPageOwner(port2, { applicationId: 'source-app' });
+    let c;
+    try { c = await createSourceRepo(session).commit({ files: { 'README.md': 'release plan\n' }, message: 'initial' }); }
+    finally { session.close?.(); stop(); port1.close(); port2.close(); }
+    await app.sync();
+    const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
+    const fetch = async (input, init) => {
+      assert.equal(init?.credentials, 'omit');
+      assert.equal(new URL(input).pathname === '/_tendril/log/page', false, 'use the pinned log, with no page-discovery request');
+      return await handler(new Request(input, init)) ?? new Response(null, { status: 404 });
+    };
+    const url = 'https://release.example/';
+    reader = await openPublicSource(url, { logId: genesis.logId, fetch });
+    assert.equal(await createSourceRepo(reader.session).resolve('refs/heads/main'), c.commitSha);
+    await assert.rejects(() => reader.session.content.put(new Uint8Array()), { code: 'PUBLIC_SOURCE_READ_ONLY' });
+    const wrongLogId = '0'.repeat(64);
+    const wrongFetch = (input, init) => new URL(input).pathname.endsWith('/genesisOf')
+      ? new Response(encodeLogWire({ result: genesis }), { headers: { 'Content-Type': 'application/json' } })
+      : fetch(input, init);
+    await assert.rejects(() => openPublicSource(url, { logId: wrongLogId, fetch: wrongFetch }), { code: 'PUBLIC_LOG_GENESIS_MISMATCH' });
+  } finally {
+    await reader?.close();
+    await app.close();
   }
 });
 

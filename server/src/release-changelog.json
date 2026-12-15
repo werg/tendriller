@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-15-release-channels",
+      "date": "2026-12-15",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Pinned release channels for upgrades, advisories and templates",
+      "summary": "A workspace can pin a Chronolog release log to verify CLI downloads and receive signed upgrade advisories. Page creators can pin a release source when creating a page.",
+      "body": "Set TENDRIL_RELEASE_CHANNEL_LOG_ID and TENDRIL_RELEASE_CHANNEL_URL together and run `tendril upgrade --check` in the standalone CLI. Production is the default stream. A configured channel must verify before the binary can change. Git users can push a proposal with `-o propose` or stage a committed release manifest with `-o stage=staging`.",
+      "docs_path": "/docs/SELF_HOSTED_SOURCE.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-14-tendril-binary-first",
       "date": "2026-12-14",
       "category": "breaking",

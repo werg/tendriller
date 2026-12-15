@@ -3,6 +3,7 @@ import type { OwnerExtensions } from './log-admission.mjs';
 
 export interface SourceState {
   readonly log: true;
+  readonly logId: string;
   readonly available: boolean;
   readonly bound: boolean;
   readonly privateLog: boolean;

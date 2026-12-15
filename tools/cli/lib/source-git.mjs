@@ -18,10 +18,43 @@ const encoder = new TextEncoder();
 const SHA1_RE = /^[0-9a-f]{40}$/u;
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const stripGitSuffix = s => s.replace(/\/+$/u, '').replace(/\.git$/u, '');
+const CHRONOLOG_SCHEME = /^chronolog(?:\+https|\+peer)?:\/\//u;
+const RELEASE_STREAM = /^(?:channel\/)?[a-z0-9][a-z0-9._-]{0,63}$/u;
+const RELEASE_ENTRY_KEY = /^(?:std|pkg|template|verifier|shell|advisory)\/[A-Za-z0-9._:/-]{1,127}$/u;
+const RELEASE_MANIFEST = '.chronolog/release.json';
 
 export function parseTendrilRemoteUrl(rawUrl) {
   let text = String(rawUrl ?? '').trim();
   if (text.startsWith('tendril::')) text = text.slice('tendril::'.length);
+  if (text.startsWith('chronolog+https://')) {
+    let url;
+    try { url = new URL(text.slice('chronolog+'.length)); } catch {}
+    const match = /^(?:\/logs?)?\/([0-9a-f]{64})(?:\/([a-z0-9._/-]+))?$/iu.exec(stripGitSuffix(url?.pathname ?? ''));
+    if (match && !url.username && !url.password && !url.search && !url.hash) {
+      return {
+        kind: 'chronolog',
+        transport: 'https',
+        logId: match[1].toLowerCase(),
+        hostUrl: url.origin,
+        branch: match[2] ?? null,
+      };
+    }
+  }
+  if (text.startsWith('chronolog+peer://') || text.startsWith('chronolog://')) {
+    const isPeer = text.startsWith('chronolog+peer://');
+    const rest = stripGitSuffix(text.slice(isPeer ? 'chronolog+peer://'.length : 'chronolog://'.length));
+    const match = /^([0-9a-f]{64})(?:\/([a-z0-9._/-]+))?$/iu.exec(rest);
+    if (match) {
+      return {
+        kind: 'chronolog',
+        transport: isPeer ? 'peer' : 'local',
+        logId: match[1].toLowerCase(),
+        hostUrl: null,
+        branch: match[2] ?? null,
+      };
+    }
+  }
+  if (CHRONOLOG_SCHEME.test(text)) throw fail('chronolog_git_url_invalid', 'A Chronolog remote requires a 64-hex log ID and an optional branch.');
   if (text.startsWith('tendril://page/')) return { kind: 'workspace-page', slug: stripGitSuffix(text.slice('tendril://page/'.length)) };
   if (text.startsWith('tendril://https/')) return { kind: 'url', url: `https://${text.slice('tendril://https/'.length)}` };
   if (text.startsWith('tendril://http/')) return { kind: 'url', url: `http://${text.slice('tendril://http/'.length)}` };
@@ -30,8 +63,27 @@ export function parseTendrilRemoteUrl(rawUrl) {
   return { kind: 'workspace-page', slug: stripGitSuffix(text) };
 }
 
+/** Parse Chronolog-as-Git release push options (`-o ci`, `-o propose`, `-o stage=<stream>`, `-o publish`). */
+export function parseReleasePushOptions(rawOptions = []) {
+  let ci = false, propose = false, publish = false, stageStream = null;
+  for (const raw of rawOptions) {
+    const opt = String(raw ?? '').trim();
+    if (opt === 'ci') ci = true;
+    else if (opt === 'propose') propose = true;
+    else if (opt === 'publish') publish = true;
+    else if (opt.startsWith('stage=')) {
+      const s = opt.slice('stage='.length).trim();
+      if (!RELEASE_STREAM.test(s)) throw fail('release_stream_invalid', 'The stage option requires a valid release channel.');
+      const stream = s.startsWith('channel/') ? s : `channel/${s}`;
+      if (stageStream && stageStream !== stream) throw fail('release_stream_conflict', 'A push may select one release channel.');
+      stageStream = stream;
+    }
+  }
+  return { ci, propose, publish, stageStream };
+}
+
 export function formatTendrilRemoteUrl(target) {
-  if (/^https?:\/\//u.test(target)) return `tendril::${target}`;
+  if (/^https?:\/\//u.test(target) || CHRONOLOG_SCHEME.test(target)) return `tendril::${target}`;
   return `tendril://${target}`;
 }
 
@@ -345,12 +397,44 @@ const HELPER_RUN = crypto.randomUUID();
 const pushOperationId = (ref, oldSha, oldOpId, newSha) =>
   `git-push-${createHash('sha256').update(`${ref}\0${oldSha ?? ''}\0${oldOpId ?? HELPER_RUN}\0${newSha}`).digest('hex').slice(0, 40)}`;
 
+/** Read the release entries from the exact commit Git is pushing. */
+export function readGitReleaseEntries(cwd, commitSha) {
+  let manifest;
+  try { manifest = JSON.parse(gitText(cwd, ['show', `${commitSha}:${RELEASE_MANIFEST}`], { maxBuffer: 512 * 1024 })); }
+  catch { throw fail('release_manifest_missing', `Commit ${commitSha} must contain a valid ${RELEASE_MANIFEST} to stage artifacts.`); }
+  if (manifest?.format !== 'chronolog-release-manifest/v1' || !Array.isArray(manifest.entries) || !manifest.entries.length || manifest.entries.length > 128) {
+    throw fail('release_manifest_invalid', 'The release manifest must declare 1 to 128 artifact entries.');
+  }
+  const keys = new Set();
+  return manifest.entries.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.key !== 'string' ||
+        !RELEASE_ENTRY_KEY.test(entry.key) || keys.has(entry.key) || typeof entry.version !== 'string' || !entry.version ||
+        (entry.commitSha !== undefined && entry.commitSha !== commitSha)) {
+      throw fail('release_manifest_invalid', 'Every entry needs a unique key and version for the pushed commit.');
+    }
+    keys.add(entry.key);
+    return { ...entry, commitSha };
+  });
+}
+
+/** Git accepts a staging receipt once the signed release transaction has folded. */
+export async function stageGitRelease(session, stream, entries) {
+  const { ReleaseChannelClient } = await import('@chronolog/pack');
+  if (typeof ReleaseChannelClient !== 'function') throw fail('release_stage_unavailable', 'Install the release-channel Chronolog package to stage a release.');
+  const release = new ReleaseChannelClient({
+    query: (topic, input) => session.query(topic, input),
+    submit: input => session.submit(input),
+    sync: async () => { await session.sync?.(); },
+  });
+  await release.stage(stream, entries);
+}
+
 /**
  * `gitremote-helpers(7)` loop with `fetch`, `push` and `option` capabilities: objects move verbatim
  * between the local repository (`GIT_DIR`) and the page repository, verified by their Git ids.
  */
 export async function runGitRemoteHelper({
-  remoteUrl, stdin, stdout, stderr, withTargetSession, cwd = process.cwd(), onCloning, onPublish,
+  remoteUrl, stdin, stdout, stderr, withTargetSession, cwd = process.cwd(), onCloning, onPublish, onStage,
 }) {
   const input = stdin[Symbol.asyncIterator]();
   let pending = Buffer.alloc(0);
@@ -389,8 +473,12 @@ export async function runGitRemoteHelper({
     if (name === 'cloning') { state.cloning = value === 'true'; return 'ok\n'; }
     if (name === 'dry-run') { state.dryRun = value === 'true'; return 'ok\n'; }
     if (name === 'push-option') {
-      if (value === 'publish' || value === 'allow-unignored') { state.pushOptions.add(value); return 'ok\n'; }
-      return `error unsupported push option '${value}' (supported: publish, allow-unignored)\n`;
+      if (['publish', 'allow-unignored', 'ci', 'propose'].includes(value) ||
+          value.startsWith('stage=') && RELEASE_STREAM.test(value.slice('stage='.length))) {
+        state.pushOptions.add(value);
+        return 'ok\n';
+      }
+      return `error unsupported push option '${value}' (supported: publish, allow-unignored, ci, propose, stage=<stream>)\n`;
     }
     if (name === 'cas') {
       const colon = value.indexOf(':');
@@ -403,7 +491,8 @@ export async function runGitRemoteHelper({
     return 'unsupported\n';
   };
 
-  return withTargetSession(parseTendrilRemoteUrl(remoteUrl), async (session, meta = {}) => {
+  const target = parseTendrilRemoteUrl(remoteUrl);
+  return withTargetSession(target, async (session, meta = {}) => {
     const repo = createSourceRepo(session);
     let objects;
     const local = async () => (objects ??= await openGitObjects(cwd));
@@ -419,12 +508,12 @@ export async function runGitRemoteHelper({
       while (true) {
         const line = await readLine();
         if (line === null || line === '') break;
-        if (line === 'capabilities') { out('fetch\npush\noption\n\n'); continue; }
+        if (line === 'capabilities') { out('fetch\npush\noption\npush-option\n\n'); continue; }
         if (line.startsWith('option ')) { out(applyOption(line)); continue; }
         if (line === 'list' || line === 'list for-push') {
           await maybePersistCloning();
           const listed = await allRefs(repo);
-          defaultBranch = listed.defaultBranch;
+          defaultBranch = target.branch ?? listed.defaultBranch;
           remoteRefs.clear();
           for (const { name, sha, opId } of listed.refs) { remoteRefs.set(name, { sha, opId: opId ?? null }); out(`${sha} ${name}\n`); }
           if (remoteRefs.has(`refs/heads/${defaultBranch}`)) out(`@refs/heads/${defaultBranch} HEAD\n`);
@@ -452,9 +541,14 @@ export async function runGitRemoteHelper({
           }
           const lines = await batch(line);
           const specs = [];
+          let optionError = null;
           for (const entry of lines) {
-            if (entry.startsWith('option ')) applyOption(entry);
-            else specs.push(entry);
+            if (!entry.startsWith('option ')) {
+              specs.push(entry);
+            } else {
+              const status = applyOption(entry);
+              if (status !== 'ok\n') optionError ??= status.trim();
+            }
           }
           for (const spec of specs) {
             const m = /^push (\+?)([^:]*):(.+)$/u.exec(spec);
@@ -464,6 +558,20 @@ export async function runGitRemoteHelper({
             const hasCas = state.cas.has(dst);
             const expectedOldSha = hasCas ? state.cas.get(dst) : prev.sha;
             try {
+              if (optionError) throw fail('git_remote_push_option_invalid', optionError);
+              const { ci, propose, publish, stageStream } = parseReleasePushOptions(state.pushOptions);
+              if (ci) throw fail('release_ci_unavailable', 'This Git helper has no on-log CI runner. Submit the build through the release log before staging.');
+              if ((propose || publish || stageStream) && (!src || !dst.startsWith('refs/heads/'))) {
+                throw fail('release_push_requires_branch', 'Proposal, publication and staging options require a branch update.');
+              }
+              if (stageStream === 'channel/production') {
+                throw fail('release_production_requires_quorum', 'Production moves only after approvers authorize the exact release candidate.');
+              }
+              if (Number(propose) + Number(publish) + Number(Boolean(stageStream)) > 1) {
+                throw fail('release_push_option_conflict', 'A push may select one of propose, stage, or publish.');
+              }
+              if (stageStream && typeof onStage !== 'function') throw fail('release_stage_unavailable', 'This remote does not accept release staging.');
+              if (publish && typeof onPublish !== 'function') throw fail('publish_unavailable', 'This remote does not accept page publication.');
               if (!src) {
                 if (state.dryRun) {
                   const current = await repo.resolve(dst);
@@ -484,6 +592,13 @@ export async function runGitRemoteHelper({
                 continue;
               }
               const sha = gitText(cwd, ['rev-parse', '--verify', src]);
+              const entries = stageStream ? readGitReleaseEntries(cwd, sha) : null;
+              if (entries) {
+                const stream = await session.query('releases', { kind: 'stream', stream: stageStream });
+                if (!stream || stream.viewName !== stageStream || !Array.isArray(stream.entries)) {
+                  throw fail('release_stage_unavailable', 'This page needs a bound release-channel topic before staging.');
+                }
+              }
               const result = await importFromLocal(repo, await local(), cwd, {
                 ref: dst,
                 sha,
@@ -509,11 +624,29 @@ export async function runGitRemoteHelper({
                 if (!state.dryRun) remoteRefs.set(dst, { sha, opId: result.opId ?? null });
                 if (!state.dryRun && dst.startsWith('refs/heads/')) {
                   const branch = dst.slice('refs/heads/'.length);
-                  if (state.pushOptions.has('publish')) {
-                    if (typeof onPublish !== 'function') throw fail('publish_unavailable', 'Publishing via -o publish is unavailable on this remote.');
+                  if (propose) {
+                    const ref = `refs/proposals/${branch}`;
+                    const prior = remoteRefs.get(ref) ?? { sha: null, opId: null };
+                    const proposal = await repo.importGit({
+                      ref, newSha: sha, expectedOldSha: prior.sha, cas: true,
+                      operationId: pushOperationId(ref, prior.sha, prior.opId, sha),
+                    });
+                    if (proposal.outcome === 'conflict' || proposal.outcome === 'rejected') throw fail('proposal_update_rejected', 'The branch advanced but the proposal moved concurrently.');
+                    remoteRefs.set(ref, { sha, opId: proposal.opId ?? null });
+                    note(`Updated ${ref} to ${sha}.`);
+                  }
+                  if (entries) {
+                    try { await onStage({ session, stream: stageStream, entries }); }
+                    catch (cause) {
+                      throw Object.assign(new Error(`The branch advanced but staging failed for ${sha}: ${cause?.message ?? cause}`, { cause }), {
+                        code: 'release_stage_failed',
+                      });
+                    }
+                    note(`Staged ${sha} on ${stageStream}.`);
+                  } else if (publish) {
                     const pub = await onPublish({ session, repo, branch, commitSha: sha });
                     note(`Published branch '${branch}' (rev ${pub?.revision ?? pub?.version ?? '?'})${pub?.url ? ` -> ${pub.url}` : ''}`);
-                  } else {
+                  } else if (!propose) {
                     const pubStatus = await repo.publication({ branch }).catch(() => null);
                     if (pubStatus?.drift === true && (branch === defaultBranch || pubStatus.published !== null)) {
                       const branchFlag = branch === defaultBranch ? '' : ` --branch ${branch}`;

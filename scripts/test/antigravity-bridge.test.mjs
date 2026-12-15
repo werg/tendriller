@@ -842,7 +842,21 @@ test('runAntigravityDoctor detects sandbox network block and outputs exact permi
 test('native Antigravity plugin hooks (SessionStart & Stop) inspect bridge status cleanly and never loop', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'agy-hooks-'));
   try {
-    await writeFile(join(dir, 'tendriller.json'), JSON.stringify({ service: 'https://tendriller.dev' }));
+    const logId = 'c'.repeat(64);
+    await writeFile(join(dir, 'tendriller.json'), JSON.stringify({
+      service: 'https://tendriller.dev', releaseChannel: { logId, logUrl: 'https://releases.example/_tendril/log' },
+    }));
+    const agentDir = join(dir, '.tendriller', 'agent');
+    await mkdir(agentDir, { recursive: true });
+    const advicePath = join(agentDir, 'channel-advisories.json');
+    const advice = {
+      source: { logId, viewName: 'channel/production', authPolicy: 'quorum' },
+      advisories: [
+        { id: 'release-notice', kind: 'security', title: 'Update Tendriller' },
+        { id: 'expired', kind: 'security', title: 'Expired notice', expiresAtMs: 1 },
+      ],
+    };
+    await writeFile(advicePath, JSON.stringify(advice));
     const statusDir = join(dir, '.tendriller', 'consumers', 'antigravity', CONV_ID);
     await mkdir(statusDir, { recursive: true });
     await writeFile(join(statusDir, 'bridge-status.json'), JSON.stringify({
@@ -872,8 +886,18 @@ test('native Antigravity plugin hooks (SessionStart & Stop) inspect bridge statu
       conversationId: CONV_ID,
       cwd: dir,
       workspacePaths: [dir],
-    }, { ANTIGRAVITY_LS_ADDRESS: 'localhost:22222' });
-    assert.ok(startOut.injectSteps?.[0]?.systemMessage?.systemMessage.includes('earlier CLI Language Server'));
+    }, { ANTIGRAVITY_LS_ADDRESS: 'localhost:22222', TENDRIL_RELEASE_CHANNEL_LOG_ID: '', TENDRIL_RELEASE_CHANNEL_URL: '' });
+    const startMessage = startOut.injectSteps?.[0]?.systemMessage?.systemMessage;
+    assert.ok(startMessage.includes('earlier CLI Language Server'));
+    assert.ok(startMessage.includes('1 verified release-channel advisory'));
+    assert.ok(startMessage.includes('Update Tendriller'));
+    assert.ok(!startMessage.includes('Expired notice'));
+
+    advice.source.logId = 'd'.repeat(64);
+    await writeFile(advicePath, JSON.stringify(advice));
+    const otherLog = await runHook('session-start.mjs', { conversationId: CONV_ID, cwd: dir },
+      { ANTIGRAVITY_LS_ADDRESS: 'localhost:22222', TENDRIL_RELEASE_CHANNEL_LOG_ID: '', TENDRIL_RELEASE_CHANNEL_URL: '' });
+    assert.ok(!otherLog.injectSteps[0].systemMessage.systemMessage.includes('Update Tendriller'));
 
     // Stop hook requests continuation when pendingCount > 0 and continuationActive is false.
     const stopContinue = await runHook('stop-check.mjs', {

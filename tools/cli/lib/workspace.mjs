@@ -1676,7 +1676,7 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
           changelogUrl: `${origin}/changelog.md`,
           nextAction: (compositionBehind || compositionMissing || archiveMismatch)
             ? binaryRuntime
-              ? `This tendril binary is behind the host release. Run ${cmdHint} (replaces the binary with the host's release binary, verified against its SHA256SUMS) and review ${origin}/changelog.md.`
+              ? `This tendril binary differs from the host build. Run ${cmdHint} to check the configured binary source and review ${origin}/changelog.md.`
               : `Workspace composition or installed archives do not match the host release. Run ${cmdHint} (fetches and verifies the host kit, regenerates package-lock.json, and verifies installed archives) and review ${origin}/changelog.md.`
             : `Run ${cmdHint} or read ${origin}/changelog.md before modifying or redeploying this workspace.`,
         };
@@ -1692,7 +1692,7 @@ export async function describeWorkspace(workspace, { signal, remote = true } = {
   ]);
   const conversationFaults = delivery.flatMap((status, i) => status.finding ? [{ page: pages[i].slug, ...status.finding }] : []);
   const health = conversationFaults.length ? { ...transportHealth, state: 'degraded', conversationFaults } : transportHealth;
-  const upgradeAdvisories = await collectUpgradeAdvisories(workspace, { versions, catchup, broadcasts }).catch(() => null);
+  const upgradeAdvisories = await collectUpgradeAdvisories(workspace, { versions, catchup, refreshChannel: remote, signal }).catch(() => null);
   return { workspace: workspace.root, service: workspace.config.service, agent: { ...workspace.config.agent, ...(agent ? { remote: agent } : {}) },
     versions,
     ...(compositionCheck.present ? {

@@ -3,12 +3,31 @@ import type { LogApplicationSession, RemoteLogApplication } from '@chronolog/pee
 /** The page's session: its log application session, or the owner port's client of it. */
 type ApplicationSession = LogApplicationSession | RemoteLogApplication;
 
+import type { ReleaseChannelSource } from '../contract/release-channel.mjs';
+export { normalizeReleaseChannelSource, type ReleaseChannelSource } from '../contract/release-channel.mjs';
+
+interface ReleaseChannelReadOptions {
+  readonly fetcher?: typeof fetch;
+  readonly signal?: AbortSignal;
+  readonly store?: import('@chronolog/peer-session').BytesStore;
+}
+
+export declare function readVerifiedReleaseChannel(source: ReleaseChannelSource, options: ReleaseChannelReadOptions & {
+  readonly keys: readonly string[];
+}): Promise<import('@chronolog/peer-session').ChannelCutSnapshot>;
+export declare function readVerifiedReleaseEntry(source: ReleaseChannelSource, options: ReleaseChannelReadOptions & {
+  readonly key: string;
+}): Promise<{ readonly entry: import('@chronolog/peer-session').ReleaseChannelEntry; readonly cut: import('@chronolog/peer-session').ExportedViewCut }>;
+
 export interface UpstreamSpec {
   readonly name: string;
   readonly kind: 'tendril' | 'home-bundle';
   readonly url: string;
   readonly logId: string | null;
   readonly branch: string;
+  readonly channel: string;
+  readonly releaseChannel: Readonly<Required<ReleaseChannelSource>> | null;
+  readonly releaseKey: string;
   readonly baseCommitSha: string | null;
   readonly baseReleaseRev: number | null;
   readonly baseTreeRoot: string | null;
@@ -17,7 +36,7 @@ export interface UpstreamSpec {
   readonly manifestHash?: string | null;
   readonly version: string | null;
   readonly sourceCommit: string | null;
-  readonly policy: 'prompt' | 'auto-ff' | 'manual';
+  readonly policy: 'auto' | 'prompt' | 'auto-ff' | 'manual';
   readonly trustedSigners: readonly string[];
 }
 
@@ -69,8 +88,8 @@ export interface RollbackTarget {
 export declare const UPGRADE_WATCHDOG_TTL_MS: number;
 export declare function normalizeUpstreamSpec(raw: unknown): UpstreamSpec | null;
 export declare function resolveConfiguredUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null }): Promise<UpstreamSpec | null>;
-export declare function fetchUpstreamDescriptor(upstream: UpstreamSpec, options?: { readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamDescriptor>;
-export declare function inspectUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null; readonly fetcher?: typeof fetch; readonly signal?: AbortSignal }): Promise<UpstreamInspection>;
+export declare function fetchUpstreamDescriptor(upstream: UpstreamSpec, options?: ReleaseChannelReadOptions): Promise<UpstreamDescriptor>;
+export declare function inspectUpstream(session: ApplicationSession | null, options?: { readonly upstream?: unknown; readonly configuration?: Record<string, unknown> | null; readonly serviceOrigin?: string | null } & ReleaseChannelReadOptions): Promise<UpstreamInspection>;
 export declare function applyFastForwardUpgrade(session: ApplicationSession, inspection: UpstreamInspection, options?: {
   readonly fetcher?: typeof fetch;
   readonly configuration?: Record<string, unknown> | null;

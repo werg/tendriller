@@ -12,11 +12,18 @@
  */
 import { bindUpstreamDescriptor, assertUpstreamApplicable } from './upstream-proof.mjs';
 import { logReleaseHistory, preparePublication, publicationFileHash, releaseFileRecord, uploadReleaseAssets } from './publication.mjs';
-import { createSourceRepo, redactGitRemoteUrl } from '../contract/source.mjs';
+import { createSourceRepo, normalizeSourcePath, redactGitRemoteUrl } from '../contract/source.mjs';
+import { normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.mjs';
+
+export { normalizeReleaseChannelSource, readVerifiedReleaseChannel, readVerifiedReleaseEntry } from './release-channel.mjs';
 
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const GIT_SHA_RE = /^[0-9a-f]{40}$/u;
 const HEX64_RE = /^[0-9a-f]{64}$/u;
+const CAS_REF_RE = /^cas:sha256-[0-9a-f]{64}$/u;
+const TEMPLATE_KEY_RE = /^template\/[a-z0-9][a-z0-9._/-]{0,117}$/u;
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+const MAX_RELEASE_FILE_BYTES = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -51,7 +58,16 @@ export function normalizeUpstreamSpec(raw) {
   const bundleHash = typeof raw.bundleHash === 'string' && HEX64_RE.test(raw.bundleHash) ? raw.bundleHash : null;
   const version = typeof raw.version === 'string' && raw.version.trim() ? raw.version.trim() : null;
   const sourceCommit = typeof raw.sourceCommit === 'string' && GIT_SHA_RE.test(raw.sourceCommit) ? raw.sourceCommit : null;
-  const policy = raw.policy === 'auto-ff' || raw.policy === 'manual' ? raw.policy : 'prompt';
+  const policy = raw.policy === 'auto' || raw.policy === 'auto-ff' || raw.policy === 'prompt' || raw.policy === 'manual' ? raw.policy : 'auto';
+  const releaseChannel = normalizeReleaseChannelSource(raw.releaseChannel == null ? null : {
+    ...raw.releaseChannel,
+    viewName: raw.releaseChannel.viewName ?? raw.channel,
+  });
+  const releaseKey = raw.releaseKey ?? 'template/home';
+  if (!TEMPLATE_KEY_RE.test(releaseKey)) throw fail('UPSTREAM_RELEASE_KEY_INVALID', 'The release key must name a template.');
+  const channel = releaseChannel?.viewName ?? (typeof raw.channel === 'string' && /^channel\/[a-z0-9][a-z0-9._-]{0,63}$/u.test(raw.channel.trim())
+    ? raw.channel.trim()
+    : 'channel/production');
   const trustedSigners = Array.isArray(raw.trustedSigners)
     ? raw.trustedSigners.filter(s => typeof s === 'string' && s.length >= 64)
     : [];
@@ -61,6 +77,9 @@ export function normalizeUpstreamSpec(raw) {
     url,
     logId,
     branch,
+    channel,
+    releaseChannel,
+    releaseKey,
     baseCommitSha,
     baseReleaseRev,
     baseTreeRoot,
@@ -87,11 +106,9 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
   };
   if (upstream) return withDomCommit(normalizeUpstreamSpec(upstream));
   if (session) {
-    try {
-      const repo = createSourceRepo(session);
-      const fromSource = await repo.upstream();
-      if (fromSource) return withDomCommit(normalizeUpstreamSpec(fromSource));
-    } catch { /* source topic optional */ }
+    let fromSource = null;
+    try { fromSource = await createSourceRepo(session).upstream(); } catch { /* source topic optional */ }
+    if (fromSource) return withDomCommit(normalizeUpstreamSpec(fromSource));
   }
   const paramUpstream = configuration?.params?.upstream;
   if (paramUpstream) return withDomCommit(normalizeUpstreamSpec(paramUpstream));
@@ -105,7 +122,7 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
       kind: 'home-bundle',
       url: `${origin}/_tendril/home-bundle/manifest.json`,
       ...(domBundleCommit && GIT_SHA_RE.test(domBundleCommit) ? { sourceCommit: domBundleCommit, baseCommitSha: domBundleCommit } : {}),
-      policy: 'prompt',
+      policy: 'auto',
     }));
   }
   return null;
@@ -116,51 +133,76 @@ export async function resolveConfiguredUpstream(session, { upstream = null, conf
  * `tendriller-home-bundle/v1` manifest, or a public Tendril page's release read from its page log
  * (`kind: 'tendril'`).
  */
-export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.fetch, signal } = {}) {
+export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.fetch, signal, store } = {}) {
   if (!upstream) throw fail('UPSTREAM_REQUIRED', 'Upstream specification is required.');
-  if (upstream.kind === 'home-bundle') {
-    const res = await fetcher(upstream.url, { headers: { Accept: 'application/json' }, signal });
-    if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream manifest request failed (${res.status}).`, { status: res.status });
-    const manifestText = await boundedResponseText(res, 1024 * 1024);
-    const manifest = JSON.parse(manifestText);
-    const manifestVerified = upstream.manifestHash !== null && upstream.manifestHash !== undefined &&
-      await publicationFileHash(encoder.encode(manifestText)) === upstream.manifestHash;
-    if (upstream.manifestHash && !manifestVerified) throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.');
-    if (manifest?.format !== 'tendriller-home-bundle/v1' || !Array.isArray(manifest.files)) {
-      throw fail('UPSTREAM_MANIFEST_INVALID', 'Upstream manifest is not a valid tendriller-home-bundle/v1 document.');
-    }
-    const baseDir = new URL('./', upstream.url).href;
-    const files = manifest.files.map(f => ({
-      path: String(f.path),
-      type: String(f.type || 'application/octet-stream'),
-      size: Number(f.size || 0),
-      hash: String(f.sha256 || f.hash || ''),
-      url: new URL(String(f.path), baseDir).href,
+  let release = null;
+  if (upstream.releaseChannel) {
+    ({ entry: release } = await readVerifiedReleaseEntry(upstream.releaseChannel, {
+      key: upstream.releaseKey, fetcher, signal, store,
     }));
-    const bundleHash = typeof manifest.bundleHash === 'string' && HEX64_RE.test(manifest.bundleHash)
-      ? manifest.bundleHash
-      : await publicationFileHash(encoder.encode(JSON.stringify(files.map(f => [f.path, f.hash]))));
-    const descriptor = {
-      kind: 'home-bundle',
-      logId: null,
-      branch: upstream.branch,
-      revision: Number.isInteger(manifest.revision) ? manifest.revision : null,
-      version: typeof manifest.version === 'string' ? manifest.version : null,
-      sourceCommit: typeof manifest.sourceCommit === 'string' ? manifest.sourceCommit : null,
-      bundleHash,
-      treeRoot: typeof manifest.treeRoot === 'string' ? manifest.treeRoot : null,
-      derivation: typeof manifest.derivation === 'string' ? manifest.derivation : null,
-      signer: null,
-      runtime: null,
-      entry: String(manifest.entry || 'index.html'),
-      files,
-      changelog: Array.isArray(manifest.changelog) ? manifest.changelog.map(String) : [],
-      verified: manifestVerified,
-    };
-    return manifestVerified ? bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url }) : descriptor;
+    if (release.revoked) throw fail('UPSTREAM_RELEASE_REVOKED', 'The release channel revoked this template.');
+    if (!CAS_REF_RE.test(release.treeRoot ?? '')) {
+      throw fail('UPSTREAM_TREE_ROOT_REQUIRED', 'The verified template entry must pin the release tree.');
+    }
   }
+  if (upstream.kind !== 'home-bundle') return fetchTendrilUpstream(upstream, { fetcher, signal, channelRelease: release });
 
-  return fetchTendrilUpstream(upstream, { fetcher, signal });
+  const pinnedManifestHash = release ? release.manifestHash : upstream.manifestHash;
+  if (typeof pinnedManifestHash !== 'string' || !HEX64_RE.test(pinnedManifestHash)) {
+    throw fail('UPSTREAM_MANIFEST_HASH_REQUIRED', 'Home-bundle manifests require an independently pinned SHA-256 digest.');
+  }
+  // The host can serve the bytes, but a response that differs from the signed pin cannot authorize an upgrade.
+  const res = await fetcher(upstream.url, { headers: { Accept: 'application/json' }, credentials: 'omit', signal });
+  if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream manifest request failed (${res.status}).`, { status: res.status });
+  const manifestBytes = await boundedResponseBytes(res, MAX_MANIFEST_BYTES);
+  if (await publicationFileHash(manifestBytes) !== pinnedManifestHash) {
+    throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.');
+  }
+  const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes));
+  if (manifest?.format !== 'tendriller-home-bundle/v1' || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+    throw fail('UPSTREAM_MANIFEST_INVALID', 'Upstream manifest is not a valid tendriller-home-bundle/v1 document.');
+  }
+  const pinnedTreeRoot = release?.treeRoot ?? null;
+  if (pinnedTreeRoot && manifest.treeRoot && manifest.treeRoot !== pinnedTreeRoot) {
+    throw fail('UPSTREAM_TREE_ROOT_MISMATCH', 'The release manifest treeRoot differs from the verified release entry.');
+  }
+  const treeRoot = pinnedTreeRoot ?? manifest.treeRoot ?? null;
+  if (treeRoot && !CAS_REF_RE.test(treeRoot)) throw fail('UPSTREAM_MANIFEST_INVALID', 'Invalid release tree ref.');
+  const baseDir = new URL('./', upstream.url).href;
+  const paths = new Set();
+  const files = manifest.files.map(f => {
+    const path = normalizeSourcePath(f.path);
+    const hash = f.sha256 ?? f.hash;
+    if (path !== f.path || paths.has(path) || !HEX64_RE.test(hash ?? '') ||
+        !Number.isSafeInteger(f.size) || f.size < 0 || f.size > MAX_RELEASE_FILE_BYTES) {
+      throw fail('UPSTREAM_MANIFEST_INVALID', `Invalid or duplicated manifest file ${path}.`);
+    }
+    paths.add(path);
+    const url = new URL(path.split('/').map(encodeURIComponent).join('/'), baseDir);
+    return { path, type: String(f.type || 'application/octet-stream'), size: f.size, hash, url: url.href };
+  });
+  const entry = String(manifest.entry || 'index.html');
+  if (!paths.has(entry) || entry === 'configuration.json') throw fail('UPSTREAM_MANIFEST_INVALID', 'Manifest entry is missing.');
+  const bundleHash = typeof manifest.bundleHash === 'string' && HEX64_RE.test(manifest.bundleHash)
+    ? manifest.bundleHash
+    : await publicationFileHash(encoder.encode(JSON.stringify(files.map(f => [f.path, f.hash]))));
+  return bindUpstreamDescriptor({
+    kind: 'home-bundle',
+    logId: null,
+    branch: upstream.branch,
+    revision: release?.seq ?? (Number.isSafeInteger(manifest.revision) ? manifest.revision : null),
+    version: release?.version ?? (typeof manifest.version === 'string' ? manifest.version : null),
+    sourceCommit: release?.commitSha ?? (typeof manifest.sourceCommit === 'string' ? manifest.sourceCommit : null),
+    bundleHash,
+    treeRoot,
+    derivation: typeof manifest.derivation === 'string' ? manifest.derivation : null,
+    signer: null,
+    runtime: null,
+    entry,
+    files,
+    changelog: Array.isArray(manifest.changelog) ? manifest.changelog.map(String) : [],
+    verified: true,
+  }, { source: upstream.logId, url: upstream.url }, upstream);
 }
 
 /**
@@ -170,7 +212,7 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
  * release and are checked against those hashes when applied. `trustedSigners` (when set) names
  * the devices whose releases this page takes.
  */
-async function fetchTendrilUpstream(upstream, { fetcher, signal }) {
+async function fetchTendrilUpstream(upstream, { fetcher, signal, channelRelease }) {
   const pageUrl = new URL('./', upstream.url).href;
   const doFetch = (input, init = {}) => fetcher(input, { ...init, ...(signal ? { signal } : {}) });
   let logId = upstream.logId;
@@ -192,6 +234,9 @@ async function fetchTendrilUpstream(upstream, { fetcher, signal }) {
     const registers = reader.app.session.authority?.latest().registers;
     const release = registers?.releases?.get(upstream.branch) ?? null;
     if (!release) throw fail('UPSTREAM_RELEASE_MISSING', `The upstream page has no release on branch ${upstream.branch}.`);
+    if (channelRelease && release.treeRoot !== channelRelease.treeRoot) {
+      throw fail('UPSTREAM_TREE_ROOT_MISMATCH', 'The upstream page release differs from the verified release entry.');
+    }
     if (upstream.trustedSigners.length > 0 && !upstream.trustedSigners.includes(release.author)) {
       throw fail('UPSTREAM_SIGNER_UNTRUSTED', 'The upstream release was published by a device this page does not trust (trustedSigners).');
     }
@@ -204,9 +249,9 @@ async function fetchTendrilUpstream(upstream, { fetcher, signal }) {
       kind: 'tendril',
       logId,
       branch: upstream.branch,
-      revision: reader.app.session.authority?.latestTimeMs ?? null,
-      version: null,
-      sourceCommit: null,
+      revision: channelRelease?.seq ?? reader.app.session.authority?.latestTimeMs ?? null,
+      version: channelRelease?.version ?? null,
+      sourceCommit: channelRelease?.commitSha ?? null,
       bundleHash: await publicationFileHash(encoder.encode(JSON.stringify(files.map(f => [f.path, f.hash])))),
       treeRoot: release.treeRoot ?? null,
       derivation: null,
@@ -217,13 +262,13 @@ async function fetchTendrilUpstream(upstream, { fetcher, signal }) {
       changelog: [],
       verified: true,
     };
-    return bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url });
+    return bindUpstreamDescriptor(descriptor, { source: upstream.logId, url: upstream.url }, upstream);
   } finally {
     await reader.close();
   }
 }
 
-async function boundedResponseText(response, maximum) {
+async function boundedResponseBytes(response, maximum) {
   const declared = Number(response.headers.get('content-length'));
   if (declared > maximum) throw fail('UPSTREAM_WITNESS_LIMIT', 'The source evidence exceeds the download limit.');
   const reader = response.body?.getReader();
@@ -240,22 +285,23 @@ async function boundedResponseText(response, maximum) {
   } finally { await reader.cancel().catch(() => {}); }
   const bytes = new Uint8Array(size); let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  return bytes;
 }
 
 /**
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
  */
-export async function inspectUpstream(session, { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal } = {}) {
+export async function inspectUpstream(session, { upstream = null, configuration = null, serviceOrigin = null, fetcher = globalThis.fetch, signal, store } = {}) {
   const resolved = await resolveConfiguredUpstream(session, { upstream, configuration, serviceOrigin });
   if (!resolved) {
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
-  const remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal });
-
-  if (!remote.verified) return { status: 'blocked', fastForwardEligible: false, blockedReason: 'artifact_pin_required',
-    upstream: resolved, remote, ahead: 0, behind: 0, changelog: remote.changelog, verified: false };
+  if (resolved.kind === 'home-bundle' && !resolved.releaseChannel && !resolved.manifestHash) {
+    return { status: 'blocked', fastForwardEligible: false, blockedReason: 'artifact_pin_required',
+      upstream: resolved, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
+  }
+  const remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal, store });
 
   // Enforce monotonic revision against pinned baseline (no silent downgrades).
   if (resolved.baseReleaseRev !== null && remote.revision !== null && remote.revision < resolved.baseReleaseRev) {
@@ -351,12 +397,12 @@ export async function applyFastForwardUpgrade(session, inspection, {
   onProgress({ step: 'fetch', message: `Downloading ${remote.files.length} verified release files…` });
 
   const entries = [];
+  const original = [];
   const title = configuration?.params?.title || 'My Home';
   for (const file of remote.files) {
-    if (file.path === 'configuration.json') continue;
     const res = await fetcher(file.url, { signal });
     if (!res.ok) throw fail('UPSTREAM_ASSET_FETCH_FAILED', `Could not download ${file.path} (${res.status}).`);
-    let bytes = new Uint8Array(await res.arrayBuffer());
+    let bytes = await boundedResponseBytes(res, MAX_RELEASE_FILE_BYTES);
     if (!HEX64_RE.test(file.hash)) throw fail('UPSTREAM_FILE_HASH_REQUIRED', `Missing signed asset hash for ${file.path}.`);
     if (file.hash) {
       const actualHash = await publicationFileHash(bytes);
@@ -364,10 +410,17 @@ export async function applyFastForwardUpgrade(session, inspection, {
         throw fail('UPSTREAM_FILE_HASH_MISMATCH', `Integrity mismatch for ${file.path}: expected ${file.hash}, got ${actualHash}.`, { path: file.path });
       }
     }
+    if (bytes.byteLength !== file.size) throw fail('UPSTREAM_FILE_SIZE_MISMATCH', `Size mismatch for ${file.path}.`);
+    original.push({ path: file.path, bytes, type: file.type });
+    if (file.path === 'configuration.json') continue;
     if (file.path === 'index.html' && upstream.kind === 'home-bundle') {
       bytes = encoder.encode(decoder.decode(bytes).replaceAll('{{title}}', escapeHtml(title)));
     }
     entries.push({ path: file.path, bytes, type: file.type });
+  }
+
+  if (remote.treeRoot && (await preparePublication(original)).treeRoot !== remote.treeRoot) {
+    throw fail('UPSTREAM_TREE_ROOT_MISMATCH', 'The verified bytes do not produce the release tree root.');
   }
 
   // Preserve instance configuration.json while updating params.upstream to the newly applied baseline.
@@ -382,6 +435,9 @@ export async function applyFastForwardUpgrade(session, inspection, {
           url: upstream.url,
           ...(remote.logId || upstream.logId ? { logId: remote.logId || upstream.logId } : {}),
           branch: upstream.branch,
+          channel: upstream.channel,
+          ...(upstream.releaseChannel ? { releaseChannel: upstream.releaseChannel, releaseKey: upstream.releaseKey } : {}),
+          ...(upstream.manifestHash ? { manifestHash: upstream.manifestHash } : {}),
           ...(remote.sourceCommit ? { sourceCommit: remote.sourceCommit, baseCommitSha: remote.sourceCommit } : {}),
           ...(remote.revision !== null ? { baseReleaseRev: remote.revision } : {}),
           ...(remote.treeRoot ? { baseTreeRoot: remote.treeRoot } : {}),
@@ -888,10 +944,11 @@ export function createUpstreamWatcher(session, {
     kind: 'release-head',
     async check({ signal }) {
       const inspection = await inspectUpstream(session, { upstream, configuration, serviceOrigin, fetcher, signal });
-      if (inspection.status === 'none' || !inspection.remote) return null;
+      if (inspection.status === 'none') return null;
+      if (!inspection.remote && inspection.status !== 'blocked') return null;
       return {
-        revision: inspection.remote.revision ?? (inspection.status === 'up-to-date' ? 0 : 1),
-        digest: inspection.remote.bundleHash || inspection.remote.treeRoot || inspection.remote.sourceCommit || 'current',
+        revision: inspection.remote?.revision ?? (inspection.status === 'up-to-date' ? 0 : 1),
+        digest: inspection.remote?.bundleHash || inspection.remote?.treeRoot || inspection.remote?.sourceCommit || inspection.blockedReason || 'current',
         updateAvailable: inspection.status === 'fast-forward' || inspection.status === 'diverged' || inspection.status === 'blocked',
         payload: inspection,
       };
@@ -975,4 +1032,46 @@ export function createUpstreamWatcher(session, {
       watcher.stop();
     },
   });
+}
+
+/**
+ * Deterministic 3-way merge preview for cleanly mergeable diverged forks (works in browsers,
+ * Workers, and Node with zero `node:*` imports; mirrors `runDeterministicThreeWayMerge` in `@chronolog/pack`).
+ */
+export function previewThreeWayMerge({ base = {}, ours = {}, theirs = {} } = {}) {
+  const allPaths = [...new Set([...Object.keys(base), ...Object.keys(ours), ...Object.keys(theirs)])].sort();
+  const merged = {};
+  const conflicts = [];
+  for (const path of allPaths) {
+    const b = base[path], o = ours[path], t = theirs[path];
+    if (o === t) { if (o !== undefined) merged[path] = o; continue; }
+    if (o === b) { if (t !== undefined) merged[path] = t; continue; }
+    if (t === b) { if (o !== undefined) merged[path] = o; continue; }
+    if (typeof b === 'string' && typeof o === 'string' && typeof t === 'string') {
+      const bl = b.split('\n'), ol = o.split('\n'), tl = t.split('\n');
+      const maxLen = Math.max(bl.length, ol.length, tl.length);
+      const out = [];
+      let conflicted = false;
+      for (let i = 0; i < maxLen; i++) {
+        const bv = bl[i], ov = ol[i], tv = tl[i];
+        if (ov === tv) { if (ov !== undefined) out.push(ov); }
+        else if (ov === bv) { if (tv !== undefined) out.push(tv); }
+        else if (tv === bv) { if (ov !== undefined) out.push(ov); }
+        else {
+          conflicted = true;
+          out.push('<<<<<<< ours');
+          if (ov !== undefined) out.push(ov);
+          out.push('=======');
+          if (tv !== undefined) out.push(tv);
+          out.push('>>>>>>> theirs');
+        }
+      }
+      merged[path] = out.join('\n');
+      if (conflicted) conflicts.push(path);
+    } else {
+      conflicts.push(path);
+      if (o !== undefined) merged[path] = o;
+    }
+  }
+  return { clean: conflicts.length === 0, merged, conflicts };
 }

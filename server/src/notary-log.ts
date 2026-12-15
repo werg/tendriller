@@ -405,7 +405,7 @@ export async function handleStatelessLogRoute(
         }
         if (
           (!page.key && m === 'hasCasNode' && !index.open_readers) ||
-          (['readExportedView', 'proveExportedViewLookup'].includes(m) && args[1] === 'delegation')
+          (['readExportedView', 'proveExportedViewLookup', 'proveExportedViewRange'].includes(m) && args[1] === 'delegation')
         ) {
           if (!req.headers.has('cookie')) {
             denied = json({ error: 'FORBIDDEN' }, 403);

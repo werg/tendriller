@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { openWorkspace, findWorkspace } from './workspace.mjs';
 import { attachPage } from './agent.mjs';
 import { withSession } from './session.mjs';
-import { runGitRemoteHelper } from './source-git.mjs';
+import { runGitRemoteHelper, stageGitRelease } from './source-git.mjs';
 import { publishFromCommit } from './templates.mjs';
 
 const remoteName = process.argv[2] || 'origin';
@@ -53,30 +53,27 @@ async function matchWorkspacePage(workspace, target) {
 }
 
 /**
- * A page URL outside every workspace page: reading it means opening its page log as an anonymous
- * visitor, which the page log does not offer yet (anonymous public read). Fails without fetching.
- */
-/**
  * A page outside the workspace: read its public log without signing in (`openPublicSource`, which
  * verifies what it is served and starts from the page's newest checkpoint). Fetch and clone only;
  * pushing needs a page of the workspace.
  */
-async function withPublicPage(rawUrl, fn) {
+async function withPublicPage(rawUrl, fn, logId) {
   const { openPublicSource } = await import('@tendriller/core/log-public-source');
   let opened;
   try {
-    opened = await openPublicSource(rawUrl);
+    opened = await openPublicSource(rawUrl, logId ? { logId } : {});
   } catch (error) {
     if (error?.code === 'PUBLIC_LOG_PRIVATE') {
       throw Object.assign(new Error(`${clean(rawUrl)} is a private page and not one of this workspace's: ask its owner to grant this agent, then clone from the workspace.`), { code: 'page_private' });
     }
     throw error;
   }
-  try { return await fn(opened.session, { slug: null, workspaceRoot: null, publicRead: true }); } finally { await opened.close(); }
+  try { return await fn(opened.session, { slug: null, workspaceRoot: null, readOnly: true }); } finally { await opened.close(); }
 }
 
 try {
   let activeWorkspaceRoot = null;
+  let activeSlug = null;
   await runGitRemoteHelper({
     remoteName,
     remoteUrl,
@@ -95,24 +92,51 @@ try {
       } catch { /* best-effort */ }
     },
     async onPublish({ session, repo, branch, commitSha }) {
-      if (!activeWorkspaceRoot) throw new Error('Publishing requires a workspace page.');
+      if (!activeWorkspaceRoot || !activeSlug) throw new Error('Publishing requires a workspace page.');
       const workspace = await openWorkspace({ root: activeWorkspaceRoot });
-      const target = (await import('./source-git.mjs')).parseTendrilRemoteUrl(remoteUrl);
-      const slug = await matchWorkspacePage(workspace, target);
-      if (!slug) throw new Error('Cannot publish to a remote that is not in this workspace.');
-      return publishFromCommit(workspace, slug, { session, repo, branch, commitSha });
+      return publishFromCommit(workspace, activeSlug, { session, repo, branch, commitSha });
+    },
+    async onStage({ session, stream, entries }) {
+      await stageGitRelease(session, stream, entries);
     },
     async withTargetSession(target, fn) {
       const root = discoverWorkspaceRoot();
       if (root) {
         const workspace = await openWorkspace({ root });
-        const slug = await matchWorkspacePage(workspace, target);
-        if (slug) {
+        const run = (slug, session) => {
           activeWorkspaceRoot = workspace.root;
-          return withSession(options => attachPage(workspace, slug, options), ({ session }) => fn(session, { slug, workspaceRoot: workspace.root }));
+          activeSlug = slug;
+          return fn(session, { slug, workspaceRoot: workspace.root });
+        };
+        if (target.kind === 'chronolog') {
+          // Ask already-open owners directly. This works when their host is offline and avoids
+          // trusting a URL lookup or matching the page's application ID against a log ID.
+          for (const { slug } of await workspace.pages()) {
+            const attached = await attachPage(workspace, slug).catch(error => {
+              if (error?.code === 'OWNER_UNREACHABLE') return null;
+              throw error;
+            });
+            if (!attached) continue;
+            const found = await withSession(async () => attached, async ({ session }) => {
+              const details = await session.extensions.call('source.meta');
+              if (details?.logId !== target.logId) return false;
+              await run(slug, session);
+              return true;
+            });
+            if (found) return;
+          }
+        } else {
+          const slug = await matchWorkspacePage(workspace, target);
+          if (slug) return withSession(options => attachPage(workspace, slug, options), ({ session }) => run(slug, session));
         }
       }
       if (target.kind === 'url') return withPublicPage(target.url, fn);
+      if (target.kind === 'chronolog' && target.transport === 'https' && target.hostUrl) {
+        return withPublicPage(target.hostUrl, fn, target.logId);
+      }
+      if (target.kind === 'chronolog') {
+        throw Object.assign(new Error(`No running workspace owner holds Chronolog log ${target.logId}. Open its page with the workspace agent, then retry.`), { code: 'chronolog_log_unavailable' });
+      }
       if (!root) {
         throw Object.assign(new Error('No Tendriller workspace found (checked TENDRIL_WORKSPACE, parent folders, and `git config tendril.workspace`). Run from inside a workspace, set TENDRIL_WORKSPACE, or use `tendril git ...`.'), { code: 'workspace_required' });
       }
