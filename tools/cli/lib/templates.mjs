@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assertPageDomain } from './page-domain.mjs';
 import { reportProgress } from './progress.mjs';
+import { traceSpan } from './trace.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
 import { checkReducerModule, liveReducerState, logBindings, logTopics, publishReducers } from './reducer-publish.mjs';
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.mjs';
@@ -613,7 +614,7 @@ async function buildExternalPage(workspace, page, plan) {
 export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, sandbox, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let plan;
-  try { plan = suppliedPlan ?? await pageBuildPlan(workspace, slug, page); }
+  try { plan = suppliedPlan ?? await traceSpan('build:plan', () => pageBuildPlan(workspace, slug, page)); }
   catch (cause) {
     // Fails closed like the build itself: an unprepared page leaves no publishable dist/.
     await rm((await pageSource(workspace.root, slug)).output, { recursive: true, force: true });
@@ -627,7 +628,7 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
   const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.mjs');
   if (sandbox !== false && !target.encrypted && usePortableBuild(plan)) {
     try {
-      const build = await buildPortablePage({ workspaceRoot: workspace.root, plan, context: page, signal });
+      const build = await traceSpan('build:portable', () => buildPortablePage({ workspaceRoot: workspace.root, plan, context: page, signal }));
       return { built: plan.source.output, source: plan.source, context: page, build };
     } catch (err) {
       if (sandbox === true || !['sandbox_runtime_missing', 'sandbox_wasm_artifacts_missing'].includes(err?.code)) throw err;
@@ -681,7 +682,7 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
     };
   }
   const { buildPageDirectory } = await import('./page-derivation.mjs');
-  const { engine } = await buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label });
+  const { engine } = await traceSpan('build:directory', () => buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label }));
   return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true, engine } };
 }
 
@@ -716,7 +717,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
   const setupScript = join(resolved.directory, 'setup.mjs');
   if (existsSync(setupScript)) {
     const setup = await import(pathToFileURL(setupScript).href);
-    return setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis);
+    return traceSpan('init:template-setup', () => setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis));
   }
   if (!domain) {
     throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
@@ -862,15 +863,15 @@ export async function publishWorkspacePage(workspace, slug, { context, plan, sou
     : await importSharedKitModule(workspace.root, 'publish.mjs');
   // A page with a log takes its release as a fact on the log: through the running agent program
   // when there is one, else through a transient native log session opened here.
-  const hasLog = !session && typeof page.host?.request === 'function' && typeof (await page.host.request('/log/page', { signal }))?.logId === 'string';
-  const published = !hasLog ? await publishPage(page, options) : await (async () => {
-    const owned = await attachOrOpenPageSession(workspace, slug, page, { signal });
+  const hasLog = !session && typeof page.host?.request === 'function' && typeof (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId === 'string';
+  const published = !hasLog ? await traceSpan('publish:page', () => publishPage(page, options)) : await (async () => {
+    const owned = await traceSpan('session:attach', () => attachOrOpenPageSession(workspace, slug, page, { signal }));
     try {
-      const res = await publishPage(page, { ...options, session: owned.session });
-      await checkpointSessionIfDue(owned.session, { minDelta: 64 }).catch(() => {});
+      const res = await traceSpan('publish:page', () => publishPage(page, { ...options, session: owned.session }));
+      await traceSpan('checkpoint', () => checkpointSessionIfDue(owned.session, { minDelta: 64 })).catch(() => {});
       return res;
     }
-    finally { await owned.detach(); }
+    finally { await traceSpan('session:detach', () => owned.detach()); }
   })();
   if (derivation && published?.derivation !== derivation) {
     throw failure('publish_provenance_unsupported', `pages/${slug}'s publish.mjs predates source provenance; run tendril workspace upgrade and publish again.`);
@@ -1095,7 +1096,7 @@ export async function publishFromCommit(workspace, slug, { session, repo, branch
 const timed = async (timings, label, run) => {
   const started = performance.now();
   reportProgress({ step: label });
-  try { return await run(); } finally { timings[label] = Math.round(performance.now() - started); }
+  try { return await traceSpan(label, run); } finally { timings[label] = Math.round(performance.now() - started); }
 };
 
 export async function buildAndPublishWorkspacePage(workspace, slug, {
@@ -1117,17 +1118,17 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
     if (!automatic) return publishStandard();
     // A browser-first page has no log yet. Publish its initial bootstrap as before.
     if (!attach) {
-      const connected = typeof page.host?.request === 'function' && (await page.host.request('/log/page', { signal }))?.logId;
+      const connected = typeof page.host?.request === 'function' && (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId;
       if (!connected) return publishStandard();
     }
   }
   const { withSession } = await import('./session.mjs');
-  const attachOwner = attach ?? ((ref, options) => attachOrOpenPageSession(workspace, ref, page, options));
+  const attachOwner = attach ?? ((ref, options) => traceSpan('session:attach', () => attachOrOpenPageSession(workspace, ref, page, options)));
   return withSession(options => attachOwner(slug, options), async ({ session }) => {
     const privacy = await readSessionPrivacyMeta(session);
     if (!needsPrivateRelease(plan, target, privacy)) {
       const result = await publishStandard(session);
-      await checkpointSessionIfDue(session).catch(() => {});
+      await traceSpan('checkpoint', () => checkpointSessionIfDue(session)).catch(() => {});
       return result;
     }
     if (sandbox === true && privacy.privateLog)

@@ -2,6 +2,13 @@ import { readdir, readFile } from 'node:fs/promises';
 import { preparePublication, publishPageRelease } from '@tendriller/core/publication';
 import { refuseLinkKey } from './helpers/public-links.mjs';
 
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
+const traceSpan = (name, run) => {
+  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  return tracer ? tracer.span(name, run) : run();
+};
+
 /**
  * Publish the built files under `root` as the page's release on `branch` (default `main`): the
  * host stores the files it does not hold yet, then the release is a `release` fact on the page's
@@ -22,9 +29,9 @@ export async function publishPage(context, { root, session, derivation, branch }
       else if (item.isFile()) entries.push({ path, bytes: new Uint8Array(await readFile(new URL(item.name, base))) });
     }
   }
-  await visit(root);
+  await traceSpan('publish:read-files', () => visit(root));
   refuseLinkKey(entries, context.page.pageUrl);
-  const { files, assets, treeRoot } = await preparePublication(entries);
+  const { files, assets, treeRoot } = await traceSpan('publish:prepare', () => preparePublication(entries));
   const { uploaded, version = null } = await publishPageRelease({
     request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}),
   });

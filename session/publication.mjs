@@ -58,6 +58,13 @@ export const RELEASE_UPLOAD_BYTES = 5 * 1024 * 1024;
 /** Maximum files per release-file upload request so each DO/R2 round-trip completes well below edge timeouts. */
 export const RELEASE_UPLOAD_MAX_FILES = 20;
 
+// A phase of a publication, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it
+// is when no tracer is installed (every normal run), else timed and nested by the tracer.
+const traceSpan = (name, run) => {
+  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  return tracer ? tracer.span(name, run) : run();
+};
+
 /** A release's files as the page log keeps them: keyed by path. */
 export const releaseFileRecord = files => Array.isArray(files)
   ? Object.fromEntries(files.map(({ path, hash, size, type }) => [path, { hash, size, type }]))
@@ -71,12 +78,12 @@ export const releaseFileRecord = files => Array.isArray(files)
  */
 export async function uploadReleaseAssets(request, files, assets) {
   const types = new Map(files.map(f => [f.hash, f.type]));
-  const { missing = [] } = await request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } });
+  const { missing = [] } = await traceSpan('publish:assets-probe', () => request('/log/assets', { method: 'POST', body: { have: assets.map(a => a.hash) } }));
   const wanted = new Set(missing);
   let batch = [], bytes = 0, uploaded = 0;
   const flush = async () => {
     if (batch.length === 0) return;
-    await request('/log/assets', { method: 'POST', body: { assets: batch } });
+    await traceSpan('publish:assets-upload', () => request('/log/assets', { method: 'POST', body: { assets: batch } }));
     uploaded += batch.length; batch = []; bytes = 0;
   };
   for (const asset of assets) {
@@ -100,7 +107,7 @@ export async function uploadReleaseAssets(request, files, assets) {
  */
 export async function publishPageRelease({ request, session, files, assets, treeRoot, entry = 'index.html', branch }) {
   const uploaded = await uploadReleaseAssets(request, files, assets);
-  const page = await request('/log/page');
+  const page = await traceSpan('publish:log-probe', () => request('/log/page'));
   if (page?.logId === null || page?.logId === undefined) {
     const { version } = await request('/log/bootstrap-release', {
       method: 'POST', body: { ...(branch ? { branch } : {}), entry, files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })), treeRoot },
@@ -110,7 +117,7 @@ export async function publishPageRelease({ request, session, files, assets, tree
   if (typeof session?.publishRelease !== 'function') {
     throw Object.assign(Error('This page has a log: publish through its session (start tendril agent run, or publish from the attached CLI).'), { code: 'OWNER_UNREACHABLE' });
   }
-  await session.publishRelease({ branch: branch ?? 'main', treeRoot, entry, files: releaseFileRecord(files) });
+  await traceSpan('publish:release', () => session.publishRelease({ branch: branch ?? 'main', treeRoot, entry, files: releaseFileRecord(files) }));
   return { branch: branch ?? 'main', treeRoot, uploaded };
 }
 

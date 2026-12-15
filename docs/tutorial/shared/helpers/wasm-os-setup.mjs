@@ -24,6 +24,13 @@ import {
 import { sharedOsImage } from './shared-os-image.mjs';
 import { extractLibZip, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds } from './kit-content.mjs';
 
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
+const traceSpan = (name, run) => {
+  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  return tracer ? tracer.span(name, run) : run();
+};
+
 function tryWasmOsArtifact(wasmOsDir, name) {
   try { return wasmOsArtifact(wasmOsDir, name); } catch { return null; }
 }
@@ -419,16 +426,16 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
   const drive = typeof spec.drive === 'string' && spec.drive.trim() ? spec.drive.trim() : 'vfs';
   const bindings = () => app.session.authority?.latest().registers.bindings;
-  const std = await seedStandardModules(app.cas);
+  const std = await traceSpan('sandbox:std-modules', () => seedStandardModules(app.cas));
 
   // 1. Bind `vfs` drive topic if not already bound.
   if (!bindings()?.has(drive)) {
-    const bound = await app.session.bindTopic({
+    const bound = await traceSpan('sandbox:bind-drive', () => app.session.bindTopic({
       domain,
       topic: drive,
       module: std['chronolog/vfs'],
       imports: std,
-    });
+    }));
     if (!bound.ok) throw new Error(`VFS_BIND_FAILED:${drive}:${bound.code ?? 'refused'}`);
   }
 
@@ -437,22 +444,22 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   for (const t of declaredTopics) {
     if (typeof t !== 'string' || !t || bindings()?.has(t)) continue;
     if (t === 'source' || t.startsWith('source/')) {
-      await ensureSourceRepoTopic(app, { topic: t, domain, allowPublicPush: true });
+      await traceSpan('sandbox:bind-source', () => ensureSourceRepoTopic(app, { topic: t, domain, allowPublicPush: true }));
     } else if (t === 'db' || t.startsWith('db/')) {
-      const bound = await app.session.bindTopic({ domain, topic: t, module: std['chronolog/sql'], imports: std });
+      const bound = await traceSpan('sandbox:bind-db', () => app.session.bindTopic({ domain, topic: t, module: std['chronolog/sql'], imports: std }));
       if (!bound.ok) throw new Error(`SQL_BIND_FAILED:${t}:${bound.code ?? 'refused'}`);
     }
   }
 
   // 3. Seed starter directories and files on the VFS drive.
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
-  await ensureVfsDirs(app, dirs, { vfsTopic: drive, domain });
+  await traceSpan('sandbox:dirs', () => ensureVfsDirs(app, dirs, { vfsTopic: drive, domain }));
   if (Array.isArray(spec.seed) && spec.seed.length > 0) {
-    await seedVfsFiles(app, spec.seed, { vfsTopic: drive, domain });
+    await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, spec.seed, { vfsTopic: drive, domain }));
   }
 
   // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.
-  const { topic, wasmOsDir } = await ensureWasmOsTopic(app, {
+  const { topic, wasmOsDir } = await traceSpan('sandbox:os-topic', () => ensureWasmOsTopic(app, {
     name,
     domain,
     drive,
@@ -464,7 +471,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     callerDir,
     host,
-  });
+  }));
 
   // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
   //    not OS policy: each request's owner approves it in their own tab (helpers/http-egress.mjs).
@@ -487,7 +494,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
           input: { packages: {}, remove: [], expected: {}, policy },
         }],
       });
-      const done = await op.materialized();
+      const done = await traceSpan('sandbox:policy-materialized', () => op.materialized());
       if (done.outcome !== 'accepted') throw new Error(`SANDBOX_POLICY_FAILED:${done.rejectionCode ?? 'refused'}`);
     }
   }
@@ -498,7 +505,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const { jobDescriptors } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const jobs = jobDescriptors(app.session.authority?.latest().registers.bindings?.get(topic)?.config);
   if (apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs')) {
-    registeredApps = await ensureProcTreeTopic(app, {
+    registeredApps = await traceSpan('sandbox:proc-tree', () => ensureProcTreeTopic(app, {
       topic: 'procs',
       domain,
       apps,
@@ -507,13 +514,13 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
       allowPublicWrite: spec.allowPublicWrite !== false,
       ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
       ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),
-    });
+    }));
   }
 
   // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):
   // members decide by their role (`writer` holds `decide`); guests only by the page's `decider` grant
   if (spec.derivationDeciders !== undefined) await setGuestDeciders(app, spec.derivationDeciders?.guests ?? 'none');
 
-  await app.sync();
+  await traceSpan('sandbox:sync', () => app.sync());
   return { topic, drive, domain, registeredApps };
 }

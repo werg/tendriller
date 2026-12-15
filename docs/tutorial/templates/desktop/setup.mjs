@@ -9,6 +9,13 @@ import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.mjs';
 import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.mjs';
 
+// A phase of the Desktop's setup, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as
+// it is when no tracer is installed (every normal run), else timed and nested by the tracer.
+const traceSpan = (name, run) => {
+  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  return tracer ? tracer.span(name, run) : run();
+};
+
 const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [
   ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
@@ -94,9 +101,9 @@ export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
 
 // `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
-  const prepared = await prepareHost(context, { definition });
-  const data = await initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid });
-  if (data.dataInitialized) await setUpDesktop(context);
+  const prepared = await traceSpan('init:prepare-host', () => prepareHost(context, { definition }));
+  const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid }));
+  if (data.dataInitialized) await traceSpan('init:desktop', () => setUpDesktop(context));
   return { ...prepared, ...data };
 }
 
@@ -104,27 +111,27 @@ async function setUpDesktop(context) {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
   try {
     const app = owner.app;
-    const { registeredApps } = await provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
+    const { registeredApps } = await traceSpan('desktop:sandbox', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, {
       callerDir: import.meta.dirname,
       // The host's one shared copy of the OS image: the page stores and uploads none of it
       host: context.host,
-    });
+    }));
     const { bindOsServices } = await importWasmOs('os.mjs', { callerDir: import.meta.dirname });
     const bindings = app.session.authority.latest().registers.bindings;
     const mail = bindings.has('mail') ? null : 'mail';
     const sudo = bindings.has('sudo') ? null : 'sudo';
-    if (mail || sudo) await bindOsServices(app, { name: 'desktop', mail, sudo, ...DESKTOP_SUDO });
+    if (mail || sudo) await traceSpan('desktop:os-services', () => bindOsServices(app, { name: 'desktop', mail, sudo, ...DESKTOP_SUDO }));
     // Guests of a page that takes guest writes decide derivations too (their runs count for
     // trusting readers): the owner opts them in
     const guestWho = guestsOf(app)?.who ?? null;
-    if (guestWho !== null) await setGuestDeciders(app, guestWho);
+    if (guestWho !== null) await traceSpan('desktop:guest-deciders', () => setGuestDeciders(app, guestWho));
     // The notebook kernel (`python3 -u -m chronolog_kernel`) runs on the OS's CPython process
     // program: the same descriptor, packages and per-input budget as `python` in a terminal.
     const python = bindings.get('os/desktop')?.config?.jobs?.python3;
     const pythonDescriptor = typeof python === 'string' ? python : python?.descriptor;
     if (typeof pythonDescriptor === 'string') registeredApps.push({ name: 'python-kernel', kind: 'kernel', descriptorRef: pythonDescriptor });
     if (registeredApps.length > 0) {
-      const op = await app.submit({
+      const op = await traceSpan('desktop:register-apps', () => app.submit({
         domain: 'os',
         operationId: `wm.registerApps.${globalThis.crypto.randomUUID()}`,
         updates: registeredApps.map(reg => ({
@@ -132,10 +139,10 @@ async function setUpDesktop(context) {
           command: 'registerApp',
           input: { command: 'registerApp', arguments: reg },
         })),
-      });
-      await op.materialized();
+      }));
+      await traceSpan('desktop:register-apps-materialized', () => op.materialized());
     }
-    await app.sync();
+    await traceSpan('desktop:sync', () => app.sync());
   } finally {
     await owner.close();
   }

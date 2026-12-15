@@ -17,6 +17,13 @@ import { branchExtensions, releaseFileRecord, uploadReleaseAssets } from '@tendr
 import { pageSession } from '@tendriller/core/page-session';
 import { logPeerExtensions, nativePeerHandles } from '@tendriller/core/log-peers';
 
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
+const traceSpan = (name, run) => {
+  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  return tracer ? tracer.span(name, run) : run();
+};
+
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
 function attachAccess(policy) {
   const caps = policy?.capabilities;
@@ -117,7 +124,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
     const kept = context.readPrivate ? await context.readPrivate('fork-seed.json', true).catch(() => null) : null;
     // The agent is a member like any device: its session links peers over Werift (Node has no RTCPeerConnection)
     const { createNativePeerConnection } = await import('@chronolog/peer-session/webrtc-native');
-    opened = await openLogPage({
+    opened = await traceSpan('session:open', async () => openLogPage({
       peers: { createPeerConnection: configuration => createNativePeerConnection(configuration) },
       base: new URL(context.page.pageUrl.endsWith('/') ? context.page.pageUrl : `${context.page.pageUrl}/`).href,
       store,
@@ -135,7 +142,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       signal: context.signal,
       ...(definition ? { definition } : {}),
       ...agentPageRoutes(context),
-    });
+    }));
   } catch (error) {
     await store.close?.();
     throw error;
@@ -198,15 +205,15 @@ export async function openNativePage(context, { definition, imports, topics, pri
     control: publicationControl(context, definition, app),
     /** Serve the session to an attached terminal under its binding's policy. */
     attach: (port, policy) => serveLogApplication(app, port, { access: attachAccess(policy), extensions: served }),
-    close: () => closing ??= (async () => {
+    close: () => closing ??= traceSpan('session:close', async () => {
       stopRoles();
       stopNotices?.();
       rtc.close();
       links.close();
       await owned.close?.().catch(() => {});
       // The open's housekeeping (roles, Home, central access) lands before the agent lets go
-      await opened.background;
-      try { await app.close(); } finally { await store.close?.(); }
-    })(),
+      await traceSpan('session:close:background', () => opened.background);
+      try { await traceSpan('session:close:app', () => app.close()); } finally { await store.close?.(); }
+    }),
   };
 }
