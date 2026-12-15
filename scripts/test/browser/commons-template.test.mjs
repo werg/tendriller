@@ -44,6 +44,36 @@ const SETUP_BOUND_MS = 900_000;
 const SCENARIO_MS = 600_000;
 const { say, step, limit, current } = steps('commons');
 
+const BOB = Object.freeze({
+  // Deliberately non-plain (contains `:` and `@`) to exercise SHA-256 principal hashing in recognize().
+  account: 'acct:bob@example.test',
+  email: 'bob@example.test',
+  token: 'tendriller-local-bob-e2e-session',
+});
+
+setGlobalDispatcher(createLocalDispatcher());
+
+async function chronologArchives() {
+  const out = {};
+  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
+    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
+    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
+  }
+  return out;
+}
+
+async function seedGuestAccount(accounts, user) {
+  const now = Date.now();
+  await accounts.batch([
+    accounts.prepare('INSERT INTO accounts (id, created_at, email, plan) VALUES (?, ?, ?, ?)').bind(user.account, now, user.email, 'free'),
+    accounts.prepare('INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind('github', `sub-${user.account}`, user.account, 'bob-guest', user.email, now),
+    accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', `sub-${user.account}`, user.email),
+    accounts.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+      .bind(sha256(user.token), user.account, now, now + 86_400_000),
+  ]);
+}
+
 async function world(directory) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
