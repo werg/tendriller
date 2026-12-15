@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
-import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage } from '../lib/os-images.mjs';
 
@@ -243,8 +243,21 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   try {
     if (encrypted) app.session.setGroupKey(group, 1, key);
     await app.sync();
+    const groups = [];
+    if (encrypted) {
+      // The page open already bound the drive and database.
+      const std = await seedStandardModules(app.cas);
+      const initial = await app.session.bindTopics(['vfs', 'db'].map(topic => ({
+        topic, domain: 'os', imports: std, module: std[topic === 'db' ? 'chronolog/sql' : 'chronolog/vfs'],
+      })));
+      assert.ok(initial.every(result => result.ok));
+      const bind = app.session.bindTopics.bind(app.session);
+      app.session.bindTopics = params => { groups.push(params.map(p => p.topic)); return bind(params); };
+    }
     const host = { async request() { return { images: [{ root: image, admitted: true, state: 'complete' }] }; } };
     const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR, host }));
+    if (encrypted) assert.ok(groups.some(group => group.includes('os/desktop') && group.includes('source/desktop')),
+      'a new Desktop binds its repository with the OS');
     assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
     const kitSent = sent.filter(node => kitNodes.has(node.hash));
     assert.deepEqual(kitSent.map(node => node.hash), [], 'no node of the kit\'s content is sent');
