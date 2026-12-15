@@ -30,9 +30,11 @@ export function encodeSharedFrames(nodes) {
 export const FILL_BYTES = 32 * 1024 * 1024;
 /** Nodes per fill call: the host takes at most SHARED_BATCH_NODES (64) a call (server/src/shared-content.ts). */
 export const FILL_NODES = 64;
+/** A fill says how far it got at least this often: a local host can take minutes to store an image. */
+export const FILL_PROGRESS_MS = 10_000;
 
 /** Send `cas`'s nodes of `root` to `service` until it holds the root whole; returns the nodes sent. */
-export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {} } = {}) {
+export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {}, progressMs = FILL_PROGRESS_MS } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
   const send = async nodes => {
     const response = await fetcher(url, { method: 'POST', body: encodeSharedFrames(nodes), headers: { 'Content-Type': 'application/octet-stream' } });
@@ -42,6 +44,8 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
   };
   let answer = await send([]);
   let sent = 0;
+  const started = Date.now();
+  let shown = started;
   for (let rounds = 0; answer.state !== 'complete'; rounds++) {
     if (rounds > 100_000) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
     // The host takes at most 64 MiB and 64 nodes a call: send at most FILL_NODES nodes and FILL_BYTES; what is not sent
@@ -59,7 +63,10 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
     }
     answer = await send(nodes);
     sent += nodes.length;
-    if (rounds % 20 === 0) log(`${root}: ${sent} nodes sent`);
+    if (Date.now() - shown >= progressMs) {
+      log(`${root}: ${sent} nodes sent (${Math.round((Date.now() - started) / 1000)} s)`);
+      shown = Date.now();
+    }
   }
   return sent;
 }
@@ -85,7 +92,10 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
   const filled = [];
   for (const exceptions of lacking.length > 0 ? OS_IMAGE_PROFILES : []) {
     if (filled.length === lacking.length) break;
+    const hashing = Date.now();
+    log(`Hashing this checkout's ${exceptions ?? 'base'} OS image…`);
     const image = await osImage({ exceptions });
+    if (image !== null) log(`Hashed the ${exceptions ?? 'base'} OS image in ${Math.round((Date.now() - hashing) / 1000)} s`);
     if (image === null) { log('No OS image (@chronolog/wasm-os-nixpkgs) is installed here'); break; }
     const root = image.ref.slice('cas:sha256-'.length);
     if (!lacking.includes(root)) continue;
