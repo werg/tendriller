@@ -69,3 +69,10 @@ test('predeploy check rejects missing identity, different source and dirty check
   f.put('uncommitted.txt', 'local edit');
   assert.throws(f.check, /clean artifact-job checkpoint/);
 });
+
+test('performance checks use the sealed release without rebuilding the measured files', () => {
+  const workflow = readFileSync(resolve(import.meta.dirname, '../../.github/workflows/service.yml'), 'utf8');
+  const job = workflow.split('\n  performance:\n')[1].split(/\n  [\w-]+:\n/)[0];
+  assert.match(job, /name: public-packages[\s\S]+node scripts\/deployment-bundle\.mjs[\s\S]+TENDRILLER_EXPECTED_MANIFEST_SHA256[\s\S]+npm run bench:log-service/);
+  assert.doesNotMatch(job, /npm run build\b/);
+});
