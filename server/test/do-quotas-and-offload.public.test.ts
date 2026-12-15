@@ -111,3 +111,27 @@ it('constructs the authorized Home overview from a synced D1 summary without pag
     } finally { t.env.TENDRIL = original; }
   });
 });
+
+it('a warm log transaction reads only the current manifest and sees another writer replace or delete a body', async () => {
+  const calls: string[] = [];
+  const files = {
+    get: (name: string) => { calls.push(name); return env.FILES.get(name); },
+    put: env.FILES.put.bind(env.FILES),
+    delete: env.FILES.delete.bind(env.FILES),
+  };
+  const tid = crypto.randomUUID();
+  const writer = createPureR2LogStore(env, tid);
+  const reader = createPureR2LogStore({ ...env, FILES: files } as unknown as Env, tid);
+  const body = new Uint8Array(8192).fill(13);
+  await writer.put('head', body);
+  const first = await reader.get('head');
+  expect(first).toEqual(body);
+  first![0] = 77;
+  calls.length = 0;
+  expect(await reader.get('head')).toEqual(body);
+  expect(calls).toEqual([`t/${tid}/log-store/manifest`]);
+  await writer.put('head', body.fill(21));
+  expect(await reader.get('head')).toEqual(body);
+  await writer.delete!('head');
+  expect(await reader.get('head')).toBeNull();
+});
