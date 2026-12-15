@@ -31,8 +31,12 @@ export function encodeSharedFrames(nodes) {
   return out;
 }
 
-/** Node bytes per fill call, framing included: under the host's 32 MiB a call. */
-export const FILL_BYTES = 24 * 1024 * 1024;
+/**
+ * Node bytes per fill call, framing included (the host takes 32 MiB). A Worker may run the
+ * FILL_CONCURRENCY calls in one isolate, whose memory is 128 MB: each holds its body (stored as
+ * its pack, not copied), so 4 calls of 8 MiB hold about 32 MiB together.
+ */
+export const FILL_BYTES = 8 * 1024 * 1024;
 /** Nodes per fill call: the host takes at most SHARED_BATCH_NODES (1024) a call (server/src/shared-content.ts). */
 export const FILL_NODES = 1024;
 /** Attempts per fill call before a busy, restarting or unreachable host fails the fill. */

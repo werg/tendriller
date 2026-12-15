@@ -90,7 +90,7 @@ export async function handleSharedContent(req: Request, env: Env, path: string, 
   if (body.byteLength > MAX_UPLOAD_BYTES) return errorResponse(413, 'shared_upload_too_large', `At most ${MAX_UPLOAD_BYTES} bytes per call.`, undefined, NO_STORE);
   let nodes: { hash: string; bytes: Uint8Array }[];
   try { nodes = decodeSharedFrames(body); } catch { return errorResponse(400, 'shared_frames_invalid', 'Expected frames of hash (32 bytes), length (u32 BE) and node bytes.', undefined, NO_STORE); }
-  try { return json(await sendSharedNodes(env, hash, nodes, { advance: new URL(req.url).searchParams.get('advance') !== '0' }), 200, NO_STORE); }
+  try { return json(await sendSharedNodes(env, hash, nodes, { advance: new URL(req.url).searchParams.get('advance') !== '0', frames: body }), 200, NO_STORE); }
   catch (error) { if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message, undefined, NO_STORE); throw error; }
 }
 
@@ -100,12 +100,13 @@ export async function sharedRootStatus(env: Env, root: string): Promise<{ root: 
 }
 
 /** `put_shared_content`: take nodes of admitted `root` and say what it still lacks. */
-export async function sendSharedNodes(env: Env, root: string, nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[], { advance = true } = {}) {
+export async function sendSharedNodes(env: Env, root: string, nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[],
+  { advance = true, frames }: { advance?: boolean; frames?: Uint8Array } = {}) {
   if (!releaseImageRoots().has(root)) throw new HttpError(403, 'shared_root_not_admitted', 'This host\'s release does not admit that image. An operator admits an image with the release that ships it.');
   if (nodes.length > SHARED_BATCH_NODES) throw new HttpError(413, 'shared_upload_too_large', `At most ${SHARED_BATCH_NODES} nodes per call.`);
   await requireWritesOpen(env);
   const record = await admitSharedRoot(env, root);
-  const put = await putSharedNodes(env, root, nodes);
+  const put = await putSharedNodes(env, root, nodes, Date.now(), { frames });
   // Calls in flight at once skip the walk (`advance=0`); the uploader then asks once
   if (!advance) return { root, ...put, state: record.state, missing: [] };
   return { root, ...put, ...await advanceSharedRoot(env, root) };
