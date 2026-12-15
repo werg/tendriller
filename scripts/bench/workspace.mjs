@@ -118,7 +118,8 @@ export async function prepareWorld({ root, directory, port, pages, log = console
       }
       // `aroundPage` wraps each page's creation (scripts/bench/desktop-create.mjs measures it)
       const { page, publication } = await aroundPage(slug, SERVICE, async () => {
-        const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', ...(template === 'notes' ? ['--agent-handle', `bench-${slug}`] : [])]);
+        // Each page its own agent handle: a workspace's handles are distinct
+        const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
         // Browser-first: the owner's first browser creates the page's data (no agent program needed to admit it).
         await setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
         return { page, publication: await setup(['deploy', slug]) };
