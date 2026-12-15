@@ -125,3 +125,67 @@ test('a separate origin verifies a passkey for one exact merge and consumes the 
   assert.equal((await repo.mainApproval()).recovery, next);
   assert.equal(await repo.resolve('main'), review.head);
 });
+
+test('Team Home receives the release report while only the paired device stages and signs', { timeout: 90000 }, async t => {
+  const { dashboardServer, dashboardAction } = await import('../../release-dashboard.mjs');
+  const { releaseFixture, members, policy } = await import('../helpers/release-fixture.mjs');
+  const f = await releaseFixture(t);
+  const teamHomeOrigin = 'https://team.example';
+  const context = { client: f.first, host: f.host, signer: members[0], pin: { ...f.pin, policy, teamSlug: 'tendriller', teamHomeOrigin,
+    targets: { staging: 'https://staging.example' } }, bytes: f.bytes, transport: f.transport, homeFolder: f.dir,
+    fetcher: async () => Response.json({ serviceOrigin: 'https://staging.example', build: { sourceCommit: f.commitSha } }) };
+  const token = randomBytes(18).toString('base64url');
+  const server = dashboardServer(context, token);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const post = (from, secret) => fetch(origin + '/review', { method: 'POST', headers: { origin: from, authorization: 'Bearer ' + secret }, body: '{}' });
+  assert.equal((await post(teamHomeOrigin, token)).status, 403);
+  assert.equal((await post(origin, 'wrong')).status, 403);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const home = await browser.newPage();
+  const report = await readFile(new URL('../../../docs/tutorial/templates/home/release-report.mjs', import.meta.url), 'utf8');
+  await home.route(teamHomeOrigin + '/**', route => route.fulfill({ contentType: 'text/html',
+    body: '<!doctype html><body><script type="module">' + report.replace('http://127.0.0.1:8792', origin) +
+      ';mountTeamReleases(document.body,"tendriller")</script></body>' }));
+  await home.goto(teamHomeOrigin);
+  const popup = home.waitForEvent('popup');
+  await home.getByText('Connect release console').click();
+  const device = await popup;
+  device.setDefaultTimeout(10000);
+  device.on('dialog', dialog => dialog.accept());
+  await device.getByLabel('Pairing code').fill(token);
+  await device.getByRole('button', { name: 'Connect', exact: true }).click();
+  await home.getByText('Host reports this commit').waitFor({ timeout: 12000 });
+  assert.equal((await home.content()).includes(token), false);
+  await device.getByText('Stage candidate').click();
+  await device.getByText('Waiting for builders').waitFor();
+  const { candidateId } = await f.first.candidateStatus(f.commitSha);
+  for (const builder of [f.builder1, f.builder2]) {
+    await builder.session.sync();
+    for (const item of f.entries) await builder.recordBuild({ commitSha: f.commitSha, candidateId, key: item.key,
+      artifactHash: item.sha256 ?? item.treeRoot.slice(11) });
+  }
+  await device.getByText('Refresh').click();
+  await device.getByText('Publish staging', { exact: true }).waitFor();
+  const save = async label => {
+    const download = device.waitForEvent('download');
+    await device.getByText(label, { exact: true }).click();
+    return (await download).path();
+  };
+  const draftFile = await save('Download draft');
+  await device.locator('#draft').setInputFiles(draftFile);
+  const voteFile = await save('Sign and download vote');
+  const draft = JSON.parse(await readFile(draftFile, 'utf8'));
+  const other = await dashboardAction({ ...context, client: f.second, signer: members[1] },
+    { action: 'sign', stream: 'staging', draft, candidate: candidateId });
+  await device.locator('#votes').setInputFiles([
+    { name: 'one.json', mimeType: 'application/json', buffer: await readFile(voteFile) },
+    { name: 'two.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(other.value)) },
+  ]);
+  await device.getByText('Publish and verify').click();
+  await home.getByText('Publication verified').waitFor({ timeout: 12000 });
+  await assert.rejects(dashboardAction(context, { action: 'approve', candidate: 'stale' }), /Candidate changed/);
+});

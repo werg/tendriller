@@ -1,21 +1,12 @@
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { releaseAction } from '../release-console.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { LogApplicationSession, MemoryBytesStore, signMLDSA65Sync, createLogIdentity } from '@chronolog/peer-session';
-import { openLogServiceHost, createLogServiceHandler } from '@chronolog/peer-session/log-service';
-import { ReleaseChannelClient } from '@chronolog/pack';
-import { releaseEntries, verifyDeployment } from '../release-channel.mjs';
-import { bootstrapAuthority, releasePolicy, prepareCut, signReviewedCut, publishReviewedCut } from '../release-authority.mjs';
-
-const key = signer => signer.publicKeyHex;
-const members = Array.from({ length: 6 }, () => createLogIdentity());
-const approval = createLogIdentity();
-const offline = createLogIdentity();
-const policy = { mergeRecovery: key(offline), mergeServer: approval.publicKeyHex, maintainers: members.slice(0, 3).map(key), builders: members.slice(3, 5).map(key), reviewers: [key(members[5])] };
+import { admitPrincipal, signMLDSA65Sync, createLogIdentity } from '@chronolog/peer-session';
+import { verifyDeployment } from '../release-channel.mjs';
+import { planRotation, rotateMaintainer, releasePolicy, prepareCut, signReviewedCut, publishReviewedCut } from '../release-authority.mjs';
+import { releaseFixture, members, policy, key, offline } from './helpers/release-fixture.mjs';
 
 test('release authority requires separate keys for builders, reviewers and maintainers', () => {
   assert.throws(() => releasePolicy({ ...policy, mergeRecovery: policy.mergeServer }), /distinct/);
@@ -26,53 +17,17 @@ test('release authority requires separate keys for builders, reviewers and maint
 });
 
 test('independent signing devices approve one candidate and clients verify its published production cut', { timeout: 90000 }, async t => {
-  const host = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const genesis = await bootstrapAuthority(host, members[0], policy, new MemoryBytesStore());
-  const apps = [];
-  t.after(async () => { for (const app of apps) await app.close(); });
-  for (const identity of members) apps.push(await LogApplicationSession.open({
-    genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-  }));
-  const clients = apps.map(app => new ReleaseChannelClient(app));
-  const [first, second, , builder1, builder2, reviewer] = clients;
-  const tree = Buffer.from('tree:v1');
-  const hash = await apps[0].cas.put(tree, [], 'public');
-  await apps[0].session.publishContent([hash]);
-  const raw = Buffer.from('tree ' + createHash('sha1').update(tree).digest('hex') +
-    '\nauthor Release <release@example.test> 1760000000 +0000\ncommitter Release <release@example.test> 1760000000 +0000\n\nRelease\n');
-  const commitSha = createHash('sha1').update(`commit ${raw.length}\0`).update(raw).digest('hex');
-  const commit = { sha: commitSha, raw: raw.toString('base64'), treeHash: '1'.repeat(64), files: 1, bytes: tree.length,
-    treeRef: { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: tree.length, mediaType: 'application/vnd.chronolog.source-tree+json' } };
-  const write = async input => (await (await apps[0].submit({ updates: [{ topic: 'source', input }] })).materialized()).outcome;
-  const from = 'refs/heads/proposal';
-  const ref = 'refs/heads/main';
-  const push = { action: 'push', ref, expectedOldSha: null, newSha: commitSha, commits: [commit] };
-  assert.equal(await write(push), 'rejected');
-  assert.equal(await write({ ...push, ref: from }), 'accepted');
-  const { message } = await apps[0].query('source', { kind: 'mergeReview', from, topic: 'source', author: key(members[0]) });
-  const issued = Date.now();
-  const signature = Buffer.from(signMLDSA65Sync(approval.signingSeed, Buffer.from(message + ':' + issued))).toString('hex');
-  assert.equal(await write({ action: 'mergeMain', ref, from, issued, message, signature }), 'accepted');
-  await apps[0].sync();
-  const bytes = Buffer.from(JSON.stringify({ format: 'tendriller-core-release', source_commit: commitSha, version: '1.0.0',
-    artifacts: ['first-app', 'session', 'sea-linux-x64'].map((role, i) => ({
-      role, file: role + '.tgz', sha256: String(i).repeat(64),
-      url: `https://github.com/werg/tendriller/releases/download/source-${commitSha}/${role}.tgz`,
-    })) }));
-  const entries = releaseEntries(bytes);
-  const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
-  const pin = { logId: genesis.logId, logUrl: 'https://channel.example/_tendril/log' };
-  const transport = { fetcher: (input, init) => handler(new Request(input, init)) };
-  const dir = await mkdtemp(join(tmpdir(), 'release-console-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { host, genesis, apps, clients, first, second, builder1, builder2, reviewer, commitSha, dir, bytes, entries, pin, transport } = await releaseFixture(t);
   const messages = [];
   const run = (action, stream, files = [], index = 0, confirm = async phrase => messages.push(phrase)) =>
     releaseAction({ client: clients[index], signer: members[index], host, pin: { ...pin, policy }, bytes,
-      action, stream, files, confirm, transport, report: line => messages.push(line) });
+      action, stream, files, confirm, transport, homeFolder: dir, report: line => messages.push(line) });
   await run('status', 'staging');
   assert.match(messages.at(-1), /staged entries differ/);
   await assert.rejects(run('stage', 'staging', [], 0, async () => { throw Error('Cancelled'); }), /Cancelled/);
   await run('stage', 'staging');
+  await assert.rejects(run('attest', 'staging'), /enrolled builder/);
+  await assert.rejects(run('attest', 'staging', [], 3), /manifest.json|Deployment manifest SHA-256 mismatch/);
   await run('status', 'staging');
   assert.match(messages.at(-1), /0\/2 matching builds/);
   await assert.rejects(run('approve', 'production'), /matching builds/);
@@ -81,7 +36,7 @@ test('independent signing devices approve one candidate and clients verify its p
   await assert.rejects(prepareCut(first, review, 'production', Date.now()), /eligible/);
   for (const client of [builder1, builder2]) {
     await client.session.sync();
-    for (const item of entries) await client.recordBuild({ commitSha, candidateId, key: item.key, artifactHash: item.sha256 });
+    for (const item of entries) await client.recordBuild({ commitSha, candidateId, key: item.key, artifactHash: item.sha256 ?? item.treeRoot.slice(11) });
   }
   await assert.rejects(prepareCut(first, { ...review, policy: { ...policy, mergeServer: createLogIdentity().publicKeyHex } }, 'staging', Date.now()), /source approval/);
   const stage = await prepareCut(first, review, 'staging', Date.now());
@@ -128,4 +83,29 @@ test('independent signing devices approve one candidate and clients verify its p
   const rotated = await prepareCut(second, { ...review, policy: { ...policy, ...next } }, 'production', Date.now());
   assert.equal(rotated.viewRoot, verified.viewRoot);
   assert.equal((await second.session.query('source', { kind: 'mainApproval' })).owner, key(members[1]));
+
+  const replacement = createLogIdentity();
+  const current = { ...pin, policy: { ...policy, ...next } };
+  const change = { remove: key(members[0]), add: key(replacement) };
+  await assert.rejects(planRotation(second, current, change), /Admit/);
+  await admitPrincipal(host, genesis.logId, { admitter: members[1], principalHex: key(replacement), role: 'admin' });
+  const proposal = await planRotation(second, current, change);
+  const oldVotes = await Promise.all([1, 2].map(i => rotateMaintainer(clients[i], current, members[i], proposal)));
+  await assert.rejects(rotateMaintainer(second, current, members[1], proposal, [oldVotes[0], oldVotes[0]]), /quorum/);
+  const newPolicy = await rotateMaintainer(second, current, members[1], proposal, oldVotes);
+  await assert.rejects(planRotation(second, current, change), /policy|quorum/);
+  const freshReview = { ...review, policy: newPolicy, candidateId: (await second.candidateStatus(commitSha)).candidateId };
+  assert.notEqual(freshReview.candidateId, candidateId);
+  await assert.rejects(prepareCut(second, freshReview, 'staging', Date.now()), /eligible/);
+  for (const builder of [builder1, builder2]) {
+    await builder.session.sync();
+    for (const item of entries) await builder.recordBuild({ commitSha, candidateId: freshReview.candidateId, key: item.key,
+      artifactHash: item.sha256 ?? item.treeRoot.slice(11) });
+  }
+  const fresh = await prepareCut(second, freshReview, 'staging', Date.now());
+  assert.equal(fresh.authoritySeq, 1);
+  await assert.rejects(signReviewedCut(first, freshReview, fresh, members[0]), /enrolled/);
+  const newVotes = await Promise.all([1, 2].map(i => signReviewedCut(clients[i], freshReview, fresh, members[i])));
+  await publishReviewedCut(host, second, freshReview, fresh, newVotes, members[1]);
+  assert.equal((await verifyDeployment(bytes, 'staging', pin, transport)).cutTimeMs, fresh.cutTimeMs);
 });

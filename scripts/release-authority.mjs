@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 // collects public signatures and cannot change the manifest any device saw.
 import { createReleaseChannelLog, ReleaseChannelClient } from '@chronolog/pack';
 import {
+  deriveInitialQuorumFromGenesis, signQuorumRotationCert, verifyQuorumRotationChain, verifyQuorumRotationCert,
   admitPrincipal, buildProllyTree, canonicalJson, LogApplicationSession,
   signExportedViewCutQuorum, signHostRequest, verifyExportedViewCutQuorum,
 } from '@chronolog/peer-session';
@@ -43,7 +44,7 @@ export async function bootstrapAuthority(host, creator, policy, store) {
       action: 'protectMain', mode: 'dual', server: policy.mergeServer, recovery: policy.mergeRecovery,
     } }] });
     if ((await protect.materialized()).outcome !== 'accepted') throw Error('Cannot protect release source');
-    const seal = await session.session.submitAuthority([{ relation: 'seal', action: 'bind', resource: 'source' }]);
+    const seal = await session.session.submitAuthority(['source', 'releases'].map(resource => ({ relation: 'seal', action: 'bind', resource })));
     if (!seal.ok) throw Error('Cannot seal release source binding');
     await client.configure(config);
   } finally { await session.close(); }
@@ -56,7 +57,15 @@ export async function checkAuthority(client, { policy, logId }) {
   if (client.session.logId !== logId) throw Error('Wrong release log');
   const expected = releasePolicy(policy);
   await client.session.sync();
-  const { config } = await client.session.query('releases', { kind: 'config' });
+  const { config, rotationChain } = await client.session.query('releases', { kind: 'config' });
+  if (!Array.isArray(rotationChain) || !client.session.session.authority.latest().registers.isSealed('bind', 'releases'))
+    throw Error('A sealed, rotatable release program is required');
+  const initial = deriveInitialQuorumFromGenesis(client.session.genesis, 'channel/production');
+  const chain = rotationChain.map(cert => ({ ...cert, signatures: cert.signatures.map(decodeVote) }));
+  const seq = config.authoritySeq ?? 0;
+  const verified = verifyQuorumRotationChain(logId, initial, seq, chain);
+  if (!verified.ok || seq !== chain.length || verified.state.threshold !== expected.quorumThreshold ||
+      !isDeepStrictEqual(verified.state.signers, expected.maintainers)) throw Error('Unverified release quorum transition');
   for (const field of Object.keys(expected)) {
     if (!isDeepStrictEqual(config[field], expected[field])) throw Error('Unreviewed release policy change');
   }
@@ -66,7 +75,7 @@ export async function checkAuthority(client, { policy, logId }) {
       !client.session.session.authority.latest().registers.isSealed('bind', 'source')) {
     throw Error('Unreviewed source approval policy');
   }
-  return expected;
+  return { ...expected, authoritySeq: seq, rotationChain: chain, initial, owner: protection.owner };
 }
 
 export async function reviewDistribution(client, { policy, logId, bytes }) {
@@ -104,7 +113,7 @@ async function inspect(client, { policy, logId, candidateId, bytes }, stream, cu
   const keyMode = 'order-keyed';
   const viewRoot = await buildProllyTree(client.session.cas,
     entries.map(([key, value]) => ({ key: new TextEncoder().encode(key), value })), { keyMode, domain: 'export:' + viewName });
-  return { draft: { logId, domain: 'release', viewName, viewRoot, cutTimeMs, authoritySeq: 0 },
+  return { draft: { logId, domain: 'release', viewName, viewRoot, cutTimeMs, authoritySeq: expected.authoritySeq },
     body: { domain: 'release', viewName, keyMode, entries }, expected };
 }
 
@@ -129,9 +138,52 @@ export async function publishReviewedCut(host, client, review, draft, signatures
   const signers = [...signatures].sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   if (new Set(signers.map(s => s.key)).size !== signers.length) throw Error('duplicate signer');
   const { authoritySeq, ...fields } = draft;
-  const cut = { v: 2, ...fields, auth: { kind: 'quorum', authoritySeq, rotationChain: [], signers } };
-  const result = verifyExportedViewCutQuorum(cut, { authoritySeq, signers: expected.maintainers, threshold: expected.quorumThreshold });
+  const cut = { v: 2, ...fields, auth: { kind: 'quorum', authoritySeq, rotationChain: expected.rotationChain, signers } };
+  const result = verifyExportedViewCutQuorum(cut, expected.initial);
   if (!result.ok) throw Error(result.reason);
   return host.publishExportedView(draft.logId, signHostRequest({ logId: draft.logId, action: 'publish_export',
     body: { ...body, cut }, signer: publisher, issuedAtMs: Date.now() }));
+}
+
+function decodeVote({ key, signature }) {
+  if (typeof signature !== 'string' || !/^[0-9a-f]{6618}$/u.test(signature)) throw Error('Malformed quorum signature');
+  return { key, signature: Buffer.from(signature, 'hex') };
+}
+
+// Only a one-for-one replacement. The source owner must recover first if lost.
+export async function planRotation(client, pin, { remove, add, effectiveAtMs = Date.now() }) {
+  const held = await checkAuthority(client, pin);
+  if (!held.maintainers.includes(remove) || held.maintainers.includes(add) || held.owner === remove)
+    throw Error('Replace a current non-owner maintainer with a distinct key. Recover source ownership first if needed.');
+  const nextSigners = held.maintainers.map(key => key === remove ? add : key).sort();
+  releasePolicy({ ...pin.policy, maintainers: nextSigners });
+  if (!client.session.can('administrator', add)) throw Error('Admit the replacement administrator before rotation');
+  if (!Number.isSafeInteger(effectiveAtMs) || effectiveAtMs <= (held.rotationChain.at(-1)?.effectiveAtMs ?? 0) || effectiveAtMs > Date.now())
+    throw Error('Check rotation time');
+  return { logId: pin.logId, authoritySeq: held.authoritySeq + 1, nextSigners, nextThreshold: held.quorumThreshold, effectiveAtMs };
+}
+
+export async function rotateMaintainer(client, pin, signer, draft, votes) {
+  const old = pin.policy.maintainers;
+  if (!old.includes(signer.publicKeyHex) || signer.publicKeyHex !== client.session.publicKeyHex) throw Error('Use an outgoing maintainer');
+  const check = await planRotation(client, pin, {
+    remove: old.find(key => !draft.nextSigners.includes(key)),
+    add: draft.nextSigners.find(key => !old.includes(key)), effectiveAtMs: draft.effectiveAtMs,
+  });
+  if (!isDeepStrictEqual(check, draft)) throw Error('Rotation draft changed');
+  if (!votes) {
+    const { key, signature } = signQuorumRotationCert([signer], check).signatures[0];
+    return { key, signature: Buffer.from(signature).toString('hex') };
+  }
+  const signatures = votes.map(decodeVote);
+  const held = { authoritySeq: check.authoritySeq - 1, signers: [...old].sort(), threshold: check.nextThreshold };
+  const verified = verifyQuorumRotationCert(check.logId, held, { ...check, signatures });
+  if (!verified.ok) throw Error(verified.reason);
+  const op = await client.session.submit({ updates: [{ topic: 'releases', command: 'rotate', input: { ...check, signatures: votes } }] });
+  const result = await op.materialized();
+  if (result.outcome !== 'accepted') throw Error(result.rejectionCode || 'Rotation refused');
+  await client.session.sync();
+  const next = { ...pin.policy, maintainers: check.nextSigners };
+  await checkAuthority(client, { ...pin, policy: next });
+  return next;
 }

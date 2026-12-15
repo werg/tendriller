@@ -24,9 +24,19 @@ function previousRuntimePaths(root, current) {
 }
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 
+function homeRelease(root, manifest) {
+  const bytes = readFileSync(join(root, 'server/public/_tendril/home-bundle/manifest.json'));
+  const home = JSON.parse(bytes);
+  if (home.format !== 'tendriller-home-bundle/v1' || home.sourceCommit !== manifest.source_commit ||
+      home.version !== manifest.version || !/^cas:sha256-[a-f0-9]{64}$/u.test(home.treeRoot))
+    throw Error('Home bundle must match the release source and version');
+  return { treeRoot: home.treeRoot, manifestHash: hash(bytes) };
+}
+
 export function sealDeployment(root) {
   const manifest = json(join(root, 'dist/manifest.json'));
   verifyReleaseArtifacts(root, manifest);
+  manifest.home = homeRelease(root, manifest);
   const file = 'tendriller-deployment.tgz';
   // Development may retain previous immutable runtimes. Deploy only this
   // qualified graph; older published runtimes are retained independently in R2.
@@ -75,6 +85,10 @@ export function restoreDeployment(root, expectedHash) {
 
 export function verifyRestoredDeployment(root, expectedHash) {
   const artifact = verifyDeploymentBundle(root, expectedHash);
+  const manifest = json(join(root, 'dist/manifest.json'));
+  const home = homeRelease(root, manifest);
+  if (home.treeRoot !== manifest.home?.treeRoot || home.manifestHash !== manifest.home?.manifestHash)
+    throw Error('Restored Home bundle differs from its release entry.');
   const scratch = mkdtempSync(join(tmpdir(), 'tendriller-deployment-'));
   try {
     const file = join(scratch, 'deployment.tgz');
