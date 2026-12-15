@@ -102,9 +102,18 @@ export async function cleanupFixturePage({ project, origin, creationAttempted, h
     }
     const remove = url => fetcher(url, { method: 'DELETE', redirect: 'error',
       headers: { Authorization: 'Bearer ' + handle.token }, signal: AbortSignal.timeout(15000) });
+    // A timed-out DELETE can still finish on the host. Repeat only that
+    // exact deletion. An initial missing grant is still a failure.
+    const removePage = async url => {
+      try { return (await remove(url)).ok; }
+      catch (error) {
+        if (error?.name !== 'TimeoutError') throw error;
+        const retry = await remove(url);
+        return retry.ok || retry.status === 404;
+      }
+    };
     if (api) {
-      const response = await remove(api.href);
-      if (!response.ok) return ['Could not delete the qualification-owned synthetic page'];
+      if (!(await removePage(api.href))) return ['Could not delete the qualification-owned synthetic page'];
     } else if (handle.intendedApplicationId) {
       // Creation may have succeeded behind a lost reply. Only the exact retained application ID identifies that page.
       const found = [];
@@ -117,7 +126,7 @@ export async function cleanupFixturePage({ project, origin, creationAttempted, h
         if (!body.next_cursor) break; cursor = body.next_cursor;
       }
       if (found.length > 1) return ['More than one page has the retained synthetic application ID; nothing was deleted'];
-      if (found.length === 1 && !(await remove(origin + '/api/agent/pages/' + found[0].id)).ok) return ['Could not delete the qualification-owned synthetic page'];
+      if (found.length === 1 && !(await removePage(origin + '/api/agent/pages/' + found[0].id))) return ['Could not delete the qualification-owned synthetic page'];
     }
     // The workspace agent is revoked with its only page.
     const revoked = await remove(origin + '/api/agent');
