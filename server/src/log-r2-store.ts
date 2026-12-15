@@ -1,5 +1,6 @@
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import type { Env } from './env';
+import { TtlCache } from './isolate-cache';
 import { HttpError } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 
@@ -18,6 +19,13 @@ const equal = (a: Uint8Array | null, b: Uint8Array | null) =>
   a === null || b === null ? a === b : a.length === b.length && a.every((v, i) => v === b[i]);
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+// Only immutable UUID objects reached from the freshly read manifest. A new
+// head never reuses a replaced body's name, even after a lost CAS. Keep
+// completed reads scoped to their bucket and give callers private byte copies.
+const indexes = new TtlCache<Leaf>(60_000, 0, 32);
+const bodies = new TtlCache<Uint8Array>(60_000, 0, 96);
+const MAX_CACHED_BODY = 64 * 1024;
+
 async function snapshot(env: Env, tid: string) {
   const files = env.FILES,
     base = `t/${tid}/log-store/`,
@@ -28,14 +36,14 @@ async function snapshot(env: Env, tid: string) {
   const cached = new Map<string, Promise<Leaf>>();
   const leaf = (id: string) => {
     let p = cached.get(id);
-    if (!p)
-      cached.set(
-        id,
-        (p = files.get(base + id).then((obj) => {
-          if (!obj) throw new Error('Missing notary index leaf');
-          return obj.json<Leaf>();
-        })),
-      );
+    if (!p) {
+      p = indexes.get(base + id, async () => {
+        const obj = await files.get(base + id);
+        if (!obj) throw new Error('Missing notary index leaf');
+        return obj.json<Leaf>();
+      }, files);
+      cached.set(id, p);
+    }
     return p;
   };
   const slot = (key: string) =>
@@ -50,9 +58,13 @@ async function snapshot(env: Env, tid: string) {
     const v = (await leaf(b[1])).find(([k]) => k === key)?.[1];
     if (!v) return null;
     if ('data' in v) return Uint8Array.from(atob(v.data), (c) => c.charCodeAt(0));
-    const body = await files.get(v.object);
-    if (!body) throw new Error('Missing notary value');
-    return new Uint8Array(await body.arrayBuffer());
+    const load = async () => {
+      const body = await files.get(v.object);
+      if (!body) throw new Error('Missing notary value');
+      return new Uint8Array(await body.arrayBuffer());
+    };
+    if (v.size > MAX_CACHED_BODY) return load();
+    return (await bodies.get(v.object, load, files)).slice();
   }
   function store(ns: string): BytesStore {
     async function keys(prefix = '', after?: string, before?: string, limit = Infinity) {
