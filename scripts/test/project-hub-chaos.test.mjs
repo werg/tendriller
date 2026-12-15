@@ -308,6 +308,8 @@ test('multi-peer Project Hub chaos storm converges identically across 6 peers wi
   await syncMesh(Object.values(peers), rng);
   const cold = await openCold();
   await syncPair(peers.machineB, cold);
+  // The sync can finish while the new device's first checkpoint is still installing.
+  await cold.caughtUp();
   const allPeers = [
     ['laptop', peers.laptop],
     ['phone', peers.phone],
@@ -511,6 +513,7 @@ test('out-of-order concurrent edits on the same IDs converge identically under o
   // cold2 sees B first, then A.
   await syncPair(peers.machineB, cold2);
   await syncPair(peers.machineA, cold2);
+  await Promise.all([cold1.caughtUp(), cold2.caughtUp()]);
 
   const v1 = (await cold1.query('hubView', null)).value;
   const v2 = (await cold2.query('hubView', null)).value;
@@ -520,6 +523,7 @@ test('out-of-order concurrent edits on the same IDs converge identically under o
   const a2 = (await cold2.query('hubAudit', null)).value;
 
   assert.deepEqual(v1, v2, 'opposite sync order must produce identical hubView');
+  assert.ok(p1.plan?.contentMd, 'the cold replicas must materialize the shared plan');
   assert.deepEqual(p1, p2, 'opposite sync order must produce identical hubPlan');
   assert.deepEqual(a1, a2, 'opposite sync order must produce identical hubAudit');
   assertFtsConsistent(a1, 'out-of-order');

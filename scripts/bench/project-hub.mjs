@@ -194,8 +194,9 @@ export async function runProjectHubBench() {
     await session.sync();
     const t0 = performance.now();
     const cold = await open();
-    // The owner's first device delivers the new device its keys; the cold device then syncs and replays
+    // Include checkpoint installation in the time to the cold device's first complete view.
     await host.syncAll();
+    await cold.caughtUp();
     const coldView = (await cold.query('hubView', null)).value;
     const coldReplayMs = Number((performance.now() - t0).toFixed(2));
     if (coldView.plans.length !== 25 || coldView.worktrees.length !== 50) throw Error(`Cold replay incomplete: ${coldView.plans.length} plans, ${coldView.worktrees.length} worktrees`);
