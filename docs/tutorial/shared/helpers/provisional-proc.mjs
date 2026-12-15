@@ -27,17 +27,17 @@ export function isRetryableConflictReason(reason) {
 }
 
 /**
- * A write names the last `procs` and `vfs` writes it was planned from. Any
- * other process or file write moves those topics, so a refusal for that
- * reason says nothing about the target process. The input is planned again
- * from the newer state, which refuses it if the process itself has changed.
+ * A refusal for a topic-wide assumption. Process writes assume no topic's last write since
+ * c06d21ca, but an outbox entry journaled by an older page may still name the `procs` and `vfs`
+ * writes it was planned from; any other process or file write moves those, so the refusal says
+ * nothing about the target process. The input is planned again, without them.
  */
 export function isAssumptionFailure(reason) {
   return /assumption_failed/iu.test(String(reason?.message ?? reason ?? ''));
 }
 
-// Each new plan reads current topic versions. A process topic that moves on
-// every attempt must still end in a visible refusal.
+// Planning again after such a refusal is bounded: a refusal that keeps coming must still end
+// in a visible refusal.
 const MAX_ASSUMPTION_RETRIES = 8;
 
 /**

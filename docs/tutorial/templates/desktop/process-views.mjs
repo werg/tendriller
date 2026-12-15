@@ -45,10 +45,7 @@ export function desktopProcessViews({
       if (win.isLocal) return { proc: procOf(win) };
       const view = await session.readView();
       try {
-        return {
-          proc: await view.query('procs', { query: 'get', arguments: { pid: win.pid } }),
-          reads: { procs: view.topicLastOpId('procs'), vfs: view.topicLastOpId('vfs') },
-        };
+        return { proc: await view.query('procs', { query: 'get', arguments: { pid: win.pid } }) };
       } finally {
         await view.release();
       }

@@ -94,8 +94,7 @@ async function makeLog(t, { piAgent = false, others = {} } = {}) {
 async function read(app) {
   const view = await app.readView();
   try {
-    return { proc: await view.query('procs', { query: 'get', arguments: { pid } }),
-      reads: { procs: view.topicLastOpId('procs'), vfs: view.topicLastOpId('vfs') } };
+    return { proc: await view.query('procs', { query: 'get', arguments: { pid } }) };
   } finally { await view.release(); }
 }
 
@@ -269,7 +268,7 @@ test('a rejected predecessor prevents replaying the prepared dependent after reo
   const scope = 'private-room';
   const proc = { step: 0, checkpointRoot: 'at-prompt' };
   const options = { scope, pid, ordered: true, authorTimeMs: frozenNow,
-    expected: procBasis(proc), read: async () => ({ proc, reads: { procs: null } }) };
+    expected: procBasis(proc), read: async () => ({ proc }) };
   const one = await planProcOperation({ ...options, id: 'proc.one', updates: build('hello\r') });
   const two = await planProcOperation({ ...options, id: 'proc.two', updates: build('dependent\r'), dependsOn: [one.id] });
   const signed = new Map();

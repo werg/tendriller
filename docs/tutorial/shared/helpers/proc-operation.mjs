@@ -22,7 +22,7 @@ export async function planProcOperation({
   id, scope, pid, topic = 'procs', expected, updates, authorTimeMs,
   ordered, read, simulate, dependsOn = [], effectFree = false,
 }) {
-  const { proc, reads = {} } = await read();
+  const { proc } = await read();
   const basis = procBasis(proc);
   if (!proc || (ordered && !sameProcBasis(expected, basis))) {
     throw processRefusal('proc:prompt_changed');
@@ -54,7 +54,7 @@ export async function planProcOperation({
     if (next) projection = procBasis(next);
   }
   return operation({
-    id, scope, basis, reads, dependsOn,
+    id, scope, basis, dependsOn,
     writes: [...new Set(submission.updates.map(update => update.topic))],
     intent: { pid, ordered, projection, submission },
   });

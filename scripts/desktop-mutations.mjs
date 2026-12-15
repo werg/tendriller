@@ -86,10 +86,11 @@ export const sites = [
     ["const PROCESS_INPUT = new Set(['deliver', 'resize', 'step']);", "const PROCESS_INPUT = new Set(['resize', 'step']);",
       'only the input refused after it showed is told'],
   ]],
-  // Typed input is an append: it assumes no topic's last write, so others' writes never refuse it (Chronolog bc14fd9c)
+  // Typed input is an append: it claims no position in its process's input, so others' input never
+  // refuses it (Chronolog bc14fd9c, TerminalInput.tla AppendsLand); the planner reads no topic's last write
   ['scripts/test/terminal-admission.test.mjs', 'a write typed right after admission survives a reload, in the second tab too', 'docs/tutorial/shared/helpers/proc-operation.mjs', [
     ['const submission = { updates, operationId: id, authorTimeMs, assumes: [] };',
-      'const submission = { updates, operationId: id, authorTimeMs, assumes: Object.entries(reads).map(([topic, lastOpId]) => ({ topic, lastOpId })) };',
+      "const submission = { updates: updates.map(u => u.command === 'deliver' ? { ...u, input: { ...u.input, arguments: { ...u.input.arguments, inputAfter: proc.lastInput ?? null } } } : u), operationId: id, authorTimeMs, assumes: [] };",
       "Bob's input is not refused for others' input"],
   ]],
   // The shared roots' key sees the installed peer-session, and a key that cannot is never trusted

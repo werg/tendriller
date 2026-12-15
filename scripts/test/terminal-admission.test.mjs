@@ -61,8 +61,7 @@ async function typeInWindow(app, pid, text) {
   const read = async () => {
     const view = await app.readView();
     try {
-      return { proc: await view.query('procs', { query: 'get', arguments: { pid } }),
-        reads: { procs: view.topicLastOpId('procs'), vfs: view.topicLastOpId('vfs') } };
+      return { proc: await view.query('procs', { query: 'get', arguments: { pid } }) };
     } finally { await view.release(); }
   };
   const id = `proc.${crypto.randomUUID()}`;
