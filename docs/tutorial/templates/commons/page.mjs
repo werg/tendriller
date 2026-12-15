@@ -285,11 +285,27 @@ async function boot() {
     if (myName && document.visibilityState === 'visible') online.add(myName);
     $('online-count').textContent = `· ${online.size} around now`;
     const people = data.homes.slice().sort((a, b) => Number(online.has(b.name)) - Number(online.has(a.name)) || a.name.localeCompare(b.name));
-    $('people').replaceChildren(...(people.length ? people.map(h => node('button', {
-      type: 'button', className: `person${h.name === myName ? ' me' : ''}`, title: `finger ${h.name}`,
-      onclick: () => { fingered = h.name; shown = null; void live.refresh(); },
-    }, node('b', {}, node('span', { className: `dot${online.has(h.name) ? ' on' : ''}` }), h.name),
-    node('span', { textContent: [h.displayName, online.has(h.name) ? 'around now' : `since ${ago(h.at)}`].filter(Boolean).join(' · ') }))) : [node('p', { className: 'empty', textContent: 'Nobody has claimed a home yet.' })]));
+    // Presence may change between pointerdown and click. Keep each person's
+    // button and its children attached when updating the list in place.
+    const list = $('people');
+    const previous = new Map(Array.from(list.children, button => [button.dataset.name, button]));
+    for (const [index, { name, displayName, at }] of people.entries()) {
+      let button = previous.get(name);
+      if (!button) {
+        button = node('button', { type: 'button', title: `finger ${name}`,
+          onclick: () => { fingered = name; shown = null; void live.refresh(); },
+        }, node('b', {}, node('span'), name), node('span'));
+        button.dataset.name = name;
+      }
+      previous.delete(name);
+      button.className = `person${name === myName ? ' me' : ''}`;
+      button.firstElementChild.firstElementChild.className = `dot${online.has(name) ? ' on' : ''}`;
+      const label = [displayName, online.has(name) ? 'around now' : `since ${ago(at)}`].filter(Boolean).join(' · ');
+      if (button.lastElementChild.textContent !== label) button.lastElementChild.textContent = label;
+      if (list.children[index] !== button) list.insertBefore(button, list.children[index] ?? null);
+    }
+    for (const removed of previous.values()) removed.remove();
+    if (!people.length) list.append(node('p', { className: 'empty', textContent: 'Nobody has claimed a home yet.' }));
 
     const finger = data.finger;
     $('finger').hidden = !finger;

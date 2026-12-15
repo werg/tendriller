@@ -298,7 +298,15 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
       await bobTab.locator('#shared li', { hasText: 'welcome.txt' }).waitFor({ timeout: 60_000 });
 
       // Finger ada and verify .plan + published public files (including the published local branch file!).
-      await bobTab.locator('#people .person', { hasText: 'ada' }).click();
+      // A render can land between mousedown and click while a device announces presence.
+      // Keep the original target alive throughout that gesture.
+      const ada = bobTab.locator('#people .person', { hasText: 'ada' });
+      await bobTab.bringToFront();
+      await bobTab.evaluate(() => document.addEventListener('mousedown', () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, { once: true }));
+      await ada.click();
+
       await bobTab.waitForFunction(() => document.getElementById('finger')?.hidden === false && /Building a shared commons\./u.test(document.getElementById('finger-plan')?.textContent ?? ''), null, { timeout: 30_000 });
       await bobTab.locator('#finger-files li', { hasText: 'hello.txt' }).waitFor({ timeout: 15_000 });
       await bobTab.locator('#finger-files li', { hasText: 'local.txt' }).waitFor({ timeout: 15_000 });
