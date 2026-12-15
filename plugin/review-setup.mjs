@@ -17,5 +17,5 @@ export async function registerAgentThroughMcp(origin, accessToken, args, { fetch
   return body.result.structuredContent;
 }
 
-// The browser gets its page origin from the document. The workspace URL stays private.
-export const publicReviewConfiguration = page => ({ applicationId: page.applicationId });
+// The Worker needs a base URL for pageApiBase. The workspace URL stays private.
+export const publicReviewConfiguration = page => ({ applicationId: page.applicationId, page_url: new URL('/', page.pageUrl).href });
