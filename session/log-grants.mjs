@@ -92,11 +92,15 @@ export async function submitAssertions(app, assertions) {
  * grant first, then revoking what else it held there, so the subject is never left with nothing.
  */
 export async function setGrant(app, subject, role, target = PAGE) {
-  const held = grantsTo(registersOf(app), subject, target);
-  await submitAssertions(app, [
+  await submitAssertions(app, replaceGrantAssertions(registersOf(app), subject, role, target));
+}
+
+export function replaceGrantAssertions(registers, subject, role, target = PAGE) {
+  const held = grantsTo(registers, subject, target);
+  return [
     ...(role !== null && !held.includes(role) ? [{ relation: 'grant', subject, role, target }] : []),
     ...held.filter(r => r !== role).map(r => ({ relation: 'revoke_grant', subject, role: r, target })),
-  ]);
+  ];
 }
 
 /**

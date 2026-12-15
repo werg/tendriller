@@ -448,7 +448,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
  * custom write topics, interactive Asyncify apps (`procs`), starter VFS dirs/files, and
  * CAS-native Git repos (`source/<name>`) directly in `tendril.json` without a custom `setup.mjs`.
  */
-export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null } = {}) {
+export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true } = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
   const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
@@ -501,7 +501,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),
   };
   const wantsProcs = jobs => apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs');
-  const prepared = !bindings()?.has(osTopic(name)) && !bindings()?.has(procOptions.topic) && app.session.domainOfTopic?.(procOptions.topic) === domain
+  const procDomain = app.session.domainOfTopic?.(procOptions.topic);
+  const prepared = !bindings()?.has(osTopic(name)) && !bindings()?.has(procOptions.topic) &&
+    (procDomain === domain || (procDomain === undefined && wantsProcs([])))
     ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
   const alsoBind = prepared && (config => {
     const jobs = jobDescriptors(config);
@@ -560,6 +562,6 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   // members decide by their role (`writer` holds `decide`); guests only by the page's `decider` grant
   if (spec.derivationDeciders !== undefined) await setGuestDeciders(app, spec.derivationDeciders?.guests ?? 'none');
 
-  await traceSpan('sandbox:sync', () => app.sync());
+  if (sync) await traceSpan('sandbox:sync', () => app.sync());
   return { topic, drive, domain, registeredApps };
 }

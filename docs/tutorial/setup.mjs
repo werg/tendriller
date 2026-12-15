@@ -29,12 +29,15 @@ export async function createPage(slug,{template='notes',name,icon,'theme-color':
  const agent_bio=agentBioOpt??bio;
  const page=await selected.createPage(slug,{name:title,...(cleanIcon?{icon:cleanIcon}:{}),...(cleanTheme?{theme_color:cleanTheme}:{}),...(agent_handle!==undefined?{agent_handle}:{}),...(agent_bio!==undefined?{agent_bio}:{})});
  await copyTemplateToPage(workspaceRoot,slug,template,{params:manifest.params.title?{title}:{}});
+ const next=template==='desktop'
+   ? `npm run deploy -- ${slug} --init (create the page keys and publish).`
+   : `npm run init -- ${slug} (this agent creates the page keys), then npm run deploy -- ${slug}.`;
  return{
    slug,id:page.id,page_url:page.page_url,template,
    ...(cleanIcon?{icon:cleanIcon}:{}),
    ...(cleanTheme?{theme_color:cleanTheme}:{}),
    ...(!cleanIcon?{warning:`No favicon set — browsers and the dashboard will fall back to a plain green initial letter. Always choose a recognizable icon that fits the app: pass --icon <emoji|https-url> on page:new, run 'npx tendril --page ${slug} meta \'{"icon":"✨"}\'', or ship a custom <link rel="icon"> in index.html.`}:{}),
-   next:`npm run init -- ${slug} (this agent creates the page keys), then npm run deploy -- ${slug}.${!cleanIcon?` Set a recognizable favicon before delivery with npx tendril --page ${slug} meta '{"icon":"..."}'.`:''}`,
+   next:`${next}${!cleanIcon?` Set a recognizable favicon before delivery with npx tendril --page ${slug} meta '{"icon":"..."}'.`:''}`,
  };
 }
 /** `--access private|read|write|write-anonymous`: who reads and writes without an invite (`tendril page access` changes it later). */

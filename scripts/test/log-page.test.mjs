@@ -9,12 +9,39 @@ import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandard
 import { deviceSubjectOf, domainLabel } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
 import { PAGE_HOST_SETTLEMENT, bindPageTopics, bindTopicsOf, standardUpgrades, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
-import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
+import { accessOf, admissionExtensions, groupExtensions, guestsOf, setAccess } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.mjs';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
+
+test('fresh public access is set in one authority request and survives a cold reopen', async t => {
+  const host = pageHost();
+  const methods = [];
+  const localFetch = host.fetchAs('acct:owner');
+  const fetch = (url, init) => {
+    methods.push(new URL(url).pathname.split('/').at(-1));
+    return localFetch(url, init);
+  };
+  const options = { base: BASE, imports, topics: { ...topics, board: { ...topics.notes, domain: 'side' } }, privateLog: false, builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
+  const { app, background } = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch });
+  t.after(() => app.close());
+  await background;
+  methods.length = 0;
+  await setAccess(app, 'write-anonymous', { newlyCreated: true });
+  assert.equal(methods.filter(method => method === 'submitAuthorityFact').length, 1);
+  assert.equal(accessOf(app), 'write-anonymous');
+  assert.deepEqual(guestsOf(app).topics, null);
+  assert.deepEqual(grantsTo(registersOf(app), '@signed-in'), ['reader']);
+  const cold = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch: host.fetchAs(null) });
+  t.after(() => cold.app.close());
+  assert.equal(accessOf(cold.app), 'write-anonymous');
+  assert.deepEqual(grantsTo(registersOf(cold.app), '@signed-in'), ['reader']);
+  assert.deepEqual(grantsTo(registersOf(cold.app), '@anyone', 'domain:side'), ['writer']);
+  await assert.rejects(() => setAccess(cold.app, 'read', { newlyCreated: true }));
+  assert.equal(accessOf(cold.app), 'write-anonymous');
+});
 
 test('the owner creates the page log, a second device of the account joins, a visitor cannot', { timeout: 120_000 }, async () => {
   const host = pageHost();

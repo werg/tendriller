@@ -691,10 +691,10 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
  * for custom initialization, or falls back directly to `domain.mjs` + `@tendriller/kit` helpers
  * so declarative pages need no boilerplate `setup.mjs` shim.
  */
-export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal, resume = false } = {}) {
+export async function initializeWorkspacePage(workspace, slug, { context, source, genesis = {}, signal, resume = false, publication } = {}) {
   const resolved = source ?? await pageSource(workspace.root, slug);
   try {
-    return await initializePageSource(workspace, slug, { context, resolved, genesis, signal });
+    return await initializePageSource(workspace, slug, { context, resolved, genesis, signal, publication });
   } catch (error) {
     if (!['APPLICATION_SCHEMA_INVALID', 'APPLICATION_SCHEMA_UNSUPPORTED'].includes(error?.code ?? error?.message)) throw error;
     const { pageSchemaError } = await import('./schema-diagnostic.mjs');
@@ -702,7 +702,7 @@ export async function initializeWorkspacePage(workspace, slug, { context, source
   }
 }
 
-async function initializePageSource(workspace, slug, { context, resolved, genesis, signal }) {
+async function initializePageSource(workspace, slug, { context, resolved, genesis, signal, publication }) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   // Who anchors the page's log is fixed by its genesis: set it on the host before the log exists
   // (docs/TIME_AND_FINALITY.md; the host refuses a change once the log exists)
@@ -717,7 +717,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
   const setupScript = join(resolved.directory, 'setup.mjs');
   if (existsSync(setupScript)) {
     const setup = await import(pathToFileURL(setupScript).href);
-    return traceSpan('init:template-setup', () => setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis));
+    return traceSpan('init:template-setup', () => setup.initializePage(page, groupsConfig ? { ...genesis, groups: groupsConfig } : genesis, publication));
   }
   if (!domain) {
     throw failure('page_init_missing', `pages/${slug} needs setup.mjs or domain.mjs to initialize.`);
@@ -1104,18 +1104,34 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
 } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
+  return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, derivation, skipPublicShell, sandbox, attach, signal, timings });
+}
+
+function usesAutomaticPrivateRelease(plan, target) {
+  // The generic encrypted shell cannot replace a custom Worker with app-specific extensions.
+  return plan.mode === 'bundle' && target.mode === 'auto' &&
+    (!plan.params.workerEntry || plan.publication.genericWorker === true);
+}
+
+async function publishBuildPlan(workspace, slug, page, plan, {
+  branch, group, mode, derivation, skipPublicShell, sandbox, attach, signal, timings, built: preparedBuild,
+}) {
   const target = publicationTarget(plan, { branch, group, mode });
   const publishStandard = async session => {
-    const built = await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
+    if (preparedBuild) {
+      const { writePageOutput } = await import('./page-derivation.mjs');
+      await writePageOutput(plan.source.output, preparedBuild.files);
+    } else {
+      await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
+    }
     return timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, {
-      context: page, plan, source: built.source, session, branch, group, publicationMode: mode, signal,
+      context: page, plan, source: plan.source, session, branch, group, publicationMode: mode, signal,
     }));
   };
-  // The generic encrypted shell cannot replace a custom Worker with app-specific extensions.
-  const automatic = plan.mode === 'bundle' && target.mode === 'auto' &&
-    (!plan.params.workerEntry || plan.publication.genericWorker === true);
+  const automatic = usesAutomaticPrivateRelease(plan, target);
+  const standard = !target.encrypted && !automatic;
   if (!target.encrypted) {
-    if (!automatic) return publishStandard();
+    if (standard && !attach) return publishStandard();
     // A browser-first page has no log yet. Publish its initial bootstrap as before.
     if (!attach) {
       const connected = typeof page.host?.request === 'function' && (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId;
@@ -1125,8 +1141,8 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
   const { withSession } = await import('./session.mjs');
   const attachOwner = attach ?? ((ref, options) => traceSpan('session:attach', () => attachOrOpenPageSession(workspace, ref, page, options)));
   return withSession(options => attachOwner(slug, options), async ({ session }) => {
-    const privacy = await readSessionPrivacyMeta(session);
-    if (!needsPrivateRelease(plan, target, privacy)) {
+    const privacy = standard ? null : await readSessionPrivacyMeta(session);
+    if (standard || !needsPrivateRelease(plan, target, privacy)) {
       const result = await publishStandard(session);
       await traceSpan('checkpoint', () => checkpointSessionIfDue(session)).catch(() => {});
       return result;
@@ -1137,6 +1153,47 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
       session, target, privacy, skipPublicShell, derivation,
     }));
   }, { signal });
+}
+
+/** Initialize and publish with the same owner when the template exposes its setup session. */
+export async function initializeAndPublishWorkspacePage(workspace, slug, { context, genesis = {}, signal, resume = false, publish = true, timings = {} } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal });
+  let preparation, published;
+  const publication = publish ? {
+    prepare() {
+      preparation ??= (async () => {
+        const plan = await pageBuildPlan(workspace, slug, page);
+        const target = publicationTarget(plan, {});
+        const { usePortableBuild } = await import('./sandbox-build.mjs');
+        if (plan.mode !== 'bundle' || target.encrypted || usesAutomaticPrivateRelease(plan, target) || usePortableBuild(plan))
+          return { plan };
+        // Keep the built files in memory until setup has succeeded.
+        const { buildPageFiles } = await import('./page-derivation.mjs');
+        return { plan, built: await timed(timings, 'build', () => traceSpan('build:directory', () => buildPageFiles({
+          ...plan.collect, mode: plan.mode, params: plan.params,
+        }))) };
+      })();
+      void preparation.catch(() => {});
+    },
+    async publish(session) {
+      await publishPrepared(async () => ({ session, detach: async () => {} }));
+    },
+  } : undefined;
+  async function publishPrepared(attach) {
+    if (!preparation) {
+      published = await buildAndPublishWorkspacePage(workspace, slug, { context: page, attach, signal, timings });
+      return;
+    }
+    const { plan, built } = await preparation;
+    published = await publishBuildPlan(workspace, slug, page, plan, { attach, signal, timings, built });
+  }
+  try {
+    const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication }));
+    if (publish && published === undefined) await publishPrepared();
+    return { initialized, published };
+  } finally {
+    await preparation?.catch(() => {});
+  }
 }
 
 /**
@@ -1200,13 +1257,12 @@ export async function createPageFromTemplate(workspace, { template: name, preset
   const bareUrl = bareUrlForPage(page);
   const result = { slug, id: page.id, page_url: page.page_url, ...(page.open_url ? { open_url: page.open_url } : {}), ...(bareUrl ? { bare_url: bareUrl } : {}), template: template.name, templateVersion: instance.templateVersion, params: instance.params, ...(instance.session ? { session: instance.session } : {}) };
   const context = await workspace.pageContext(slug, { signal });
-  const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context, genesis, signal, resume: true }));
+  const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings });
   const effectiveAccess = initialized?.access ?? genesis?.access;
   const publicAccess = isPublicAccess(effectiveAccess);
   const accessField = publicAccess ? { access: effectiveAccess } : {};
   // --no-publish stops before build and publish only: `tendril page publish` needs the initialized page.
   if (!publish) return { ...result, ...accessField, creator: initialized.creator, timings: { ...timings, total: Math.round(performance.now() - started) }, next: `tendril page publish ${slug}` };
-  const published = await buildAndPublishWorkspacePage(workspace, slug, { context, signal, timings });
   timings.total = Math.round(performance.now() - started);
   // One-step publication must explain receiver status just like page publish.
   // Read the schema retained by initialization rather than evaluating source again.

@@ -1127,19 +1127,24 @@ export async function buildTwoLayerPrivatePage({
  */
 export async function buildPageDirectory({ workspaceRoot, pageDir, rootDir = pageDir, output, mode = 'bundle', params, pageFiles, sharedDir, label = 'Page', engine = 'fast' }) {
   try {
-    if (!pageFiles) {
-      const { collectDirectorySourceFiles } = await import('./source-git.mjs');
-      const { files, fileModes } = await collectDirectorySourceFiles(pageDir);
-      pageFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
-    }
-    const prepared = await preparePageBuild({ pageFiles, mode, params,
-      collect: { workspaceRoot, pageDir, rootDir, entry: params.entry ?? 'page.mjs', workerEntry: params.workerEntry ?? null, sharedDir } });
-    const built = await runPreparedBuild(prepared, { engine, workspaceRoot });
-    await writePageOutput(output, built);
-    return { output, files: built, params: prepared.params, engine: engine === 'fast' ? await pageBuilderEngine(workspaceRoot) : 'esbuild-wasm' };
+    const built = await buildPageFiles({ workspaceRoot, pageDir, rootDir, mode, params, pageFiles, sharedDir, engine });
+    await writePageOutput(output, built.files);
+    return { output, ...built };
   } catch (cause) {
     const { rm } = await import('node:fs/promises');
     await rm(output, { recursive: true, force: true });
     throw Object.assign(new Error(`${label} build failed; no publishable dist/ remains. ${cause.message}`, { cause }), { code: cause.code ?? 'page_build_failed' });
   }
+}
+
+export async function buildPageFiles({ workspaceRoot, pageDir, rootDir = pageDir, mode = 'bundle', params, pageFiles, sharedDir, engine = 'fast' }) {
+  if (!pageFiles) {
+    const { collectDirectorySourceFiles } = await import('./source-git.mjs');
+    const { files, fileModes } = await collectDirectorySourceFiles(pageDir);
+    pageFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
+  }
+  const prepared = await preparePageBuild({ pageFiles, mode, params,
+    collect: { workspaceRoot, pageDir, rootDir, entry: params.entry ?? 'page.mjs', workerEntry: params.workerEntry ?? null, sharedDir } });
+  const files = await runPreparedBuild(prepared, { engine, workspaceRoot });
+  return { files, params: prepared.params, engine: engine === 'fast' ? await pageBuilderEngine(workspaceRoot) : 'esbuild-wasm' };
 }
