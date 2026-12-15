@@ -101,3 +101,60 @@ test('publisher bundle receipts bind bytes, omit timestamps and reserve their ow
   assert.deepEqual(await bundleReceipt([b, a], options), receipt);
   await assert.rejects(bundleReceipt([{ ...a, path: 'tendriller-build.json' }], options), /reserved/);
 });
+
+test('a refused wake is tried again on the next tick, and a closed scheduler tries nothing', async () => {
+  const proc = {
+    pid: 'p',
+    status: 'yielded',
+    incarnation: 1,
+    checkpointRoot: 'head',
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'head', stepId: 'step' },
+  };
+  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  const timers = [];
+  const calls = [];
+  const errors = [];
+  let refuse = true;
+  const lane = processScheduler({
+    dispatch: (args) => {
+      calls.push(args.pid);
+      if (refuse) throw new Error('deadline_not_due');
+    },
+    onError: (error) => errors.push(error.message),
+    set: (cb, ms) => {
+      const timer = { cb, ms, cleared: false };
+      timers.push(timer);
+      return timer;
+    },
+    clear: (timer) => {
+      if (timer) timer.cleared = true;
+    },
+    retryMs: 250,
+  });
+  lane.update({ p: proc });
+  await settle();
+  assert.deepEqual(calls, ['p']);
+  assert.deepEqual(errors, ['deadline_not_due']);
+  // The process's state is unchanged, so only the retry offers the same wake again
+  lane.update({ p: proc });
+  await settle();
+  assert.deepEqual(calls, ['p', 'p'], 'a failed key is forgotten');
+  const retry = timers.find((timer) => timer.ms === 250 && !timer.cleared);
+  assert.ok(retry, 'a retry is scheduled');
+  refuse = false;
+  retry.cb();
+  await settle();
+  assert.deepEqual(calls, ['p', 'p', 'p']);
+  lane.update({ p: proc });
+  await settle();
+  assert.equal(calls.length, 3, 'an accepted wake is not repeated');
+
+  refuse = true;
+  const next = { ...proc, pendingContinuation: { ...proc.pendingContinuation, stepId: 'step-2' } };
+  lane.update({ p: next });
+  await settle();
+  assert.equal(calls.length, 4);
+  const pending = timers.filter((timer) => timer.ms === 250 && !timer.cleared).at(-1);
+  lane.close();
+  assert.equal(pending.cleared, true, 'closing cancels the retry');
+});

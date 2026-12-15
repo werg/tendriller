@@ -55,11 +55,22 @@ export function processScheduler({
   delay = 0,
   set = setTimeout,
   clear = clearTimeout,
+  // A wake that failed (refused, or lost on the way) is tried again on the next tick, this long
+  // after: its process's state did not change, so no update would offer it again.
+  retryMs = 1000,
 }) {
   const lanes = new Map();
   let timer,
+    retryTimer = null,
     closed = false,
     snapshot = {};
+  function retry() {
+    if (closed || retryTimer !== null) return;
+    retryTimer = set(() => {
+      retryTimer = null;
+      update(snapshot);
+    }, retryMs);
+  }
   function update(procs) {
     if (closed) return;
     snapshot = procs;
@@ -74,7 +85,7 @@ export function processScheduler({
     for (const proc of Object.values(procs)) {
       const wake = processWake(proc, time);
       if (wake?.at !== undefined) at = Math.min(at, wake.at);
-      if (wake?.args && !lanes.has(proc.pid)) lanes.set(proc.pid, dispatchLatest(onError));
+      if (wake?.args && !lanes.has(proc.pid)) lanes.set(proc.pid, dispatchLatest(onError, retry));
       lanes.get(proc.pid)?.update(wake?.key ?? null, (signal) => dispatch(wake.args, signal));
     }
     if (at !== Infinity) timer = set(() => update(snapshot), Math.min(2147483647, Math.max(1, at - time)));
@@ -84,14 +95,16 @@ export function processScheduler({
     close() {
       closed = true;
       clear(timer);
+      if (retryTimer !== null) clear(retryTimer);
       for (const lane of lanes.values()) lane.close();
       lanes.clear();
     },
   };
 }
 
-// Run only the latest keyed dispatch. A new key aborts the previous one.
-function dispatchLatest(onError) {
+// Run only the latest keyed dispatch. A new key aborts the previous one; a failed one is forgotten,
+// so the same key runs again when `retry` offers it.
+function dispatchLatest(onError, retry) {
   let active,
     last,
     closed = false;
@@ -114,7 +127,13 @@ function dispatchLatest(onError) {
           signal.throwIfAborted();
           await dispatch(signal);
         } catch (e) {
-          if (!signal.aborted) onError(e);
+          if (signal.aborted) return;
+          onError(e);
+          if (last === key && active === controller) {
+            active = null;
+            last = undefined;
+            retry();
+          }
         }
       })();
     },
