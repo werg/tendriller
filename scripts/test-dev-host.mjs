@@ -26,8 +26,10 @@ const deadline = setTimeout(() => {
 }, 55_000);
 
 async function start() {
+  // No OS image fill: it runs in the background and this smoke creates no Desktop; its hashing
+  // (seconds of CPU) would only compete with the browser steps' short timeouts
   running = await startDevHost({ release: manifest.source_commit, artifacts, state, port: 8791,
-    openBrowser: true, headless: true, signal: lifetime.signal });
+    openBrowser: true, headless: true, signal: lifetime.signal, fillImages: false });
   lifetime.signal.throwIfAborted();
   running.browser.setDefaultTimeout(8000); running.browser.setDefaultNavigationTimeout(8000);
   return running.browser.pages()[0];

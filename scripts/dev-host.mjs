@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // A loopback-only, persistent host for one verified source release.
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
@@ -77,7 +78,8 @@ setGlobalDispatcher(new LocalAgent({ connect: {
 `;
 }
 
-export async function startDevHost({ release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false }) {
+export async function startDevHost({ release, state, port = 8790, artifacts, signal, fetcher, openBrowser = false, headless = false, fillImages = true }) {
+  let filler = null;
   if (!/^[a-f0-9]{40}$/.test(release ?? '')) throw Error('--release requires a full 40-character source commit SHA.');
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('--port must be an integer between 1024 and 65535.');
   const directory = resolve(state ?? join('.tendriller-dev-host', release));
@@ -92,6 +94,7 @@ export async function startDevHost({ release, state, port = 8790, artifacts, sig
   }
   let host, browser, closing, stage = 'release verification';
   const close = () => closing ??= (async () => {
+    filler?.kill();
     try { await browser?.close(); }
     finally { try { await host?.dispose(); } finally { await lock.close(); await rm(lockPath, { force: true }); } }
   })();
@@ -189,16 +192,18 @@ export async function startDevHost({ release, state, port = 8790, artifacts, sig
       catch { throw Error(`Local readiness returned HTTP ${ready.status} without JSON: ${text.slice(0, 200)}`); }
       if (!ready.ok || readiness.creation?.available !== true || readiness.build?.sourceCommit !== release ||
           readiness.build?.compositionId !== manifest.composition.id) throw Error('The local host did not advertise the verified release and open creation readiness.');
-      // The release's OS images, from this checkout's image package, once per state directory (a
-      // filled host answers at once): a Desktop on this host then names the host's copy
-      stage = 'shared OS image fill';
-      const { fillHostImages } = await import('./fill-shared-images.mjs');
-      const filled = await fillHostImages(serviceOrigin, { fetch: (url, init) => fetch(url, { ...init, dispatcher: local }), log: message => console.log(message) })
-        .catch(error => ({ error }));
-      if (filled.error) console.warn(`Warning: could not fill the local host's OS images (${filled.error.message}); Desktop pages need a device with @chronolog/wasm-os-nixpkgs until it is filled (node scripts/fill-shared-images.mjs ${serviceOrigin} with the local network preload).`);
-      else if (filled.missing.length > 0) console.warn(`Warning: this checkout's OS image is not the release's (${filled.missing.join(', ')}); Desktop pages need a device with the release's @chronolog/wasm-os-nixpkgs.`);
     } finally { await local.close(); }
     await writeFile(preload, localNetworkSource({ port, cert, undiciUrl: pathToFileURL(require.resolve('undici')).href }), { mode: 0o600 });
+    // The release's OS images, from this checkout's image package, in the background: the host is
+    // ready at once, and a Desktop set up meanwhile waits for the fill (shared-os-image.mjs).
+    // Once per state directory; a filled host answers at once.
+    if (fillImages) {
+      filler = spawn(process.execPath, ['--import', preload, join(import.meta.dirname, 'fill-shared-images.mjs'), serviceOrigin, '--best-effort'],
+        { stdio: ['ignore', 'pipe', 'pipe'] });
+      const prefix = stream => stream.on('data', chunk => { for (const line of String(chunk).split('\n')) if (line.trim()) console.log(`[OS image] ${line}`); });
+      prefix(filler.stdout); prefix(filler.stderr);
+      filler.once('exit', code => { if (code && !closing) console.warn(`[OS image] The fill stopped (exit ${code}); run node scripts/fill-shared-images.mjs ${serviceOrigin} --best-effort with --import ${preload} to finish it.`); filler = null; });
+    }
     const loginUrl = serviceOrigin + '/auth/test#token=' + token;
     if (openBrowser) {
       stage = 'browser startup';

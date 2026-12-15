@@ -266,9 +266,11 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   `wasm-eh-v1` profiles, cached in `.cache/os-images.json` by package integrity) as `osImages`.
   After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host. It asks first
   and hashes the checkout's image only when a root is lacking, so a filled host costs a few
-  requests. Local hosts fill themselves the same way: `npm run dev` once its Worker answers,
-  `npm run dev:host` before it reports ready, and the bench and Desktop e2e before their first
-  page. A host that was never filled refuses a Desktop set up on a device without the image
+  requests. Local hosts fill themselves the same way, in the background once they are ready
+  (`npm run dev`, `npm run dev:host`); the bench and Desktop e2e fill before their first page.
+  A setup on a device without the image picks the held root whose own `exceptions` matches the
+  profile the OS asks for (read from the root node alone), and waits at most five minutes for a
+  host still receiving it. A host that was never filled refuses a Desktop set up on a device without the image
   package (`OS_IMAGE_UNAVAILABLE`, naming the fill command). `npm run bench:desktop-create` records the bytes each new
   Desktop page sends.
 - **Known race.** If one image is filled while another that shares nodes with it is collected,

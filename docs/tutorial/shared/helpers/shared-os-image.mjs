@@ -36,17 +36,23 @@ export async function uploadSharedImage(cas, host, root) {
   }
 }
 
+/** How long a setup on a device without the image waits for a host still receiving it. */
+export const SHARED_IMAGE_WAIT_MS = 5 * 60_000;
+
 /**
  * The OS image root to create an OS from, through the page's host (`host.request`, a setup
- * context's): the image this device ships, sent once to a host that admits it and lacks it, or,
- * on a device without the image package, the host's own. Null when the OS should pin its image in
- * the page as before: no host, an older wasm-os or host, or an image the host's release does not
- * admit.
+ * context's), for the exceptions profile the OS asks for: the image this device ships, sent once
+ * to a host that admits it and lacks it, or, on a device without the image package, the root the
+ * host holds for that profile (read from the root itself, `readOsImageRoot`). A host still
+ * receiving its images is waited for, with a progress line, at most `waitMs`. Null when the OS
+ * should pin its image in the page as before: no host, an older wasm-os or host, or an image the
+ * host's release does not admit.
  */
-export async function sharedOsImage(app, os, host, { exceptions } = {}) {
+export async function sharedOsImage(app, os, host, { exceptions, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
   if (host === null || typeof os.osImageRoot !== 'function') return null;
+  const list = async () => (await host.request('/shared-images')).images;
   let images;
-  try { images = (await host.request('/shared-images')).images; } catch { return null; }
+  try { images = await list(); } catch { return null; }
   if (!Array.isArray(images)) return null;
   let local = null;
   try { local = await os.osImageRoot(app.cas, { exceptions }); }
@@ -57,14 +63,39 @@ export async function sharedOsImage(app, os, host, { exceptions } = {}) {
     if (entry.state !== 'complete') await uploadSharedImage(app.cas, host, entry.root);
     return local.ref;
   }
-  const held = images.find(image => image.state === 'complete');
-  if (held === undefined) {
+  // No image here: the host's root of this profile. A root says its own profile; it is read alone
+  const profile = exceptions ?? null;
+  const fetchNode = hash => app.session.fetchContent([hash], undefined, { links: false });
+  const profiles = new Map();
+  const profileOf = async root => {
+    if (!profiles.has(root)) {
+      try { profiles.set(root, (await os.readOsImageRoot(app.cas, `cas:sha256-${root}`, { fetchNode })).exceptions ?? null); }
+      catch { return undefined; }
+    }
+    return profiles.get(root);
+  };
+  const started = Date.now();
+  let shown = started;
+  for (;;) {
+    for (const image of images) if (image.state === 'complete' && await profileOf(image.root) === profile) return `cas:sha256-${image.root}`;
     const filling = images.some(image => image.state === 'filling');
-    throw new Error(filling
-      ? 'OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image; try again in a few minutes'
-      : 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none yet; '
-        + 'its operator fills it with `node scripts/fill-shared-images.mjs <service>` from a Tendriller checkout (local hosts do this when they start), '
-        + 'or install @chronolog/wasm-os-nixpkgs in this workspace');
+    if (!filling || Date.now() - started >= waitMs) {
+      const held = [];
+      for (const image of images) if (image.state === 'complete') held.push(String(await profileOf(image.root) ?? 'base'));
+      throw new Error(filling
+        ? `OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after ${Math.round((Date.now() - started) / 1000)} s; run the setup again once it has it`
+        : held.length > 0
+          ? `OS_IMAGE_UNAVAILABLE: the host holds the OS image only for exceptions profile ${held.join(', ')}, and this OS asks for ${profile ?? 'base'}; `
+            + 'install @chronolog/wasm-os-nixpkgs in this workspace, or use a host whose release admits that profile'
+          : 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none yet; '
+            + 'its operator fills it with `node scripts/fill-shared-images.mjs <service>` from a Tendriller checkout (local hosts do this when they start), '
+            + 'or install @chronolog/wasm-os-nixpkgs in this workspace');
+    }
+    if (Date.now() - shown >= 15_000 || shown === started) {
+      log(`Waiting for the host to finish receiving its OS image (${Math.round((Date.now() - started) / 1000)} s, at most ${Math.round(waitMs / 1000)} s)…`);
+      shown = Date.now();
+    }
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+    images = await list();
   }
-  return `cas:sha256-${held.root}`;
 }
