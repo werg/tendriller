@@ -2,7 +2,6 @@ import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox } from '@tendriller/kit/helpers/wasm-os-setup';
 import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
-import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, topics } from './domain.mjs';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
@@ -108,29 +107,14 @@ export async function initializePage(context, { groups = null, browserFirst = fa
   // agent-first Desktop, so it brings the OS's settlement, as the browser worker (worker.mjs) and
   // agent.mjs do: a Desktop's finality never depends on who created it. (A session's `settlement`
   // matters only when it creates the log; every later open keeps the log's own.)
-  let setUp = false;
   // This owner only provisions and publishes. Probing the job descriptors
   // for future machine runs adds one request per job to this short session.
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
     open: { deferInitialBindings: true, definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false },
-    withOwner: async owner => {
-      await traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings));
-      setUp = true;
-    },
+    withOwner: owner => traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings)),
     ...(publication ? { withInitializedOwner: owner => publication.publish(owner.session) } : {}),
   }));
-  // A kit without `withOwner` closed its session: the Desktop opens its own
-  if (data.dataInitialized && !setUp) await traceSpan('init:desktop', () => openForDesktop(context));
   return { ...prepared, ...data };
-}
-
-async function openForDesktop(context) {
-  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false });
-  try {
-    await setUpDesktop(owner.app, context);
-  } finally {
-    await owner.close();
-  }
 }
 
 async function setUpDesktop(app, context, initialBindings) {
