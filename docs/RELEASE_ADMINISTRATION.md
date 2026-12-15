@@ -11,7 +11,7 @@ A GitHub upload therefore does not imply a deployed release.
 This is a rollout procedure. A checkout, an npm publication, a GitHub tag, or a
 passing fixture does not establish a production authority. The operators must
 enroll devices and publish the channel first. The disposable setup in
-[the integration test](../scripts/test/release-authority.test.mjs) exercises
+`scripts/test/release-authority.test.mjs` exercises
 both streams and the real verification client. Never reuse test identities.
 
 | Surface | What authorizes a change |
@@ -45,7 +45,7 @@ workspace pin alone never changes a page log.
    Assign the builders to independent build environments. Keys generated
    by one CI job do not establish separation of control.
 3. On the creator device, call `bootstrapAuthority(host, creator, policy, store)`
-   from [release-authority.mjs](../scripts/release-authority.mjs) once. Use a
+   from `scripts/release-authority.mjs` once. Use a
    durable device store. The creator must be a maintainer. Record the genesis,
    roster, log ID and RPC URL. If interrupted, inspect the partially initialized
    log before making a second root. Each signer opens its own

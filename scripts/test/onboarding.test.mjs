@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -237,4 +237,9 @@ test('deployment template paths resolve to maintained root sources and guide lin
       `Deployment guide advertises an unavailable public path: ${url.pathname}`);
     if (url.pathname !== TUTORIAL_DOWNLOAD) assert(existsSync(join(root, url.pathname)));
   }
+});
+
+test('the first-app kit ships all Home modules including lazy panels', () => {
+  const sources = readdirSync(join(root, 'docs/tutorial/templates/home')).filter(file => file.endsWith('.mjs'));
+  for (const file of sources) assert(TUTORIAL_FILES.includes('templates/home/' + file), 'Missing Home module ' + file);
 });
