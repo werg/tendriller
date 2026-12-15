@@ -367,7 +367,7 @@
     }
   },
   "pinnedCounters": {
-    "//": "Ceilings no baseline rewrite changes (gate.mjs): an absent counter is 0. warm: a reload of the unchanged 10-note page restores its fold (fs/<domain>) and its verified facts, so it runs no reducer, refolds nothing and checks no fact signature. fresh-large: a new device on the 200-note page starts from the owner's checkpoint (PAGE_CHECKPOINTS: publishEvery 32, minIntervalMs 60 s, the bench page settled) and folds and checks only the tail after it: at most one cadence step of facts, plus the page's own membership facts. large, large-phone (the 2,000-op page's first visit) and large-warm, large-phone-warm (its warm reopen) likewise. finality.verifierCalls, finality.jetHits, jet.hit, jet.resolve (large scenarios, a stopgap at 100, measured 61-64 in CI 2026-12-14 x1.35 + 15): one finality verifier call per anchor statement a device takes, about 0.5 ms each on a desktop (measured 28 ms for 61 calls over 4,800 held facts) and about 2 ms on a 4x phone. A cold or warm open takes every statement since the page began (Chronolog's boot returns a domain's statements from its start), so the count grows with the page's age. The fix is a checkpoint start that takes statements from the checkpoint's floor on; this ceiling then drops to the tail bound.",
+    "//": "Ceilings no baseline rewrite changes (gate.mjs): an absent counter is 0. warm: a reload of the unchanged 10-note page restores its fold (fs/<domain>) and its verified facts, so it runs no reducer, refolds nothing and checks no fact signature. fresh-large: a new device on the 200-note page starts from the owner's checkpoint (PAGE_CHECKPOINTS: publishEvery 32, minIntervalMs 60 s, the bench page settled) and folds and checks only the tail after it: at most one cadence step of facts, plus the page's own membership facts. large, large-phone (the 2,000-op page's first visit) and large-warm, large-phone-warm (its warm reopen) likewise. finality.verifierCalls, finality.jetHits, jet.hit, jet.resolve (large scenarios, 40: the most measured in CI 2026-12-15, 17 for large-phone, x1.35 + 15; large 2, large-warm 11, large-phone-warm 12): one finality verifier call per anchor statement a device takes, about 0.5 ms each on a desktop and about 2 ms on a 4x phone. A device that starts from a checkpoint takes each signer's statements from the head the checkpoint names (Chronolog fcb7be3d), so the count is the tail after the checkpoint, at most one cadence step (32 facts or 60 s) of statements, whatever the page's age. Before that it took every statement since the page began: 56-64 in CI and 244-250 on a slowly seeded local page.",
     "warm": {
       "vm.reduce": 0,
       "vm.image.restore": 0,
@@ -390,10 +390,10 @@
       "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
       "mldsa65.verify:chronolog/fact/v1": 50,
       "mldsa65.verify:chronolog/log-checkpoint/v1": 2,
-      "finality.verifierCalls": 100,
-      "finality.jetHits": 100,
-      "jet.hit": 100,
-      "jet.resolve": 100
+      "finality.verifierCalls": 40,
+      "finality.jetHits": 40,
+      "jet.hit": 40,
+      "jet.resolve": 40
     },
     "large-phone": {
       "vm.reduce": 40,
@@ -402,10 +402,10 @@
       "mldsa65.verify:chronolog/enc-fact-outer/v1": 40,
       "mldsa65.verify:chronolog/fact/v1": 50,
       "mldsa65.verify:chronolog/log-checkpoint/v1": 2,
-      "finality.verifierCalls": 100,
-      "finality.jetHits": 100,
-      "jet.hit": 100,
-      "jet.resolve": 100
+      "finality.verifierCalls": 40,
+      "finality.jetHits": 40,
+      "jet.hit": 40,
+      "jet.resolve": 40
     },
     "large-warm": {
       "vm.reduce": 0,
@@ -413,10 +413,10 @@
       "session.live-fold.refolded": 0,
       "mldsa65.verify:chronolog/fact/v1": 0,
       "mldsa65.verify:chronolog/enc-fact-outer/v1": 0,
-      "finality.verifierCalls": 100,
-      "finality.jetHits": 100,
-      "jet.hit": 100,
-      "jet.resolve": 100
+      "finality.verifierCalls": 40,
+      "finality.jetHits": 40,
+      "jet.hit": 40,
+      "jet.resolve": 40
     },
     "large-phone-warm": {
       "vm.reduce": 0,
@@ -424,10 +424,10 @@
       "session.live-fold.refolded": 0,
       "mldsa65.verify:chronolog/fact/v1": 0,
       "mldsa65.verify:chronolog/enc-fact-outer/v1": 0,
-      "finality.verifierCalls": 100,
-      "finality.jetHits": 100,
-      "jet.hit": 100,
-      "jet.resolve": 100
+      "finality.verifierCalls": 40,
+      "finality.jetHits": 40,
+      "jet.hit": 40,
+      "jet.resolve": 40
     }
   },
   "checkpoints": {
