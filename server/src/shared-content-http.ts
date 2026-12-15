@@ -16,7 +16,7 @@ import { HttpError, errorResponse, json } from './http';
 import { assetResponse, immutableObject, type CacheContext } from './immutable-cache';
 import { requireWritesOpen } from './service-state';
 import {
-  SHARED_BATCH_NODES, admitSharedRoot, advanceSharedRoot, putSharedNodes, releaseImageRoots, serveSharedNode, sharedRoot,
+  SHARED_BATCH_NODES, admitSharedRoot, advanceSharedRoot, putSharedNodes, releaseSharedRoots, serveSharedNode, sharedRoot,
 } from './shared-content';
 
 export { encodeSharedFrames } from './shared-content';
@@ -59,7 +59,7 @@ export function decodeSharedFrames(body: Uint8Array): { hash: string; bytes: Uin
 export async function handleSharedContent(req: Request, env: Env, path: string, context?: CacheContext): Promise<Response | null> {
   const node = /^cas\/([0-9a-f]{64})$/u.exec(path);
   const root = /^roots\/([0-9a-f]{64})$/u.exec(path);
-  if (path === 'roots' && req.method === 'GET') return json({ images: [...releaseImageRoots()] }, 200, { ...HEADERS, 'Cache-Control': 'public, max-age=300' });
+  if (path === 'roots' && req.method === 'GET') return json({ images: [...releaseSharedRoots()] }, 200, { ...HEADERS, 'Cache-Control': 'public, max-age=300' });
   if (node === null && root === null) return null;
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...HEADERS, 'Cache-Control': 'public, max-age=600' } });
   if (await limited(req, env)) return errorResponse(429, 'rate_limited', 'Too many shared content requests from this address. Try again shortly.', undefined, { ...NO_STORE, 'Retry-After': '60' });
@@ -96,13 +96,13 @@ export async function handleSharedContent(req: Request, env: Env, path: string, 
 
 /** Whether this host's release admits `root`, and what of it the host holds (`state`, null for none). */
 export async function sharedRootStatus(env: Env, root: string): Promise<{ root: string; admitted: boolean; state: string | null }> {
-  return { root, admitted: releaseImageRoots().has(root), state: (await sharedRoot(env, root))?.state ?? null };
+  return { root, admitted: releaseSharedRoots().has(root), state: (await sharedRoot(env, root))?.state ?? null };
 }
 
 /** `put_shared_content`: take nodes of admitted `root` and say what it still lacks. */
 export async function sendSharedNodes(env: Env, root: string, nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[],
   { advance = true, frames }: { advance?: boolean; frames?: Uint8Array } = {}) {
-  if (!releaseImageRoots().has(root)) throw new HttpError(403, 'shared_root_not_admitted', 'This host\'s release does not admit that image. An operator admits an image with the release that ships it.');
+  if (!releaseSharedRoots().has(root)) throw new HttpError(403, 'shared_root_not_admitted', 'This host\'s release does not admit that root. An operator admits a root with the release that ships it.');
   if (nodes.length > SHARED_BATCH_NODES) throw new HttpError(413, 'shared_upload_too_large', `At most ${SHARED_BATCH_NODES} nodes per call.`);
   await requireWritesOpen(env);
   const record = await admitSharedRoot(env, root);

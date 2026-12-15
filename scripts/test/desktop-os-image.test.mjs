@@ -3,30 +3,37 @@
 // provisionDeclarativeSandbox, with a host that holds the root): every program it binds fits its
 // descriptor, a shell command runs, and a job runs to its exit.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage } from '../lib/os-images.mjs';
 
-// The setup helpers import `@tendriller/core/*` as a page's application does: from the built SDK
-const SDK = join(import.meta.dirname, '../../dist/sdk');
-const SDK_EXPORTS = JSON.parse(readFileSync(join(SDK, 'package.json'), 'utf8')).exports;
+// The setup helpers import `@tendriller/core/*` as a page's application does: this checkout's
+// session module of that name (what the SDK ships), else the built SDK's export
+const ROOT = join(import.meta.dirname, '../..');
+const SDK = join(ROOT, 'dist/sdk');
+let sdkExports;
 registerHooks({
   resolve(specifier, context, next) {
     const sub = /^@tendriller\/core(\/.+)?$/u.exec(specifier);
-    const target = sub && SDK_EXPORTS['.' + (sub[1] ?? '')];
+    if (!sub) return next(specifier, context);
+    const source = sub[1] ? join(ROOT, 'session', sub[1].slice(1) + '.mjs') : null;
+    if (source !== null && existsSync(source)) return { url: pathToFileURL(source).href, shortCircuit: true };
+    sdkExports ??= JSON.parse(readFileSync(join(SDK, 'package.json'), 'utf8')).exports;
+    const target = sdkExports['.' + (sub[1] ?? '')];
     const file = typeof target === 'string' ? target : target?.import;
     return file ? { url: pathToFileURL(join(SDK, file)).href, shortCircuit: true } : next(specifier, context);
   },
 });
 const { provisionDeclarativeSandbox, upgradeWasmOsTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.mjs');
 const { DESKTOP_SANDBOX } = await import('../../docs/tutorial/templates/desktop/setup.mjs');
+const { kitContentRoot } = await import('../../docs/tutorial/shared/helpers/kit-content.mjs');
 
 const DESKTOP_DIR = join(import.meta.dirname, '../../docs/tutorial/templates/desktop');
 
@@ -168,6 +175,58 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   } finally {
     if (saved === undefined) delete process.env.TENDRIL_SANDBOX_ROOT; else process.env.TENDRIL_SANDBOX_ROOT = saved;
     rmSync(directory, { recursive: true, force: true });
+    await app.close?.();
+  }
+});
+
+/** The nodes under `root` in `cas`, `root` included. */
+async function graph(cas, root) {
+  const seen = new Set(), todo = [root];
+  while (todo.length > 0) {
+    const hash = todo.pop();
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    for (const link of (await cas.get(hash))?.links ?? []) todo.push(link);
+  }
+  return seen;
+}
+
+test('a Desktop set up on a host that shares the OS image and the kit\'s content sends neither, and its tools and apps run from the host\'s copy', { timeout: 600_000 }, async t => {
+  const exceptions = DESKTOP_SANDBOX.exceptions;
+  // The host's shared store: the release's image root and kit root, held whole
+  const store = new MemoryBytesStore(), shared = new ContentAddressedStore({ store });
+  const os = await importWasmOsModule('os.mjs');
+  const image = (await os.osImageRoot(shared, { exceptions })).ref.slice('cas:sha256-'.length);
+  const kit = await kitContentRoot(shared, { wasmOsDir: resolveWasmOsDir() });
+  assert.ok(kit, 'this checkout has the kit\'s tools and apps');
+  const kitNodes = await graph(shared, kit.ref.slice('cas:sha256-'.length));
+  const held = new Set([...await graph(shared, image), ...kitNodes]);
+  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), sharedContent: { store, holdsWhole: async hash => held.has(hash) } });
+  const sent = [];
+  const putContent = service.putContent.bind(service);
+  service.putContent = async request => { sent.push(...request.body.nodes); return putContent(request); };
+  const owner = createLogIdentity({ accountId: 'owner' });
+  const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
+  try {
+    await app.sync();
+    const host = { async request() { return { images: [{ root: image, admitted: true, state: 'complete' }] }; } };
+    const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR, host }));
+    assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
+    const kitSent = sent.filter(node => kitNodes.has(node.hash));
+    assert.deepEqual(kitSent.map(node => node.hash), [], 'no node of the kit\'s content is sent');
+    // What is sent is the page's own: package nodes, descriptors, bindings' programs and its files
+    const bytes = sent.reduce((n, node) => n + node.encoded.byteLength, 0);
+    t.diagnostic(`the setup sent ${sent.length} nodes, ${bytes} bytes of content`);
+    assert.ok(bytes < 400_000, `the setup sent ${bytes} bytes of content`);
+
+    // The tools run from the host's copy: a command that reads rg's module, and the builder's package
+    const run = await step('shell command', () => os.runOnOs(app, { name: 'desktop', cmd: 'echo kit-content-ok | rg -c ok' }));
+    assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
+    const packages = (await app.query('os/desktop', null)).packages;
+    for (const name of ['tendril-build', 'rg', 'jq', 'wcc']) assert.ok(packages[name], `/pkg/${name} is installed`);
+  } finally {
     await app.close?.();
   }
 });

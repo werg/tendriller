@@ -15,48 +15,14 @@ import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/
 import { setGuestDeciders } from '@tendriller/core/log-admission';
 import {
   casRef,
-  putBlobDag,
   putPackageDag,
-  putTreeDag,
   putWasiProcV3Descriptor,
-  putWasmContinuationProgram,
   seedStandardModules,
   WASI_PROC_V3_DESCRIPTOR_FORMAT,
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
-import { inflateRawSync } from 'node:zlib';
 import { sharedOsImage } from './shared-os-image.mjs';
-
-function extractLibZip(zipBytes) {
-  const buf = Buffer.from(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
-  let eocd = -1;
-  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error('Invalid tool lib.zip archive (missing EOCD)');
-  const cdCount = buf.readUInt16LE(eocd + 10);
-  let pos = buf.readUInt32LE(eocd + 16);
-  const files = Object.create(null);
-  for (let i = 0; i < cdCount; i++) {
-    if (buf.readUInt32LE(pos) !== 0x02014b50) break;
-    const method = buf.readUInt16LE(pos + 10);
-    const compSize = buf.readUInt32LE(pos + 20);
-    const nameLen = buf.readUInt16LE(pos + 28);
-    const extraLen = buf.readUInt16LE(pos + 30);
-    const commentLen = buf.readUInt16LE(pos + 32);
-    const localOff = buf.readUInt32LE(pos + 42);
-    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
-    pos += 46 + nameLen + extraLen + commentLen;
-    if (!name || name.endsWith('/') || name.includes('..') || name.startsWith('/')) continue;
-    if (buf.readUInt32LE(localOff) !== 0x04034b50) continue;
-    const lNameLen = buf.readUInt16LE(localOff + 26);
-    const lExtraLen = buf.readUInt16LE(localOff + 28);
-    const dataStart = localOff + 30 + lNameLen + lExtraLen;
-    const raw = buf.subarray(dataStart, dataStart + compSize);
-    files[name] = method === 0 ? new Uint8Array(raw) : new Uint8Array(inflateRawSync(raw));
-  }
-  return files;
-}
+import { extractLibZip, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds } from './kit-content.mjs';
 
 function tryWasmOsArtifact(wasmOsDir, name) {
   try { return wasmOsArtifact(wasmOsDir, name); } catch { return null; }
@@ -170,21 +136,18 @@ export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = 'os'
   }
 }
 
-/** Install a single WASI tool binary (`.wasm`) and optional `.lib.zip` as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
-export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, libZipPath = null, description = '' }) {
-  const state = await app.query(topic, null).catch(() => null);
-  if (state?.packages?.[pkgName]) return false;
+/**
+ * Store a WASI tool's package (`/pkg/<pkgName>`): its module and its `.lib.zip` tree are the kit's
+ * content, stored in the page only when its host does not share them (kit-content.mjs); the
+ * package node always is. Returns the package ref.
+ */
+async function putToolPackage(app, { pkgName, wasmPath, libZipPath = null, description = '' }) {
   const bytes = new Uint8Array(readFileSync(wasmPath));
   const entry = `${pkgName}.wasm`;
-  const { hash } = await putBlobDag(app.cas, bytes, 'public');
-  let libRoot = null;
-  if (libZipPath && existsSync(libZipPath)) {
-    const libFiles = extractLibZip(new Uint8Array(readFileSync(libZipPath)));
-    if (Object.keys(libFiles).length > 0) {
-      libRoot = (await putTreeDag(app.cas, libFiles, 'public')).ref;
-    }
-  }
-  const pkg = await putPackageDag(app.cas, {
+  const hash = await putUnlessHostHolds(app, cas => putToolWasm(cas, bytes));
+  const libZip = libZipPath && existsSync(libZipPath) ? new Uint8Array(readFileSync(libZipPath)) : null;
+  const libRoot = libZip && Object.keys(extractLibZip(libZip)).length > 0 ? casRef(await putUnlessHostHolds(app, cas => putToolLib(cas, libZip))) : null;
+  return (await putPackageDag(app.cas, {
     name: `@chronolog/${pkgName}`,
     version: '0.3.0',
     runtime: 'wasi-proc-v3',
@@ -192,12 +155,19 @@ export async function installWasiToolPackage(app, { topic, domain = 'os', pkgNam
     fileRefs: { [entry]: casRef(hash) },
     wasm: { entry, abi: 'wasi-proc-v3' },
     tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
-  }, 'public');
+  }, 'public')).ref;
+}
+
+/** Install a single WASI tool binary (`.wasm`) and optional `.lib.zip` as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
+export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, libZipPath = null, description = '' }) {
+  const state = await app.query(topic, null).catch(() => null);
+  if (state?.packages?.[pkgName]) return false;
+  const ref = await putToolPackage(app, { pkgName, wasmPath, libZipPath, description });
   const op = await app.submit({
     domain,
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     attest: true,
-    updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref, ...(description ? { description } : {}) } }],
+    updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref, ...(description ? { description } : {}) } }],
   });
   await op.materialized();
   return true;
@@ -283,12 +253,14 @@ export async function ensureWasmOsTopic(app, {
   } else {
     await upgradeWasmOsTopic(app, { name, domain, exceptions }, { callerDir });
   }
+  // The tools' and the builder's modules are the kit's content (kit-content.mjs): a host that
+  // shares them holds them for the page, and this device sends only their package nodes
   if (installBuilder) {
-    await installSandboxBuilder(app, {
-      topic,
-      domain,
-      wasmBytes: new Uint8Array(readFileSync(wasmOsArtifact(wasmOsDir, 'tendril-build.wasm'))),
-    });
+    const osState = await app.query(topic, null).catch(() => null);
+    if (!osState?.packages?.['tendril-build']) {
+      const wasmBytes = new Uint8Array(readFileSync(wasmOsArtifact(wasmOsDir, 'tendril-build.wasm')));
+      await installSandboxBuilder(app, { topic, domain, wasmHash: await putUnlessHostHolds(app, cas => putToolWasm(cas, wasmBytes)) });
+    }
     if (installSdk) {
       const osState = await app.query(topic, null).catch(() => null);
       if (!osState?.packages?.['tendriller-sdk']) {
@@ -306,28 +278,9 @@ export async function ensureWasmOsTopic(app, {
       .filter(({ pkgName }) => !osState?.packages?.[pkgName]);
     if (missingTools.length > 0) {
       const prepared = await Promise.all(missingTools.map(async ({ pkgName, description }) => {
-        const wasmPath = wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`);
-        const bytes = new Uint8Array(readFileSync(wasmPath));
-        const entry = `${pkgName}.wasm`;
-        const { hash } = await putBlobDag(app.cas, bytes, 'public');
-        const libZipPath = tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`);
-        let libRoot = null;
-        if (libZipPath) {
-          const libFiles = extractLibZip(new Uint8Array(readFileSync(libZipPath)));
-          if (Object.keys(libFiles).length > 0) {
-            libRoot = (await putTreeDag(app.cas, libFiles, 'public')).ref;
-          }
-        }
-        const pkg = await putPackageDag(app.cas, {
-          name: `@chronolog/${pkgName}`,
-          version: '0.3.0',
-          runtime: 'wasi-proc-v3',
-          exports: { '.': entry },
-          fileRefs: { [entry]: casRef(hash) },
-          wasm: { entry, abi: 'wasi-proc-v3' },
-          tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
-        }, 'public');
-        return { pkgName, ref: pkg.ref, description };
+        const ref = await putToolPackage(app, { pkgName, wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`),
+          libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`), description });
+        return { pkgName, ref, description };
       }));
       const op = await app.submit({
         domain,
@@ -379,7 +332,7 @@ export async function ensureProcTreeTopic(app, {
       ? Promise.all(apps.map(async ({ name, kind }) => {
           const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
           if (!prog) return null;
-          const progRef = await putWasmContinuationProgram(app.cas, prog, 'public');
+          const progRef = casRef(await putUnlessHostHolds(app, cas => putAppProgram(cas, prog)));
           const descRef = await putWasiProcV3Descriptor(app.cas, {
             format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
             profile: WASI_PROC_V3_PROFILE,

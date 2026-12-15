@@ -1,5 +1,5 @@
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
-import { releaseOsImages } from "./lib/os-images.mjs";
+import { releaseSharedRoots } from "./lib/os-images.mjs";
 import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
@@ -97,9 +97,9 @@ export async function buildPublicArtifacts() {
   const immutable = join(out, "_tendril/runtime", id);
   mkdirSync(immutable, { recursive: true }); cpSync(assets, immutable, { recursive: true });
   const chronologSession = sha256(readFileSync(join(root, "node_modules/@chronolog/peer-session/provenance.json")));
-  // The OS image roots this release admits: hosts keep one shared copy of each (shared-content.ts)
-  const osImages = await releaseOsImages(root);
-  writeJson(join(root, "server/src/runtime-release.json"), { id, version: CORE_RELEASE, features: RUNTIME_FEATURES, chronologSession, osImages });
+  // The OS image and kit content roots this release admits: hosts keep one shared copy of each (shared-content.ts)
+  const { osImages, kitContent } = await releaseSharedRoots(root);
+  writeJson(join(root, "server/src/runtime-release.json"), { id, version: CORE_RELEASE, features: RUNTIME_FEATURES, chronologSession, osImages, kitContent });
   // Wrangler configs stay ID-free; scripts/deploy-config.mjs adds the built runtime's static routing at deploy.
   mkdirSync(join(out, "_tendril"), { recursive: true });
   copyFileSync(join(assets, "sw.js"), join(out, "_tendril/sw.js"));

@@ -8,14 +8,14 @@ import runtimeRelease from '../src/runtime-release.json';
 import { decodeSharedFrames, encodeSharedFrames, handleSharedContent, sendSharedNodes, sharedRootStatus } from '../src/shared-content-http';
 import {
   SHARED_COLLECT_DELAY_MS, SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, boundImageRoots, clearSharedContentCaches, holdsWhole, notePageImages,
-  putSharedNodes, readSharedNode, referenceSharedRoot, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
+  putSharedNodes, readSharedNode, referenceSharedRoot, releasePageKitContent, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
 } from '../src/shared-content';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { agentReq, create, req } from './helpers';
 
 const DAY = 86_400_000;
 const T0 = Date.parse('2027-01-01T12:00:00Z');
-const release = runtimeRelease as { osImages?: string[] };
+const release = runtimeRelease as { osImages?: string[]; kitContent?: string[] };
 
 interface Node { readonly hash: string; readonly bytes: Uint8Array }
 const node = (bytes: Uint8Array, links: readonly Node[] = []): Node => {
@@ -89,7 +89,7 @@ beforeEach(async () => {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
 });
-afterEach(() => { delete release.osImages; });
+afterEach(() => { delete release.osImages; delete release.kitContent; });
 
 describe('shared OS image store', () => {
   it('fills an admitted image once, parent before child, and then holds it whole: another upload stores nothing', async () => {
@@ -215,6 +215,37 @@ describe('the store as a page log service reads it', () => {
     expect(await refs(img.root.hash)).toEqual([]);
     expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY })).collecting).toEqual([img.root.hash]);
     expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY + SHARED_COLLECT_DELAY_MS })).collected).toEqual([img.root.hash]);
+  });
+});
+
+describe('the kit\'s content', () => {
+  it('a page whose log takes content under a kit root refers to it while it lives; one under an image root does not', async () => {
+    const kit = image(), img = image();
+    release.kitContent = [kit.root.hash];
+    release.osImages = [img.root.hash];
+    await fill(kit);
+    await fill(img);
+    clearSharedContentCaches();
+    const h = await create();
+    const host = connectLogService(new URL('/_tendril/log', h.page_url).href, { signals: false, fetch: req });
+    const { logId } = await createLog(host, { creator: createLogIdentity({ accountId: h.account! }), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    // A setup asks whether the host holds a tool's module: it does, and the page now refers to the kit root
+    expect(await host.holdsContent(logId, [kit.a.hash, img.b.hash])).toEqual({ held: [kit.a.hash, img.b.hash] });
+    const refs = async (root: string) => (await env.FILES.list({ prefix: `shared/refs/v1/${root}/` })).objects.map(o => o.key.split('/').at(-1));
+    expect(await refs(kit.root.hash)).toEqual([h.id]);
+    expect(await refs(img.root.hash)).toEqual([]);
+    // Listed by the release for fills, beside the images
+    expect(await (await req('/_tendril/shared/roots')).json()).toEqual({ images: [img.root.hash, kit.root.hash] });
+
+    // Out of the release and unused for a long time, it stays while the page refers to it
+    const later = T0 + 400 * DAY;
+    const swept = await sweepSharedRoots(env, { current: new Set(), now: later });
+    expect(swept.kept).toContain(kit.root.hash);
+    expect(swept.collecting).toContain(img.root.hash);
+    // A deleted page lets go: it is collected
+    await releasePageKitContent(env, h.id);
+    expect(await refs(kit.root.hash)).toEqual([]);
+    expect((await sweepSharedRoots(env, { current: new Set(), now: later })).collecting).toContain(kit.root.hash);
   });
 });
 

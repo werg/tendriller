@@ -85,6 +85,7 @@ export async function installSandboxBuilder(session, {
   pkgName = 'tendril-build',
   version = '0.1.0',
   wasmBytes = null,
+  wasmHash = null,
   ref = null,
   force = false,
 } = {}) {
@@ -94,7 +95,7 @@ export async function installSandboxBuilder(session, {
   }
   let pkgRef = ref;
   if (!pkgRef) {
-    if (!(wasmBytes instanceof Uint8Array) || wasmBytes.byteLength === 0) {
+    if (!(typeof wasmHash === 'string' && /^[0-9a-f]{64}$/u.test(wasmHash)) && (!(wasmBytes instanceof Uint8Array) || wasmBytes.byteLength === 0)) {
       throw Object.assign(
         new Error(`Package "${pkgName}" is not installed on ${topic} and no wasmBytes or CAS ref was supplied.`),
         { code: 'sandbox_builder_missing' },
@@ -102,7 +103,8 @@ export async function installSandboxBuilder(session, {
     }
     const { casRef, putBlobDag, putPackageDag } = await import('@chronolog/peer-session/kernel');
     const entryPath = `${pkgName}.wasm`;
-    const { hash } = await putBlobDag(session.cas, wasmBytes, 'public');
+    // `wasmHash`: the module is stored already (a host's shared copy, wasm-os-setup.mjs)
+    const hash = wasmHash ?? (await putBlobDag(session.cas, wasmBytes, 'public')).hash;
     const pkg = await putPackageDag(session.cas, {
       name: `@chronolog/${pkgName}`,
       version,

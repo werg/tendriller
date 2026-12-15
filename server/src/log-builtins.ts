@@ -12,7 +12,7 @@
 // The `source` topic (`chronolog/source`) does not count: it folds only when a push arrives, and the
 // device's own declared-bindings hint prefetches it at low priority then.
 import type { Tendril } from './tendril';
-import { boundImageRoots, notePageImages } from './shared-content';
+import { boundImageRoots, notePageImages, releasePageKitContent } from './shared-content';
 import { logServiceHost, pageLogId } from './log-service';
 
 export type ProvidedBuiltin = 'chronolog:sqlite' | 'chronolog:machine';
@@ -113,8 +113,9 @@ export async function pageBuiltins(t: Tendril): Promise<readonly ProvidedBuiltin
 
 const IMAGES_KEY = 'shared_image_roots';
 
-/** A deleted page names no shared image any more. */
+/** A deleted page names no shared image, and refers to no kit content, any more. */
 export async function releasePageImages(t: Tendril, id: string): Promise<void> {
   await notePageImages(t.env, id, t.db.get<string[]>(IMAGES_KEY, []), []);
   t.db.set(IMAGES_KEY, []);
+  await releasePageKitContent(t.env, id);
 }
