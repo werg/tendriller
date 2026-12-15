@@ -114,7 +114,7 @@ const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers
 let nativeRunLane = null;
 const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) }));
 
-export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
+export async function openNativePage(context, { definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, syncIntervalMs, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   let opened;
@@ -134,7 +134,7 @@ export async function openNativePage(context, { definition, imports, topics, pri
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
       ...(settlement ? { settlement } : {}),
-      builtins: agentBuiltins(), runLane: agentRunLane(), builders, compute, checkpoints,
+      builtins: agentBuiltins(), runLane: agentRunLane(), builders, compute, checkpoints, syncIntervalMs,
       jetRegistry: compute === 'audit' ? null : await nativeJets(),
       // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),

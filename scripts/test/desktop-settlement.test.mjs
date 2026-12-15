@@ -57,6 +57,8 @@ test('an agent-created and a browser-created Desktop log carry the same settleme
   globalThis.self ??= { location: { href: 'https://desktop.test/' } };
   await import('../../docs/tutorial/templates/desktop/worker.mjs');
   assert.deepEqual(opened.map(([who]) => who), ['agent', 'agent', 'browser']);
+  assert.deepEqual(opened.map(([, options]) => options.syncIntervalMs), [0, undefined, undefined],
+    'only the one-shot setup session disables periodic polling');
   const pages = [
     { anchorKeyHex: 'ab'.repeat(32) },
     { anchorKeyHex: 'ab'.repeat(32), settlementWindows: { slackMs: 2_000, intervalMs: 0 } },
