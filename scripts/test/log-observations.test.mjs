@@ -161,8 +161,9 @@ test('the verified-poll template: ballots in a key group, the tally a proved exp
   // The declaration installed the outbox in the public domain and consented to share the tally with anyone
   assert.ok(opened.app.session.authority.latest().registers.bindings.has('chronolog.outbox'));
   assert.equal((await extensions.methods['observations.consentOf']('tally')).to, '*');
-  // A proved export is never shared by replay, and has no proof until the owner's agent attaches one
-  await assert.rejects(extensions.methods['observations.share']('tally', { evidence: 'replay' }));
+  // A proved export over the ballots' key group is never shared by replay (it would hand over the
+  // ballots): refused by name, before anything is replayed. It has no proof until the owner's agent attaches one
+  await assert.rejects(extensions.methods['observations.share']('tally', { evidence: 'replay' }), /PAGE_OBSERVATION_REPLAY_REFUSED/u);
   await assert.rejects(extensions.methods['observations.share']('tally'), /PAGE_OBSERVATION_PROOF_UNAVAILABLE/u);
   // The prover's input: both signed ballots of the group domain, for this log and label
   const witnesses = await extensions.methods['observations.witnesses']('tally');
