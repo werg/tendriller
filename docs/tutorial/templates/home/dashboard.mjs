@@ -107,8 +107,8 @@ function openPageDirect(item) {
   }
 }
 
-function serviceOriginUrl() {
-  const raw = String(accountOverview?.serviceOrigin || configuration?.serviceOrigin || '').trim().replace(/\/+$/u, '');
+function serviceOriginUrl(value = accountOverview?.serviceOrigin || configuration?.serviceOrigin) {
+  const raw = String(value || '').trim().replace(/\/+$/u, '');
   if (!raw) return '';
   try {
     const u = new URL(raw);
@@ -2927,13 +2927,27 @@ try {
 } catch (err) {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
+  const missing = err?.code === 'boot_resource_missing';
+  const unreserved = err?.code === 'HOME_NATIVE_ROOT_REQUIRED';
+  const origin = unreserved && serviceOriginUrl(document.querySelector('meta[name="tendriller-service-origin"]')?.content);
+  const detail = unreserved ? err.message : missing
+    ? 'This version of Home is missing a required file. Reload to check for an update. If this continues, share the technical details with the service operator.'
+    : accessFeedback(err, 'Home could not finish opening. Try again or reconnect an existing device through Home recovery.');
+  shell.setSubtitle('Could not connect');
+  shell.setSync({ kind: 'attention', label: 'Unavailable', detail });
+  addButton.disabled = true;
+  // No directory query can finish without a session. Remove the skeleton,
+  // placeholder counts and controls that would act on an unopened directory.
+  shell.main.replaceChildren(recoveryBannerSlot);
+  recoveryBannerSlot.setAttribute('role', 'alert');
   recoveryBannerSlot.replaceChildren(
     el('strong', 'Could not start your Home'),
-    el('p.ds-muted', { style: 'margin:0' }, accessFeedback(err, 'Home could not finish opening. Try again. If it still will not open, use Home recovery to reconnect an existing device.')),
+    el('p.ds-muted', { style: 'margin:0' }, detail),
     el('details', el('summary', 'Technical details'), el('pre', {style:'white-space:pre-wrap;overflow-wrap:anywhere'}, String(err?.message || err || 'Startup failed.'))),
     el('div.home-bounce-actions',
       el('button.ds-btn.sm', { type: 'button', onclick: () => location.reload() }, 'Reload'),
-      el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery')),
+      ...(origin ? [el('a.ds-btn.sm', {href: new URL('/home', origin).href}, 'Open Personal Home')] : []),
+      ...(missing || unreserved ? [] : [el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery'))]),
     ),
   );
   mountBootRollbackPrompt(recoveryBannerSlot, {

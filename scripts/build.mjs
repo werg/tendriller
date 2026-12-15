@@ -420,14 +420,24 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     return null;
   };
   // Keep the browser's lazy routes and shared device session as publication files.
-  // Dependency-internal dynamic imports stay bundled (every file costs a host reservation).
+  // Other dependency-internal dynamic imports stay bundled (every file costs a host reservation).
   const homeModules = ["first-run", "dashboard", "connect-arrival", "home-session"];
   const homeImports = new Set(homeModules.map(name => `./${name}.mjs`));
+  // The verifier payloads are dynamic imports in the pinned SDK. Keep one
+  // published copy of each, fetched only when that verifier is requested.
+  // General splitting creates dozens of files, each needing a host reservation.
+  const chunks = join(dirname(fileURLToPath(import.meta.resolve("@chronolog/peer-session/browser"))), "chunks");
+  const verifierFiles = readdirSync(chunks).filter(name =>
+    /^(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated)-[A-Z0-9]+\.mjs$/u.test(name)).sort();
   const tendrillerPackages = {
     name: "tendriller-packages",
     setup(builder) {
-      builder.onResolve({ filter: /^\.\/.*\.mjs$/ }, args =>
-        args.resolveDir === homeSrc && homeImports.has(args.path) ? {path:args.path, external:true} : undefined);
+      builder.onResolve({ filter: /^\.\/.*\.mjs$/ }, args => {
+        if (args.resolveDir === homeSrc && homeImports.has(args.path)) return {path:args.path, external:true};
+        if (args.kind === "dynamic-import" && args.resolveDir === chunks && verifierFiles.includes(args.path.slice(2))) {
+          return {path:args.path, external:true};
+        }
+      });
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: "shared-sqlite-wasm", namespace: "runtime-wasm" }));
       builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: "shared-qjs-wasm", namespace: "runtime-wasm" }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: "runtime-wasm" }, () => ({
@@ -447,7 +457,10 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     },
   };
   await build({
-    entryPoints: ["page", "worker", ...homeModules].map(name => join(homeSrc, name + ".mjs")),
+    entryPoints: [
+      ...["page", "worker", ...homeModules].map(name => join(homeSrc, name + ".mjs")),
+      ...verifierFiles.map(name => join(chunks, name)),
+    ],
     outdir: homeOut,
     bundle: true,
     format: "esm",
@@ -461,7 +474,12 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     plugins: [tendrillerPackages, noContinuationCompiler],
     logLevel: "silent",
   }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
-  const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8");
+  // Like the page builder, start the config alongside the entry module.
+  // The setup, connect and dashboard routes all use this same device module.
+  const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8").replace("</head>", `
+  <link rel="preload" href="./configuration.json" as="fetch" crossorigin>
+  <link rel="modulepreload" href="./home-session.mjs">
+</head>`);
   const stampedHomeHtml = releaseSource
     ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
     : rawHomeHtml;

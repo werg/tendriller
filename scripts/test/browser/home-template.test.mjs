@@ -40,11 +40,14 @@ async function buildMockedHomeBundle() {
     const listeners = new Set();
     const extListeners = new Set();
     window.__TEST_HOME__ = {
-      templateReads: [],
+      templateReads: [], opens: 0, inbox: 0,
       templateTrees: 0,
       emitAdmission(state) { for (const fn of extListeners) fn({ topic: 'admission', state }); },
     };
-    export async function openBrowserOwner() {
+    export async function openBrowserOwner({workerUrl}) {
+      window.__TEST_HOME__.opens++;
+      await window.ownerGate;
+      window.__TEST_HOME__.workerUrl = String(workerUrl);
       const session = {
         logId: 'd'.repeat(64),
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
@@ -55,6 +58,10 @@ async function buildMockedHomeBundle() {
         extensions: {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
+            if (name === 'homeInbox.ensure') {
+              window.__TEST_HOME__.inbox++;
+              return window.inboxGate;
+            }
             if (name === 'admission.state') { return { phase: 'admitted', publicKey: 'a'.repeat(3904), members: [], pending: [], invites: [], notices: [], administrator: true, canAdmit: true }; }
             // Trusted contacts (session/log-home-guardians.mjs): none yet
             if (name === 'homeGuardians.status') return { contacts: [], incoming: [], guarding: [], recovery: null, helper: null };
@@ -110,6 +117,8 @@ async function buildMockedHomeBundle() {
     entryPoints: [join(homeDir, 'page.mjs')],
     bundle: true,
     write: false,
+    splitting: true, outdir: join(root, 'dist/home-test'),
+    chunkNames: 'chunks/[name]-[hash]', outExtension: { '.js': '.mjs' },
     format: 'esm',
     target: 'es2022',
     plugins: [{
@@ -128,7 +137,7 @@ async function buildMockedHomeBundle() {
       },
     }],
   });
-  return result.outputFiles[0].text;
+  return new Map(result.outputFiles.map(file => [file.path.slice(join(root, 'dist/home-test').length), file.text]));
 }
 
 test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light & dark themes with merged pages, and in-place bounce confirm', { timeout: 120_000 }, async t => {
@@ -170,12 +179,12 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(indexHtml);
+      res.end(indexHtml.replaceAll('{{serviceOrigin}}', iconServiceOrigin));
       return;
     }
-    if (url.pathname === '/page.mjs') {
+    if (bundleJs.has(url.pathname)) {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
-      res.end(bundleJs);
+      res.end(bundleJs.get(url.pathname));
       return;
     }
     if (url.pathname === '/configuration.json') {
@@ -308,6 +317,60 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   t.after(() => browser.close());
   const baseUrl = `http://127.0.0.1:${server.address().port}/`;
 
+  await t.test('automatic unlock shows one status, reuses the device and opens Home while inbox publication is pending', async () => {
+    const page = await browser.newPage({ viewport: {width: 390, height: 844}, colorScheme:'dark' });
+    try {
+      await page.addInitScript(() => {
+        window.ownerGate = new Promise(resolve => { window.admit = resolve; });
+        window.inboxGate = new Promise(() => {});
+      });
+      const methods = [];
+      await page.route('**/_tendril/account/access/setup', route => route.fulfill({ json: {
+        initializing: true, accessMode: 'setting-up', accountStorage: true, passkeyStorage: false,
+      }}));
+      await page.route('**/_tendril/account/access/complete', route => {
+        methods.push(route.request().postDataJSON().method);
+        return route.fulfill({json:{}});
+      });
+      await page.goto(baseUrl + '#access-setup=home&method=hosted', {waitUntil:'commit'});
+      await page.getByText('Connecting this device…').waitFor({timeout:5000});
+      assert.equal(await page.locator('.home-first-run [role=status]').count(), 1);
+      const card = page.locator('.home-first-run');
+      const box = await card.boundingBox();
+      assert.ok(Math.abs(box.x + box.width / 2 - 195) < 2);
+      if (process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,'opening-home.png')});
+      await page.evaluate(() => window.admit());
+      await page.getByText('Project Roadmap', {exact:true}).first().waitFor({timeout:5000});
+      await page.waitForFunction(() => window.__TEST_HOME__.inbox > 0, null, {timeout:3000});
+      assert.deepEqual(methods, ['hosted']);
+      assert.deepEqual(await page.evaluate(() => [window.__TEST_HOME__.opens, window.__TEST_HOME__.inbox]), [1, 1]);
+      assert.equal(await card.count(), 0);
+    } finally { await page.close(); }
+  });
+
+  await t.test('a template without a Home reservation points to account setup, never replacement', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.route('**/configuration.json', route => route.fulfill({ json:{serviceOrigin:iconServiceOrigin} }));
+      await page.goto(baseUrl);
+      const link = page.getByRole('link', {name:'Open Personal Home'});
+      await link.waitFor({timeout:5000});
+      assert.equal(await link.getAttribute('href'), new URL('/home', iconServiceOrigin).href);
+      assert.doesNotMatch(await page.locator('body').innerText(), /Loading pages|replacement|Open Home recovery/i);
+    } finally { await page.close(); }
+  });
+
+  await t.test('missing configuration ends the loading state and offers a reload', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.route('**/configuration.json', route => route.fulfill({ status:404 }));
+      await page.goto(baseUrl);
+      await page.getByText('Could not start your Home').waitFor({timeout:5000});
+      assert.doesNotMatch(await page.locator('body').innerText(), /Loading pages|Opening…|Connecting…/i);
+      assert.equal(await page.getByRole('button', {name:'Reload'}).count(), 1);
+    } finally { await page.close(); }
+  });
+
   for (const [label, viewport, colorScheme] of [
     ['desktop-light', { width: 1280, height: 900 }, 'light'],
     ['phone-dark', { width: 390, height: 844 }, 'dark'],
@@ -320,7 +383,13 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     // Fail loudly if window.confirm/alert/prompt is ever called!
     page.on('dialog', dialog => { errors.push(`Unexpected browser dialog: ${dialog.message()}`); void dialog.dismiss(); });
 
+    const configurations = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/configuration.json')) configurations.push(request.url());
+    });
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    assert.deepEqual(configurations, [baseUrl + 'configuration.json']);
+    assert.equal(await page.evaluate(() => window.__TEST_HOME__.workerUrl), baseUrl + 'worker.mjs');
     await page.waitForSelector('text=Project Roadmap', {timeout: 5000});
 
     const pageIcon = page.locator('a.ds-item:has-text("Project Roadmap") .ds-item-icon img');

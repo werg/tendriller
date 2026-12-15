@@ -7,7 +7,7 @@ import { accessFeedback } from './access-feedback.mjs';
  */
 export function requireHomeSetup(configuration) {
   const setup=configuration?.homeSetup;
-  if (!setup || setup.format !== 'tendriller-home-setup/v1') throw Object.assign(new Error('This Home needs to be set up again. Open Home recovery to create its replacement and reconnect your pages. Your existing pages are not deleted.'), {code:'HOME_NATIVE_ROOT_REQUIRED'});
+  if (!setup || setup.format !== 'tendriller-home-setup/v1') throw Object.assign(new Error('This page has no valid Home reservation. Open Personal Home from your signed-in account.'), {code:'HOME_NATIVE_ROOT_REQUIRED'});
   return setup;
 }
 

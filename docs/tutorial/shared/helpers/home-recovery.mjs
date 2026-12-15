@@ -59,12 +59,12 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     if (busy || !active) return;
     busy = true;
     body.inert = true;
-    status.textContent = session ? 'Saving your choice…' : 'Opening your Personal Home to save this choice…';
+    status.textContent = session ? 'Saving your choice…' : 'Connecting this device…';
     try {
       await readyDevice();
       if (!active) return;
       close.disabled = true;
-      status.textContent = 'Saving your choice…';
+      status.textContent = method === 'hosted' ? 'Setting up automatic unlock…' : 'Saving your choice…';
       if (!savedMethod) {
         await operation();
         savedMethod = method;
@@ -96,8 +96,7 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   let canPasskey;
   function autoHosted() {
     screen(destination ? `Opening ${destination}` : 'Setting up automatic unlock',
-      el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')),
-      el('p.ds-muted', 'Setting up automatic unlock on this device…'));
+      el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')));
     void enable('hosted', {hosted:true});
   }
   function showCode() {
@@ -195,10 +194,17 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     screen('Preparing access…', el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')));
     try {
       methods ??= await call('methods');
-      canPasskey = methods.passkeyStorage && passkeyScope(configuration) !== 'off' && await passkeySupported();
+      // Start automatic unlock immediately. Probe in parallel so the private
+      // options are ready if the user changes their mind.
+      const support = () => methods.passkeyStorage && passkeyScope(configuration) !== 'off' && passkeySupported();
+      if (active && !enabled && !methods.enrollment && initialMethod === 'hosted' && methods.accountStorage) {
+        autoHosted();
+        Promise.resolve(support()).then(value => { canPasskey = value; }).catch(() => {});
+        return;
+      }
+      canPasskey = await support();
       if (!active) return;
       if (!enabled && !methods.enrollment) {
-        if (initialMethod === 'hosted' && methods.accountStorage) return autoHosted();
         if (initialMethod === 'private') return privateMethods();
         if (initialMethod === 'contacts') return trustedContacts();
         return chooseMethod();
