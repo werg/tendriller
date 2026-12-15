@@ -15,7 +15,7 @@
 // Run (after npm run build:artifacts): node --test scripts/test/browser/commons-template.test.mjs
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -23,13 +23,13 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
 import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -38,111 +38,11 @@ const PORT = Number(process.env.COMMONS_E2E_PORT ?? 8794);
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-// The fill's bound: the bench's desktop-create filled the same images into a local host in 819 s
-const FILL_BOUND_MS = 1_800_000;
 // Everything else the before hook does: unpacking, installing, the host, the page's setup and deploy
 const SETUP_BOUND_MS = 900_000;
 // The browser scenario's steps, together
 const SCENARIO_MS = 600_000;
-// Left after the scenario's deadline for the diagnostics and the cleanup, inside the test's timeout
-const DIAGNOSTICS_MS = 60_000;
-
-const started = Date.now();
-const say = message => console.error(`[commons +${((Date.now() - started) / 1000).toFixed(1)} s] ${message}`);
-let deadline = Infinity, currentStep = null;
-/**
- * One named step: logged when it starts and ends, with a line every 30 s while it runs, and failed
- * with its name once `boundMs` (or what is left before the scenario's deadline) has passed.
- */
-async function step(name, boundMs, run) {
-  const bound = Math.max(1_000, Math.min(boundMs, deadline - Date.now()));
-  const began = Date.now();
-  currentStep = name;
-  say(`${name}…`);
-  const beat = setInterval(() => say(`… still ${name} (${Math.round((Date.now() - began) / 1000)} s of at most ${Math.round(bound / 1000)} s)`), 30_000);
-  let timer;
-  try {
-    const value = await Promise.race([run(), new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`COMMONS_STEP_TIMEOUT: "${name}" did not finish within ${Math.round(bound / 1000)} s`)), bound);
-    })]);
-    say(`${name}: done in ${((Date.now() - began) / 1000).toFixed(1)} s`);
-    return value;
-  } finally {
-    clearInterval(beat); clearTimeout(timer);
-  }
-}
-/** `promise`'s value, or a line saying why there is none within `ms`: diagnostics and cleanup never hang. */
-function within(promise, ms, label) {
-  let timer;
-  return Promise.race([
-    Promise.resolve(promise).catch(error => `${label}: ${error?.message ?? error}`),
-    new Promise(resolve => { timer = setTimeout(() => resolve(`${label}: no answer within ${ms} ms`), ms); }),
-  ]).finally(() => clearTimeout(timer));
-}
-/** Run a command, printing each line of its output as it comes; killed and failed past `timeoutMs`. */
-function streamed(label, command, args, { cwd, env, timeoutMs }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const tail = [];
-    const relay = stream => createInterface({ input: stream }).on('line', line => {
-      tail.push(line); if (tail.length > 40) tail.shift();
-      say(`${label}: ${line}`);
-    });
-    relay(child.stdout); relay(child.stderr);
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 10_000).unref();
-      reject(new Error(`${label} did not finish within ${Math.round(timeoutMs / 1000)} s; its last lines:\n${tail.join('\n')}`));
-    }, timeoutMs);
-    child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('close', (code, signal) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(tail);
-      else reject(new Error(`${label} exited ${code ?? signal}; its last lines:\n${tail.join('\n')}`));
-    });
-  });
-}
-/** The host's shared OS image roots and their states (`filling`, `complete`). */
-async function hostImages(service) {
-  const listed = await fetch(`${service}/_tendril/shared/roots`, { signal: AbortSignal.timeout(10_000) });
-  if (!listed.ok) return { listing: `HTTP ${listed.status}` };
-  const { images = [] } = await listed.json();
-  const states = {};
-  for (const root of images) {
-    states[root] = (await (await fetch(`${service}/_tendril/shared/roots/${root}`, { signal: AbortSignal.timeout(10_000) })).json()).state;
-  }
-  return states;
-}
-
-const BOB = Object.freeze({
-  // Deliberately non-plain (contains `:` and `@`) to exercise SHA-256 principal hashing in recognize().
-  account: 'acct:bob@example.test',
-  email: 'bob@example.test',
-  token: 'tendriller-local-bob-e2e-session',
-});
-
-setGlobalDispatcher(createLocalDispatcher());
-
-async function chronologArchives() {
-  const out = {};
-  for (const [role, name] of [['session', 'peer-session'], ['pack', 'pack']]) {
-    const proof = await jsonFile(join(root, 'node_modules/@chronolog', name, 'provenance.json'));
-    out[role] = join(root, 'test/artifacts', `chronolog-${name}-${proof.source.slice(0, 8)}.tgz`);
-  }
-  return out;
-}
-
-async function seedGuestAccount(accounts, user) {
-  const now = Date.now();
-  await accounts.batch([
-    accounts.prepare('INSERT INTO accounts (id, created_at, email, plan) VALUES (?, ?, ?, ?)').bind(user.account, now, user.email, 'free'),
-    accounts.prepare('INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind('github', `sub-${user.account}`, user.account, 'bob-guest', user.email, now),
-    accounts.prepare('INSERT INTO identity_emails (provider, subject, email) VALUES (?, ?, ?)').bind('github', `sub-${user.account}`, user.email),
-    accounts.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
-      .bind(sha256(user.token), user.account, now, now + 86_400_000),
-  ]);
-}
+const { say, step, limit, current } = steps('commons');
 
 async function world(directory) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
@@ -183,16 +83,8 @@ async function world(directory) {
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
-    // As a deploy does: the host gets the release's OS images from this checkout before the page,
-    // which names the host's copy (the workspace, like a user's, has no image package;
-    // docs/design/SHARED_OS_IMAGE.md). Once, here: nothing else in this file fills.
-    await step('fill the host\'s OS images', FILL_BOUND_MS + 30_000, () => streamed('fill', process.execPath,
-      ['--import', preload, join(root, 'scripts/fill-shared-images.mjs'), host.service], { cwd: root, env, timeoutMs: FILL_BOUND_MS }));
-    // A root still filling would make the setup wait for it (shared-os-image.mjs) past RUN_MS
-    const images = await step('check the host holds its OS images whole', 30_000, () => hostImages(host.service));
-    say(`host OS images: ${JSON.stringify(images)}`);
-    assert.ok(Object.keys(images).length > 0 && Object.values(images).every(state => state === 'complete'),
-      `The host holds every OS image its release admits after the fill: ${JSON.stringify(images)}`);
+    // The release's OS images, once, here (the workspace, like a user's, has no image package)
+    await fillHostImages({ step, say }, { root, service: host.service, preload, env });
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'commons-pilot']));
     const page = await step('create the commons page', RUN_MS, () => node([join(app, 'setup.mjs'), 'new', 'commons', '--template', 'commons', '--name', 'Town Square', '--icon', '🏡']));
     await step('init the page (access write)', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'commons', '--access', 'write']));
@@ -244,7 +136,7 @@ after(async () => {
 test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, guest writer convergence & SHA-256 principal recognition', {
   timeout: SCENARIO_MS + DIAGNOSTICS_MS,
 }, async () => {
-  deadline = Date.now() + SCENARIO_MS;
+  limit(SCENARIO_MS);
   let browser, agent, anonTab, ownerTab, bobTab;
   const contexts = [];
   const logs = [];
@@ -425,7 +317,7 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     });
   } catch (error) {
     // What needs no page first: a tab busy in a long task cannot hold the rest back
-    console.error(`Failed at step "${currentStep}": ${error?.message ?? error}`);
+    console.error(`Failed at step "${current()}": ${error?.message ?? error}`);
     console.error('browser logs:', logs.slice(-60).join('\n'));
     console.error('agent events:', events.slice(-30).map(e => JSON.stringify(e)).join('\n'));
     if (agent?.stderr?.()) console.error('agent stderr:', agent.stderr());

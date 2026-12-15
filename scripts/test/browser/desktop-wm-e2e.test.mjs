@@ -6,8 +6,13 @@
 // - The Pi agent as the proc-tree program: an O(1) CoW fork a guest may not make, a fork from a past
 //   step and a private copy promoted to the shared workspace
 // - Shared windows on the other tab's taskbar while maximizing stays local
+// The host's OS image fill (minutes on a loaded machine), the workspace and the deploy run once in
+// the before hook under their own bound, never on the scenario's clock. Every step prints when it
+// starts and ends and a line every 30 s while it runs (e2e-steps.mjs), and the scenario fails by
+// name past its deadline with the tabs', the agent's and the host's state, before node:test's own
+// timeout could cancel the test silently.
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -41,6 +46,7 @@ import {
   startPackedHost,
   writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
 const directTest = process.env.DESKTOP_DIRECT === '1';
@@ -83,6 +89,12 @@ const execute = promisify(execFile);
 const PORT = Number(process.env.DESKTOP_E2E_PORT ?? 8796);
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+// Everything else the before hook does: unpacking, installing, the host, the page's setup, deploy and claim
+const SETUP_BOUND_MS = 900_000;
+// The browser scenario, from the agent coming online to its last check
+const SCENARIO_MS = 900_000;
+const { say, step, mark, limit, current } = steps('desktop');
 
 const BOB = Object.freeze({
   account: 'acct:bob-wm@example.test',
@@ -135,15 +147,18 @@ async function world(directory) {
   await mkdir(engine, { recursive: true });
   const env = { ...process.env };
   delete env.TENDRIL_SANDBOX_ROOT;
-  const run = async (command, args) => (await execute(command, args, { cwd: app, env, timeout: 300_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
-  await run('tar', ['-xzf', archive('engine'), '-C', engine]);
-  const host = await startPackedHost({ root, engine, directory, port: PORT });
+  const RUN_MS = 300_000;
+  const run = async (command, args) => (await execute(command, args, { cwd: app, env, timeout: RUN_MS, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  await step('unpack the engine', RUN_MS, () => run('tar', ['-xzf', archive('engine'), '-C', engine]));
+  const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT }));
   try {
     await seedGuestAccount(host.accounts, BOB);
-    const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`);
-    assert.equal(source.status, 200);
-    await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
-    await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);
+    await step('download and unpack the starter workspace', RUN_MS, async () => {
+      const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`, { signal: AbortSignal.timeout(60_000) });
+      assert.equal(source.status, 200);
+      await writeFile(join(directory, 'first-app.tgz'), new Uint8Array(await source.arrayBuffer()));
+      await run('tar', ['-xzf', join(directory, 'first-app.tgz'), '-C', app]);
+    });
     await cp(join(root, 'docs/tutorial/templates/commons'), join(app, 'templates/commons'), { recursive: true });
     await cp(join(root, 'docs/tutorial/templates/desktop'), join(app, 'templates/desktop'), { recursive: true });
     {
@@ -241,11 +256,13 @@ async function world(directory) {
       const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', directory, dirname(require.resolve(`${name}/package.json`))]));
       return join(directory, result[0].filename);
     };
-    const chronolog = await chronologArchives();
-    if (process.env.DESKTOP_TEST_SESSION) chronolog.session = process.env.DESKTOP_TEST_SESSION;
-    await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
-      archive('sdk'), archive('kit'), archive('tools'), chronolog.pack, chronolog.session,
-      await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
+    await step('install the public archives', 2 * RUN_MS, async () => {
+      const chronolog = await chronologArchives();
+      if (process.env.DESKTOP_TEST_SESSION) chronolog.session = process.env.DESKTOP_TEST_SESSION;
+      await run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
+        archive('sdk'), archive('kit'), archive('tools'), chronolog.pack, chronolog.session,
+        await pack('esbuild'), await pack(`@esbuild/${process.platform}-${process.arch}`)]);
+    });
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     // Large Desktop bootstrap uploads can exhaust the local host's write
     // budget. Respect explicit pre-admission backpressure on setup requests.
@@ -265,16 +282,14 @@ globalThis.fetch=async(...args)=>{
 `);
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
-    // As a deploy does: the host gets the release's OS images from this checkout before the page
-    // (the workspace, like a user's, has no image package; docs/design/SHARED_OS_IMAGE.md)
-    await execute(process.execPath, ['--import', setupPreload, join(root, 'scripts/fill-shared-images.mjs'), host.service],
-      { cwd: root, env, timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 });
-    await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']);
-    const page = await node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']);
-    await node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest ? 'write-anonymous' : 'write']);
-    await node([join(app, 'setup.mjs'), 'deploy', 'desktop']);
+    // The release's OS images, once, here (the workspace, like a user's, has no image package)
+    await fillHostImages({ step, say }, { root, service: host.service, preload: setupPreload, env });
+    await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']));
+    const page = await step('create the desktop page', RUN_MS, () => node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']));
+    await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest ? 'write-anonymous' : 'write']));
+    await step('deploy the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'deploy', 'desktop']));
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
-    const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` } });
+    const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` }, signal: AbortSignal.timeout(60_000) });
     if (claim.status !== 303) {
       const body = await claim.text().catch(() => '');
       assert.equal(claim.status, 303, `claim failed (${record.open_url}): ${body.slice(0, 400)}`);
@@ -285,7 +300,7 @@ globalThis.fetch=async(...args)=>{
     const publicUrl = new URL('/', record.page_url).href;
     return { host, app, preload, cli, node, pageUrl: record.page_url, publicUrl, pageId: page.id };
   } catch (error) {
-    await host.dispose().catch(() => {});
+    await within(host.dispose(), 30_000, 'host dispose');
     throw error;
   }
 }
@@ -317,20 +332,31 @@ const scenarioName = [
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ].find(([enabled]) => enabled)[1];
 
-test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP_BROWSER})`, { timeout: 900_000 }, async () => { // the world's setup fills the host's OS images first
-  const directory = await mkdtemp(join(tmpdir(), 'tdesktop-'));
-  let w, browser, agent, launched;
+const directory = await mkdtemp(join(tmpdir(), 'tdesktop-'));
+let w;
+before(async () => { w = await world(directory); }, { timeout: FILL_BOUND_MS + SETUP_BOUND_MS });
+after(async () => {
+  if (w) await within(w.host.dispose(), 30_000, 'host dispose');
+  if (directory.startsWith(join(tmpdir(), 'tdesktop-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
+}, { timeout: 90_000 });
+
+test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP_BROWSER})`, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
+  limit(SCENARIO_MS);
+  let browser, agent, launched;
   const contexts = [];
   const logs = [];
   const assertHealthy = () => assert.deepEqual(logs.filter(line =>
     line.includes(':pageerror]') || line.includes('CODEC_ASSERTION_NON_LOG_TARGET')), []);
   const events = [];
   try {
-    w = await world(directory);
-    agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
-    await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent online for desktop', 120_000);
-    launched = await launchDesktopBrowser({ port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
-    ({ browser, contextOptions } = launched);
+    await step('the agent comes online', 130_000, async () => {
+      agent = startAgentProgram({ cwd: w.app, preload: w.preload, cli: w.cli, events });
+      await agent.waitFor(value => value.page === w.pageId && value.canAuthor === true, 'agent online for desktop', 120_000);
+    });
+    await step(`launch ${DESKTOP_BROWSER}`, 120_000, async () => {
+      launched = await launchDesktopBrowser({ port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
+      ({ browser, contextOptions } = launched);
+    });
 
     const openUser = async (name, token, url) => {
       const ctx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 }, ...(mobileTest && name === 'bob' ? PHONE : {}) });
@@ -378,12 +404,16 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       return tab;
     };
 
+    // The scenario, bounded by what is left of SCENARIO_MS; mark() names its stages
+    await step(scenarioName, SCENARIO_MS, async () => {
     if (anonTest) {
+      mark('anonymous collaboration');
       await checkAnonymous(browser, w, contexts, logs);
       assertHealthy();
       return;
     }
     if (moderationTest) {
+      mark('moderation');
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
       await checkModeration(owner, url => openGuest(browser, url, { contextOptions, contexts, logs }), { publicUrl: w.publicUrl });
       assertHealthy();
@@ -394,18 +424,21 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       // Early returns in individual flows must still fail on either peer's crash.
       const owner = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
       if (onboardTest) {
+        mark('onboarding');
         // Bob opens the link Ada's invitation shows
         await checkOnboard(owner, link => openUser('bob', BOB.token, link), { launch });
         assertHealthy();
         return;
       }
       if (a11yTest) {
+        mark('keyboard and accessibility');
         await checkA11y(owner);
         await auditA11y(owner, { launch });
         assertHealthy();
         return;
       }
       const visitor = await openUser('bob', BOB.token, w.publicUrl);
+      mark('two peers');
       const keys = await Promise.all([owner,visitor].map(page=>page.evaluate(()=>window.fixtureKey)));
       for (const key of keys) assert.ok(key,'missing signed browser identity');
       assert.notEqual(...keys);
@@ -414,6 +447,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       return;
     }
 
+    mark('0. Zero-sign-in private proof');
     // 0. Zero-sign-in private proof: an anonymous visitor runs the Pi agent, changes its model and O(1) forks it with 0 log writes
     {
       const anonCtx = await browser.newContext({ ...contextOptions, viewport: { width: 1280, height: 860 } });
@@ -576,6 +610,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await page.keyboard.press('Enter');
     };
 
+    mark('1. Private Shell using the same scratchpad as local apps');
     // 1. Private Shell using the same scratchpad as local apps.
     await launch(tabA, '#open-local-shell');
     const localWin = tabA.locator('.wm-window.local[data-win-kind="terminal"]').first();
@@ -593,6 +628,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     const sharedShell = tabB.locator('.wm-window.shared[data-win-kind="terminal"]').first();
     await sharedShell.locator('.xterm').waitFor({ timeout: 15_000 });
 
+    mark('2. Both members type into the one Shared Terminal at once');
     // 2. Both members type into the one Shared Terminal at once. Input refused only because the
     // other's input moved the shared process and file topics is planned again; both land.
     const sharedShellA = tabA.locator('.wm-window.shared[data-win-kind="terminal"]').first();
@@ -610,6 +646,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await sharedShellA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 30_000 });
     await sharedShell.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 30_000 });
 
+    mark('3. Game of Life');
     // 3. Game of Life (the shared simulation `life`): every tab runs the engine and shows one board
     await launch(tabA, '#open-life');
     const lifeWinA = tabA.locator('.wm-window.shared[data-app-name="life"]').first();
@@ -635,6 +672,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeDisabled();
     await lifeView(tabB).locator('[data-sim="live"]').click();
 
+    mark('3b. The Pi agent is the proc-tree program');
     // 3b. The Pi agent is the proc-tree program: an O(1) CoW fork of its process, which a guest may not make
     await launch(tabA, '#open-pi');
     const piWinA = tabA.locator('.wm-window.shared[data-app-name="pi"]').first();
@@ -690,6 +728,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     }
     await expect(tabB.locator('.wm-window.shared[data-app-name="pi"]')).toHaveCount(0, { timeout: 60_000 });
 
+    mark('3c. Now a writer');
     // 3c. Now a writer, B takes over from the latest sealed moment: a second shared board starts
     // there at the stepped generation, and the original goes on without it
     await lifeView(tabB).waitFor({ timeout: 60_000 });
@@ -707,6 +746,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await lifeGeneration(tabB, life, before + 2);
     await lifeGeneration(tabB, lifeCopy, before + 1);
 
+    mark("4. Shared windows reach the other tab's taskbar");
     // 4. Shared windows reach the other tab's taskbar, while maximizing stays local per tab!
     await tabA.locator('.wm-window.focused [data-action="maximize"]').click();
     await expect(tabA.locator('#desktop')).toHaveClass(/layout-focus/);
@@ -719,6 +759,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       { timeout: 30_000 },
     );
 
+    mark('5. Promote an actual private checkpoint into the shared workspace');
     // 5. Promote an actual private checkpoint into the shared workspace, without replaying its steps.
     await tabA.click('#scope-btn-private');
     await launch(tabA, '#open-pi');
@@ -737,6 +778,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await expect(tabB.locator('.wm-window.shared[data-app-name="pi"]')).toHaveCount(0, { timeout: 60_000 });
     await privatePi.locator('[data-action="close"]').evaluate(button => button.click());
 
+    mark('6. The Quick Command Palette opens Files');
     // 6. The Quick Command Palette opens Files.
     await tabA.click('#open-palette');
     await tabA.locator('#cmd-palette:not([hidden])').waitFor({ timeout: 10_000 });
@@ -753,6 +795,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await feWin.locator('button[data-fe-action="create-confirm"]').click();
     await feWin.locator('.fe-node[data-fe-path="/shared/app/explorer-test.md"]').waitFor({ timeout: 20_000 });
 
+    mark('8. Forks & Community Gallery');
     // 8. Forks & Community Gallery (named fork + description + public link option)
     await launch(tabA, '#open-forks');
     const forksWin = tabA.locator('[data-win-kind="forks-gallery"]').first();
@@ -766,9 +809,11 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await anonWriteLabel.waitFor({ timeout: 15_000 });
     assert.equal(await anonWriteLabel.locator('input[type="checkbox"]').isChecked(), true, 'listed public forks must default to anonymous shared participation');
 
+    mark('9. Pi Agent');
     // 9. Pi Agent, the other packaged continuation app, answers in a shared terminal.
     await checkPi(tabA);
 
+    mark('10. Signed-in owner clicks #launch-demo');
     // 10. Signed-in owner clicks #launch-demo: the fork scene opens a shared terminal that the
     // other browser sees running the seeded program, without CODEC_ASSERTION_NON_LOG_TARGET.
     await (await inWelcome(tabA, '#launch-demo')).click();
@@ -779,14 +824,20 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
 
     console.log('# Desktop WM E2E PASSED: private shell, Shared Terminal, Game of Life + take-over, Pi fork + Time-Travel + promotion, Cmd+K Palette, Files, Forks Gallery, Pi Agent and Owner #launch-demo!');
     assert.equal(logs.filter(line => line.includes(':pageerror]') || line.includes('CODEC_ASSERTION_NON_LOG_TARGET')).length, 0, logs.join('\n'));
+    });
   } catch (error) {
+    // What needs no page first: a tab busy in a long task cannot hold the rest back
+    console.error(`Failed at step "${current()}": ${error?.message ?? error}`);
+    console.error('agent events:', events.slice(-20).map(e => JSON.stringify(e)).join('\n'));
+    if (agent?.stderr?.()) console.error('agent stderr:', agent.stderr());
+    console.error('host OS images:', JSON.stringify(await within(hostImages(w.host.service), 15_000, 'host OS images')));
     for (const ctx of contexts) {
       for (const p of ctx.pages()) {
         if (process.env.DESKTOP_EVIDENCE) {
           const label = 'peer-'+contexts.indexOf(ctx)+'-tab-'+ctx.pages().indexOf(p);
           await p.screenshot({path:join(process.env.DESKTOP_EVIDENCE,label+'.png'),timeout:5000}).catch(()=>{});
         }
-        const diag = await p.evaluate(() => ({
+        const diag = await within(p.evaluate(() => ({
           status: document.getElementById('status')?.textContent ?? null,
           traffic: window.peerTraffic,
           notices: window.fixtureNotices,
@@ -806,8 +857,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
           localWins: document.querySelectorAll('.wm-window.local').length,
           shell: document.querySelector('.wm-window.shared[data-win-kind="terminal"] .cterm-screen')?.textContent?.slice(-500),
           cards: document.querySelectorAll('.proposal-card').length,
-        })).catch(() => null);
-        const progress = await p.evaluate(async()=> {
+        })).catch(() => null), 5_000, 'page state');
+        const progress = await within(p.evaluate(async()=> {
           const results=await Promise.race([
             Promise.all([window.fixtureProgress?.(),...(window.fixtureOperations??[]).slice(-3).map(async op=>{
               const i=await op.inspect();
@@ -816,21 +867,17 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
             new Promise(resolve=>setTimeout(()=>resolve('owner busy'),3000)),
           ]);
           return results;
-        }).catch(e=>e.message);
+        }).catch(e=>e.message), 5_000, 'replica progress');
         logs.push('[replica] '+JSON.stringify(progress));
         if (diag) logs.push(`[diag] ${JSON.stringify(diag)}`);
       }
     }
     console.error('browser logs:', logs.slice(-60).join('\n'));
-    console.error('agent events:', events.slice(-20).map(e => JSON.stringify(e)).join('\n'));
-    if (agent?.stderr?.()) console.error('agent stderr:', agent.stderr());
     throw error;
   } finally {
-    await Promise.all(contexts.map(c => c.close().catch(() => {})));
-    await agent?.stop().catch(() => {});
-    await (launched ? launched.close() : browser?.close())?.catch(() => {});
-    await w?.host.dispose().catch(() => {});
-    if (directory?.startsWith(join(tmpdir(), 'tdesktop-'))) await rm(directory, { recursive: true, force: true }).catch(() => {});
+    await within(Promise.all(contexts.map(c => c.close().catch(() => {}))), 10_000, 'contexts close');
+    await within(agent?.stop(), 25_000, 'agent stop');
+    await within(launched ? launched.close() : browser?.close(), 15_000, 'browser close');
   }
 });
 async function exercisePeers(owner,visitor) {
