@@ -92,6 +92,15 @@ export const sites = [
       'const submission = { updates, operationId: id, authorTimeMs, assumes: Object.entries(reads).map(([topic, lastOpId]) => ({ topic, lastOpId })) };',
       "Bob's input is not refused for others' input"],
   ]],
+  // The shared roots' key sees the installed peer-session, and a key that cannot is never trusted
+  ['scripts/test/os-images-cache.test.mjs', 'a Chronolog pin bump changes the key', 'scripts/lib/os-images.mjs', [
+    ["    peerSession: installed(peerSession),", "    peerSession: installed(null),", 'a new peer-session version computes new roots'],
+    ["  files: directoryDigest(dir),\n};", "};", 'new peer-session contents compute new roots'],
+  ]],
+  ['scripts/test/os-images-cache.test.mjs', 'a peer-session found nowhere is never keyed as absent: the roots are computed each time and not cached', 'scripts/lib/os-images.mjs', [
+    ["  if (missing.length === 0 && cached?.key === key && complete(cached))", "  if (cached?.key === key && complete(cached))", 'a key that cannot see peer-session is not trusted'],
+    ["  if (missing.length > 0) return { osImages, kitContent: kitContentRoots, osImageBuilds };\n", "", 'nothing is cached under such a key'],
+  ]],
   // A refusal after the tab showed the input stays on the pill until dismissed
   ['scripts/test/provisional-process.test.mjs', 'input the log refuses after this tab showed it stays on the pill until dismissed, never only a notice that times out',
     'docs/tutorial/shared/helpers/provisional-proc.mjs', [
@@ -238,7 +247,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 66;
+const EXPECTED = 70;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

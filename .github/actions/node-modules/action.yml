@@ -40,6 +40,10 @@ runs:
         echo "lock=$(sha256sum '${{ inputs.directory }}/package-lock.json' | cut -c1-64)" >> "$GITHUB_OUTPUT"
         echo "os=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
         echo "npm-cache=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+    # Cache node_modules only. Never add .cache/os-images.json (the release's shared roots) to a
+    # cache: its key is a digest of the installed packages it is computed from (scripts/lib/os-images.mjs),
+    # and a cache keyed on anything less brings back roots of another Chronolog pin, which the build
+    # bakes into the host while the fill computes others (a peer-session keyed as absent did this)
     - id: restore
       uses: actions/cache/restore@v4
       with:
