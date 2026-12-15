@@ -129,3 +129,26 @@ test('the inventory starter composes reviewed SQL with its pinned domain and RLS
   assert.equal(inventory.stock.find(row => row.id === 'reviewed').units, 6);
   assert.deepEqual((await session.query('inventory:conflicts', { unresolvedOnly: true })).value.conflicts, []);
 });
+
+// An approval names the item it reviewed and the reducer checks that item (proposal:review_changed,
+// the approval in the same fact, guarded SQL), so another proposal entering the queue after the
+// reviewer's view never refuses it. It used to assume the whole queue's last write
+// (ASSUMPTION_FAILED:proposals), so an agent posting a proposal while someone approved refused them.
+test('an approval lands though another proposal entered the queue after the reviewer looked', async t => {
+  const f = await fixture(t);
+  const proposal = await f.proposal();
+  await f.sync();
+  // The other device posts a proposal of its own; the reviewer's device has not seen it
+  const other = await proposeSqlBranch(f.second, { sqlTopic: 'db', title: 'Another change',
+    mutate(branch) { branch.exec("INSERT INTO stock(id,qty) VALUES ('two',1)"); } });
+  await f.second.sync();
+  assert.equal(await f.item(f.first, other.id), null, 'the reviewer has not seen the other proposal');
+  const applied = await approveSqlProposal(f.first, { id: proposal.id });
+  assert.equal(applied.applied, true);
+  await f.sync();
+  for (const [name, session] of Object.entries({ first: f.first, second: f.second })) {
+    assert.equal((await f.item(session, proposal.id)).state, 'approved', `${name} holds the approval`);
+    assert.equal(await f.quantity(session), 2, `${name} holds the reviewed change`);
+    assert.equal((await f.item(session, other.id)).state, 'proposed', `${name} still lists the other proposal`);
+  }
+});
