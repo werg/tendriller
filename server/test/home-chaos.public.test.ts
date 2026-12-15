@@ -22,6 +22,8 @@ import { createJoinCode, setAgentGrant } from '../src/agents';
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from '../src/home-tendrils';
 import { sha256Hex } from '../src/ids';
 import { archiveForHeadroom, archivePage, runQuotaCheck } from '../src/page-lifecycle';
+import { storeContent } from '../src/files';
+import { storedFileObject } from '../src/shared-files';
 import { provisionHomeWithSteward, resolvePersonalHome } from '../src/steward';
 import { BASE, agentReq, inDO, req, testPublicKey, testWrapKey } from './helpers';
 
@@ -283,12 +285,18 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const ordinary = await ordinaryRes.json() as { id: string };
     const ordinaryFile = `t/${ordinary.id}/purge-regression.txt`;
     await env.FILES.put(ordinaryFile, 'Ordinary archived host data');
+    // A published file of its own, held as a reference to the host's one copy
+    await inDO(ordinary.id, t => storeContent(t, new TextEncoder().encode('Ordinary published file').slice().buffer as ArrayBuffer, 'text/plain'));
 
     const hostData = (id: string) => inDO(id, async t => ({
       deletedAt: t.db.get<number | null>('host_data_deleted_at', null),
       versions: t.db.one<{ n: number }>('SELECT COUNT(*) AS n FROM versions')!.n,
       current: t.db.get<number>('current', 0),
-      files: (await t.env.FILES.list({ prefix: `t/${t.tid}/` })).objects.map(file => file.key).sort(),
+      // The page's own files (its storage accounting), each read through the page: its key, then the host's one copy
+      files: await Promise.all(t.db.all<{ hash: string; size: number }>("SELECT hash, size FROM stored_files WHERE status = 'ready' ORDER BY hash")
+        .map(async file => ({ ...file, readable: (await storedFileObject(t.env, t.tid, file.hash)) !== null }))),
+      objects: (await t.env.FILES.list({ prefix: `t/${t.tid}/` })).objects.map(file => file.key).sort(),
+      sharedRefs: (await t.env.ACCOUNTS.prepare('SELECT hash FROM shared_file_refs WHERE page_id = ? ORDER BY hash').bind(t.tid).all<{ hash: string }>()).results.map(r => r.hash),
     }));
     const before = new Map<string, Awaited<ReturnType<typeof hostData>>>();
     for (const [index, page] of [personal, orgHome, ordinary].entries()) {
@@ -303,6 +311,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
       expect(before.get(home.id)).toMatchObject({ deletedAt: null, current: 1 });
       expect(before.get(home.id)!.versions).toBeGreaterThan(0);
       expect(before.get(home.id)!.files.length).toBeGreaterThan(0);
+      expect(before.get(home.id)!.files.every(file => file.readable)).toBe(true);
     }
     expect(await env.FILES.head(ordinaryFile)).not.toBeNull();
     await env.ACCOUNTS.prepare('UPDATE accounts SET storage_cap = 15000, auto_delete_archived = 1 WHERE id = ?')
@@ -314,7 +323,11 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     // The host must leave protected data over quota instead of deleting a Home.
     expect(result.storage).toEqual({ used: 20000, limit: 15000 });
     expect(await env.FILES.head(ordinaryFile)).toBeNull();
-    expect((await hostData(ordinary.id)).deletedAt).not.toBeNull();
+    const purged = await hostData(ordinary.id);
+    expect(purged.deletedAt).not.toBeNull();
+    // The purge released the page's references to the host's shared copies; the Homes keep theirs
+    expect(before.get(ordinary.id)!.sharedRefs).toHaveLength(1);
+    expect(purged.sharedRefs).toEqual([]);
     for (const home of [personal, orgHome]) {
       expect(await hostData(home.id)).toEqual(before.get(home.id));
       expect(await env.ACCOUNTS.prepare('SELECT state, reserved, host_data_deleted_at FROM tendrils WHERE id = ?')

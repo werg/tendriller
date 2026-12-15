@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { advance, create, inDO, runAlarm } from './helpers';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
+import { storedFileObject } from '../src/shared-files';
 import { allocateFork } from '../src/owner-pages';
 import { archivePage, bulkLifecycle, keepPage, setPinned } from '../src/page-lifecycle';
 import { route } from '../src/router';
@@ -60,12 +61,18 @@ describe('Public forks and ephemeral tryouts', () => {
       cfg: t.db.one<{ hash: string }>('SELECT hash FROM version_files WHERE version = 1 AND path = ?', 'configuration.json'),
     }));
     expect(state).toMatchObject({ lifetime: 'ephemeral', expiresAt: fork.expires_at });
-    const cfg = JSON.parse(await (await env.FILES.get(`t/${fork.id}/files/${state.cfg!.hash}`))!.text());
+    // Files are read through the page (its stored_files row, then the host's one copy by hash)
+    const cfg = JSON.parse(await (await storedFileObject(env, fork.id, state.cfg!.hash))!.text());
     expect(cfg).toMatchObject({ expiresAt: fork.expires_at, applicationId: fork.application.id, feature: 'kept' });
     expect(cfg.pageId).toBeUndefined();
-    // The copied UI is the same content, stored under the fork's own keys (copied by hash).
+    // The copied UI is the same content: the fork holds its own reference to the host's one copy,
+    // and its fork-specific configuration is a file of its own, referenced by the fork alone.
     const html = await inDO(fork.id, t => t.db.one<{ hash: string }>('SELECT hash FROM version_files WHERE version = 1 AND path = ?', 'index.html'));
-    expect(await (await env.FILES.get(`t/${fork.id}/files/${html!.hash}`))!.text()).toContain('Public Starter');
+    expect(await (await storedFileObject(env, fork.id, html!.hash))!.text()).toContain('Public Starter');
+    const refs = async (hash: string) => (await env.ACCOUNTS.prepare('SELECT page_id FROM shared_file_refs WHERE hash = ? ORDER BY page_id')
+      .bind(hash).all<{ page_id: string }>()).results.map(r => r.page_id);
+    expect(await refs(html!.hash)).toEqual([h.id, fork.id].sort());
+    expect(await refs(state.cfg!.hash)).toEqual([fork.id]);
 
     // Another account cannot keep it.
     expect((await bulkLifecycle(env, 'acct_other_user', 'keep', [fork.id], 'owner:acct_other_user', async () => {}))[0]).toMatchObject({ ok: false });
