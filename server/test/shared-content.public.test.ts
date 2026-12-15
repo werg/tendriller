@@ -5,9 +5,9 @@ import { encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import runtimeRelease from '../src/runtime-release.json';
-import { encodeSharedFrames, handleSharedContent, sendSharedNodes, sharedRootStatus } from '../src/shared-content-http';
+import { decodeSharedFrames, encodeSharedFrames, handleSharedContent, sendSharedNodes, sharedRootStatus } from '../src/shared-content-http';
 import {
-  SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, boundImageRoots, clearSharedContentCaches, holdsWhole, notePageImages,
+  SHARED_COLLECT_DELAY_MS, SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, boundImageRoots, clearSharedContentCaches, holdsWhole, notePageImages,
   putSharedNodes, readSharedNode, referenceSharedRoot, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
 } from '../src/shared-content';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
@@ -39,15 +39,41 @@ async function fill(img: ReturnType<typeof image>, now = T0) {
   return { put, advance: await advanceSharedRoot(env, img.root.hash, now) };
 }
 
+/** Fill `img` in calls of the given node groups (each call one pack), then walk it. */
+async function fillIn(img: ReturnType<typeof image>, groups: readonly (readonly Node[])[], now = T0) {
+  await admitSharedRoot(env, img.root.hash, now);
+  for (const group of groups) expect((await putSharedNodes(env, img.root.hash, group, now)).refused).toEqual([]);
+  return advanceSharedRoot(env, img.root.hash, now);
+}
+
+/** The hashes of every node stored, in every pack, served or not. */
 async function sharedKeys(): Promise<Set<string>> {
   const keys = new Set<string>();
   let cursor: string | undefined;
   do {
-    const page = await env.FILES.list({ prefix: 'shared/cas/v1/', cursor });
-    for (const o of page.objects) keys.add(o.key.slice('shared/cas/v1/'.length));
+    const page = await env.FILES.list({ prefix: 'shared/packs/v2/', cursor });
+    for (const o of page.objects) {
+      const pack = new Uint8Array(await (await env.FILES.get(o.key))!.arrayBuffer());
+      for (const n of decodeSharedFrames(pack)) keys.add(n.hash);
+    }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
   return keys;
+}
+
+/** `env` whose FILES counts its storage operations: writes (put and delete) and all of them. */
+function countingWrites(): { env: Env; writes: () => number; ops: () => number } {
+  let writes = 0, ops = 0;
+  const files = new Proxy(env.FILES, { get(target, name) {
+    const value = Reflect.get(target, name, target) as unknown;
+    if (typeof value !== 'function') return value;
+    return (...args: unknown[]) => {
+      ops++;
+      if (name === 'put' || name === 'delete') writes++;
+      return (value as (...a: unknown[]) => unknown).apply(target, args);
+    };
+  } });
+  return { env: { ...env, FILES: files } as Env, writes: () => writes, ops: () => ops };
 }
 
 const post = (root: string, nodes: readonly Node[], ip = '198.51.100.7') =>
@@ -187,7 +213,8 @@ describe('the store as a page log service reads it', () => {
     expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY })).kept).toEqual([img.root.hash]);
     await notePageImages(env, 'page-one', boundImageRoots(bindings), []);
     expect(await refs(img.root.hash)).toEqual([]);
-    expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY })).collected).toEqual([img.root.hash]);
+    expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY })).collecting).toEqual([img.root.hash]);
+    expect((await sweepSharedRoots(env, { current: new Set(), now: T0 + 400 * DAY + SHARED_COLLECT_DELAY_MS })).collected).toEqual([img.root.hash]);
   });
 });
 
@@ -213,6 +240,79 @@ describe('a page log reads through to the host\'s images', () => {
   });
 });
 
+describe('upload calls', () => {
+  it('a call takes a child sent before its parent and refuses one no held node links; each call writes one pack and one batch record whatever its node count', async () => {
+    // A root over 200 packages, each over its own chunk: 401 nodes
+    const chunks = Array.from({ length: 200 }, () => node(random(64)));
+    const packages = chunks.map(c => node(random(32), [c]));
+    const root = node(new TextEncoder().encode('wide image'), packages);
+    await admitSharedRoot(env, root.hash, T0);
+    const counted = countingWrites();
+    // Children before parents in one call: each is taken once a node taken links it
+    expect(await putSharedNodes(counted.env, root.hash, [...chunks, ...packages.slice(0, 100), root], T0))
+      .toEqual({ stored: 201, refused: chunks.slice(100).map(c => c.hash).sort() });
+    expect(counted.writes()).toBe(2);
+    expect(await advanceSharedRoot(counted.env, root.hash, T0)).toEqual({ state: 'filling', missing: expect.arrayContaining(packages.slice(100).map(p => p.hash)) });
+    expect(counted.writes()).toBe(2);
+    expect(await putSharedNodes(counted.env, root.hash, [...chunks.slice(100), ...packages.slice(100)], T0)).toEqual({ stored: 200, refused: [] });
+    expect(counted.writes()).toBe(4);
+    // The walk is in memory: it writes the index and the record
+    expect(await advanceSharedRoot(counted.env, root.hash, T0)).toEqual({ state: 'complete', missing: [] });
+    expect(counted.writes()).toBe(6);
+    clearSharedContentCaches();
+    expect(await holdsWhole(env, root.hash, T0)).toBe(true);
+    expect(await readSharedNode(env, chunks[150]!.hash, T0)).toEqual(chunks[150]!.bytes);
+  });
+
+  it('a 64-node upload call through the route does at most 10 storage operations, whatever the image\'s size; a call in a fresh isolate reads each batch record once more', async () => {
+    // 16 packages of 32 chunks: 529 nodes, sent as the walk asks for them, 64 a call
+    const packages = Array.from({ length: 16 }, () => Array.from({ length: 32 }, () => node(random(64))));
+    const tops = packages.map(chunks => node(random(32), chunks));
+    const root = node(new TextEncoder().encode('image of 529 nodes'), tops);
+    const all = new Map([root, ...tops, ...packages.flat()].map(n => [n.hash, n]));
+    release.osImages = [root.hash];
+    const counted = countingWrites();
+    const perCall: number[] = [];
+    let answer = await sendSharedNodes(counted.env, root.hash, []);
+    let cold = { ops: 0, batches: 0 };
+    for (let calls = 0; answer.state !== 'complete'; calls++) {
+      expect(calls).toBeLessThan(20);
+      // Halfway, a call lands on a fresh isolate: it reads the root's batch records once more
+      const fresh = calls === 5;
+      if (fresh) { clearSharedContentCaches(); cold.batches = (await env.FILES.list({ prefix: `shared/batches/v2/${root.hash}/` })).objects.length; }
+      const before = counted.ops();
+      answer = await sendSharedNodes(counted.env, root.hash, answer.missing.slice(0, 64).map(hash => all.get(hash)!));
+      if (fresh) cold = { ...cold, ops: counted.ops() - before };
+      else perCall.push(counted.ops() - before);
+    }
+    expect(perCall.length + 1).toBe(Math.ceil(529 / 64) + 1);
+    // Measured: 9 a call, 10 for the call that completes the root (it writes the index)
+    expect(Math.max(...perCall)).toBeLessThanOrEqual(10);
+    expect(cold.batches).toBe(5);
+    expect(cold.ops).toBeLessThanOrEqual(10 + cold.batches);
+  });
+
+  it('refuses a node no held parent links', async () => {
+    const img = image();
+    await admitSharedRoot(env, img.root.hash, T0);
+    expect(await putSharedNodes(env, img.root.hash, [img.a1, img.root])).toEqual({ stored: 1, refused: [img.a1.hash] });
+  });
+
+  it('a node another complete image holds is neither sent nor stored again: the walk and a call point into that image\'s pack', async () => {
+    const first = image();
+    expect(await fillIn(first, [first.all])).toEqual({ state: 'complete', missing: [] });
+    const second = image(first.common);
+    const before = await sharedKeys();
+    // Sent anyway in a call: recorded, not stored
+    await admitSharedRoot(env, second.root.hash, T0);
+    expect(await putSharedNodes(env, second.root.hash, second.all)).toEqual({ stored: second.all.length - 1, refused: [] });
+    expect(await advanceSharedRoot(env, second.root.hash, T0)).toEqual({ state: 'complete', missing: [] });
+    expect((await sharedKeys()).size).toBe(before.size + second.all.length - 1);
+    clearSharedContentCaches();
+    expect(await readSharedNode(env, first.common.hash, T0)).toEqual(first.common.bytes);
+  });
+});
+
 describe('the setup route', () => {
   it('says what the host holds of a root, and takes no node of a root its release does not admit', async () => {
     const img = image();
@@ -225,12 +325,13 @@ describe('the setup route', () => {
 });
 
 describe('shared image retention', () => {
-  it('keeps the current release\'s image, a referenced one and a recently used one; collects a cold one after the grace period, keeping shared nodes', async () => {
+  it('keeps the current release\'s image, a referenced one and a recently used one; collects a cold one after the grace period, keeping the pack another image points into', async () => {
     const retired = image();
+    // Two packs: the root and its packages, then the chunks (the common one with them)
+    expect(await fillIn(retired, [[retired.root, retired.a, retired.b], [retired.a1, retired.a2, retired.b1, retired.common]])).toMatchObject({ state: 'complete' });
     const current = image(retired.common);
-    await fill(retired);
     await fill(current);
-    const options = (days: number) => ({ current: new Set([current.root.hash]), now: T0 + days * DAY });
+    const options = (days: number, ms = 0) => ({ current: new Set([current.root.hash]), now: T0 + days * DAY + ms });
 
     expect(await sweepSharedRoots(env, options(10))).toMatchObject({ collected: [], kept: expect.arrayContaining([retired.root.hash, current.root.hash]) });
     // Referenced by a page: hot however old
@@ -241,15 +342,19 @@ describe('shared image retention', () => {
     expect(await readSharedNode(env, retired.a1.hash, T0 + 80 * DAY)).not.toBeNull();
     expect((await sweepSharedRoots(env, options(80 + SHARED_GRACE_DAYS - 1))).collected).toEqual([]);
     clearSharedContentCaches();
-    const swept = await sweepSharedRoots(env, options(80 + SHARED_GRACE_DAYS));
-    expect(swept.collected).toEqual([retired.root.hash]);
-    expect(swept.kept).toEqual([current.root.hash]);
+    // Marked first: no longer served, nothing deleted until the delay has passed
+    const marked = await sweepSharedRoots(env, options(80 + SHARED_GRACE_DAYS));
+    expect(marked).toMatchObject({ collected: [], collecting: [retired.root.hash], kept: [current.root.hash], deletedPacks: 0 });
+    expect(await readSharedNode(env, retired.a1.hash, T0 + (80 + SHARED_GRACE_DAYS) * DAY)).toBeNull();
+    const swept = await sweepSharedRoots(env, options(80 + SHARED_GRACE_DAYS, SHARED_COLLECT_DELAY_MS));
+    expect(swept).toMatchObject({ collected: [retired.root.hash], kept: [current.root.hash], deletedPacks: 1 });
 
+    // The first pack is gone; the second stays, since the current image's common chunk is in it
     const keys = await sharedKeys();
-    for (const n of [retired.root, retired.a, retired.b, retired.a1, retired.a2, retired.b1]) expect(keys.has(n.hash)).toBe(false);
+    for (const n of [retired.root, retired.a, retired.b]) expect(keys.has(n.hash)).toBe(false);
     for (const n of current.all) expect(keys.has(n.hash)).toBe(true);
     expect(await holdsWhole(env, current.root.hash)).toBe(true);
-    expect(await readSharedNode(env, current.common.hash)).not.toBeNull();
+    expect(await readSharedNode(env, current.common.hash)).toEqual(current.common.bytes);
     expect(await readSharedNode(env, retired.a1.hash)).toBeNull();
 
     // The current image is never collected, however cold
@@ -258,26 +363,35 @@ describe('shared image retention', () => {
 
   it('a sweep stopped midway stops serving the image, and running it again ends in the same state', async () => {
     const img = image();
-    await fill(img);
-    const options = { current: new Set<string>(), now: T0 + (SHARED_GRACE_DAYS + 1) * DAY };
-    const partial = await sweepSharedRoots(env, { ...options, budget: 2 });
-    expect(partial).toMatchObject({ collected: [], collecting: [img.root.hash], deletedNodes: 2 });
+    await fillIn(img, [[img.root, img.a, img.b], [img.a1, img.a2], [img.b1, img.common]]);
+    const at = T0 + (SHARED_GRACE_DAYS + 1) * DAY, later = at + SHARED_COLLECT_DELAY_MS;
+    expect(await sweepSharedRoots(env, { current: new Set(), now: at })).toMatchObject({ collecting: [img.root.hash], deletedPacks: 0 });
     // Being collected: the host serves none of it, a reader asks a peer
-    expect(await holdsWhole(env, img.root.hash)).toBe(false);
-    for (const n of img.all) expect(await readSharedNode(env, n.hash)).toBeNull();
-    expect(await sweepSharedRoots(env, options)).toMatchObject({ collected: [img.root.hash], deletedNodes: img.all.length - 2 });
-    expect(await sweepSharedRoots(env, options)).toEqual({ kept: [], collected: [], collecting: [], deletedNodes: 0 });
-    const keys = await sharedKeys();
-    for (const n of img.all) expect(keys.has(n.hash)).toBe(false);
+    expect(await holdsWhole(env, img.root.hash, at)).toBe(false);
+    for (const n of img.all) expect(await readSharedNode(env, n.hash, at)).toBeNull();
+    expect(await sweepSharedRoots(env, { current: new Set(), now: later, budget: 2 })).toMatchObject({ collected: [], collecting: [img.root.hash], deletedPacks: 2 });
+    expect(await sweepSharedRoots(env, { current: new Set(), now: later })).toMatchObject({ collected: [img.root.hash], deletedPacks: 1 });
+    expect(await sweepSharedRoots(env, { current: new Set(), now: later })).toEqual({ kept: [], collected: [], collecting: [], deletedPacks: 0 });
+    expect((await sharedKeys()).size).toBe(0);
+    expect((await env.FILES.list({ prefix: 'shared/' })).objects).toEqual([]);
   });
 
-  it('an image the release lists again while being collected is filled again, not collected', async () => {
+  it('an image the release lists again while marked is held again at once; one whose packs were being deleted is filled again', async () => {
     const img = image();
-    await fill(img);
-    await sweepSharedRoots(env, { current: new Set(), now: T0 + (SHARED_GRACE_DAYS + 1) * DAY, budget: 2 });
-    const back = await sweepSharedRoots(env, { current: new Set([img.root.hash]), now: T0 + (SHARED_GRACE_DAYS + 2) * DAY });
+    await fillIn(img, [[img.root, img.a, img.b], [img.a1, img.a2], [img.b1, img.common]]);
+    const at = T0 + (SHARED_GRACE_DAYS + 1) * DAY;
+    await sweepSharedRoots(env, { current: new Set(), now: at });
+    const back = await sweepSharedRoots(env, { current: new Set([img.root.hash]), now: at + 1000 });
     expect(back.kept).toEqual([img.root.hash]);
-    expect(await putSharedNodes(env, img.root.hash, img.all)).toMatchObject({ refused: [] });
+    expect(await holdsWhole(env, img.root.hash, at + 1000)).toBe(true);
+
+    // Marked again, and a pack deleted before the release lists it again
+    await sweepSharedRoots(env, { current: new Set(), now: at + 2 * DAY });
+    expect(await sweepSharedRoots(env, { current: new Set(), now: at + 2 * DAY + SHARED_COLLECT_DELAY_MS, budget: 1 })).toMatchObject({ deletedPacks: 1, collecting: [img.root.hash] });
+    const refilled = await sweepSharedRoots(env, { current: new Set([img.root.hash]), now: at + 3 * DAY });
+    expect(refilled.kept).toEqual([img.root.hash]);
+    expect((await sharedRootStatus(env, img.root.hash)).state).toBe('filling');
+    expect(await putSharedNodes(env, img.root.hash, img.all)).toMatchObject({ stored: img.all.length, refused: [] });
     expect((await advanceSharedRoot(env, img.root.hash)).state).toBe('complete');
     expect(await holdsWhole(env, img.root.hash)).toBe(true);
   });
