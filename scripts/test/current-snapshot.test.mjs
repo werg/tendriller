@@ -107,3 +107,19 @@ test('a saved snapshot or a provisional presentation cannot certify current empt
   for (let i = 0; i < 50 && f.state !== 'empty'; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state, 'empty');
 });
+
+test('a first nonempty reply remains visible until an unchanged revision certifies current history', { timeout: 5000 }, async t => {
+  const f = fixture(t, { value: ['kept'], digest: 'kept' });
+  const first = await f.read(1);
+  f.history('current');
+  const refreshed = f.barrier.refresh(f.live);
+  first.release();
+  const second = await f.read(2);
+  assert.deepEqual(f.painted, [{ value: ['kept'], state: 'syncing' }]);
+  second.release();
+  const current = await refreshed;
+  assert.equal(current, f.shown);
+  assert.equal(f.barrier.historyFor(current), 'current');
+  assert.deepEqual(current.value, ['kept']);
+  assert.equal(f.reads.length, 2);
+});
