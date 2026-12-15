@@ -141,6 +141,42 @@ test('a host that holds its images whole, or lists none, is not filled and its i
   assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [] });
 });
 
+test('a host whose release admits this checkout\'s kit content is filled with it, from its tools and apps', async () => {
+  const { fillHostImages } = await import('../fill-shared-images.mjs');
+  const { kitContent } = await import('../lib/os-images.mjs');
+  const kit = await kitContent();
+  assert.ok(kit, 'this checkout has the kit\'s tools and apps');
+  const root = kit.ref.slice('cas:sha256-'.length);
+  // A host lacking only the kit root, which takes what it is sent and asks for its children
+  const host = fakeHost({ admitted: [root], answerNodes: 1024 });
+  const fetch = async (url, { method = 'GET', body } = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/_tendril/shared/roots') return Response.json({ images: [root] });
+    if (method === 'GET') return Response.json((await host.request('/shared-images')).images[0]);
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const frames = [];
+    for (let at = 0; at < body.byteLength;) {
+      const length = view.getUint32(at + 32);
+      frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
+      at += 36 + length;
+    }
+    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
+  };
+  const result = await fillHostImages('https://host.test', { fetch });
+  assert.deepEqual(result.filled.map(f => f.root), [root]);
+  assert.deepEqual(result.missing, []);
+  // Every module of a tool and every app program is on the host, under the root
+  const parts = Object.values(await kitContentParts(kit.cas, root));
+  assert.ok(parts.length >= 10, `${parts.length} parts`);
+  for (const part of parts) assert.ok(host.held.get(part) instanceof Uint8Array, `the host holds ${part}`);
+});
+
+/** The parts a kit content root names. */
+async function kitContentParts(cas, root) {
+  const node = await cas.get(root, 'public');
+  return JSON.parse(new TextDecoder().decode(node.bytes)).parts;
+}
+
 test('a fill call the host answers busy or restarting is sent again after the host\'s Retry-After; a refusal fails at once', async () => {
   const { fillSharedImage } = await import('../fill-shared-images.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });

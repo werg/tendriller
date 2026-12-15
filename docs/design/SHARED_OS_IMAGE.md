@@ -224,8 +224,9 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 `server/src/shared-content.ts` holds the store and its records, and
 `server/src/shared-content-http.ts` serves them.
 
-- **Admission.** `runtime-release.json` lists the release's image roots as `osImages`. A root it
-  lists is admitted the first time it is asked about or uploaded to.
+- **Admission.** `runtime-release.json` lists the release's image roots as `osImages` and its
+  kit content root as `kitContent` ([Kit content](#kit-content)). A root it lists is admitted the
+  first time it is asked about or uploaded to.
 - **Records,** all under `shared/` in `FILES`:
   - `roots/v2/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
     admitted and the day it was last served;
@@ -289,3 +290,51 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 - **Known race.** If one image is filled while another that shares nodes with it is collected,
   a shared node can be deleted under the filling image. A reader then misses the node at the
   host and takes it from a peer. Both are rare, operator-paced events.
+
+## Kit content
+
+A Desktop's setup also installs the kit's own content: the WASI tools (`js`, `jq`, `rg`, `fd`,
+`tree-sitter`, `wasm-tools`, `wcc` and its `lib.zip`), the page builder (`tendril-build`) and
+the interactive apps' programs (`pi`). Every page installed the same 3.3 MB of it into its own
+log (4.8 MB sent). The host now keeps it like an image:
+
+- **Release.** `docs/tutorial/shared/helpers/kit-content.mjs` `kitContentRoot` puts every module
+  of the installed `@chronolog/wasm-os-tools` (each `.wasm`, each `.lib.zip` as a tree) and every
+  program of `@chronolog/wasm-os-apps` exactly as a setup puts them, under one root node.
+  `scripts/build.mjs` writes it as `kitContent` beside `osImages` (cached with them). The host
+  admits it like an image (`releaseSharedRoots`), and the deploy fill sends it first: it hashes
+  in seconds.
+- **Setup.** Each part goes through `putUnlessHostHolds`: the device puts the part in a scratch
+  store, asks the page's log host `holdsContent` for its hash, and stores it in the page only if
+  the host does not hold it whole. The package node (with its name and description), descriptors
+  and bindings stay the page's own. With a host that holds both roots, a Desktop's setup sends
+  131 KB of content (scripts/test/desktop-os-image.test.mjs).
+- **Reads.** A device runs a tool from the host's copy: the page's log service reads through to
+  the store as for an image.
+- **Retention.** A page's log names content under the kit root without a binding that says so, so
+  the host records the reference when the page's log asks for content under a kit root
+  (`holdsWhole` for the page): the record is `kind: 'kit'`, and the page refers to the root
+  under `refs/v1/` until it is deleted. A retired kit root is collected only when no page refers
+  to it.
+
+## Publication files
+
+Every Desktop published the same 46 MB of built files (61 MB of base64 requests): the template's
+games and media, its bundles and the kit's runtime. The host keeps one copy of each
+(`server/src/shared-files.ts`):
+
+- **Store.** R2 holds a file once under `shared/files/v1/<sha256>`, written only after its bytes
+  hash to the name. Pages stored their files under `t/<page>/files/<sha256>` before; a read falls
+  back to that copy.
+- **Probe first.** `POST …/log/assets { have }` takes, for each file the page lacks, the host's
+  copy when it holds one, as storing it would: the page's `stored_files` row (counted against the
+  page's and its account's storage as before, and collected with its versions) and a reference in
+  D1 `shared_file_refs` (migration `0036_shared_files.sql`). It answers only the rest as missing,
+  so a publisher sends nothing the host holds. `{ assets }` stores the rest the same way.
+- **References.** D1 orders a page taking a reference against the last page letting go: a
+  reference is taken only of a copy not being deleted (`shared_files.state`), and a copy is marked
+  for deletion only while no page refers to it. A page lets go when it deletes a file (its
+  versions are pruned, or it is purged or deleted); the copy is deleted with its last reference.
+  The 15-minute cron's `sweepSharedFiles` finishes a deletion that stopped and deletes a copy no
+  page refers to an hour after it was written.
+- **Forks** take the source's copy without copying bytes.

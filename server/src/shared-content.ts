@@ -1,9 +1,10 @@
-// One copy of an OS image per host, shared by every page (docs/design/SHARED_OS_IMAGE.md).
+// One copy of an OS image per host, shared by every page (docs/design/SHARED_OS_IMAGE.md), and
+// of the kit's content (its tools and apps, docs/tutorial/shared/helpers/kit-content.mjs) alike.
 //
 // The store holds public CAS nodes in the page logs' own encoding, in packs: one object per
 // upload call holding that call's nodes as `put_shared_content` frames. A node enters only as part
-// of the graph of an admitted image root, one the release manifest lists (`runtime-release.json`
-// `osImages`), and only once a node of that graph already taken links it. Pages never write here,
+// of the graph of an admitted root, one the release manifest lists (`runtime-release.json`
+// `osImages` and `kitContent`), and only once a node of that graph already taken links it. Pages never write here,
 // so it is no way around their quotas, and a page's sweeper never sees it (it is outside
 // `t/<tid>/`). Nothing here is trusted: a reader checks every node against its hash.
 //
@@ -19,7 +20,8 @@
 //   it pointing into that image's pack, so the node is neither sent nor stored again.
 // - `index/v2/<root>`: a complete root's whole graph in the same entries, written once: what reads
 //   look up (cached per isolate, so a warm read looks nothing up).
-// - `refs/v1/<root>/<tid>`: a page whose OS binding names the root.
+// - `refs/v1/<root>/<tid>`: a page whose OS binding names the root, or (a kit root) whose log took
+//   content under it from the host.
 import { casNodeLinks } from './bytes';
 import type { Env } from './env';
 import { sha256Hex } from './ids';
@@ -56,6 +58,8 @@ export interface SharedRootRecord {
   readonly admittedDay: string;
   /** UTC day a node of the root was last served (written at most once a day). */
   readonly lastServedDay: string | null;
+  /** `kit`: the kit's content (`kitContent`), which a page refers to by taking content under it. */
+  readonly kind?: 'kit';
   /** Collecting: when it was marked, the state it had, and whether its packs are being deleted. */
   readonly collectingSince?: number;
   readonly collectingFrom?: 'filling' | 'complete';
@@ -65,11 +69,16 @@ export interface SharedRootRecord {
 /** A node of a root: its hash, the pack holding it, where, and its links. */
 type Entry = readonly [hash: string, pack: string, offset: number, length: number, links: readonly string[]];
 
-/** The image roots this release admits: their graphs may be uploaded, and they are never collected. */
-export function releaseImageRoots(): ReadonlySet<string> {
-  const listed = (runtimeRelease as { osImages?: unknown }).osImages;
+const listedRoots = (key: 'osImages' | 'kitContent'): ReadonlySet<string> => {
+  const listed = (runtimeRelease as { osImages?: unknown; kitContent?: unknown })[key];
   return new Set(Array.isArray(listed) ? listed.filter((r): r is string => typeof r === 'string' && HEX.test(r)) : []);
-}
+};
+/** The OS image roots this release admits (what a setup names as its OS's image). */
+export function releaseImageRoots(): ReadonlySet<string> { return listedRoots('osImages'); }
+/** The kit content roots this release admits (the tools and apps a setup installs). */
+export function releaseKitRoots(): ReadonlySet<string> { return listedRoots('kitContent'); }
+/** Every root this release admits: their graphs may be uploaded, and they are never collected. */
+export function releaseSharedRoots(): ReadonlySet<string> { return new Set([...releaseImageRoots(), ...releaseKitRoots()]); }
 
 export const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
@@ -85,6 +94,8 @@ let rootListCache: { readonly roots: readonly string[]; readonly at: number } | 
 interface RootMap { readonly entries: Map<string, Entry>; readonly batches: Set<string>; complete: boolean; at: number }
 const mapCache = new Map<string, RootMap>();
 const servedCache = new Map<string, string>();
+/** `<root>/<tid>` references this isolate wrote: each is written once. */
+const referencedCache = new Set<string>();
 
 /** Tests: forget what this isolate cached. */
 export function clearSharedContentCaches(): void {
@@ -172,10 +183,23 @@ async function holders(env: Env, hash: string, now: number): Promise<{ record: S
   return out;
 }
 
-/** Whether the host holds the whole graph under `hash`: from a complete root's index, never a walk. */
-export async function holdsWhole(env: Env, hash: string, now = Date.now()): Promise<boolean> {
+/**
+ * Whether the host holds the whole graph under `hash`: from a complete root's index, never a walk.
+ * Asked for page `tid`'s log, a kit root holding it is that page's from then on (its log names
+ * content under it): the page refers to the root for as long as it lives.
+ */
+export async function holdsWhole(env: Env, hash: string, now = Date.now(), tid: string | null = null): Promise<boolean> {
   if (!HEX.test(hash)) return false;
-  return (await holders(env, hash, now)).some(({ record }) => record.state === 'complete');
+  const complete = (await holders(env, hash, now)).filter(({ record }) => record.state === 'complete');
+  if (tid !== null) for (const { record } of complete) if (record.kind === 'kit') await referenceOnce(env, record.root, tid);
+  return complete.length > 0;
+}
+
+async function referenceOnce(env: Env, root: string, tid: string): Promise<void> {
+  const key = root + '/' + tid;
+  if (referencedCache.has(key)) return;
+  await referenceSharedRoot(env, root, tid);
+  referencedCache.add(key);
 }
 
 /** A node of `record` was served: at most one write per root per day. */
@@ -216,7 +240,7 @@ export async function readSharedNode(env: Env, hash: string, now = Date.now()): 
  * The shared store as a page log's service reads it (Chronolog `LogServiceOptions.sharedContent`):
  * read-only public CAS keys (`cas/pub/<hash>`) and the whole-graph answer.
  */
-export function sharedContentSource(env: Env, now: () => number = Date.now) {
+export function sharedContentSource(env: Env, now: () => number = Date.now, tid: string | null = null) {
   const readOnly = () => Promise.reject(new Error('SHARED_CONTENT_READ_ONLY'));
   return {
     store: {
@@ -224,7 +248,7 @@ export function sharedContentSource(env: Env, now: () => number = Date.now) {
       put: readOnly,
       delete: readOnly,
     },
-    holdsWhole: (hash: string) => holdsWhole(env, hash, now()),
+    holdsWhole: (hash: string) => holdsWhole(env, hash, now(), tid),
   };
 }
 
@@ -238,15 +262,21 @@ export function sharedContentSource(env: Env, now: () => number = Date.now) {
 export async function admitSharedRoot(env: Env, root: string, now = Date.now()): Promise<SharedRootRecord> {
   if (!HEX.test(root)) throw new Error('SHARED_ROOT_INVALID');
   const current = await readJson<SharedRootRecord>(env, ROOTS + root);
-  if (current !== null && current.state !== 'collecting') return current;
+  const kind = releaseKitRoots().has(root) ? { kind: 'kit' as const } : {};
+  if (current !== null && current.state !== 'collecting') {
+    if (kind.kind === undefined || current.kind === 'kit') return current;
+    const record: SharedRootRecord = { ...current, ...kind };
+    await writeRoot(env, record, now);
+    return record;
+  }
   if (current !== null && current.deleting !== true) {
     const { collectingSince: _since, collectingFrom, deleting: _deleting, ...kept } = current;
-    const record: SharedRootRecord = { ...kept, state: collectingFrom ?? 'filling' };
+    const record: SharedRootRecord = { ...kept, ...kind, state: collectingFrom ?? 'filling' };
     await writeRoot(env, record, now);
     return record;
   }
   if (current !== null) while (!(await collect(env, root, 1000, now, { force: true })).finished) { /* in pages */ }
-  const record: SharedRootRecord = { root, state: 'filling', admittedDay: utcDay(now), lastServedDay: current?.lastServedDay ?? null };
+  const record: SharedRootRecord = { root, state: 'filling', admittedDay: utcDay(now), lastServedDay: current?.lastServedDay ?? null, ...kind };
   await writeRoot(env, record, now);
   return record;
 }
@@ -422,6 +452,12 @@ export async function referenceSharedRoot(env: Env, root: string, tid: string): 
 /** The page no longer names `root` (deleted, or upgraded off it). */
 export async function releaseSharedRoot(env: Env, root: string, tid: string): Promise<void> {
   if (HEX.test(root)) await env.FILES.delete(REFS + root + '/' + tid);
+  referencedCache.delete(root + '/' + tid);
+}
+
+/** A deleted page refers to no kit root any more. */
+export async function releasePageKitContent(env: Env, tid: string, now = Date.now()): Promise<void> {
+  for (const root of await rootList(env, now, true)) if ((await sharedRoot(env, root, now))?.kind === 'kit') await releaseSharedRoot(env, root, tid);
 }
 
 const OS_IMAGE_REF = /^cas:sha256-([0-9a-f]{64})$/u;
@@ -470,7 +506,7 @@ export async function sweepSharedRoots(env: Env, options: {
   /** Most objects deleted in this call. */
   readonly budget?: number;
 } = {}): Promise<SharedSweepResult> {
-  const current = options.current ?? releaseImageRoots();
+  const current = options.current ?? releaseSharedRoots();
   const now = options.now ?? Date.now(), today = utcDay(now);
   let budget = options.budget ?? 2000;
   const kept: string[] = [], collected: string[] = [], collecting: string[] = [];

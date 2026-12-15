@@ -4,11 +4,14 @@
 // `fill`), then create Desktop pages one after another, as a workspace agent does (setup new, init,
 // deploy), from a workspace that, like a user's, has no image package. Each page records what its
 // creation sent the host: requests, request bytes, the bytes of the shared image routes and the
-// routes it used. No page should send any of the image.
+// routes it used. No page should send any of the image, and a page after the first sends only what
+// is its own: the host holds the template's files and the kit's tools from the first (its shared
+// publication files and kit content).
 //
 //   node scripts/bench/desktop-create.mjs [--root DIR] [--pages 3] [--out FILE] [--max-page-bytes N]
 //
-// --max-page-bytes fails the run when a page after the first sent more than N request bytes.
+// The run fails when a page after the first sent more than --max-page-bytes request bytes
+// (default MAX_LATER_PAGE_BYTES).
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,11 +23,15 @@ import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { aggregateRoutes } from './stats.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
+/** Request bytes a Desktop after the first may send: its log's facts and its own content, well under 1 MB. */
+const MAX_LATER_PAGE_BYTES = 1_000_000;
 const { values } = parseArgs({ options: {
   root: { type: 'string' }, port: { type: 'string', default: '8798' }, pages: { type: 'string', default: '3' }, out: { type: 'string' },
-  keep: { type: 'boolean' }, 'max-page-bytes': { type: 'string' },
+  keep: { type: 'boolean' }, 'max-page-bytes': { type: 'string', default: String(MAX_LATER_PAGE_BYTES) },
 } });
 const count = Number(values.pages), port = Number(values.port);
+const limit = Number(values['max-page-bytes']);
+if (!(limit > 0)) throw new Error(`--max-page-bytes must be a positive number of bytes, not ${values['max-page-bytes']}`);
 const measured = resolve(values.root ?? root);
 const outPath = resolve(values.out ?? join(root, 'test-results/bench', `desktop-create-${new Date().toISOString().replace(/[:.]/g, '-')}.json`));
 const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
@@ -56,12 +63,13 @@ try {
   result.summary = {
     firstPageRequestBytes: result.pages[0]?.requestBytes ?? null,
     laterPageRequestBytes: later.length ? Math.max(...later.map(p => p.requestBytes)) : null,
+    maxLaterPageBytes: limit,
   };
   console.log(JSON.stringify(result.summary));
-  const limit = values['max-page-bytes'] === undefined ? null : Number(values['max-page-bytes']);
-  if (limit !== null && later.some(p => p.requestBytes > limit)) {
+  const over = later.filter(p => p.requestBytes > limit);
+  if (over.length > 0) {
     process.exitCode = 1;
-    console.error(`A page after the first sent more than ${limit} bytes`);
+    console.error(`Pages after the first sent more than ${limit} bytes: ${over.map(p => `${p.slug} ${p.requestBytes}`).join(', ')}`);
   }
 } finally {
   await mkdir(resolve(outPath, '..'), { recursive: true });

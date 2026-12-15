@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Fill a host's shared OS image store (docs/design/SHARED_OS_IMAGE.md): for each image root the
-// host's release admits and it does not hold whole, send the nodes it still lacks, parent before
-// child, from this checkout's installed image. Idempotent and cheap when nothing is lacking: it asks
+// Fill a host's shared OS image store (docs/design/SHARED_OS_IMAGE.md): for each root the host's
+// release admits (its OS images and its kit content) and it does not hold whole, send the nodes it
+// still lacks, parent before child, from this checkout's installed image, tools and apps. Idempotent and cheap when nothing is lacking: it asks
 // the host first and hashes the image only when a root is missing. Runs after each deploy, and on
 // local hosts (dev, dev:host, the bench and the Desktop e2e), so no Desktop finds its host empty.
 //
@@ -15,7 +15,7 @@
 //
 // Each run reports how long it took, and adds it to the GitHub step summary when there is one.
 import { encodeCasNode } from '@chronolog/peer-session/kernel';
-import { OS_IMAGE_PROFILES, osImage } from './lib/os-images.mjs';
+import { OS_IMAGE_PROFILES, kitContent, osImage } from './lib/os-images.mjs';
 
 /** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node (server/src/shared-content-http.ts). */
 export function encodeSharedFrames(nodes) {
@@ -127,8 +127,8 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
 }
 
 /**
- * Fill every image root `service` admits and lacks from this checkout's image. Returns the roots
- * filled (with the nodes sent), those already whole, and those this checkout cannot provide.
+ * Fill every root `service` admits and lacks from this checkout's image, tools and apps. Returns
+ * the roots filled (with the nodes sent), those already whole, and those this checkout cannot provide.
  */
 export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {} } = {}) {
   const base = service.replace(/\/+$/u, '');
@@ -145,7 +145,14 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
     (status.state === 'complete' ? complete : lacking).push(root);
   }
   const filled = [];
-  for (const exceptions of lacking.length > 0 ? OS_IMAGE_PROFILES : []) {
+  // The kit's content first (the tools and apps a setup installs): it hashes in seconds
+  const kit = lacking.length > 0 ? await kitContent() : null;
+  const kitRoot = kit?.ref.slice('cas:sha256-'.length);
+  if (kit !== null && lacking.includes(kitRoot)) {
+    log(`${kitRoot} (kit content): filling`);
+    filled.push({ root: kitRoot, sent: await fillSharedImage(base, kit.cas, kitRoot, { fetch: fetcher, log }) });
+  }
+  for (const exceptions of filled.length < lacking.length ? OS_IMAGE_PROFILES : []) {
     if (filled.length === lacking.length) break;
     const hashing = Date.now();
     log(`Hashing this checkout's ${exceptions ?? 'base'} OS image…`);

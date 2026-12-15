@@ -162,8 +162,9 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
   const { onAnchorDue, pageRpc: _pageRpc, ...serviceOpts } = opts;
-  // Every page's service reads through to the host's one copy of its admitted OS images (shared-content.ts)
-  const sharedContent = sharedContentSource(env);
+  // Every page's service reads through to the host's one copy of its admitted OS images and kit
+  // content (shared-content.ts); content a page takes under a kit root keeps that root for it
+  const sharedContent = sharedContentSource(env, Date.now, tid);
   const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false, sharedContent });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
