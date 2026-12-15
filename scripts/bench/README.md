@@ -144,6 +144,17 @@ and signature checks per kind stay within the checkpoint tail) and `checkpoints`
 per seeded page, requests and bytes per publication), and `pinnedCounts` (load metrics no
 rewrite changes: `solo-join`'s page-log requests until a lone new device authors).
 
+The large-page and solo-join baseline is [Public service run 49483263345](https://github.com/werg/tendriller/actions/runs/49483263345/job/152333711344)
+at `a01e56ba`. Its hard budget gate passed. Desktop and 4x CPU phone each ran
+one cold and one warm visit to the same 2,000-operation, 2 MiB page. Their
+`dataRendered` times were 6.19 s and 1.71 s on desktop, and 6.84 s and 2.42 s on
+phone. Each time ceiling uses the greater of 120% of the observed median and
+the median plus 1 s. The five solo joins reached `canAuthor` at a 2.87 s median
+and 3.26 s p90. The solo time ceiling uses twice p90, and the pinned request
+ceiling is 20, four above the 16 calls seen in every sample. General counter
+and memory ceilings use the existing worst-run formulas in `gate.mjs`.
+
+
 ## Load metrics (ms since navigation start)
 
 From Navigation Timing: `ttfb` (responseStart), `htmlDone`, `domContentLoaded`,
