@@ -247,7 +247,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 70;
+const EXPECTED = 71;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
