@@ -48,8 +48,17 @@ const sortedJson = value => Array.isArray(value) ? `[${value.map(sortedJson).joi
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${sortedJson(value[k])}`).join(',')}}`
     : JSON.stringify(value);
 
-/** The bundler options of every page build (part of the protocol, never read from the host). */
+// The host and the browser consume the same publication-relative boot graph.
+// Keep key order stable for pinned builds. Lazy imports stay out of both lists.
+export function pageBootHints(modules, { wasm = [], builtins = {}, modules: workerModules = ['worker.mjs'] } = {}) {
+  return {
+    format: 'tendriller-boot/v1', document: 'index.html', configuration: 'configuration.json', modules,
+    worker: 'worker.mjs', wasm, builtins, workerModules,
+  };
+}
+
 export const BOOT_HINTS_FILE = 'tendriller-boot.json';
+/** The bundler options of every page build (part of the protocol, never read from the host). */
 const BUNDLER = Object.freeze({
   bundle: true, minify: true, format: 'esm', platform: 'browser', target: 'es2022',
   outExtension: { '.js': '.mjs' }, chunkNames: 'chunks/[name]-[hash]', assetNames: 'assets/[name]-[hash]',
@@ -274,10 +283,9 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   if (eager.length) out.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(out.get('worker.mjs'))));
   const modules = firstLevelImports(pageOutputs, 'page.mjs');
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
-  out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify({
-    format: 'tendriller-boot/v1', document: 'index.html', configuration: 'configuration.json', modules,
-    worker: 'worker.mjs', wasm: graph.wasm, builtins: combined ? {} : graph.builtins, workerModules: graph.modules,
-  }) + '\n'));
+  out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify(pageBootHints(modules, {
+    ...graph, builtins: combined ? {} : graph.builtins,
+  })) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));
   const htmlPath = `${params.root}/${htmlEntry}`;
@@ -633,6 +641,33 @@ export async function pinnedPageBuild({ cas, commitFiles, mode, collect, params 
   const prepared = await preparePageBuild({ pageFiles: commitFiles, mode, collect, params });
   const [{ fn, inputs }, built] = await Promise.all([recordPageBuild(cas, prepared), runPreparedBuild(prepared)]);
   return { fn, params: prepared.params, inputs, files: built, treeRoot: await putOutputTree(cas, built) };
+}
+
+// Diagnostic only. Do not write measurements into a reproducible publication.
+// Count each local path once, even if the document and Worker both import it.
+export function pageStartupReport(files) {
+  const hints = files.get(BOOT_HINTS_FILE);
+  if (!hints) return files.has('worker.mjs') ? { warnings:['No boot hints. Check worker startup in a cold browser.'] } : undefined;
+  let boot;
+  try { boot = JSON.parse(decoder.decode(hints)); } catch {}
+  if (boot?.format !== 'tendriller-boot/v1') return { warnings:['Invalid boot hints. The runtime cannot start the worker early.'] };
+  const list = value => Array.isArray(value) ? value : [];
+  const portable = boot.protocol === 'tendriller-page-build/v3-wasm';
+  const configuration = boot.configuration ?? (portable ? 'configuration.json' : undefined);
+  const paths = new Set([boot.document ?? 'index.html', configuration, portable ? boot.entry : undefined,
+    ...list(boot.modules), boot.worker, ...list(boot.workerModules), ...list(boot.wasm)].filter(path => typeof path === 'string'));
+  const missing = [...paths].filter(path => !files.has(path));
+  const assets = [...paths].filter(path => files.has(path)).map(path => ({ path, bytes:files.get(path).byteLength }));
+  assets.sort((a,b) => b.bytes - a.bytes);
+  const warnings = [];
+  if (missing.length) warnings.push('Missing startup files: ' + missing.join(', '));
+  if (!boot.worker && files.has('worker.mjs')) warnings.push('The worker can only start after the page opens it.');
+  if (!configuration && files.has('configuration.json')) warnings.push('The host cannot preload configuration from these hints.');
+  if (list(boot.modules).length > 16) warnings.push('Only the first 16 page modules receive host preload hints.');
+  return {
+    hintedFiles:assets.length, hintedBytes:assets.reduce((sum, item) => sum + item.bytes, 0),
+    largest:assets.slice(0, 3), ...(warnings.length ? {warnings} : {}),
+  };
 }
 
 /** Write built files to `output` (replacing it). */
@@ -997,16 +1032,7 @@ export async function buildTwoLayerPrivatePage({
   const preloadedShared = Object.entries(importMap).filter(([spec]) => spec !== '@tendriller/kit').map(([,path]) => path.replace(/^\.\//u, ''));
   const allPreloads = [...new Set([...shellModules, ...preloadedShared])];
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
-  publicFiles.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify({
-    format: 'tendriller-boot/v1',
-    document: 'index.html',
-    configuration: 'configuration.json',
-    modules: allPreloads,
-    worker: 'worker.mjs',
-    wasm: graph.wasm,
-    builtins: graph.builtins,
-    workerModules: graph.modules,
-  }) + '\n'));
+  publicFiles.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify(pageBootHints(allPreloads, graph)) + '\n'));
 
   // Minimal public configuration (NEVER includes private template `params`!).
   const publicConfig = { ...configuration, privateApp: true };

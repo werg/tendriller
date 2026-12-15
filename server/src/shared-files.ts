@@ -35,7 +35,8 @@ export const SHARED_FILE_GRACE_MS = 60 * 60_000;
 
 /**
  * Who sent or took a file for a page: its account (`acct:<id>`), or an agent no account has
- * claimed (`agent:<id>`). `null` (a fork's copy, the host's own files) adopts only public files.
+ * claimed (`agent:<id>`), or the service's shipped Home modules (`service:home`).
+ * `null` (a fork's copy or personalized host files) adopts only public files.
  */
 export type FilePrincipal = string | null;
 export const accountPrincipal = (accountId: string): string => `acct:${accountId}`;

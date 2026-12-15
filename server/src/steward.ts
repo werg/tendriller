@@ -11,7 +11,7 @@ import { selectedApplication } from './application';
 import { getAccountEntitlements } from './billing/entitlements';
 import { pageLogId } from './log-service';
 import type { Env } from './env';
-import { createVersion, storeContent, type VersionFile } from './files';
+import { createVersion, storeContent, takeHeldContent, type VersionFile } from './files';
 import { GROUP_ID_RE } from './groups/org-groups';
 import { getAccountHomes, setHomeTendril, type AccountHomes } from './home-tendrils';
 import { hostAttestationKey, requireHostAttestationIdentity } from './host-attestation';
@@ -28,8 +28,9 @@ interface HomeBundleManifest {
   readonly version?: string;
   readonly sourceCommit?: string;
   readonly bundleHash?: string;
+  readonly treeRoot: string;
   readonly entry: string;
-  readonly files: ReadonlyArray<{ readonly path: string; readonly type: string; readonly size: number; readonly sha256: string }>;
+  readonly files: ReadonlyArray<{ readonly path: string; readonly type: string; readonly size: number; readonly sha256: string; readonly blobRef: string }>;
   readonly definition: string;
 }
 
@@ -96,7 +97,13 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const baseOrigin = publicBase(t.env);
   const manifestBytes = await readAssetBytes(t.env, baseOrigin, '/_tendril/home-bundle/manifest.json');
   const manifest = JSON.parse(decoder.decode(manifestBytes)) as HomeBundleManifest;
-  const defBytes = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${manifest.definition}`);
+  const tree = Object.fromEntries(manifest.files.map(item => [item.path, item.blobRef]));
+  if (manifest.files.some(item => !/^cas:sha256-[a-f0-9]{64}$/u.test(item.blobRef)) ||
+      releaseTreeRoot(tree) !== manifest.treeRoot) throw new HttpError(503, 'home_bundle_mismatch');
+  const [defBytes, ent] = await Promise.all([
+    readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${manifest.definition}`),
+    getAccountEntitlements(t.env, accountId, t.now()).catch(() => null),
+  ]);
   const definition = JSON.parse(decoder.decode(defBytes)) as HomeBundleDefinition;
 
   const appId = selectedApplication(t).id;
@@ -105,23 +112,41 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   if (organization && !/^[a-z][a-z0-9-]*:[^\s:]{1,253}$/u.test(scope)) throw new HttpError(400,'home_scope_invalid');
   if (org && !GROUP_ID_RE.test(scope)) throw new HttpError(400,'home_scope_invalid');
   const pageUrlValue = t.mainPageUrl();
-  const ent = await getAccountEntitlements(t.env, accountId, t.now()).catch(() => null);
   const pageLimit = ent?.quotas.pageStorageBytes;
   const versionMap = new Map<string, VersionFile>();
   const entries: Record<string, string> = Object.create(null);
 
-  // Each hash has its own reservation. Limit simultaneous asset reads and R2 writes
-  // so a larger bundle stays within the Worker's connection and memory budgets.
-  for (let offset = 0; offset < manifest.files.length; offset += 4) {
-    await Promise.all(manifest.files.slice(offset, offset + 4).map(async item => {
-      let bytes = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${item.path}`);
-      if (item.path === 'index.html') bytes = encoder.encode(decoder.decode(bytes)
-        .replaceAll('{{title}}', escapeHtml(name)).replaceAll('{{serviceOrigin}}', escapeHtml(baseOrigin)));
-      const stored = await storeContent(t, blob(bytes), item.type, { pageLimit });
-      versionMap.set(item.path, { path:item.path, hash:stored.hash, type:item.type, size:stored.size });
-      entries[item.path] = releaseBlobRef(bytes);
-    }));
+  // The host ships these immutable assets. Use its own references, never the owner's
+  // principal or the personalized HTML/config. Each Home still reserves its full quota.
+  const principal = 'service:home';
+  const assets = manifest.files.filter(file => file.path !== 'index.html');
+  const missing = new Set(await takeHeldContent(t, assets.map(file => file.sha256), { pageLimit, principal }));
+  const pending: HomeBundleManifest['files'][number][] = [];
+  for (const item of manifest.files) {
+    if (item.path === 'index.html' || missing.has(item.sha256)) {
+      pending.push(item);
+    } else {
+      versionMap.set(item.path, { path:item.path, hash:item.sha256, type:item.type, size:item.size });
+      entries[item.path] = item.blobRef;
+    }
   }
+
+  // Keep the connection limit even when filling a cold host. Start the largest
+  // copies first and fill free slots without waiting for the slowest in a batch.
+  pending.sort((a, b) => b.size - a.size);
+  async function copyAssets() {
+    for (let item; (item = pending.shift());) {
+      let bytes = await readAssetBytes(t.env, baseOrigin, `/_tendril/home-bundle/${item.path}`);
+      const personalized = item.path === 'index.html';
+      if (personalized) bytes = encoder.encode(decoder.decode(bytes)
+        .replaceAll('{{title}}', escapeHtml(name)).replaceAll('{{serviceOrigin}}', escapeHtml(baseOrigin)));
+      const stored = await storeContent(t, blob(bytes), item.type, { pageLimit, principal: personalized ? null : principal });
+      if (!personalized && (stored.hash !== item.sha256 || stored.size !== item.size)) throw new HttpError(503, 'home_bundle_mismatch');
+      versionMap.set(item.path, { path:item.path, hash:stored.hash, type:item.type, size:stored.size });
+      entries[item.path] = personalized ? releaseBlobRef(bytes) : item.blobRef;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, copyAssets));
 
   const upstreamSpec = {
     name: 'official-home',

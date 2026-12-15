@@ -69,12 +69,15 @@ export function parseBootHints(text: string, files: ReadonlyMap<string, FileInfo
     typeof path === "string" && files.has(path) && accept(files.get(path)!) ? path : undefined;
   const list = (paths: unknown, accept: (info: FileInfo) => boolean, max: number) =>
     Array.isArray(paths) ? [...new Set(paths.map(path => file(path, accept)).filter((path): path is string => !!path))].slice(0, max) : [];
-  const configuration = file(value.configuration, info => isJson(info.type));
+  // The portable compiler identifies the document module as entry. Its files
+  // inventory includes lazy code and is deliberately never a preload list.
+  const portable = value.protocol === 'tendriller-page-build/v3-wasm';
+  const configuration = file(value.configuration ?? (portable ? 'configuration.json' : undefined), info => isJson(info.type));
   const worker = file(value.worker, info => javascript(info.type));
   const hints: BootHints = {
     document,
     ...(configuration ? { configuration } : {}),
-    modules: list(value.modules, info => javascript(info.type), MAX_MODULES),
+    modules: list(value.modules ?? (portable ? [value.entry] : []), info => javascript(info.type), MAX_MODULES),
     ...(worker ? { worker } : {}),
     // WASM is compiled from the document only for a page that has a Worker to hand it to.
     wasm: worker ? list(value.wasm, info => /\.wasm$/i.test(info.path), MAX_WASM) : [],
