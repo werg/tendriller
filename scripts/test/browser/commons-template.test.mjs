@@ -97,6 +97,11 @@ async function world(directory) {
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
+    // As a deploy does: the host gets the release's OS images from this checkout before the page,
+    // which names the host's copy (the workspace, like a user's, has no image package;
+    // docs/design/SHARED_OS_IMAGE.md)
+    await execute(process.execPath, ['--import', preload, join(root, 'scripts/fill-shared-images.mjs'), host.service],
+      { cwd: root, env, timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 });
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'commons-pilot']);
     const page = await node([join(app, 'setup.mjs'), 'new', 'commons', '--template', 'commons', '--name', 'Town Square', '--icon', '🏡']);
     await node([join(app, 'setup.mjs'), 'init', 'commons', '--access', 'write']);
