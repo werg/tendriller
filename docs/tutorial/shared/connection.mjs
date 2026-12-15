@@ -40,6 +40,12 @@ export function describeAdmissionStatus(status, admission = null) {
   return history ? { ...described, history } : described;
 }
 
+/** A member waiting for keys only a member can share: where its writes are, in plain words. */
+function savedWritesText(count) {
+  const saved = count === 1 ? 'Your change is saved on this device. It is sent' : count > 1 ? `Your ${count} changes are saved on this device. They are sent` : 'What you add is saved on this device. It is sent';
+  return `${saved} when someone with access to this page opens it, and you see the rest of the page then.`;
+}
+
 function waitingProgress(status, admission) {
   if (admission?.error) return ' The latest access check could not finish. Keep this page open while it tries again.';
   if (status?.connectedPeers === 0) return ' No page device or agent is connected to this browser yet.';
@@ -60,6 +66,9 @@ function describeAccess(status, admission) {
   if (phase === 'removed') return { phase: 'key-required', admissionPhase: phase, title: 'This browser was removed', detail: 'This browser was removed from the page. Once the removal is confirmed on the page log, this page deletes its local copy and keys from this device.' };
   if ((!phase || phase === 'admitted') && (admission?.waitingForKeys === true || status?.keyState === 'missing-keys' || status?.phase === 'awaiting-keys' || status?.keyState === 'pending-unseal')) {
     if (admission?.homeUnlock) return { phase: 'key-required', admissionPhase: 'waiting-keys', homeUnlock: true, title: 'Open this page with your Home', detail: 'This browser is signed in to your account. Your Home holds this page’s key and opens it here, even when no other device is online.' };
+    // No key can come without a member: say what happens to this person's work, plainly
+    if (admission?.keysNeedMember) return { phase: 'key-required', admissionPhase: 'waiting-keys', keysNeedMember: true, savedWrites: admission.savedWrites ?? 0,
+      title: 'Waiting for someone with access', detail: savedWritesText(admission.savedWrites ?? 0) };
     return { phase: 'key-required', admissionPhase: 'waiting-keys', title: 'Waiting for page keys', detail: (admission?.passkeyUnlock
       ? 'This browser is admitted. Open Devices and access to open the page with your passkey now, or keep an admitted device or agent online.'
       : 'This browser is admitted. Keep an admitted device or agent that holds the latest page key online.') + waitingProgress(status, admission) };
