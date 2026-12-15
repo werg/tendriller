@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, statSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, writeFileSync, statSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -56,7 +56,7 @@ test('every unsolicited idle request/frame/model dispatch is an explicit zero-bu
   assert.deepEqual(s.segments[0].overruns.map(x=>x.counter),['framesSent','modelTurns']);assert.equal(report(s).status,'incomplete-or-over-budget');
 });
 test('private checkpoint roundtrips atomically and rejects world-readable credentials',()=>{
-  const dir=mkdtempSync(join(tmpdir(),'soak-unit-'));try{const file=join(dir,'state.json');save(file,{count:1});save(file,{count:2});assert.equal(statSync(file).mode&0o777,0o600);assert.equal(privateJSON(file).count,2);const unsafe=join(dir,'unsafe');writeFileSync(unsafe,'{}',{mode:0o644});assert.throws(()=>privateJSON(unsafe));}finally{rmSync(dir,{recursive:true,force:true});}
+  const dir=mkdtempSync(join(tmpdir(),'soak-unit-'));try{const file=join(dir,'state.json');save(file,{count:1});save(file,{count:2});assert.equal(statSync(file).mode&0o777,0o600);assert.equal(privateJSON(file).count,2);const unsafe=join(dir,'unsafe');writeFileSync(unsafe,'{}');chmodSync(unsafe,0o644);assert.throws(()=>privateJSON(unsafe));}finally{rmSync(dir,{recursive:true,force:true});}
 });
 function schema() {
   const input={name:'Filters',inputFields:['scriptName','namespaceId','datetime_geq','datetime_lt'].map(name=>({name}))};
