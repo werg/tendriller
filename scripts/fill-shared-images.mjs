@@ -6,9 +6,14 @@
 // local hosts (dev, dev:host, the bench and the Desktop e2e), so no Desktop finds its host empty.
 //
 //   node scripts/fill-shared-images.mjs <service-url> [--best-effort]
+//   node scripts/fill-shared-images.mjs <service-url> --wait [--bound <seconds>]
 //
 // A root the host admits that this checkout cannot provide fails the run, unless --best-effort
-// (local hosts: a release other than the checkout's).
+// (local hosts: a release other than the checkout's). `--wait` fills nothing: it polls the host
+// until it holds every root its release admits whole, and fails after `--bound` seconds (default
+// 1800): live acceptance waits for it before it opens a Desktop or the Commons.
+//
+// Each run reports how long it took, and adds it to the GitHub step summary when there is one.
 import { encodeCasNode } from '@chronolog/peer-session/kernel';
 import { OS_IMAGE_PROFILES, osImage } from './lib/os-images.mjs';
 
@@ -30,6 +35,8 @@ export function encodeSharedFrames(nodes) {
 export const FILL_BYTES = 24 * 1024 * 1024;
 /** Nodes per fill call: the host takes at most SHARED_BATCH_NODES (1024) a call (server/src/shared-content.ts). */
 export const FILL_NODES = 1024;
+/** Attempts per fill call before a busy, restarting or unreachable host fails the fill. */
+export const FILL_ATTEMPTS = 8;
 
 /** Fill calls in flight at once, each on its own nodes. Each call's storage work is a few operations. */
 export const FILL_CONCURRENCY = 4;
@@ -46,11 +53,28 @@ export const FILL_PROGRESS_MS = 5_000;
  */
 export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {}, concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
+  // A busy host (429), a restarting one (5xx) or a dropped connection is retried with backoff: what
+  // a call stored stays stored, and the next answer asks only for what is still missing
   const send = async (nodes, advance = true) => {
-    const response = await fetcher(advance ? url : `${url}?advance=0`, { method: 'POST', body: encodeSharedFrames(nodes), headers: { 'Content-Type': 'application/octet-stream' } });
-    const answer = await response.json();
-    if (!response.ok) throw new Error(`SHARED_IMAGE_REFUSED:${root}:${answer?.error?.code ?? response.status}`);
-    return answer;
+    for (let attempt = 1; ; attempt++) {
+      let response, answer;
+      try {
+        response = await fetcher(advance ? url : `${url}?advance=0`, { method: 'POST', body: encodeSharedFrames(nodes),
+          headers: { 'Content-Type': 'application/octet-stream' }, signal: AbortSignal.timeout(300_000) });
+        answer = await response.json().catch(() => null);
+      } catch (error) {
+        if (attempt >= FILL_ATTEMPTS) throw error;
+        log(`${root}: ${error.message}; retrying (${attempt}/${FILL_ATTEMPTS})`);
+        await new Promise(resolve => setTimeout(resolve, Math.min(60_000, 2_000 * 2 ** attempt)));
+        continue;
+      }
+      if (response.ok && answer) return answer;
+      const transient = response.status === 429 || response.status >= 500;
+      if (!transient || attempt >= FILL_ATTEMPTS) throw new Error(`SHARED_IMAGE_REFUSED:${root}:${answer?.error?.code ?? response.status}`);
+      const wait = Number(response.headers.get('Retry-After'));
+      log(`${root}: HTTP ${response.status}; retrying (${attempt}/${FILL_ATTEMPTS})`);
+      await new Promise(resolve => setTimeout(resolve, Number.isFinite(wait) && wait > 0 ? Math.min(wait, 120) * 1000 : Math.min(60_000, 2_000 * 2 ** attempt)));
+    }
   };
   const encoded = async hash => {
     const node = await cas.get(hash, 'public');
@@ -132,14 +156,82 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
   return { filled, complete, missing: lacking.filter(root => !filled.some(f => f.root === root)) };
 }
 
+/** How long `--wait` polls by default: a cold fill of a live host has taken about 14 minutes. */
+export const WAIT_BOUND_MS = 1_800_000;
+/** How often `--wait` asks the host. */
+export const WAIT_INTERVAL_MS = 15_000;
+
+/** Each admitted root's state on `service`: `{ images, states: { root: state } }`; throws when the host lists none. */
+export async function hostImageStates(service, { fetch: fetcher = globalThis.fetch } = {}) {
+  const base = service.replace(/\/+$/u, '');
+  const listed = await fetcher(`${base}/_tendril/shared/roots`, { signal: AbortSignal.timeout(30_000) });
+  if (!listed.ok) {
+    await listed.body?.cancel();
+    throw new Error(`SHARED_IMAGES_UNLISTED:${listed.status}`);
+  }
+  const { images = [] } = await listed.json();
+  const states = {};
+  for (const root of images) {
+    const status = await fetcher(`${base}/_tendril/shared/roots/${root}`, { signal: AbortSignal.timeout(30_000) });
+    states[root] = status.ok ? (await status.json()).state : `HTTP ${status.status}`;
+  }
+  return { images, states };
+}
+
+/**
+ * Wait until `service` holds every image root its release admits whole, asking every `intervalMs`;
+ * throws `SHARED_IMAGES_INCOMPLETE` with each root's last state after `boundMs`. A host that is
+ * unreachable or lists no images is asked again until the bound: it may be restarting.
+ */
+export async function waitForHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, boundMs = WAIT_BOUND_MS, intervalMs = WAIT_INTERVAL_MS,
+  now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const started = now();
+  let last = null;
+  for (;;) {
+    try {
+      const { images, states } = await hostImageStates(service, { fetch: fetcher });
+      const lacking = images.filter(root => states[root] !== 'complete');
+      if (lacking.length === 0) {
+        log(images.length === 0 ? 'The host admits no shared images' : `The host holds all ${images.length} image roots whole (${Math.round((now() - started) / 1000)} s)`);
+        return { images, waitedMs: now() - started };
+      }
+      last = Object.fromEntries(lacking.map(root => [root, states[root]]));
+    } catch (error) {
+      last = { error: error.message };
+    }
+    const elapsed = now() - started;
+    if (elapsed >= boundMs) throw Object.assign(new Error(`SHARED_IMAGES_INCOMPLETE after ${Math.round(elapsed / 1000)} s: ${JSON.stringify(last)}`), { code: 'SHARED_IMAGES_INCOMPLETE', last });
+    log(`Waiting for the host's images (${Math.round(elapsed / 1000)} s): ${JSON.stringify(last)}`);
+    await sleep(Math.min(intervalMs, boundMs - elapsed));
+  }
+}
+
+/** Log a run's duration, and add it to the GitHub step summary when there is one. */
+export async function reportDuration(line, { log = console.log, summary = process.env.GITHUB_STEP_SUMMARY } = {}) {
+  log(line);
+  if (summary) (await import('node:fs')).appendFileSync(summary, `${line}\n`);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [service, ...flags] = process.argv.slice(2);
-  if (!/^https?:\/\//u.test(service ?? '') || flags.some(f => f !== '--best-effort')) throw new Error('usage: node scripts/fill-shared-images.mjs <service-url> [--best-effort]');
-  const result = await fillHostImages(service, { log: console.log });
-  for (const { root, sent } of result.filled) console.log(`${root}: complete, ${sent} nodes sent`);
-  for (const root of result.complete) console.log(`${root}: already complete`);
-  if (result.missing.length > 0) {
-    console.error(`This checkout cannot provide the host's image roots ${result.missing.join(', ')} (another release's image?)`);
-    if (!flags.includes('--best-effort')) process.exitCode = 1;
+  const bound = flags.includes('--bound') ? Number(flags[flags.indexOf('--bound') + 1]) : null;
+  const known = flags.every((f, i) => ['--best-effort', '--wait', '--bound'].includes(f) || flags[i - 1] === '--bound');
+  if (!/^https?:\/\//u.test(service ?? '') || !known || (bound !== null && !(bound > 0 && flags.includes('--wait'))))
+    throw new Error('usage: node scripts/fill-shared-images.mjs <service-url> [--best-effort] | --wait [--bound <seconds>]');
+  const started = Date.now();
+  const seconds = () => Math.round((Date.now() - started) / 1000);
+  if (flags.includes('--wait')) {
+    const { images } = await waitForHostImages(service, { log: console.log, ...(bound ? { boundMs: bound * 1000 } : {}) });
+    await reportDuration(`Shared OS images: ${service} held ${images.length} image roots whole after waiting ${seconds()} s`);
+  } else {
+    const result = await fillHostImages(service, { log: console.log });
+    for (const { root, sent } of result.filled) console.log(`${root}: complete, ${sent} nodes sent`);
+    for (const root of result.complete) console.log(`${root}: already complete`);
+    const sent = result.filled.reduce((n, f) => n + f.sent, 0);
+    await reportDuration(`Shared OS images: filled ${result.filled.length} image roots of ${service} (${sent} nodes), ${result.complete.length} already whole, in ${seconds()} s`);
+    if (result.missing.length > 0) {
+      console.error(`This checkout cannot provide the host's image roots ${result.missing.join(', ')} (another release's image?)`);
+      if (!flags.includes('--best-effort')) process.exitCode = 1;
+    }
   }
 }

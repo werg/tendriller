@@ -201,7 +201,7 @@ no data export, namespace transfer, resource deletion or local process restart.
 - **Origin isolation:** keep `PUBLIC_BASE` (service origin) strictly separate from page hostnames (`*.pages.example`). Configure wildcard page routes/certificates so every page gets its own browser origin and storage boundary.
 - **Secrets:** store `HOST_ATTESTATION_KEY` (see above), OAuth provider secrets, `OAUTH_SIGNING_JWK` (which also wraps hosted MCP grant keys inside access and refresh tokens), optional `BROADCAST_SIGNING_KEY` / `BROADCAST_PUBLIC_KEYS`, and anti-abuse secrets in the platform secret store. Never embed secrets in logs, source, or published assets.
 - **Optional OAuth & `/mcp`:** disabled when `OAUTH_CONFIG_JSON` is absent. Configure exact `resource` (`<PUBLIC_BASE>/mcp`), registered clients, and `OAUTH_SIGNING_JWK`. There is no event-callback or webhook configuration. See [OAuth setup](INTEGRATION_OAUTH.md) and [hosted MCP participant](CLOUDFLARE_ASSISTANT.md).
-- **Initial mode:** fresh deployments start in `creation_paused`. Verify sign-in, page claim, origin isolation, and signed publication before opening creation.
+- **Initial mode:** fresh deployments start in `creation_paused`, a deliberate safety default. Verify sign-in, page claim, origin isolation, and signed publication before opening creation. The deploy workflow opens a fresh accounts database itself, once its checks pass (`scripts/open-creation.mjs`): staging before its acceptance, which verifies these and needs creation open, and production only after staging's acceptance and MCP qualification of the same build. It opens only a fresh database (paused, no account, no recorded service-mode change) and records an `audit_log` row (actor `deploy`), so a pause made since, by the budget webhook or an operator, is never undone by a deploy, and `read_only` is never touched.
 - **Agent ledger integrity:** `agents`, `agent_grants` and `agent_join_codes` hold only SHA-256 hashes of agent tokens and join codes, public keys and per-page grants. Never delete grant rows by hand to clear a limit; revoke the agent or remove the grant through the dashboard so page objects close its sockets. Restore a verified backup if storage is inconsistent.
 
 System broadcasts use ML-DSA-65 with Chronolog's fixed signing context and the
@@ -348,7 +348,7 @@ node node_modules/wrangler/bin/wrangler.js d1 execute ACCOUNTS --remote \
   --command "UPDATE service_state SET mode='open' WHERE id=1 AND mode='creation_paused'"
 ```
 
-Require exactly 1 changed row and re-read `/api/readiness`. To re-pause after a bounded qualification window, run the inverse conditional update (`WHERE id=1 AND mode='open'`). Automated qualification runners never mutate service mode.
+Require exactly 1 changed row and re-read `/api/readiness`. To re-pause after a bounded qualification window, run the inverse conditional update (`WHERE id=1 AND mode='open'`). Automated qualification runners never mutate service mode; the deploy opens only a fresh accounts database (`scripts/open-creation.mjs`, see Initial mode).
 
 ## Headless staging validation and MCP qualification
 

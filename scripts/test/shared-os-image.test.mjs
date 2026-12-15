@@ -141,6 +141,56 @@ test('a host that holds its images whole, or lists none, is not filled and its i
   assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [] });
 });
 
+test('a fill call the host answers busy or restarting is sent again after the host\'s Retry-After; a refusal fails at once', async () => {
+  const { fillSharedImage } = await import('../fill-shared-images.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const root = 'ef'.repeat(32);
+  const answers = [new Response('busy', { status: 429, headers: { 'Retry-After': '1' } }), new Response('restarting', { status: 503, headers: { 'Retry-After': '1' } }),
+    Response.json({ state: 'complete', missing: [] })];
+  const logged = [];
+  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch: async () => answers.shift(), log: line => logged.push(line) }), 0);
+  assert.equal(answers.length, 0, 'asked three times');
+  assert.deepEqual(logged.map(line => line.replace(/^\w+: /, '')), ['HTTP 429; retrying (1/8)', 'HTTP 503; retrying (2/8)']);
+  await assert.rejects(fillSharedImage('https://host.test', cas, root, { fetch: async () => Response.json({ error: { code: 'shared_root_unknown' } }, { status: 404 }) }),
+    /SHARED_IMAGE_REFUSED:e+f+.*:shared_root_unknown/);
+});
+
+test('acceptance waits until the host holds every admitted image root whole, and fails after its bound naming what is lacking', async () => {
+  const { waitForHostImages, reportDuration } = await import('../fill-shared-images.mjs');
+  const roots = ['ab'.repeat(32), 'cd'.repeat(32)];
+  // A host whose second root completes on the third round of asks, after one round it could not answer
+  let round = 0, clock = 0;
+  const host = completesAt => async url => {
+    const path = new URL(url).pathname;
+    if (path === '/_tendril/shared/roots') { round++; return round === 2 ? new Response('restarting', { status: 503 }) : Response.json({ images: roots }); }
+    return Response.json({ state: path.endsWith(roots[1]) && round < completesAt ? 'partial' : 'complete' });
+  };
+  const timing = { now: () => clock, sleep: async ms => { clock += ms; }, intervalMs: 15_000 };
+  const logged = [];
+  const done = await waitForHostImages('https://host.test/', { fetch: host(3), log: line => logged.push(line), boundMs: 60_000, ...timing });
+  assert.deepEqual(done, { images: roots, waitedMs: 30_000 });
+  assert.match(logged[0], /"(?:cd){32}":"partial"/);
+  assert.match(logged[1], /SHARED_IMAGES_UNLISTED:503/);
+  assert.match(logged.at(-1), /holds all 2 image roots whole \(30 s\)/);
+  // A root that never completes: the wait stops at its bound and names the root and its state
+  round = 0; clock = 0;
+  await assert.rejects(waitForHostImages('https://host.test', { fetch: host(Infinity), boundMs: 40_000, ...timing }),
+    error => error.code === 'SHARED_IMAGES_INCOMPLETE' && error.last[roots[1]] === 'partial' && clock === 40_000);
+  // A host that admits no images has nothing to wait for
+  assert.deepEqual(await waitForHostImages('https://host.test', { fetch: async () => Response.json({ images: [] }), ...timing, now: () => 0 }), { images: [], waitedMs: 0 });
+  // The duration goes to the log and, in CI, to the step summary
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const directory = mkdtempSync(join(tmpdir(), 'fill-summary-'));
+  try {
+    const lines = [];
+    await reportDuration('Shared OS images: took 12 s', { log: line => lines.push(line), summary: join(directory, 'summary.md') });
+    assert.deepEqual(lines, ['Shared OS images: took 12 s']);
+    assert.equal(readFileSync(join(directory, 'summary.md'), 'utf8'), 'Shared OS images: took 12 s\n');
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 32 MiB route', async () => {
   const { fillSharedImage, FILL_BYTES } = await import('../fill-shared-images.mjs');
   const { UPLOAD_BYTES } = await import('../../docs/tutorial/shared/helpers/shared-os-image.mjs');

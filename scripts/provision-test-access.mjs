@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 import { readReviewAccess } from './review/access.mjs';
+import { confirmBuildIdentityKept, readBuildIdentity } from './build-identity.mjs';
 
 const { values } = parseArgs({ options: { config: { type: 'string' }, output: { type: 'string' },
   days: { type: 'string', default: '30' }, renew: { type: 'boolean', default: false }, revoke: { type: 'boolean', default: false } } });
@@ -55,8 +56,11 @@ if (values.revoke) {
     INSERT INTO identities(provider,subject,account_id,login,email,created_at)
       VALUES('test','${id}','${id}','Sample account','${id}@example.invalid',${now}) ON CONFLICT(provider,subject) DO NOTHING;
     INSERT INTO identity_emails(provider,subject,email) VALUES('test','${id}','${id}@example.invalid') ON CONFLICT DO NOTHING;`]);
+  // `secret bulk` deploys a new version of the same code: it must keep the build the host reports
+  const build = await readBuildIdentity(origin);
   run(['secret', 'bulk'], JSON.stringify({ TEST_ACCESS_JSON: JSON.stringify({
     accountId: id, tokenSha256: record.tokenSha256, expiresAt: record.expiresAt,
   }) }));
+  await confirmBuildIdentityKept(origin, build);
   console.log(`Test account provisioned. Private link saved in ${output}. Expires ${new Date(record.expiresAt).toISOString()}.`);
 }

@@ -20,11 +20,16 @@ test('checked-in Wrangler configs carry no runtime ID; the generated deploy conf
     "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/*"], },
   }`);
   const id = 'a'.repeat(64);
-  assert.throws(() => writeDeployConfig(source, { runtimeId: id, expectedRuntimeId: 'b'.repeat(64) }), /differs from the expected/);
-  const { path } = writeDeployConfig(source, { runtimeId: id, expectedRuntimeId: id });
+  const identity = { sourceCommit: 'c'.repeat(40), compositionId: 'd'.repeat(64) };
+  assert.throws(() => writeDeployConfig(source, { runtimeId: id, expectedRuntimeId: 'b'.repeat(64), identity }), /differs from the expected/);
+  assert.throws(() => writeDeployConfig(source, { runtimeId: id, identity, expectedIdentity: { sourceCommit: 'e'.repeat(40) } }), /sourceCommit .* differs from the expected/);
+  assert.throws(() => writeDeployConfig(source, { runtimeId: id, identity: { sourceCommit: 'c'.repeat(40), compositionId: null } }), /names its source commit/);
+  const { path } = writeDeployConfig(source, { runtimeId: id, expectedRuntimeId: id, identity, expectedIdentity: identity });
   assert.equal(path, join(directory, 'wrangler.staging.deploy.jsonc'));
   const config = JSON.parse(readFileSync(path, 'utf8'));
   assert.equal(config.main, '../dist/engine/worker.mjs');
+  // The build's identity is a config var of the deployed config, so every deploy of it reports it
+  assert.deepEqual(config.vars, { SERVICE_SOURCE_COMMIT: identity.sourceCommit, SERVICE_COMPOSITION_ID: identity.compositionId });
   assert.deepEqual(config.assets, { directory: './public', binding: 'ASSETS', run_worker_first: assetRouting(id) });
   assert.throws(() => deployConfigPath(path), /checked-in/);
   assert.throws(() => assetRouting('not-an-id'), /runtime identity/);
@@ -95,4 +100,21 @@ test('deployed hosts keep the default page-log windows: no deployment config nam
     assert.ok(hosts.length > 0, `${file} names its service origin`);
     for (const host of hosts) assert.doesNotMatch(host, /^(?:localhost|127\.0\.0\.1|[\w.-]+\.localhost)$/u, `${file} serves a loopback origin`);
   }
+});
+
+test('a credential renewal must keep the build the host reports: a version without its identity fails the renewal', async () => {
+  const { confirmBuildIdentityKept, readBuildIdentity } = await import('../build-identity.mjs');
+  const build = { coreRelease: '0.3.0', runtimeId: 'a'.repeat(64), sourceCommit: 'c'.repeat(40), compositionId: 'd'.repeat(64) };
+  const host = builds => async url => {
+    assert.equal(new URL(url).pathname, '/api/readiness');
+    return Response.json({ build: builds.length > 1 ? builds.shift() : builds[0] });
+  };
+  const before = await readBuildIdentity('https://host.test', { fetch: host([build]) });
+  assert.deepEqual(before, { sourceCommit: build.sourceCommit, compositionId: build.compositionId, runtimeId: build.runtimeId });
+  const quick = { polls: 3, sleep: async () => {} };
+  assert.deepEqual(await confirmBuildIdentityKept('https://host.test', before, { fetch: host([build]), ...quick }), before);
+  // The new version goes live on the second read and reports no source commit: the renewal fails
+  await assert.rejects(confirmBuildIdentityKept('https://host.test', before, { fetch: host([build, { ...build, sourceCommit: null, compositionId: null }]), ...quick }),
+    error => error.code === 'BUILD_IDENTITY_CHANGED' && error.after.sourceCommit === null);
+  await assert.rejects(readBuildIdentity('https://host.test', { fetch: async () => new Response('', { status: 503 }) }), /answered 503/);
 });

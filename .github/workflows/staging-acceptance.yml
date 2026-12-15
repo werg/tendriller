@@ -19,7 +19,7 @@ jobs:
   readiness:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,6 +30,11 @@ jobs:
           cache: npm
       - uses: ./.github/actions/external-artifacts
       - run: npm ci --ignore-scripts
+      # The deploy's fill may still be storing what a retried or cut-short call sent: no Desktop or
+      # Commons opens before the host holds every image root of its release whole
+      - name: Wait until staging holds every release OS image whole
+        timeout-minutes: 32
+        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev --wait --bound 1800
       - name: Verify selected live source and open readiness before fixture work
         run: node scripts/review/preflight.mjs --source-only --origin https://staging.tendriller.dev
 
