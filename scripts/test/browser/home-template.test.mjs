@@ -141,12 +141,18 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     sourceCommit: 'f'.repeat(40),
     bundleHash: '9'.repeat(64),
     entry: 'index.html',
-    files: [],
+    files: [{ path: 'index.html', type: 'text/html', size: Buffer.byteLength(indexHtml),
+      sha256: createHash('sha256').update(indexHtml).digest('hex') }],
   });
   const mockManifestHash = createHash('sha256').update(mockManifestText).digest('hex');
 
   // Home and the capability-image service deliberately use different origins.
   const iconServer = createServer((req, res) => {
+    if (req.url === '/_tendril/home-bundle/index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Access-Control-Allow-Origin': '*' });
+      res.end(indexHtml);
+      return;
+    }
     if (req.url === '/_tendril/home-bundle/manifest.json') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(mockManifestText);
