@@ -23,6 +23,38 @@ import { CLI_PLATFORMS } from '../contract/cli-install.mjs';
 import {prepareWorkspaceQualification,qualifyFirstAppWorkspace} from './first-app-workspace.mjs';
 import { CONTRACT_VERSION } from '../contract/index.mjs';
 
+
+/**
+ * Catch the page session the app registers with `tendril.transport.install` (window.tendril is
+ * frozen, so a copy with a wrapped `transport` is defined in its place, as the bench does), so a
+ * failure can read the page log's own state. Diagnostics only.
+ */
+function captureSession() {
+  const define = Object.defineProperty;
+  Object.defineProperty = function (target, key, descriptor) {
+    if (target === window && key === 'tendril' && descriptor?.value?.transport?.install) {
+      Object.defineProperty = define;
+      const api = descriptor.value, transport = api.transport;
+      const wrapped = Object.freeze({ ...transport, install(session) { window.__firstAppSession = session; return transport.install(session); } });
+      const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
+      descriptor = { ...descriptor, value: Object.freeze(copy) };
+    }
+    return define.call(Object, target, key, descriptor);
+  };
+}
+
+/** A write's record (`inspect()`) and the page log's checkpoint status (cut, final facts, a stopped fold) on `target`. */
+function settleDiagnostics(target, operationId) {
+  return target.evaluate(async id => {
+    const call = name => window.__firstAppSession?.extensions?.call?.(name, []).catch(error => ({ error: String(error?.message ?? error) })) ?? null;
+    const operation = await window.tendril.application.backend.operations.get(id).catch(error => ({ error: String(error?.message ?? error) }));
+    const inspected = operation && typeof operation.inspect === 'function' ? await operation.inspect().catch(error => ({ error: String(error?.message ?? error) })) : operation;
+    const plain = value => JSON.parse(JSON.stringify(value ?? null, (_, v) => typeof v === 'bigint' ? String(v) : v));
+    return { operation: plain(inspected), checkpoints: plain(await call('log.checkpointStatus')),
+      viewError: document.querySelector('#view-error')?.textContent?.trim().slice(0, 300) || null, now: Date.now() };
+  }, operationId).catch(error => ({ error: String(error?.message ?? error) }));
+}
+
 const root = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -308,6 +340,8 @@ try {
       globalThis.RTCPeerConnection = class extends Native { constructor(...args) { if (relay) throw Error('QUALIFICATION_RTC_UNAVAILABLE'); super(...args); globalThis.__firstAppRtcPeers.push(this); } };
     }, { relay: values.transport === 'relay' });
     if (process.env.FIRST_APP_NO_SHARED_WORKER === '1') await context.addInitScript(() => { delete globalThis.SharedWorker; });
+    // The page session the app installs (`tendril.transport.install`), for failure diagnostics only
+    await context.addInitScript(captureSession);
     const label=browserProfiles.length?'second':'first';
     context.on('response',response=>{const url=new URL(response.url());if(response.status()>=400&&url.pathname.includes('/peers/'))noteNetwork({profile:label,type:'http',route:url.pathname.split('/peers/').at(-1).split('/').slice(0,2).join('/'),status:response.status()});});
     context.on('requestfailed',request=>{const url=new URL(request.url());if(url.pathname.includes('/peers/'))noteNetwork({profile:label,type:'failed',route:url.pathname.split('/peers/').at(-1).split('/').slice(0,2).join('/'),error:request.failure()?.errorText?.slice(0,160)});});
@@ -566,7 +600,13 @@ try {
   await expect.poll(() => page.evaluate(async id => {
     const operation = await window.tendril.application.backend.operations.get(id);
     return operation ? (await operation.inspect()).finalized : false;
-  }, originalOperation), { timeout: FIRST_APP_SETTLE_WAIT_MS }).toBe(true);
+  }, originalOperation), { timeout: FIRST_APP_SETTLE_WAIT_MS }).toBe(true).catch(async error => {
+    // Why the write never settled: its own record, and per domain the cut, the final facts and a
+    // fold stopped (`interrupted`: the reason and what it lacked)
+    report.settle_failure = await settleDiagnostics(page, originalOperation);
+    console.error(`First app: the original operation never settled; diagnostics ${JSON.stringify(report.settle_failure)}`);
+    throw error;
+  });
   passed('the second browser holds the first browser\'s write, which the page log service settled');
   const selectedOperation = await page.evaluate(async id => { const operation = await window.tendril.application.backend.operations.get(id); return operation ? operation.inspect() : null; }, originalOperation);
   assert.ok(selectedOperation?.stored); report.operation_facts = { stored: selectedOperation.stored, materialized: selectedOperation.materialized?.outcome, retained: selectedOperation.retained.length, finalized: selectedOperation.finalized, excluded: selectedOperation.excluded };

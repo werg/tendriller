@@ -3,6 +3,7 @@
 // (`@tendriller/kit/helpers/devices-view`) and `observeAdmission` call these through the owner
 // port's extensions (`session.extensions.call('admission.state')`) and receive
 // `{ topic: 'admission', state }` whenever membership changes.
+import { perfCounters } from '@chronolog/peer-session/log-service';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from '@chronolog/peer-session';
@@ -701,13 +702,26 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
           // The newest checkpoint this device published or started from (a publisher's own
           // checkpoints are no base of its own, so checkpointBaseOf alone always read 0 there)
           checkpointed: app.checkpointedCount(spec.domain),
+          // Diagnostics: still held for its checkpoint, holding no facts yet, and why its
+          // checkpoint was not taken (absent once taken)
+          held: app.session.heldForCheckpoint(spec.domain),
+          holdsFacts: app.session.holdsFacts(spec.domain),
+          // Held facts neither final nor refused
+          unfinal: app.session.unfinalFacts?.(spec.domain) ?? null,
+          ...(app.checkpointNotes.has(spec.domain) ? { note: app.checkpointNotes.get(spec.domain) } : {}),
+          // A fold stopped at content or a key this device lacks
+          ...(app.session.interruptedFolds?.has(spec.domain) ? { interrupted: (({ reason, missing, message, factId, derivation }) => ({ reason, missing: missing?.slice(0, 4), message, factId, derivation }))(app.session.interruptedFolds.get(spec.domain)) } : {}),
         };
       });
+    },
+    /** Chronolog's work counters on this device (`perfCounters`): diagnostics for the performance gate. */
+    'log.perfCounters'() {
+      return perfCounters();
     },
   };
   return {
     methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'app.definition': 'read' },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' },
     subscribe: emit => { const stopAdmission = admission.subscribe(emit), stopObserved = observed.subscribe(emit); return () => { stopAdmission(); stopObserved(); }; },
     /** The observation declaration applied (exports defined, connections followed). */
     observationsReady: observed.ready,
