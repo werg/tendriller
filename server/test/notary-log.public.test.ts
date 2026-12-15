@@ -194,7 +194,7 @@ it('stages immutable R2 writes concurrently and drains them before publishing or
     };
   } });
   const write = createPureR2LogStore({ ...env, FILES: files } as Env, tid);
-  const entries = Array.from({ length: 10 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(512).fill(n) }));
+  const entries = Array.from({ length: 10 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(4097).fill(n) }));
   await expect(write.putMany!(entries)).rejects.toThrow('injected immutable write failure');
   expect(peak).toBe(4);
   expect((await env.FILES.list({ prefix: `t/${tid}/` })).objects).toEqual([]);

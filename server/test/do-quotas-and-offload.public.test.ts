@@ -135,3 +135,21 @@ it('a warm log transaction reads only the current manifest and sees another writ
   await writer.delete!('head');
   expect(await reader.get('head')).toBeNull();
 });
+
+it('packs small writes into bounded leaves and reads across a split after a refused update', async () => {
+  const tid = crypto.randomUUID();
+  const base = `t/${tid}/log-store/`;
+  const store = createPureR2LogStore(env, tid);
+  const items = Array.from({ length: 18 }, (_, i) => ({
+    key: String(i).padStart(2, '0'), value: new Uint8Array(2048).fill(i),
+  }));
+  await store.putMany!(items);
+  const listed = await env.FILES.list({ prefix: base });
+  // Seventeen 2732-byte encoded values fit in 48 KiB. No per-value objects.
+  expect(listed.objects.map(o => o.key.replace(base, '').split('/')[0])).toEqual(['index', 'index', 'manifest']);
+  const end = items[17]!;
+  expect(await store.compareAndSwap!(end.key, Uint8Array.of(0), Uint8Array.of(1))).toBe(false);
+  expect(await store.getMany!(items.map(i => i.key))).toEqual(items.map(i => i.value));
+  await store.delete!(end.key);
+  expect(await store.keys!('')).toEqual(items.slice(0, -1).map(i => i.key));
+});
