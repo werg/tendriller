@@ -321,17 +321,23 @@ for (const [id, actions] of [
         catch(error){refused=/Invalid dungeon commands/.test(error.message)}
         if(!refused)throw Error('An unrecordable dungeon prompt was accepted.');
       }
+      // Saving the dungeon exits and restarts it. Record the same uninterrupted
+      // command sequence as the replay, then verify the checkpoint's full input.
       for(const action of actions){
-        await view.request('perform',null,null,action);
-        const point=await view.request('save');
-        if(app.id==='nethack' && (!point.action.executable || JSON.stringify(point.action.command)!==JSON.stringify(action)))
+        const point=await view.request('perform',null,null,action);
+        expected.push(point.observed);
+      }
+      const final=await view.request('save');
+      if(final.action.observed!==expected.at(-1))throw Error('Observation changed at save.');
+      if(app.id==='nethack'){
+        const keys=actions.map(action=>action[1]).join('');
+        if(!final.action.executable || JSON.stringify(final.action.command)!==JSON.stringify(['turns',keys]))
           throw Error('Dungeon input was lost at save.');
-        expected.push(point.action.observed);
       }
       const result=await frameProcess(app,'/',stage).experiment({
         checkpoint:{build:app.build,state:save.bytes},actions,expected,swap:true,signal:AbortSignal.timeout(80000)
       });
-      return {outcome:result.outcome, distinct:new Set(expected).size, frames:document.querySelectorAll('iframe').length};
+      return {outcome:result.outcome, expected, distinct:new Set(expected).size, frames:document.querySelectorAll('iframe').length};
     };
     }
   `},bundle:true,format:'esm',write:false});
@@ -347,6 +353,8 @@ for (const [id, actions] of [
   const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined,args:['--enable-unsafe-swiftshader']});
   t.after(()=>browser.close());
   const page=await browser.newPage();
+  // NetHack uses wall time when generating and restoring a dungeon.
+  if(id==='nethack')await page.clock.setFixedTime(new Date('2026-03-10T12:00:00Z'));
   page.on('pageerror',err=>console.error(id,err.message.slice(0,160)));
   await page.goto('http://127.0.0.1:'+server.address().port);
   if(id==='puzzles'){
@@ -371,7 +379,7 @@ for (const [id, actions] of [
   }
   const result=await page.evaluate(actions=>window.compare(actions),actions);
   assert.equal(result.frames,1);
-  assert.ok(result.distinct>1);
+  assert.ok(result.distinct>1, JSON.stringify(result.expected));
   assert.ok(['matched','different'].includes(result.outcome));
 });
 
