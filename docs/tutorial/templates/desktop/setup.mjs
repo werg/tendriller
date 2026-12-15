@@ -109,8 +109,10 @@ export async function initializePage(context, { groups = null, browserFirst = fa
   // agent.mjs do: a Desktop's finality never depends on who created it. (A session's `settlement`
   // matters only when it creates the log; every later open keeps the log's own.)
   let setUp = false;
+  // This owner only provisions and publishes. Probing the job descriptors
+  // for future machine runs adds one request per job to this short session.
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
-    open: { definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0 },
+    open: { definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false },
     withOwner: async owner => {
       await traceSpan('init:desktop', () => setUpDesktop(owner.app, context));
       setUp = true;
@@ -123,7 +125,7 @@ export async function initializePage(context, { groups = null, browserFirst = fa
 }
 
 async function openForDesktop(context) {
-  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0 });
+  const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false });
   try {
     await setUpDesktop(owner.app, context);
   } finally {
