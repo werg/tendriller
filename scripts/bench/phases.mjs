@@ -150,3 +150,11 @@ export function formatPhases(phases, { minShare = 0.02, minMs = 250 } = {}) {
   return phases.filter(p => p.ms >= minMs || p.ms / total >= minShare)
     .map(p => `${p.name} ${(p.ms / 1000).toFixed(1)} s/${p.requests} req`).join('; ');
 }
+
+// Two fresh accounts took 61 and 64 requests with the template already on
+// the host. Include untraced calls and leave room for two extra sync cycles.
+export const MAX_DESKTOP_REQUESTS = 70;
+export function desktopRequestFailures(pages) {
+  return pages.filter(page => !page.official &&
+    (!Number.isSafeInteger(page.requests) || page.requests < 1 || page.requests > MAX_DESKTOP_REQUESTS));
+}

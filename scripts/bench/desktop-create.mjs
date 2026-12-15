@@ -32,7 +32,7 @@ import { createLocalDispatcher } from '../first-app-fixture.mjs';
 import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { aggregateRoutes } from './stats.mjs';
-import { formatPhases, phaseBreakdown, pullBreakdown, readTrace, untracedRoutes } from './phases.mjs';
+import { desktopRequestFailures, MAX_DESKTOP_REQUESTS, formatPhases, phaseBreakdown, pullBreakdown, readTrace, untracedRoutes } from './phases.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 /** Request bytes a Desktop after the first may send: its log's facts and its own content, well under 1 MB. */
@@ -109,6 +109,13 @@ try {
     console.error(`Pages after the first sent more than ${limit} bytes: ${over.map(p => `${p.slug} ${p.requestBytes}`).join(', ')}`);
   }
   if (!values['legacy-setup']) {
+    if (official && values.access === 'private') {
+      const failures = desktopRequestFailures(result.pages);
+      if (failures.length) {
+        process.exitCode = 1;
+        console.error(`Expected at most ${MAX_DESKTOP_REQUESTS} requests per private Desktop: ${failures.map(p => p.slug + ' ' + p.requests).join(', ')}`);
+      }
+    }
     const redundant = result.pages.filter(p => p.ownerOpens !== 1 || p.publicationLogProbes !== 0 || p.separateOsServiceBinds !== 0);
     if (redundant.length > 0) {
       process.exitCode = 1;
