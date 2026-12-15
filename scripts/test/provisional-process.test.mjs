@@ -718,3 +718,41 @@ test('a prompt typed while a resize commits survives it and is submitted on the 
       'the prompt runs on the frame the resize drew');
   }
 });
+
+// A scratchpad write is the fact its simulation ran, so a private window's projection is the
+// state its input reaches: a command typed while the previous one commits is planned on that
+// projection and runs, never held as a changed prompt.
+test('a private Pi window runs a command typed while the previous one commits, on the state that one reached', { timeout: 60_000 }, async t => {
+  const { app } = await makeLog(t, { piAgent: true });
+  const branch = await app.branch({ domain: 'os', follow: false, scratchpad: true });
+  t.after(() => branch.close());
+  let procs = (await branch.query('procs', { query: 'list', arguments: {} })).procs;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const sent = [];
+  const ctrl = createProvisionalProcController({
+    pid, mode: 'private', authorId: 'tab', orderedInput: true, holdForBarrier: true, debounceMs: 1, maxWaitMs: 5,
+    getCommittedProc: () => procs[pid], refreshCommitted: async () => procs[pid],
+    previewProvisional: async () => ({ proc: procs[pid] }),
+    prepareOperation: async ({ operationId: id, ...attempt }) => planProcOperation({ ...attempt, id, scope: 'private', pid,
+      read: async () => ({ proc: procs[pid] }), simulate: ({ updates, authorTimeMs }) => branch.simulate({ updates, authorTimeMs }) }),
+    commitUpdates: async ({ updates, authorTimeMs, expected }) => {
+      if (sent.length === 0) await gate;
+      const res = await branch.submit({ updates, authorTimeMs });
+      assert.equal(res.accepted, true);
+      procs = res.states.procs.procs;
+      sent.push(expected);
+    },
+  });
+  t.after(() => ctrl.destroy());
+  // The window fits the terminal, then a command: one batch whose run a resize makes depend on its fact
+  ctrl.enqueue({ opKind: 'resize', cols: 100, rows: 30 });
+  ctrl.enqueue({ opKind: 'stdin', data: '/model alpha\r', flushVfs: true, barrier: true });
+  await until(() => ctrl.getState().committingBatch);
+  ctrl.enqueue({ opKind: 'stdin', data: '/model beta\r', flushVfs: true, barrier: true });
+  release();
+  await ctrl.flush();
+  assert.equal(ctrl.getState().staleDraft, false, 'the next command is not held as a changed prompt');
+  assert.equal(sent.length, 2);
+  assert.match(procs[pid].stdout, /Model set to alpha[\s\S]*Model set to beta/u);
+});
