@@ -14,6 +14,9 @@
 import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { setImmediate as nextTick } from 'node:timers/promises';
+import { setFlagsFromString, writeHeapSnapshot } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { fixtureBrowserOptions, FIXTURE_OWNER } from '../first-app-fixture.mjs';
 
 /** Notes the starter's list shows before "Show older notes" (the notes template's `NOTES_PAGE`, docs/tutorial/templates/notes/page.mjs). */
@@ -114,7 +117,55 @@ async function waitForMark(page, name, timeoutMs) {
  * Navigate (or reload) and collect milestones, navigation/resource timing and
  * the context's requests up to dataRendered. `hostLog` attributes host requests to the load.
  */
-export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null }) {
+/** The HTTP/2 front the browsers reach the host through (scripts/harness/h2-front.mjs), whose bytes each load records. */
+let hostFront = null;
+export function meterHostFront(front) { hostFront = front ?? null; }
+
+let collectGarbage = null;
+/**
+ * Collect the bench process's garbage in full, until its ArrayBuffer count stops falling: V8 frees
+ * backing stores while it sweeps, after `gc()` returns, so one collection still counts most of
+ * a dropped buffer's bytes.
+ */
+export async function collectHostGarbage({ rounds = 4 } = {}) {
+  if (!collectGarbage) {
+    if (typeof globalThis.gc !== 'function') setFlagsFromString('--expose-gc');
+    collectGarbage = typeof globalThis.gc === 'function' ? globalThis.gc : runInNewContext('gc');
+  }
+  let before = process.memoryUsage().arrayBuffers;
+  for (let pass = 0; pass < rounds; pass++) {
+    collectGarbage({ type: 'major', execution: 'sync' });
+    await nextTick();
+    const after = process.memoryUsage().arrayBuffers;
+    if (pass > 0 && before - after < 512 * 1024) break;
+    before = after;
+  }
+  return process.memoryUsage();
+}
+
+/**
+ * The bench process's memory once a load is measured: what it holds at that moment (RSS, the
+ * allocator's high-water mark, reported only), what it retains after a full collection (V8 heap and
+ * ArrayBuffers, budgeted), and the bytes its HTTP/2 front carried so far, which the off-heap
+ * buffers follow. `heapSnapshot`: also write a V8 heap snapshot of it (after the collection) there.
+ */
+export async function hostMemory({ heapSnapshot = null } = {}) {
+  const mib = value => round(value / (1024 * 1024));
+  const memory = process.memoryUsage();
+  const metrics = { hostRssMiB: mib(memory.rss), hostHeapUsedMiB: mib(memory.heapUsed), hostExternalMiB: mib(memory.external),
+    hostArrayBuffersMiB: mib(memory.arrayBuffers) };
+  const retained = await collectHostGarbage();
+  Object.assign(metrics, { hostHeapUsedAfterGcMiB: mib(retained.heapUsed), hostArrayBuffersAfterGcMiB: mib(retained.arrayBuffers) });
+  const front = hostFront?.stats?.();
+  if (front?.bytesToHost !== undefined) Object.assign(metrics, { hostFrontToHostMiB: mib(front.bytesToHost), hostFrontFromHostMiB: mib(front.bytesFromHost) });
+  if (heapSnapshot) {
+    await mkdir(dirname(heapSnapshot), { recursive: true });
+    writeHeapSnapshot(heapSnapshot);
+  }
+  return metrics;
+}
+
+export async function measureLoad({ profile, page, url, reload = false, until = 'usable', timeoutMs = 120_000, hostLog, settleMs = 750, cpuProfile = null, profileUntil = null, heapSnapshot = null }) {
   const profiler = cpuProfile ? await startCpuProfiles(page) : null;
   const fromRequest = profile.requests.length;
   const hostSeq = hostLog ? await hostLog.seq() : 0;
@@ -183,11 +234,9 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
       await cdpMem.detach().catch(() => {});
     }
   } catch { /* CDP unavailable on non-Chromium engines */ }
-  // The bench process (Miniflare's Node side, Playwright, the bench's records): its RSS is budgeted;
-  // the parts say what grew (V8 heap, off-heap buffers)
-  const memory = process.memoryUsage(), mib = value => round(value / (1024 * 1024));
-  metrics.hostRssMiB = mib(memory.rss);
-  Object.assign(metrics, { hostHeapUsedMiB: mib(memory.heapUsed), hostExternalMiB: mib(memory.external), hostArrayBuffersMiB: mib(memory.arrayBuffers) });
+  // The bench process (Miniflare's Node side, the HTTP/2 front, Playwright, the bench's records):
+  // what it retains after a full collection is budgeted, its RSS is reported
+  Object.assign(metrics, await hostMemory({ heapSnapshot }));
   return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
     ...(profiles ? { cpuProfiles: profiles } : {}) };
 }

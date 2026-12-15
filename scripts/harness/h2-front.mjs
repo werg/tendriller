@@ -50,12 +50,15 @@ function upstreamHeaders(headers, authority) {
 
 /**
  * Start the front on `port` (0: any free port) forwarding to the host's TLS port `upstreamPort`.
- * Returns { port, certificatePin, stats(), close() }. `stats()` counts sessions by protocol.
+ * Returns { port, certificatePin, stats(), close() }. `stats()` counts sessions by protocol and the
+ * bytes carried each way (`bytesToHost`, `bytesFromHost`).
  */
 export async function startH2Front({ upstreamPort, port = 0, host = '127.0.0.1' }) {
   const { key, cert } = await localhostCertificate();
   const agent = new https.Agent({ keepAlive: true, maxSockets: 512, rejectUnauthorized: false });
-  const counts = { h2Sessions: 0, h1Requests: 0, h2Requests: 0, upgrades: 0, errors: 0 };
+  // Bytes carried: request and response bodies and WebSocket tunnels (headers and TLS left out)
+  const counts = { h2Sessions: 0, h1Requests: 0, h2Requests: 0, upgrades: 0, errors: 0, bytesToHost: 0, bytesFromHost: 0 };
+  const meter = (stream, key) => stream.on('data', chunk => { counts[key] += chunk.length; });
   const server = http2.createSecureServer({ key, cert, allowHTTP1: true, settings: { maxConcurrentStreams: 1000 } });
   server.on('session', () => { counts.h2Sessions++; });
   server.on('request', (req, res) => {
@@ -66,6 +69,7 @@ export async function startH2Front({ upstreamPort, port = 0, host = '127.0.0.1' 
       const headers = {};
       for (const [name, value] of Object.entries(reply.headers)) if (!HOP.has(name)) headers[name] = value;
       res.writeHead(reply.statusCode, headers);
+      meter(reply, 'bytesFromHost');
       reply.pipe(res);
       reply.on('error', () => res.destroy());
     });
@@ -73,6 +77,7 @@ export async function startH2Front({ upstreamPort, port = 0, host = '127.0.0.1' 
       const link = info.headers.link; if (link) try { res.writeEarlyHints({ link }); } catch {} } });
     upstream.on('error', () => { counts.errors++; if (!res.headersSent) { res.writeHead(502); res.end(); } else res.destroy(); });
     req.on('aborted', () => upstream.destroy());
+    meter(req, 'bytesToHost');
     req.pipe(upstream);
   });
   // HTTP/1.1 WebSocket upgrades: one raw TLS tunnel each (the host speaks the protocol).
@@ -83,7 +88,8 @@ export async function startH2Front({ upstreamPort, port = 0, host = '127.0.0.1' 
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
       upstream.write(lines.join('\r\n') + '\r\n\r\n');
-      if (head?.length) upstream.write(head);
+      if (head?.length) { counts.bytesToHost += head.length; upstream.write(head); }
+      meter(upstream, 'bytesFromHost'); meter(socket, 'bytesToHost');
       upstream.pipe(socket); socket.pipe(upstream);
     });
     const end = () => { upstream.destroy(); socket.destroy(); };

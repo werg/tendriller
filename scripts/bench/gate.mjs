@@ -47,7 +47,14 @@ import { checkFinality } from './finality-guard.mjs';
 export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent'];
 export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
 export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
-export const MEMORY_METRICS = ['jsHeapUsedMiB', 'hostRssMiB'];
+/**
+ * Memory budgeted (the worst run): the page's JS heap, and what the bench process retains after a
+ * full collection. Its RSS is the allocator's high-water mark (freed buffers stay mapped), which
+ * follows the bytes its HTTP/2 front carried rather than what it holds, so it is only reported
+ * (`HOST_REPORTED_METRICS`), with those bytes.
+ */
+export const MEMORY_METRICS = ['jsHeapUsedMiB', 'hostHeapUsedAfterGcMiB', 'hostArrayBuffersAfterGcMiB'];
+export const HOST_REPORTED_METRICS = ['hostRssMiB', 'hostFrontToHostMiB', 'hostFrontFromHostMiB'];
 /** Chronolog's count of a device's own writes refused for good, by code: always budget 0 (`check`, `budgets.checkpoints`). */
 export const OWN_WRITE_REFUSED = 'session.ownWrite.refused:';
 /** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
@@ -131,6 +138,8 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
       const value = scenario.summary[metric]?.max ?? null;
       rows.push({ scenario: name, kind: 'memory', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true });
     }
+    for (const metric of HOST_REPORTED_METRICS) if (!(metric in (budget.memory ?? {})) && Number.isFinite(scenario.summary[metric]?.max))
+      rows.push({ scenario: name, kind: 'host', metric, value: scenario.summary[metric].max, budget: null, ok: true, enforced: false, reported: true });
     for (const [endpoint, limit] of Object.entries(budget.hostRoutes ?? {})) {
       const counts = (scenario.runs ?? []).map(run => (run.hostRoutes ?? []).find(r => r.endpoint === endpoint)?.count ?? 0);
       const value = counts.length ? Math.max(...counts) : 0;
@@ -335,10 +344,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (budgets.finalityWaits) rows.push(...checkFinality(resolve(result.environment?.measuredRoot ?? new URL('../..', import.meta.url).pathname), budgets).filter(row => !row.ok || row.kind === 'count'));
     const failed = rows.filter(row => !row.ok && row.enforced), over = rows.filter(row => !row.ok && !row.enforced);
     for (const row of rows.filter(row => row.kind !== 'counter' || row.pinned))
-      console.log(`${row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
+      console.log(`${row.reported ? 'info' : row.ok ? 'ok  ' : row.enforced ? 'FAIL' : 'warn'} ${row.scenario.padEnd(12)} ${row.kind.padEnd(8)} ${row.metric.padEnd(48)} ${String(row.value).padStart(10)}${row.reported ? '' : ` / ${row.budget}`}`);
     for (const row of rows.filter(row => row.kind === 'counter' && !row.pinned && !row.ok))
       console.log(`FAIL ${row.scenario.padEnd(12)} counter  ${row.metric.padEnd(48)} ${String(row.value).padStart(10)} / ${row.budget}`);
-    console.log(`perf gate: ${rows.length} checks, ${failed.length} failed${over.length ? `, ${over.length} time budget(s) over (not enforced)` : ''}`);
+    console.log(`perf gate: ${rows.filter(row => !row.reported).length} checks, ${failed.length} failed${over.length ? `, ${over.length} time budget(s) over (not enforced)` : ''}`);
     process.exitCode = failed.length ? 1 : 0;
   }
 }

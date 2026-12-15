@@ -42,19 +42,29 @@ test('a known counter fails past 1.35x its baseline worst run plus 15 slack', ()
   assert.ok(check(result({ 'vm.native.call': 18, 'cbor.encode': expected + 1 }), budgets).some(row => !row.ok && row.metric === 'cbor.encode'));
 });
 
-test('memory ceilings (jsHeapUsedMiB, hostRssMiB) are always enforced when present in budgets', () => {
+test('memory ceilings (jsHeapUsedMiB, the host heap and ArrayBuffers after a full collection) are always enforced; host RSS is only reported', () => {
   const base = result();
-  base.scenarios.cold.summary.jsHeapUsedMiB = stat(60, 64, 64);
-  base.scenarios.cold.summary.hostRssMiB = stat(220, 240, 240);
+  Object.assign(base.scenarios.cold.summary, { jsHeapUsedMiB: stat(60, 64, 64), hostHeapUsedAfterGcMiB: stat(120, 130, 130),
+    hostArrayBuffersAfterGcMiB: stat(20, 25, 25), hostRssMiB: stat(700, 744, 744), hostFrontFromHostMiB: stat(300, 320, 320) });
   const budgets = budgetsFrom(base);
-  assert.equal(budgets.scenarios.cold.memory.jsHeapUsedMiB, Math.ceil(Math.max(64 * 1.5, 64 + 32)));
-  assert.equal(budgets.scenarios.cold.memory.hostRssMiB, Math.ceil(Math.max(240 * 1.5, 240 + 32)));
+  assert.deepEqual(budgets.scenarios.cold.memory, { jsHeapUsedMiB: Math.ceil(Math.max(64 * 1.5, 64 + 32)),
+    hostHeapUsedAfterGcMiB: Math.ceil(130 * 1.5), hostArrayBuffersAfterGcMiB: Math.ceil(25 + 32) });
   assert.ok(check(base, budgets).every(row => row.ok));
-  const leaked = result();
-  leaked.scenarios.cold.summary.jsHeapUsedMiB = stat(120, 140, 140);
-  leaked.scenarios.cold.summary.hostRssMiB = stat(220, 240, 240);
+  // RSS that stayed at the high-water mark of the traffic the front carried is reported, not failed
+  const busy = structuredClone(base);
+  Object.assign(busy.scenarios.cold.summary, { hostRssMiB: stat(1400, 1500, 1500), hostFrontFromHostMiB: stat(900, 950, 950) });
+  const rows = check(busy, budgets);
+  assert.ok(rows.every(row => row.ok));
+  assert.deepEqual(rows.filter(row => row.reported).map(row => `${row.scenario} ${row.metric} ${row.value}`),
+    ['cold hostRssMiB 1500', 'cold hostFrontFromHostMiB 950']);
+  // What the process still holds after a collection fails, as the page's heap does
+  const leaked = structuredClone(base);
+  Object.assign(leaked.scenarios.cold.summary, { jsHeapUsedMiB: stat(120, 140, 140), hostArrayBuffersAfterGcMiB: stat(150, 160, 160) });
   const failed = check(leaked, budgets).filter(row => !row.ok && row.enforced);
-  assert.deepEqual(failed.map(row => `${row.scenario} ${row.kind} ${row.metric}`), ['cold memory jsHeapUsedMiB']);
+  assert.deepEqual(failed.map(row => `${row.scenario} ${row.kind} ${row.metric}`), ['cold memory jsHeapUsedMiB', 'cold memory hostArrayBuffersAfterGcMiB']);
+  // A budget file that still budgets RSS keeps enforcing it until the budgets are rewritten
+  const old = structuredClone(budgets); old.scenarios.cold.memory.hostRssMiB = 803;
+  assert.deepEqual(check(busy, old).filter(row => !row.ok).map(row => `${row.kind} ${row.metric}`), ['memory hostRssMiB']);
 });
 
 test('a slower page only warns until time budgets are enforced; missing counters or scenarios always fail', () => {
