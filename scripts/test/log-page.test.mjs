@@ -566,7 +566,7 @@ test('binding the same sources again writes nothing: the comparison ignores the 
   await again.app.close();
 });
 
-test('an owner\'s open brings topics the app does not declare to this build\'s standard programs; two owner devices at once rebind once in effect, a member never', { timeout: 180_000 }, async () => {
+test('an owner\'s open moves topics the app does not declare off standard programs its build knows were replaced; two owner devices at once rebind once in effect, an older build or a member never', { timeout: 180_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const open = (account, store = new MemoryBytesStore()) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
@@ -576,17 +576,24 @@ test('an owner\'s open brings topics the app does not declare to this build\'s s
   await handKeys(first);
   for (const device of [second, member]) await device.app.sync();
   assert.ok(second.app.can('bind') && !member.app.can('bind'));
-  // A process tree and a repository a setup bound with an older Chronolog: the tree runs the old
-  // chronolog/proc-tree itself, the repository's program imports an old chronolog/text
+  // Topics a setup bound with an older Chronolog: a process tree that runs the old chronolog/proc-tree
+  // itself, a repository whose program imports an old chronolog/text; and two whose chronolog/text
+  // this build's history does not list (a newer build's, or anything else)
   const std = await seedStandardModules(first.app.cas);
   const put = async text => `cas:sha256-${await first.app.cas.put(new TextEncoder().encode(text), [], 'public')}`;
   const oldTree = await put('export default { reduce(state) { return { ok: true, state }; } }; // proc-tree, an older release');
   const oldText = await put('export const text = 1; // chronolog/text, an older release');
+  const unknownText = await put('export const text = 2; // chronolog/text, a release this build never shipped');
   const program = await put('export default { reduce(state) { return { ok: true, state }; } };');
+  // This build's history of its standard programs (Chronolog's supersededStandardModule)
+  const replaced = new Set([oldTree, oldText]);
+  const superseded = (specifier, ref) => replaced.has(ref);
   const domain = first.app.genesis.domains.find(d => d.isDefaultDomain).domain;
   const bound = await first.app.session.bindTopics([
     { domain, topic: 'procs', module: oldTree, imports: { ...std, 'chronolog/proc-tree': oldTree }, config: { derive: { descriptors: [] } } },
     { domain, topic: 'repo', module: program, imports: { ...std, 'chronolog/text': oldText } },
+    { domain, topic: 'mystery', module: program, imports: { ...std, 'chronolog/text': unknownText } },
+    { domain, topic: 'mixed', module: program, imports: { ...std, 'chronolog/proc-tree': oldTree, 'chronolog/text': unknownText } },
   ]);
   assert.ok(bound.every(r => r.ok), JSON.stringify(bound));
   for (const device of [second, member]) await device.app.sync();
@@ -599,28 +606,42 @@ test('an owner\'s open brings topics the app does not declare to this build\'s s
   };
   // A member (no bind capability) never rebinds: its open writes nothing and the old programs stay
   const byMember = counting(member.app);
-  await assert.doesNotReject(member.bindTopics(), 'a member\'s open writes nothing');
+  await assert.doesNotReject(member.bindTopics({ superseded }), 'a member\'s open writes nothing');
   assert.deepEqual(byMember, [], 'a member\'s open writes nothing');
   assert.equal(bindingsOf(member).get('procs').module, oldTree, 'a member\'s open leaves the binding as it is');
-  // Both owner devices open at once: each rebinds both topics (a rebind is a fact per topic, naming the
-  // program it replaces), nothing is refused, and the later of two equal rebinds folds as a no-op
+  // Both owner devices open at once: each rebinds the two known-replaced topics (a rebind is a fact
+  // per topic, naming the program it replaces), nothing is refused, and the later of two equal
+  // rebinds folds as a no-op
   const byFirst = counting(first.app), bySecond = counting(second.app);
-  await Promise.all([first.bindTopics(), second.bindTopics()]);
+  await Promise.all([first.bindTopics({ superseded }), second.bindTopics({ superseded })]);
   assert.deepEqual(byFirst, [['rebind'], ['rebind']], 'the owner\'s open rebinds both topics');
   for (const device of [first, second, member]) await device.app.sync();
   for (const device of [first, second, member]) {
-    const procs = bindingsOf(device).get('procs'), repo = bindingsOf(device).get('repo');
+    const bindings = bindingsOf(device), procs = bindings.get('procs'), repo = bindings.get('repo');
     assert.equal(procs.module, std['chronolog/proc-tree'], 'the process tree runs this build\'s chronolog/proc-tree');
     assert.equal(procs.imports['chronolog/proc-tree'], std['chronolog/proc-tree']);
     assert.deepEqual(JSON.parse(JSON.stringify(procs.config)), { derive: { descriptors: [] } }, 'its config stays');
     assert.equal(repo.module, program, 'a program of its own stays');
     assert.equal(repo.imports['chronolog/text'], std['chronolog/text'], 'and imports this build\'s chronolog/text');
+    assert.equal(bindings.get('mystery').imports['chronolog/text'], unknownText, 'a ref the history does not list is never moved');
+    assert.equal(bindings.get('mixed').imports['chronolog/proc-tree'], oldTree, 'a binding with any unknown ref is left whole');
   }
-  assert.deepEqual(standardUpgrades(bindingsOf(first), std, () => false, () => domain), [], 'nothing is left to upgrade');
+  assert.deepEqual(standardUpgrades(bindingsOf(first), std, () => false, () => domain, superseded), [], 'nothing is left to upgrade');
   // Opening again, on either device, writes nothing: no ping-pong
   const before = [byFirst.length, bySecond.length];
-  await Promise.all([first.bindTopics(), second.bindTopics()]);
+  await Promise.all([first.bindTopics({ superseded }), second.bindTopics({ superseded })]);
   assert.deepEqual([byFirst.length, bySecond.length], before, 'a current binding is never bound again');
+
+  // A newer build moved the process tree on; an owner device with this (now older) build opens
+  // after it, does not know that ref, and writes nothing
+  const newerTree = await put('export default { reduce(state) { return { ok: true, state }; } }; // proc-tree, a newer release');
+  assert.ok((await first.app.session.rebindTopic({ topic: 'procs', module: newerTree, imports: { ...std, 'chronolog/proc-tree': newerTree },
+    config: { derive: { descriptors: [] } } })).ok);
+  await second.app.sync();
+  const older = bySecond.length;
+  await second.bindTopics({ superseded });
+  assert.equal(bySecond.length, older, 'an older build opening after a newer one writes nothing');
+  assert.equal(bindingsOf(second).get('procs').module, newerTree, 'and the newer program stays');
   for (const device of [first, second, member]) await device.app.close();
 });
 

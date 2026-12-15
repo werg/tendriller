@@ -17,6 +17,11 @@ import {
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from '@chronolog/peer-session';
+import * as chronologLogService from '@chronolog/peer-session/log-service';
+
+// Whether a standard program's ref is one this Chronolog knows a newer build of it replaced
+// (`supersededStandardModule`); a Chronolog without its history knows none, and moves nothing
+const knownSuperseded = chronologLogService.supersededStandardModule ?? (() => false);
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
@@ -262,25 +267,29 @@ const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== nul
 
 /**
  * The rebinds that bring bound topics to this build's standard programs (`std`: specifier ->
- * ref, as `seedStandardModules` gives them): a binding that imports a `chronolog/*` program at
- * another ref takes this build's, and one whose program is such an import (a topic bound to
- * `chronolog/source` itself) runs the new one. Its program, export, builtins, config and interpreter stay, and
- * so does its state (a rebind). Topics `declared(topic)` are bound from the app's own map, and
- * `$` topics by their own owners. Nothing when every binding is current, so a second device that
- * opens with the same build, or after the first one's rebind, writes nothing.
+ * ref, as `seedStandardModules` gives them). A binding moves only off refs this build knows were
+ * replaced (`superseded(specifier, ref)`, Chronolog's history of its standard programs): each such
+ * import takes this build's ref, and a program that is such an import (a topic bound to
+ * `chronolog/source` itself) runs the new one. A binding with any `chronolog/*` ref this build does
+ * not know (a newer build's) is left whole, so an older build never moves a page back. Its program,
+ * export, builtins, config, interpreter and state stay (a rebind). Topics `declared(topic)` are
+ * bound from the app's own map, and `$` topics by their own owners. Nothing when every binding is
+ * current, so a second device that opens with the same build, or after the first one's rebind,
+ * writes nothing.
  */
-export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null) {
+export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null, superseded = knownSuperseded) {
   const out = [];
   for (const [topic, have] of [...(bindings ?? new Map())].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (declared(topic) || topic.startsWith('$') || !have?.module) continue;
-    const imports = { ...(have.imports ?? {}) };
+    const stale = Object.entries(have.imports ?? {}).filter(([specifier, ref]) =>
+      specifier.startsWith('chronolog/') && typeof std[specifier] === 'string' && std[specifier] !== ref);
+    if (stale.length === 0 || !stale.every(([specifier, ref]) => superseded(specifier, ref))) continue;
+    const imports = { ...have.imports };
     let module = have.module;
-    for (const [specifier, ref] of Object.entries(have.imports ?? {})) {
-      if (!specifier.startsWith('chronolog/') || typeof std[specifier] !== 'string' || std[specifier] === ref) continue;
+    for (const [specifier, ref] of stale) {
       imports[specifier] = std[specifier];
       if (have.module === ref) module = std[specifier];
     }
-    if (module === have.module && sameStringMap(imports, have.imports)) continue;
     const domain = domainOf(topic);
     if (!domain) continue;
     out.push({ domain, topic, module, exportName: have.exportName ?? 'default', imports,
@@ -296,7 +305,7 @@ export function standardUpgrades(bindings, std, declared = () => false, domainOf
  * module, export, imports, builtins and config is left alone, so opening the page again writes
  * nothing. A topic's `config` is signed into its binding and is its program's `ctx.config`.
  */
-export async function bindPageTopics(app, { cas, imports, topics }) {
+export async function bindPageTopics(app, { cas, imports, topics, superseded = knownSuperseded }) {
   const map = await contentImports(cas, imports);
   const current = app.session.authority?.latest().registers.bindings ?? new Map();
   // New topics follow the declared domain. Preserve existing placements on upgrades.
@@ -320,7 +329,7 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
   // Topics this app does not declare (a process tree, an OS, a repository a setup bound) move to this
   // build's standard programs, keeping their own program and config: a rebind each, which names the
   // program it replaces, so two owner devices doing this at once leave one effective rebind
-  binds.push(...standardUpgrades(current, map, topic => topic in (topics ?? {}), topic => app.session.domainOfTopic(topic)));
+  binds.push(...standardUpgrades(current, map, topic => topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), superseded));
   const results = await bindTopicsOf(app.session, binds);
   for (const [i, res] of results.entries()) {
     if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
@@ -798,10 +807,13 @@ export async function openLogPage({
         joined = app.isMember();
       }
     }
-    const bindTopics = async () => {
+    // `superseded`: which standard program refs count as replaced (a test's history; default this
+    // Chronolog's)
+    const bindTopics = async options => {
       if (!app.can('bind')) return;
       if (builders && Object.hasOwn(topics ?? {}, '$builders')) throw new Error('PAGE_BUILDERS_RESERVED');
-      await bindPageTopics(app, { cas: app.cas, imports, topics });
+      const superseded = typeof options?.superseded === 'function' ? options.superseded : undefined;
+      await bindPageTopics(app, { cas: app.cas, imports, topics, ...(superseded ? { superseded } : {}) });
       // Keep an existing policy and sanctions. Resolve the governance program
       // exclusively from the shipped standard library, never page imports.
       if (builders && !app.session.authority?.latest().registers.bindings.has('$builders')) {

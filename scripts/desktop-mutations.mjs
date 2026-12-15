@@ -42,10 +42,13 @@ export const sites = [
       'input past a changed prompt is held'],
   ]],
   // An owner's open brings what a setup bound to this build's standard programs; nobody else's does
-  [logPageTest, 'an owner\'s open brings topics the app does not declare to this build\'s standard programs; two owner devices at once rebind once in effect, a member never', logPage, [
+  [logPageTest, 'an owner\'s open moves topics the app does not declare off standard programs its build knows were replaced; two owner devices at once rebind once in effect, an older build or a member never', logPage, [
     ['  binds.push(...standardUpgrades(current, map,', '  binds.concat(standardUpgrades(current, map,', 'the owner\'s open rebinds both topics'],
     ['      if (have.module === ref) module = std[specifier];\n', '', 'the process tree runs this build\'s chronolog/proc-tree'],
-    ['    if (module === have.module && sameStringMap(imports, have.imports)) continue;\n', '', 'nothing is left to upgrade'],
+    ['    if (stale.length === 0 || !stale.every(([specifier, ref]) => superseded(specifier, ref))) continue;', '    if (stale.length === 0) continue;',
+      'the owner\'s open rebinds both topics'],
+    ['!stale.every(([specifier, ref]) => superseded(specifier, ref))', '!stale.some(([specifier, ref]) => superseded(specifier, ref))',
+      'the owner\'s open rebinds both topics'],
     ["      if (!app.can('bind')) return;\n      if (builders", '      if (builders', 'a member\'s open writes nothing'],
   ]],
   // A refused write is told and kept in the tray, also when the service refuses it after this device showed it
@@ -203,7 +206,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs'];
-const EXPECTED = 59;
+const EXPECTED = 60;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
