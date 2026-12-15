@@ -15,13 +15,9 @@ import {
   groupEpoch,
   notaryPolicy,
   seedStandardModules,
+  supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from '@chronolog/peer-session';
-import * as chronologLogService from '@chronolog/peer-session/log-service';
-
-// Whether a standard program's ref is one this Chronolog knows a newer build of it replaced
-// (`supersededStandardModule`); a Chronolog without its history knows none, and moves nothing
-const knownSuperseded = chronologLogService.supersededStandardModule ?? (() => false);
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
@@ -308,7 +304,8 @@ export function standardUpgrades(bindings, std, declared = () => false, domainOf
  */
 export async function bindPageTopics(app, options) {
   const binds = await pageTopicBindings(app, options);
-  const results = await bindTopicsOf(app.session, binds);
+  if (!binds.length) return 0;
+  const results = await app.session.bindTopics(binds);
   for (const [i, res] of results.entries()) {
     if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
   }
@@ -341,19 +338,6 @@ async function pageTopicBindings(app, { cas, imports, topics, superseded = known
   // program it replaces, so two owner devices doing this at once leave one effective rebind
   binds.push(...standardUpgrades(current, map, topic => topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), superseded));
   return binds;
-}
-
-/**
- * Bind `binds` (`bindTopic`'s parameters each): the new bindings in one authority fact and what
- * they name published in one round (`LogSession.bindTopics`), a bound topic rebound on its own.
- * A Chronolog without `bindTopics` binds them one by one. Results in order.
- */
-export async function bindTopicsOf(session, binds) {
-  if (binds.length === 0) return [];
-  if (binds.length > 1 && typeof session.bindTopics === 'function') return session.bindTopics(binds);
-  const results = [];
-  for (const params of binds) results.push(await session.bindTopic(params));
-  return results;
 }
 
 /** The page's agents and hosted connections, as a key group declared for `agents` names them. */
