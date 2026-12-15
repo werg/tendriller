@@ -419,6 +419,38 @@ export async function unpublishPrivateRelease(app, { group = 'default', branch }
 export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'default');
 
 /**
+ * Seal `release` (a record of `group`'s releases) for this device to open later, when its log no
+ * longer names it (a device started from a checkpoint holds no older command, and the releases
+ * program keeps only each branch's current release). The record is sealed like the release's files,
+ * under the group's key, and kept in this device's local content store only (pinned, never sent to
+ * the log service). Returns its reference; the page keeps the references (`rememberRelease`).
+ */
+export async function sealRememberedRelease(app, { release, group = 'default' } = {}) {
+  const target = domainFor(app, group);
+  if (target.public || !readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key.');
+  const record = knownRelease(app, release);
+  const bytes = new TextEncoder().encode(JSON.stringify(record));
+  const ref = await app.content.store.put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
+    ...(target.key === 'default' ? {} : { group: target.group }) });
+  await app.content.store.pin(ref);
+  return JSON.parse(JSON.stringify(ref));
+}
+
+/** The release `ref` seals on this device (`sealRememberedRelease`), or null when it is not here or this device cannot open it. */
+export async function openRememberedRelease(app, { ref } = {}) {
+  try {
+    const bytes = await app.content.store.get(ref, { localOnly: true });
+    return bytes instanceof Uint8Array ? knownRelease(app, JSON.parse(new TextDecoder().decode(bytes))) : null;
+  } catch { return null; }
+}
+
+/** Stop keeping a remembered release on this device. */
+export async function forgetRememberedRelease(app, { ref } = {}) {
+  try { await app.content.store.unpin(ref); } catch { /* Not held. */ }
+  return true;
+}
+
+/**
  * The private release methods a page's owner serves (the page Worker, the agent program):
  * `privatePub.meta|publish|list|history|unpublish|open|readFile`.
  */
@@ -439,7 +471,10 @@ export function privateReleaseExtensions(app) {
         return opened;
       },
       'privatePub.readFile': async ({ release, path } = {}) => (await privateReleaseReader(app, knownRelease(app, release)))(path),
+      'privatePub.remember': options => sealRememberedRelease(app, options ?? {}),
+      'privatePub.recall': options => openRememberedRelease(app, options ?? {}),
+      'privatePub.forget': options => forgetRememberedRelease(app, options ?? {}),
     },
-    access: { 'privatePub.meta': 'read', 'privatePub.publish': 'write', 'privatePub.list': 'read', 'privatePub.history': 'read', 'privatePub.unpublish': 'write', 'privatePub.open': 'read', 'privatePub.readFile': 'read' },
+    access: { 'privatePub.meta': 'read', 'privatePub.publish': 'write', 'privatePub.list': 'read', 'privatePub.history': 'read', 'privatePub.unpublish': 'write', 'privatePub.open': 'read', 'privatePub.remember': 'read', 'privatePub.recall': 'read', 'privatePub.forget': 'read', 'privatePub.readFile': 'read' },
   };
 }

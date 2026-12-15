@@ -16,7 +16,7 @@ import { admissionExtensions } from '../../session/log-admission.mjs';
 import { privateReleaseExtensions, releasesTopic } from '../../session/private-publication.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { rollbackToRelease } from '../../session/upstream.mjs';
-import { BASE, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
+import { BASE, RecordingStore, imports, openLogPage, pageHost, topics, handKeys } from './helpers/log-page-host.mjs';
 
 /** Every command the device holds is final or refused: its host has closed their windows. */
 const windowsClosed = app => Promise.all(['authority', ...app.genesis.domains.map(d => d.domain)].map(domain => app.whenFinal(domain)));
@@ -724,4 +724,58 @@ test('a signed-in visitor of a write page writes as a guest under its account wi
   assert.deepEqual((await admission['admission.history']('all')).history.keep, 'all');
   await assert.rejects(admission['admission.history']({ keep: 'auto', minEntries: 10 }), /HISTORY_INPUT_INVALID|minEntries/u);
   await Promise.all([visitor.app.close(), owner.app.close()]);
+});
+
+test('a remembered private release is sealed under its group\'s key on the device: its bytes name nothing, stay off the host, and open only with the key', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
+  const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
+  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const open = (account, store) => openLogPage({ base: BASE, store, imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+  const text = value => new TextEncoder().encode(value);
+  const ownerStore = new RecordingStore();
+  const owner = await open('acct:owner', ownerStore);
+  const ext = privateReleaseExtensions(owner.app).methods;
+  await ext['privatePub.publish']({ files: [{ path: 'REMEMBER_PATH_MARKER.mjs', bytes: text('export const x = 1;') }], entry: 'REMEMBER_PATH_MARKER.mjs' });
+  const secret = await ext['privatePub.publish']({ files: [{ path: 'SUPERVISOR_PATH_MARKER.html', bytes: text('ONLY_THE_OWNER') }], entry: 'SUPERVISOR_PATH_MARKER.html', group: 'journal', branch: 'supervisor' });
+  const listed = ext['privatePub.list']().publicationsByGroup;
+  const main = listed.default.branches.main.current;
+  const supervisor = listed[secret.group].branches.supervisor.current;
+  // What sealing writes on the device
+  const sealed = async options => {
+    const before = new Set(ownerStore.seen);
+    const ref = await ext['privatePub.remember'](options);
+    const written = [];
+    for (const key of ownerStore.seen) if (!before.has(key)) written.push([key, await ownerStore.get(key)]);
+    return { ref, written };
+  };
+  const mine = await sealed({ release: main });
+  const theirs = await sealed({ release: supervisor, group: secret.group });
+  for (const { ref, written } of [mine, theirs]) {
+    assert.ok(written.length > 0);
+    const plain = new TextDecoder('latin1').decode(Buffer.concat(written.map(([, value]) => Buffer.from(value ?? []))));
+    for (const name of ['REMEMBER_PATH_MARKER', 'SUPERVISOR_PATH_MARKER', main.treeRoot.slice(-64), supervisor.treeRoot.slice(-64), main.files[0].hash])
+      assert.equal(plain.includes(name), false, name);
+    assert.equal(JSON.stringify(ref).includes('PATH_MARKER'), false);
+  }
+  // Kept on the device only: nothing waits for, or reached, the log service
+  assert.equal(owner.app.content.unpublished, 0);
+  await owner.app.sync();
+  for (const name of ['REMEMBER_PATH_MARKER', 'SUPERVISOR_PATH_MARKER']) assert.equal(await host.serviceStore.holds(name), false, name);
+  // The device opens what it sealed; the same release seals to the same reference
+  assert.equal((await ext['privatePub.recall']({ ref: mine.ref })).treeRoot, main.treeRoot);
+  assert.equal((await ext['privatePub.recall']({ ref: theirs.ref })).treeRoot, supervisor.treeRoot);
+  assert.deepEqual(await ext['privatePub.remember']({ release: main }), mine.ref);
+  // A member's device given the sealed bytes opens the page group's record, never the owner-only group's
+  const guestStore = new MemoryBytesStore();
+  const guest = await open('acct:guest', guestStore);
+  await handKeys(owner);
+  await guest.app.sync();
+  for (const [key, value] of [...mine.written, ...theirs.written]) if (value) await guestStore.put(key, value);
+  const guestExt = privateReleaseExtensions(guest.app).methods;
+  assert.equal((await guestExt['privatePub.recall']({ ref: mine.ref }))?.treeRoot, main.treeRoot);
+  assert.equal(await guestExt['privatePub.recall']({ ref: theirs.ref }), null);
+  await assert.rejects(guestExt['privatePub.remember']({ release: supervisor, group: secret.group }), { code: 'private_release_group_not_held' });
+  for (const s of [guest, owner]) await s.app.close();
 });

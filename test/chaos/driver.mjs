@@ -661,6 +661,8 @@ export async function composerUnusable(page, { timeoutMs = 5_000 } = {}) {
       serviceWorker: Boolean(navigator.serviceWorker?.controller),
       submit: submit ? { disabled: submit.disabled } : null,
       status: document.querySelector('#connection-status')?.textContent?.trim().slice(0, 200) ?? null,
+      // What a private page's boot tried (docs/tutorial/shared/helpers/private-app-loader.mjs)
+      ...(window.__TENDRIL_PRIVATE_BOOT__ ? { privateBoot: JSON.parse(JSON.stringify(window.__TENDRIL_PRIVATE_BOOT__)) } : {}),
     };
   }).catch(error => ({ error: String(error?.message ?? error).split('\n')[0].slice(0, 200) }));
   let timer;

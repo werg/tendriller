@@ -66,4 +66,9 @@ export declare function privateReleaseHistory(app: LogApplicationSession, option
 export declare function unpublishPrivateRelease(app: LogApplicationSession, options: { readonly group?: string; readonly branch: string }): Promise<{ readonly unpublished: boolean; readonly branch: string }>;
 export declare function openPrivateRelease(app: LogApplicationSession, release: PrivateRelease, options?: { readonly eagerBytes?: number }): Promise<OpenedPrivateRelease>;
 export declare function isPrivatePage(app: LogApplicationSession): boolean;
+/** Seal a release record under its group's key in this device's local content store (pinned, never sent to the service); returns its reference. */
+export declare function sealRememberedRelease(app: LogApplicationSession, options: { readonly release: PrivateRelease; readonly group?: string }): Promise<unknown>;
+/** The release a sealed reference holds on this device, or null when absent or unreadable here. */
+export declare function openRememberedRelease(app: LogApplicationSession, options: { readonly ref: unknown }): Promise<PrivateRelease | null>;
+export declare function forgetRememberedRelease(app: LogApplicationSession, options: { readonly ref: unknown }): Promise<true>;
 export declare function privateReleaseExtensions(app: LogApplicationSession): { readonly methods: Record<string, (...args: any[]) => unknown>; readonly access: Record<string, 'read' | 'write'> };
