@@ -103,11 +103,13 @@ export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
 export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
   const prepared = await traceSpan('init:prepare-host', () => prepareHost(context, { definition }));
   // The Desktop is set up in the page data's session (`withOwner`), opened as the Desktop's own
-  // (its definition, submitters trusted for derivations). Its settlement is the one the log was
-  // created with: a session's `settlement` matters only when it creates the log
+  // (its definition, submitters trusted for derivations). That session creates the log of an
+  // agent-first Desktop, so it brings the OS's settlement, as the browser worker (worker.mjs) and
+  // agent.mjs do: a Desktop's finality never depends on who created it. (A session's `settlement`
+  // matters only when it creates the log; every later open keeps the log's own.)
   let setUp = false;
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
-    open: { definition, derive: 'submitters' },
+    open: { definition, derive: 'submitters', settlement: osSettlement },
     withOwner: async owner => { await traceSpan('init:desktop', () => setUpDesktop(owner.app, context)); setUp = true; } }));
   // A kit without `withOwner` closed its session: the Desktop opens its own
   if (data.dataInitialized && !setUp) await traceSpan('init:desktop', () => openForDesktop(context));
