@@ -292,6 +292,34 @@ describe('upload calls', () => {
     expect(cold.ops).toBeLessThanOrEqual(10 + cold.batches);
   });
 
+  it('a call that takes all it sent, in order, stores its body as the pack, the same bytes with no second copy; one that refuses a node stores only what it took', async () => {
+    const img = image();
+    await admitSharedRoot(env, img.root.hash, T0);
+    const packs: unknown[] = [];
+    const files = new Proxy(env.FILES, { get(target, name) {
+      const value = Reflect.get(target, name, target) as unknown;
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        if (name === 'put' && String(args[0]).startsWith('shared/packs/')) packs.push(args[1]);
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    } });
+    const watched = { ...env, FILES: files } as Env;
+    // Out of order: the leaf is refused, and the pack holds the root's frame alone
+    const mixed = encodeSharedFrames([img.a1, img.root]);
+    expect(await putSharedNodes(watched, img.root.hash, decodeSharedFrames(mixed), T0, { frames: mixed })).toEqual({ stored: 1, refused: [img.a1.hash] });
+    expect(packs[0]).not.toBe(mixed);
+    expect(packs[0]).toEqual(encodeSharedFrames([img.root]));
+    // Parents before children, all taken: the body is the pack, the very buffer
+    const rest = img.all.filter(n => n !== img.root);
+    const body = encodeSharedFrames(rest);
+    expect(await putSharedNodes(watched, img.root.hash, decodeSharedFrames(body), T0, { frames: body })).toEqual({ stored: rest.length, refused: [] });
+    expect(packs[1]).toBe(body);
+    expect(await advanceSharedRoot(env, img.root.hash, T0)).toEqual({ state: 'complete', missing: [] });
+    clearSharedContentCaches();
+    for (const n of img.all) expect(await readSharedNode(env, n.hash, T0)).toEqual(n.bytes);
+  });
+
   it('refuses a node no held parent links', async () => {
     const img = image();
     await admitSharedRoot(env, img.root.hash, T0);

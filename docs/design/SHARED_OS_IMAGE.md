@@ -242,6 +242,9 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
     one taken earlier in the call, links it), and only if it hashes to its name.
   - A node another complete image holds is recorded pointing into that image's pack: neither
     sent nor stored again.
+  - A call that takes every node it sent, in order, stores its body as the pack, without a
+    second copy. The fill sends 8 MiB a call, four at once, so calls sharing one Worker isolate
+    hold about 32 MiB together.
   - A call's storage work does not grow with its nodes: one pack and one batch record written,
     the root's batch records listed (and read once per isolate). A 64-node call does 9 storage
     operations (server/test/shared-content.public.test.ts holds it to 10).

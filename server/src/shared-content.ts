@@ -284,6 +284,8 @@ export async function putSharedNodes(
   root: string,
   nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[],
   now = Date.now(),
+  /** The call's body, when `nodes` are its frames (decodeSharedFrames): stored as the pack when it takes all of them in order. */
+  { frames }: { frames?: Uint8Array } = {},
 ): Promise<SharedUploadResult> {
   if (nodes.length > SHARED_BATCH_NODES) throw new Error('SHARED_BATCH_TOO_LARGE');
   const record = await readJson<SharedRootRecord>(env, ROOTS + root);
@@ -331,8 +333,12 @@ export async function putSharedNodes(
       entries.push([node.hash, pack, offset + 36, node.bytes.byteLength, node.links]);
       offset += 36 + node.bytes.byteLength;
     }
-    // The pack first: a batch record never names bytes the store lacks
-    await env.FILES.put(PACKS + pack, encodeSharedFrames(fresh));
+    // The pack first: a batch record never names bytes the store lacks. A call that takes all it
+    // sent, in order (the fill's calls), stores its body as it came: no second copy of its bytes
+    // (a Worker holds several calls in one isolate's 128 MB)
+    const whole = frames !== undefined && fresh.length === nodes.length && fresh.every((node, i) => node.hash === nodes[i]!.hash) &&
+      frames.byteLength === entries.reduce((n, entry) => n + 36 + entry[3], 0);
+    await env.FILES.put(PACKS + pack, whole ? frames : encodeSharedFrames(fresh));
     await writeBatch(env, map, root, pack, entries);
   }
   await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
