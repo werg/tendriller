@@ -12,7 +12,7 @@ let mock: MockServer;
 test.beforeAll(async () => { mock = new MockServer(); await mock.start(); });
 test.afterAll(async () => { await mock.stop(); });
 
-async function setupUpdates(page: Page, html = '<button id="outside">Outside</button>', pinned = false) {
+async function setupUpdates(page: Page, html = '<button id="outside">Outside</button>', pinned = false, gated = false) {
   let stream!: WebSocketRoute;
   await page.clock.install();
   await page.routeWebSocket('**/_tendril/publication-ready', route => {
@@ -21,13 +21,15 @@ async function setupUpdates(page: Page, html = '<button id="outside">Outside</bu
   await page.goto(mock.origin);
   await page.setContent(html);
   await page.addScriptTag({ content: compiled.outputFiles[0].text });
-  await page.evaluate(({ origin, pinned }) => {
+  await page.evaluate(({ origin, pinned, gated }) => {
     const w = window as any;
-    w.reloads = 0; w.notices = [];
+    w.reloads = 0; w.notices = []; w.prepares = 0;
     w.cfg = { base: origin + '/t/example/', version: 1, publication: {}, documentPath: 'index.html' };
-    w.updates = w.UpdatePolicy.watchPublicationUpdates(w.cfg, { pinned, watch: true, reload: () => w.reloads++ });
+    // Gated: saving the newer release on this device waits until the test calls `w.prepared()`
+    const prepare = gated ? () => { w.prepares++; return new Promise<boolean | void>(resolve => { w.prepared = resolve; }); } : undefined;
+    w.updates = w.UpdatePolicy.watchPublicationUpdates(w.cfg, { pinned, watch: true, reload: () => w.reloads++, ...(prepare ? { prepare } : {}) });
     w.updates.onUpdate((notice: unknown) => w.notices.push(notice));
-  }, { origin: mock.origin, pinned });
+  }, { origin: mock.origin, pinned, gated });
   await expect.poll(() => !!stream).toBe(true);
   return async (current: number) => {
     stream.send(JSON.stringify({ type: 'publication', version: 1, current }));
@@ -111,6 +113,45 @@ async function expectDeferredUpdateToast(page: Page, reason: string) {
   await expect(options).toBeVisible();
   return card;
 }
+
+test('live saves the newer release before switching, and the page keeps taking a draft and its save meanwhile', async ({ page }) => {
+  // Idle: the switch waits for the release to be saved here, then reloads into it
+  const notice = await setupUpdates(page, '<textarea id="composer"></textarea>', false, true);
+  await notice(2);
+  await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(1);
+  expect(await reloads(page)).toBe(0);
+  // Typed right after the publish, while the release downloads: the composer is the same document
+  await page.locator('#composer').pressSequentially('typed right after a publish');
+  await page.evaluate(() => (window as any).prepared());
+  // The draft defers the switch and stays as typed
+  await expect.poll(() => page.evaluate(() => (window as any).notices.at(-1)?.phase)).toBe('deferred');
+  expect(await reloads(page)).toBe(0);
+  expect(await page.locator('#composer').inputValue()).toBe('typed right after a publish');
+  // Saved (the app clears its composer): the switch goes ahead, saving the release once more
+  await page.locator('#composer').fill('');
+  await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(2);
+  expect(await reloads(page)).toBe(0);
+  await page.evaluate(() => (window as any).prepared());
+  await expect.poll(() => reloads(page)).toBe(1);
+});
+
+test('live stays on its release while the newer one cannot be saved (offline), and switches once it is back online', async ({ page }) => {
+  const notice = await setupUpdates(page, '<textarea id="composer"></textarea>', false, true);
+  await notice(2);
+  await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(1);
+  // Not saved: no reload into a release this device could not open
+  await page.evaluate(() => (window as any).prepared(false));
+  await expect.poll(() => page.evaluate(() => (window as any).notices.at(-1)?.reasons)).toEqual(['Waiting to save the new version on this device']);
+  expect(await reloads(page)).toBe(0);
+  // The composer still takes a draft meanwhile
+  await page.locator('#composer').fill('kept while offline');
+  await page.locator('#composer').fill('');
+  // Back online: saved this time, then the switch
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(2);
+  await page.evaluate(() => (window as any).prepared(true));
+  await expect.poll(() => reloads(page)).toBe(1);
+});
 
 test('live shows a dismissible toast when a typed draft defers navigation, and auto-reloads once cleared', async ({ page }) => {
   const notice = await setupUpdates(page, '<textarea id="composer"></textarea>');

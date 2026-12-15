@@ -162,11 +162,35 @@ const holdingStatus = (state: string) => state === "connected" ? "Your agent is 
   : state === "session_expired" ? "Your sign-in expired. Reload this page to sign in again."
   : "This page could not be opened. Select Check now to try again.";
 
+/** Asks the controlling Service Worker to save the selected release; resolves when it answers (or at once without one). */
+function prepareWithServiceWorker(): Promise<boolean> {
+  const controller = typeof navigator === "undefined" ? null : navigator.serviceWorker?.controller ?? null;
+  if (!controller || typeof MessageChannel === "undefined") return Promise.resolve(true);
+  return new Promise<boolean>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = event => { channel.port1.close(); resolve(event.data?.status === "ready"); };
+    try { controller.postMessage({ t: "publication_prepare" }, [channel.port2]); } catch { resolve(true); }
+  });
+}
+
+/** Retry of a switch whose release could not be saved on this device yet. */
+const PREPARE_RETRY_MS = 30_000;
+/** Reason a switch waits while its release could not be saved on this device. */
+export const RELEASE_NOT_SAVED = "Waiting to save the new version on this device";
+
 export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   pinned: boolean;
   watch?: boolean;
   reload?: () => void;
   beforeReloadTimeoutMs?: number;
+  /**
+   * Saves the newer release on this device before the switch (default: the Service Worker saves
+   * it). The page stays as usable as before while it runs; the reload then opens from the saved copy.
+   * `false`: it could not be saved (offline, the host failing), so the page stays on its release.
+   */
+  prepare?: () => Promise<boolean | void>;
+  /** How long a switch waits for `prepare` before it reloads anyway (default 20 s). */
+  prepareTimeoutMs?: number;
   onAgents?: (notice: AgentsRosterNotice) => void;
   onMcpSync?: (notice: McpSyncNotice) => void;
   /** The watch found the host's sign-in session expired (401 or sign-in redirect). */
@@ -185,6 +209,8 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   const attachedDocs = new Map<Document, () => void>();
   const reload = options.reload ?? (() => location.reload());
   const beforeReloadTimeoutMs = Math.max(100, options.beforeReloadTimeoutMs ?? 2500);
+  const prepareTimeoutMs = Math.max(0, options.prepareTimeoutMs ?? 20_000);
+  const prepare = options.prepare ?? prepareWithServiceWorker;
   const latestUrl = () => new URL(cfg.base, location.href).href;
   let activeVersion = cfg.version;
   let available: number | null = null;
@@ -269,6 +295,36 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     reload();
   };
 
+  // The newer release is saved on this device first: until then the page keeps working on the
+  // release it runs (a save, a draft), and the reload after it opens at once instead of downloading
+  // the release while the composer is gone. Whatever started meanwhile (a typed draft) defers it.
+  // A release that could not be saved (offline, the host failing) is not switched to: a reload then
+  // would open a blank page or wait on the network. The page keeps its release and tries again when
+  // the device is back online, or after `PREPARE_RETRY_MS`.
+  let prepareRetry: ReturnType<typeof setTimeout> | undefined;
+  const prepareThenReload = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), prepareTimeoutMs); });
+    void Promise.race([prepare().then(saved => saved !== false, () => false), bound]).then(saved => {
+      clearTimeout(timer);
+      if (closed || available === null || options.pinned) { switching = false; return; }
+      if (!saved) {
+        switching = false;
+        clearTimeout(prepareRetry);
+        prepareRetry = setTimeout(attempt, PREPARE_RETRY_MS);
+        emitState(buildUpdate(available, "reload", "deferred", [...computeReasons(), RELEASE_NOT_SAVED], availableOutcome));
+        return;
+      }
+      const reasons = computeReasons();
+      if (reasons.length > 0) {
+        switching = false;
+        emitState(buildUpdate(available, "reload", "deferred", reasons, availableOutcome));
+        return;
+      }
+      commitReload();
+    });
+  };
+
   const attempt = () => {
     if (closed || available === null) return;
     if (options.pinned) {
@@ -285,7 +341,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     const applyingUpdate = buildUpdate(available, "reload", "applying", [], availableOutcome);
     emitState(applyingUpdate);
     if (beforeReloadHandlers.size === 0) {
-      commitReload();
+      prepareThenReload();
       return;
     }
     const handlers = [...beforeReloadHandlers];
@@ -314,7 +370,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
         emitState(buildUpdate(available, "reload", "deferred", nextReasons.length ? nextReasons : ["Pending changes"], availableOutcome));
         return;
       }
-      commitReload();
+      prepareThenReload();
     });
   };
 
@@ -395,6 +451,7 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
 
   document.addEventListener("visibilitychange", attempt);
   window.addEventListener("pageshow", attempt);
+  window.addEventListener("online", attempt);
 
   let deferred: ReturnType<typeof setTimeout> | undefined;
   const scheduleAttempt = () => {
@@ -527,8 +584,8 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
     },
     close() {
       if (closed) return;
-      closed = true; clearTimeout(deferred); clearTimeout(switchReset); watch?.close();
-      document.removeEventListener("visibilitychange", attempt); window.removeEventListener("pageshow", attempt);
+      closed = true; clearTimeout(deferred); clearTimeout(switchReset); clearTimeout(prepareRetry); watch?.close();
+      document.removeEventListener("visibilitychange", attempt); window.removeEventListener("pageshow", attempt); window.removeEventListener("online", attempt);
       for (const cleanup of attachedDocs.values()) { try { cleanup(); } catch {} }
       attachedDocs.clear();
       holds.clear(); listeners.clear(); beforeReloadHandlers.clear(); edited.clear();

@@ -209,10 +209,11 @@ async function savePublication(publication: PublicationManifest, selection?: num
   await writeRegistry(meta);
 }
 
-async function update(): Promise<void> {
+/** Saves the selected release (and other visited branches'); false when the host did not answer with one. */
+async function update(): Promise<boolean> {
   const selection = ++selectionRequest;
   const response = await fetch(SCOPE + "_tendril/info", { cache: "no-store", signal: saving.signal });
-  if (!response.ok) return;
+  if (!response.ok) return false;
   const info = await response.json();
   const activeBranch = typeof info?.branch === "string" ? info.branch : null;
   await savePublication(info.publication, selection, activeBranch, true);
@@ -229,6 +230,7 @@ async function update(): Promise<void> {
     }
   }
   await cleanup();
+  return true;
 }
 
 async function cleanup(): Promise<void> {
@@ -645,12 +647,22 @@ async function handleShareTarget(request: Request): Promise<Response> {
   }
 }
 
-sw.addEventListener("install", event => { sw.skipWaiting(); event.waitUntil(queued(update).catch(() => {})); });
-sw.addEventListener("activate", event => { event.waitUntil(sw.clients.claim().then(() => Promise.all([queued(update), sweepShareInbox()])).catch(() => {})); });
+sw.addEventListener("install", event => { sw.skipWaiting(); event.waitUntil(queued(async () => { await update(); }).catch(() => {})); });
+sw.addEventListener("activate", event => { event.waitUntil(sw.clients.claim().then(() => Promise.all([queued(async () => { await update(); }), sweepShareInbox()])).catch(() => {})); });
 sw.addEventListener("message", event => {
   const data = event.data, client = event.source as Client | null;
   if (data?.t === "publication_refresh") {
     if (client?.id) pendingRefreshClients.add(client.id);
+    return;
+  }
+  // A page about to switch to a newer release: save it (its eagerly cached assets) first, so the
+  // reload opens it from this device instead of downloading every chunk while the page is blank
+  if (data?.t === "publication_prepare") {
+    const port = event.ports[0];
+    let saved = false;
+    event.waitUntil(queued(async () => { saved = await update(); }).then(
+      () => port?.postMessage({ t: "publication_prepare", status: saved ? "ready" : "error" }),
+      () => port?.postMessage({ t: "publication_prepare", status: "error" })));
     return;
   }
   if (data?.t === "private_mount") {
