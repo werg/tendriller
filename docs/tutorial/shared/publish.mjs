@@ -30,8 +30,23 @@ export async function publishPage(context, { root, session, derivation, branch }
     }
   }
   await traceSpan('publish:read-files', () => visit(root));
+  const publish = await prepareEntries(context, entries);
+  return publish(session, branch);
+}
+
+// A standard build already holds these exact files in memory. Prepare
+// locally while setup runs, retaining all network effects for publication.
+export function preparePagePublisher(context, files) {
+  return prepareEntries(context, Array.from(files, ([path, bytes]) => ({ path, bytes })));
+}
+
+async function prepareEntries(context, entries) {
   refuseLinkKey(entries, context.page.pageUrl);
   const { files, assets, treeRoot } = await traceSpan('publish:prepare', () => preparePublication(entries));
+  return (session, branch) => publishPrepared(context, { session, branch, files, assets, treeRoot });
+}
+
+async function publishPrepared(context, { session, branch, files, assets, treeRoot }) {
   const { uploaded, version = null } = await publishPageRelease({
     request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}),
   });
