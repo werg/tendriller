@@ -157,11 +157,20 @@ if (assistant) {
   await deploymentConvergence(async () => {
     const guideResponse = await call('tools/call', { name: 'tendril_guide', arguments: {} });
     const guide = (await guideResponse.json()).result?.structuredContent;
+    // A fresh database opens only after this check. While paused, the guide
+    // must tell users to stop before installing anything on this origin.
+    const install = `curl -fsSL ${base}/install.sh | sh`;
+    const { creation } = readiness;
+    const notice = `New application setup is blocked: ${creation.message}\n${creation.nextAction}\n`;
+    const guidance = typeof guide?.text === 'string' && (creation.available
+      ? guide.text.includes(install) && !guide.text.startsWith('New application setup is blocked:')
+      : guide.text.startsWith(notice) && creation.nextAction.includes(base) && !guide.text.includes(install));
     if (!guideResponse.ok || guide?.topic !== 'start' || guide.serviceOrigin !== base ||
         guide.readiness?.serviceOrigin !== base ||
         guide.onboarding?.interfaces?.register_agent?.url !== `${base}/api/agents` ||
         guide.onboarding?.interfaces?.create_page?.url !== `${base}/api/agent/pages` ||
-        !guide.text?.includes(`curl -fsSL ${base}/install.sh | sh`))
+        guide.readiness.mode !== readiness.mode || guide.readiness.creation?.available !== creation.available ||
+        !guidance)
       throw new Error('Assistant app-building guidance is unavailable or targets another deployment');
     checkBuild(guide.build, 'Assistant guide');
     checkBuild(guide.readiness.build, 'Assistant guide readiness');
