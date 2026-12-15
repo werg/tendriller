@@ -15,7 +15,7 @@
 
 import { HttpError, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
-import { deliverKeyringKeys, keyringPublicKeys, logServiceHost, pageLogId } from './log-service';
+import { keyringPublicKeys, logServiceHost, pageLogId, sealKeyringKeys, type GroupLockbox } from './log-service';
 import { holdsPageGrant, type AuthorityRegisters } from './log-authority';
 import type { Tendril } from './tendril';
 
@@ -178,30 +178,52 @@ export async function deliverCentralIfDue(t:Tendril) {
   if(at!==null && at<=t.now()) { t.db.del(DELIVERY_DEADLINE); await deliverCentralKeys(t); }
 }
 
-const scheduled = new WeakSet<Tendril>();
+/** Per page object: the delivery an authority change scheduled that has not started yet. */
+const scheduled = new WeakMap<Tendril, Promise<readonly GroupLockbox[]>>();
+/** Per page object: the latest delivery scheduled (started or not), until it ends. */
+const latest = new WeakMap<Tendril, Promise<readonly GroupLockbox[]>>();
 /** Deliver once the service call that changed the authority has returned. */
 export function scheduleCentralDelivery(t: Tendril): void {
   if (scheduled.has(t)) return;
-  scheduled.add(t);
-  t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => {
+  const delivery: Promise<readonly GroupLockbox[]> = new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => {
     scheduled.delete(t);
-    return deliverCentralKeys(t);
-  }).then(() => undefined, () => undefined));
+    return sealCentralKeys(t);
+  }).catch(() => []).finally(() => { if (latest.get(t) === delivery) latest.delete(t); });
+  scheduled.set(t, delivery);
+  latest.set(t, delivery);
+  t.ctx.waitUntil(delivery.then(() => undefined));
+}
+
+/**
+ * The page keys the central keyring seals a device that just joined (`deviceHex`): the delivery its
+ * admission scheduled, awaited, and its lockboxes for that device. The join's answer carries them
+ * (notary-log.ts), so a device alone with the host reads at once, without another round trip for
+ * them: the same sealing the delivery does anyway, only answered sooner. None when central access
+ * is off or its keyring not on the log.
+ */
+export async function centralKeysFor(t: Tendril, deviceHex: string): Promise<readonly GroupLockbox[]> {
+  const delivery = latest.get(t);
+  return delivery ? (await delivery).filter(lb => lb.recipientHex === deviceHex) : [];
 }
 
 /**
  * As the page's central keyring: seal the page keys to every member device that lacks them and
- * that each group's policy admits (log-service.ts `deliverKeyringKeys`): devices of signed-in
+ * that each group's policy admits (log-service.ts `sealKeyringKeys`): devices of signed-in
  * accounts, and devices that joined with an open role, so a private page open to anyone with its
  * link reads without an owner online. Never on a paranoid page. Returns the lockboxes stored.
  */
 export async function deliverCentralKeys(t: Tendril): Promise<number> {
+  return (await sealCentralKeys(t)).length;
+}
+
+/** `deliverCentralKeys`, answering the lockboxes stored. */
+async function sealCentralKeys(t: Tendril): Promise<readonly GroupLockbox[]> {
   const current = record(t);
   const logId = pageLogId(t);
-  if (!current?.secret || current.state !== 'on' || logId === null || current.logId !== logId) return 0;
+  if (!current?.secret || current.state !== 'on' || logId === null || current.logId !== logId) return [];
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring!, CENTRAL_KEYRING_ROLE)) return 0;
-  return deliverKeyringKeys(t, current.secret);
+  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current.keyring!, CENTRAL_KEYRING_ROLE)) return [];
+  return sealKeyringKeys(t, current.secret);
 }
 
 /**

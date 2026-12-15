@@ -6,6 +6,7 @@ import {
   connectLogService,
   createLog,
   createLogIdentity,
+  decodeLogWire,
   generateEpochKey,
   groupEpoch,
   notaryPolicy,
@@ -126,6 +127,42 @@ describe('central access (the host as a key courier on a private page log)', () 
       await owner.setAdmissionMode('approval');
       expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
       expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'unavailable', reason: 'paranoid' });
+    } finally {
+      for (const d of devices) await d.close().catch(() => {});
+      await app.close().catch(() => {});
+    }
+  });
+
+  it('answers a join with the keys it seals the new device: alone with the host, it reads at once', { timeout: 120_000 }, async () => {
+    const h = await create();
+    const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { slackMs: 180_000, intervalMs: 5_000 }));
+    const devices: LogApplicationSession[] = [];
+    try {
+      await syncCentralAccess(app, (await getJson(h, 'page')).body.centralAccess);
+      await app.sync();
+      await app.close();
+      // Every log call the new device makes, by method, and the lockboxes its join's answer carries
+      const calls: string[] = [];
+      let answered: { recipientHex: string; group: string; epoch: number }[] | null = null;
+      const counted: LogServiceApi = connectLogService(logBase(h), { fetch: async (input, init) => {
+        const method = new URL(String(input)).pathname.split('/').pop()!;
+        calls.push(method);
+        const res = await req(input, init);
+        if (method === 'selfAdmit') answered = (decodeLogWire(await res.clone().text()) as { result: { lockboxes: typeof answered } }).result.lockboxes;
+        return res;
+      } });
+      const identity = createLogIdentity({ accountId: h.account! });
+      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body;
+      const device = await LogApplicationSession.open({ genesis, identity, host: counted, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      devices.push(device);
+      await device.join({ accountId: h.account!, attestation });
+      // The join's own answer carried the key, sealed to this device: no delivery run by hand, nothing awaited
+      expect(calls.filter(method => method === 'selfAdmit')).toHaveLength(1);
+      expect(answered!.map(lb => [lb.recipientHex === identity.publicKeyHex, lb.group, lb.epoch])).toEqual([[true, group, 1]]);
+      expect(device.session.getGroupKey(group, 1)).not.toBeNull();
+      expect(device.status.awaitingKeys).toBe(false);
+      // The host stored it too (a later boot of this device finds it), once
+      expect(await inDO(h.id, t => deliverCentralKeys(t))).toBe(0);
     } finally {
       for (const d of devices) await d.close().catch(() => {});
       await app.close().catch(() => {});
