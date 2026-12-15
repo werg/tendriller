@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
+import { signMLDSA65Sync } from '@chronolog/peer-session/signing';
 import {
   LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
@@ -92,4 +93,28 @@ test('an attachment on a private page is the group\'s content: the write naming 
   const refused = await (await app.write('notes', 'add', { text: 'public ref', attachment: pub })).materialized();
   assert.equal(refused.outcome, 'rejected');
   assert.match(refused.rejectionCode ?? '', /^content:undeclared/u);
+});
+
+test('private repositories bind separately and an approval cannot move another repository', async t => {
+  const { session } = await privatePage(t);
+  const primary = createSourceRepo(session);
+  const admin = createSourceRepo(session, { topic: 'repo.admin' });
+  assert.equal((await admin.init()).topic, 'repo.admin');
+  assert.equal(await primary.isInitialized(), false);
+  await assert.rejects(createSourceRepo(session, { topic: 'notes' }).init(), { code: 'source_topic_invalid' });
+  const signer = createLogIdentity();
+  await admin.protectMain({ mode: 'dual', server: signer.publicKeyHex });
+  await assert.rejects(admin.sealProgram('bad'), { code: 'source_seal_refused' });
+  assert.equal(await admin.sealProgram(signer.publicKeyHex), true);
+  assert.equal((await primary.repositoryInfo()).sealed, false);
+  await admin.commit({ ref: 'review', files: { 'README.md': 'first' }, message: 'Propose' });
+  const review = await admin.mergeReview('review');
+  assert.equal(review.body.topic, 'repo.admin');
+  assert.equal(await admin.resolve('main'), null);
+  const issued = Date.now();
+  const signature = Buffer.from(signMLDSA65Sync(signer.signingSeed, new TextEncoder().encode(review.message + ':' + issued))).toString('hex');
+  await assert.rejects(primary.mergeMain(review, { issued, signature }), { code: 'source_review_invalid' });
+  await admin.mergeMain(review, { issued, signature });
+  assert.equal(await admin.resolve('main'), review.head);
+  assert.equal(await primary.resolve('main'), null);
 });

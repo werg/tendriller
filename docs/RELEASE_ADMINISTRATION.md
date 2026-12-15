@@ -36,12 +36,13 @@ workspace pin alone never changes a page log.
    administrative writes to authorized identities. Back up the log and verify
    recovery before relying on it.
 2. Enroll at least three maintainer device public keys, two builder public keys
-   and one staging reviewer public key. Collect only public keys in a roster
+   and one staging reviewer public key. Add the separate approval service's
+   public key as `mergeServer`. Collect only public keys in a roster
    with arrays named `maintainers`, `builders` and `reviewers`. Verify each key
    with its owner on a separate authenticated path. The current policy uses a
    strict majority of maintainers, at least two matching builders and all
    designated staging reviewers. A maintainer can also be the creator.
-   Assign the builders to independent build environments. Six keys generated
+   Assign the builders to independent build environments. Keys generated
    by one CI job do not establish separation of control.
 3. On the creator device, call `bootstrapAuthority(host, creator, policy, store)`
    from [release-authority.mjs](../scripts/release-authority.mjs) once. Use a
@@ -66,7 +67,10 @@ workspace pin alone never changes a page log.
 
 ## Approve one source commit
 
-1. Push the exact source commit to the release log's source topic. The service
+1. Push the exact commit to a proposal branch of the release log's `source`
+   topic and approve its merge into `main` using [protected merges](PROTECTED_MERGES.md).
+   The setup seals the source binding. Every signer checks the pinned server,
+   the enrolling maintainer and the current main commit before signing. The service
    workflow produces a `channel-candidate` review artifact. Recompute it with
    `node scripts/release-channel.mjs plan dist/manifest.json`. This step only
    prepares entries. A generated manifest contains the commit it describes,
@@ -115,10 +119,11 @@ reader per job. Persist a monotonic verified cut across runners before relying
 on it for cross-run rollback detection. Keep the existing deployment ancestry
 and manifest checks enabled.
 
-## Proposed single-owner control through Personal Home
+## Extending protected merges to other operations
 
-This design is pending implementation. The current bootstrap tool still
-requires three maintainer keys. The existing [passkey unlock](PASSKEY_UNLOCK.md)
+[Protected merges](PROTECTED_MERGES.md) support a single owner and an independent
+approval service. The distribution bootstrap still requires three maintainer
+keys for quorum publishing. The wider action policy below remains a design. The existing [passkey unlock](PASSKEY_UNLOCK.md)
 derives page keys and grants no per-action release approval.
 
 Personal Home presents the project, proposed change, evidence and decision

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { LogApplicationSession, MemoryBytesStore, createLogIdentity } from '@chronolog/peer-session';
+import { LogApplicationSession, MemoryBytesStore, signMLDSA65Sync, createLogIdentity } from '@chronolog/peer-session';
 import { openLogServiceHost, createLogServiceHandler } from '@chronolog/peer-session/log-service';
 import { ReleaseChannelClient } from '@chronolog/pack';
 import { releaseEntries, verifyDeployment } from '../release-channel.mjs';
@@ -9,9 +9,11 @@ import { bootstrapAuthority, releasePolicy, prepareCut, signReviewedCut, publish
 
 const key = signer => signer.publicKeyHex;
 const members = Array.from({ length: 6 }, () => createLogIdentity());
-const policy = { maintainers: members.slice(0, 3).map(key), builders: members.slice(3, 5).map(key), reviewers: [key(members[5])] };
+const approval = createLogIdentity();
+const policy = { mergeServer: approval.publicKeyHex, maintainers: members.slice(0, 3).map(key), builders: members.slice(3, 5).map(key), reviewers: [key(members[5])] };
 
 test('release authority requires separate keys for builders, reviewers and maintainers', () => {
+  assert.throws(() => releasePolicy({ ...policy, mergeServer: key(members[0]) }), /distinct/);
   assert.throws(() => releasePolicy({ ...policy, reviewers: [] }), /reviewer/);
   assert.throws(() => releasePolicy({ ...policy, builders: [key(members[0]), key(members[4])] }), /distinct/);
   assert.throws(() => releasePolicy({ ...policy, maintainers: policy.maintainers.slice(0, 2) }), /maintainer/);
@@ -35,9 +37,16 @@ test('independent signing devices approve one candidate and clients verify its p
   const commitSha = createHash('sha1').update(`commit ${raw.length}\0`).update(raw).digest('hex');
   const commit = { sha: commitSha, raw: raw.toString('base64'), treeHash: '1'.repeat(64), files: 1, bytes: tree.length,
     treeRef: { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: tree.length, mediaType: 'application/vnd.chronolog.source-tree+json' } };
-  const push = await apps[0].submit({ updates: [{ topic: 'source', input: { action: 'push', ref: 'refs/heads/main',
-    expectedOldSha: null, newSha: commitSha, commits: [commit] } }] });
-  assert.equal((await push.materialized()).outcome, 'accepted');
+  const write = async input => (await (await apps[0].submit({ updates: [{ topic: 'source', input }] })).materialized()).outcome;
+  const from = 'refs/heads/proposal';
+  const ref = 'refs/heads/main';
+  const push = { action: 'push', ref, expectedOldSha: null, newSha: commitSha, commits: [commit] };
+  assert.equal(await write(push), 'rejected');
+  assert.equal(await write({ ...push, ref: from }), 'accepted');
+  const { message } = await apps[0].query('source', { kind: 'mergeReview', from, topic: 'source', author: key(members[0]) });
+  const issued = Date.now();
+  const signature = Buffer.from(signMLDSA65Sync(approval.signingSeed, Buffer.from(message + ':' + issued))).toString('hex');
+  assert.equal(await write({ action: 'mergeMain', ref, from, issued, message, signature }), 'accepted');
   await apps[0].sync();
   const bytes = Buffer.from(JSON.stringify({ format: 'tendriller-core-release', source_commit: commitSha, version: '1.0.0',
     artifacts: ['first-app', 'session', 'sea-linux-x64'].map((role, i) => ({
@@ -53,6 +62,7 @@ test('independent signing devices approve one candidate and clients verify its p
     await client.session.sync();
     for (const item of entries) await client.recordBuild({ commitSha, candidateId, key: item.key, artifactHash: item.sha256 });
   }
+  await assert.rejects(prepareCut(first, { ...review, policy: { ...policy, mergeServer: createLogIdentity().publicKeyHex } }, 'staging', Date.now()), /source approval/);
   const stage = await prepareCut(first, review, 'staging', Date.now());
   const votes = await Promise.all([first, second].map((client, i) => signReviewedCut(client, review, stage, members[i])));
   await publishReviewedCut(host, first, review, stage, votes, members[0]);

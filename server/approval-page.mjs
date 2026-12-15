@@ -1,0 +1,40 @@
+const button = document.querySelector('button');
+const details = document.querySelector('#details');
+async function post(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.ok) throw Error('Request refused. Check the approval origin, enrollment and branch, then open a fresh review.');
+  return res.json();
+}
+function failed(error) {
+  button.disabled = true;
+  button.textContent = 'Approval stopped';
+  details.textContent = error.message;
+}
+try {
+  const body = location.hash ? JSON.parse(decodeURIComponent(location.hash.slice(1))) : null;
+  history.replaceState(null, '', '/');
+  const { options, id, message, pageOrigin } = await post('/begin', body);
+  details.textContent = body ? [
+    'Log  ' + body.log, 'Repository  ' + body.topic, 'From  ' + body.from,
+    'Commit  ' + body.source[0], 'Into  main', 'Current  ' + (body.target?.[0] ?? 'empty'),
+    'Tree  ' + body.treeHash, 'Mode  ' + body.mode, 'Review  ' + message,
+  ].join('\n') : 'Create the owner passkey on this device. Enrollment requires a separate configuration step.';
+  button.textContent = body ? 'Confirm merge with passkey' : 'Create passkey';
+  button.disabled = false;
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const response = body
+        ? await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) })
+        : await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) });
+      const result = await post('/finish', { id, response: response.toJSON() });
+      button.hidden = true;
+      if (!body) {
+        details.textContent = 'Pin only this public credential in the private configuration. The server key is for Home.\n' + JSON.stringify(result);
+      } else {
+        window.opener?.postMessage({ type: 'tendril.merge', ...result }, pageOrigin);
+        details.textContent = 'Passkey confirmed. Return to Home to check the merge result.';
+      }
+    } catch (error) { failed(error); }
+  };
+} catch (error) { failed(error); }

@@ -82,8 +82,8 @@ Workspace (one agent credential and signing key for many pages):
   page info <slug> [--show-url]         Alias for tendril --page <slug> info [--show-url]
   page export <slug> [OUT_FILE]         Export all readable zero-arg queries of a page to a 0600 JSON snapshot (prints counts only)
   page eject <slug>                     Copy an instance's template source into pages/<slug>/ so it can diverge
-  source init <slug>                    Add the page's Git source repository (administrators; the first commit also adds it)
-  source status|refs|tree|log|diff <slug> [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
+  source init <slug> [--repo repo.NAME] Add the page's Git source repository (administrators; the first commit also adds it)
+  source status|refs|tree|log|diff <slug> [--repo repo.NAME] [--branch B] [--ref REF] [--base B --head H] [--cursor C] [--limit N]  Inspect the page's Git source (paginated); status reports the served release's source and drift
   source read <slug> <path> [--ref REF] Read one verified file of the page's Git source
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
   source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--hidden] [--clear]
@@ -776,7 +776,11 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       } catch { return undefined; }
     };
     return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
-      const repo = createSourceRepo(session);
+      const topic = flags.repo;
+      if (topic !== undefined && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) throw invalid('Use --repo repo.<name>');
+      if (topic && !['init', 'status', 'refs', 'tree', 'log', 'diff', 'read'].includes(action)) throw invalid('Use a named Git remote for writes to this repository.');
+      const repo = createSourceRepo(session, { topic });
+      if (topic && action === 'status') return { slug, topic, ...await repo.summary(), approval: await repo.mainApproval() };
       if (action === 'status') {
         const branch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
         return { slug, ...await repo.summary(), publication: await repo.publication({ ...pick(['ref', 'branch']), ...(branch && !flags.branch ? { branch } : {}) }) };
