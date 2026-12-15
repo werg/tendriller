@@ -159,7 +159,26 @@ async function bounded<T>(tasks: (() => Promise<T>)[], limit = SAVE_CONCURRENCY)
   return results;
 }
 
-const CORE_JSON_ASSETS = new Set(['configuration.json', 'manifest.json', 'importmap.json', 'tendril-boot.json']);
+/** The build's boot hints of a publication (server/src/boot-hints.ts, `tendriller-boot/v1`). */
+const BOOT_HINTS_PATH = 'tendriller-boot.json';
+const CORE_JSON_ASSETS = new Set(['configuration.json', 'manifest.json', 'importmap.json', 'tendril-boot.json', BOOT_HINTS_PATH]);
+
+/**
+ * The publication's own files its boot opens, by the module graphs its build computed (its boot
+ * hints): the entry document, its configuration and first modules, the page Worker with its static
+ * module graph, and the WASM it compiles at start. Heavy builtins the Worker loads on first use stay
+ * lazy. Only files of the publication count; a release without hints boots from its entry alone.
+ */
+function publicationBootPaths(publication: PublicationManifest, hints: unknown): Set<string> {
+  const files = new Set(publication.assets.map(asset => asset.path));
+  const paths = new Set<string>([publication.entry]);
+  const value = hints && typeof hints === 'object' && !Array.isArray(hints) ? hints as Record<string, unknown> : {};
+  const lazy = new Set(value.builtins && typeof value.builtins === 'object' ? Object.values(value.builtins as Record<string, unknown>) : []);
+  const add = (path: unknown) => { if (typeof path === 'string' && files.has(path) && !lazy.has(path)) paths.add(path); };
+  for (const key of ['document', 'configuration', 'worker']) add(value[key]);
+  for (const key of ['modules', 'workerModules', 'wasm']) if (Array.isArray(value[key])) (value[key] as unknown[]).forEach(add);
+  return paths;
+}
 
 /**
  * Large or optional app data payloads (such as CAD/Qt/Freedoom/puzzle JSON shards or assets
@@ -193,12 +212,29 @@ async function savePublication(publication: PublicationManifest, selection?: num
   if (!runtime.assets.every((asset: any) => safePath(asset.path) && /^[a-f0-9]{64}$/.test(asset.sha256))) throw new Error("Invalid runtime asset manifest");
   if (!Array.isArray(runtime.resources) || !runtime.resources.every(validResource)) throw new Error("Invalid runtime resource manifest");
   await cache.put(runtimeURL, runtimeResponse);
+  // Saved means the release's whole boot closure is on this device: what its build's module graph
+  // says its boot opens (its boot hints), and the runtime files its document loads (`preload`, the
+  // runtime build's own graph); a reload into it then never needs the network.
+  const publicationURL = (asset: PublicationAsset) => absolute(encodePublicationPath(asset.path), absolute(publication.base));
+  const runtimeAssetURL = (asset: PublicationAsset) => absolute(encodePublicationPath(asset.path), absolute(publication.runtime.base));
+  const hintsAsset = publication.assets.find(asset => asset.path === BOOT_HINTS_PATH);
+  let hints: unknown = null;
+  if (hintsAsset) {
+    await saveAsset(cache, publicationURL(hintsAsset), hintsAsset, publication);
+    hints = await (await cache.match(publicationURL(hintsAsset)))?.json().catch(() => null) ?? null;
+  }
+  const bootPaths = publicationBootPaths(publication, hints);
+  const runtimeBoot = runtime.assets.filter((asset: PublicationAsset & { preload?: boolean }) => asset.preload === true) as PublicationAsset[];
   await bounded([
     ...publication.assets
-      .filter(asset => !isLazyPublicationAsset(asset as PublicationAsset & { lazy?: boolean; bytes?: number }))
-      .map(asset => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), absolute(publication.base)), asset, publication)),
-    ...runtime.assets.filter((asset: PublicationAsset & { preload?: boolean }) => asset.preload === true).map((asset: PublicationAsset) => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), absolute(publication.runtime.base)), asset, publication)),
+      .filter(asset => bootPaths.has(asset.path) || !isLazyPublicationAsset(asset as PublicationAsset & { lazy?: boolean; bytes?: number }))
+      .map(asset => () => saveAsset(cache, publicationURL(asset), asset, publication)),
+    ...runtimeBoot.map(asset => () => saveAsset(cache, runtimeAssetURL(asset), asset, publication)),
   ]);
+  const boot = [...publication.assets.filter(asset => bootPaths.has(asset.path)).map(publicationURL), ...runtimeBoot.map(runtimeAssetURL)];
+  const missing: string[] = [];
+  for (const url of boot) { const saved = await cache.match(url); if (!saved || noStore(saved)) missing.push(url); }
+  if (missing.length) throw new Error("Release boot files are not saved: " + missing.slice(0, 5).join(", "));
   if (!meta.complete.includes(publication.id)) meta.complete.push(publication.id);
   if (branch) {
     meta.latestByBranch = { ...(meta.latestByBranch ?? {}), [branch]: publication.id };
