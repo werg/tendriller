@@ -141,7 +141,7 @@ export function sharedGui({
               intent:{ checkpoint:captured.digest, route, label }, reads:{[key]:parent ?? null}, writes:[key] });
             held = await deviceSaves.save({ id:'recovery-' + id, app:app.id, build:app.build,
               title:app.title + ' · recovered edit', entries:[], recovery:{task, window:win.id, format} },
-            bytes,label,parent,route,{ ...action, kind:'snapshot', verdict:'saved', command:null },captured);
+            bytes,label,parent,route,{ ...action, kind:'snapshot', verdict:'saved', command:null },false,{ packed:captured });
           }
           if (!canWrite()) throw Error('Shared writing is unavailable.');
           if (held && (parent ?? null) !== branch.head)

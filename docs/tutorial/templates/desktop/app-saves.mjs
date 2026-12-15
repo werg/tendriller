@@ -53,7 +53,9 @@ export function appSaves(page) {
       const all = await transact(await open(), 'readonly', store => read(store.getAll()));
       return all.sort((a,b) => b.updated - a.updated);
     },
-    async save(branch, bytes, label, from, path, action, packed) {
+    // The shared saves' signature (shared-gui.mjs), so a window saves through either: a device
+    // copy has no inverse, and `packed` is bytes the caller already encoded
+    async save(branch, bytes, label, from, path, action, inverse = false, { packed = null } = {}) {
       const {blob, gzip, digest} = packed ?? await encode(bytes);
       const frame = {
         id: crypto.randomUUID(), time: Date.now(), path, parent: from || null,
