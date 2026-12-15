@@ -160,6 +160,7 @@
       }
     },
     "large": {
+      "//": "hostRssMiB (large, large-warm, large-phone, large-phone-warm): the max of CI 49438496087 (fbf04a3f: 743.7, 743.8, 743.9, 739) and 49441966832 (e8c60973: 770.3, 770.3, 777.9, 777.9) + 32 MiB. The earlier 702/727/720/733 (0e2d49ee) were a local run of `run.mjs --scenarios large` alone, on the shipping build; CI runs cold, warm, fresh-large, cold-agent and large in one process and never fit them: 759-762 (16d68182), 747-753 (fa77a1d8), 766-780 (4d446a58), 739-744 (fbf04a3f), 770-778 (e8c60973). In CI at fbf04a3f the host RSS was V8 heap 221-241 MiB, external 239-244 (ArrayBuffers 154-159) and 260-283 of code, compiled wasm, heap slack and allocator; the same run locally had 45 MiB less of the last. RSS is not given back: cold-agent, after large in the same process, read 737 MiB with a 135 MiB heap.",
       "optional": true,
       "fixture": {
         "ops": 2000,
@@ -189,7 +190,7 @@
       },
       "memory": {
         "jsHeapUsedMiB": 43,
-        "hostRssMiB": 702
+        "hostRssMiB": 803
       },
       "counters": {
         "cbor.decode": 3172,
@@ -245,7 +246,7 @@
       },
       "memory": {
         "jsHeapUsedMiB": 44,
-        "hostRssMiB": 727
+        "hostRssMiB": 803
       },
       "counters": {
         "cbor.decode": 406,
@@ -292,7 +293,7 @@
       },
       "memory": {
         "jsHeapUsedMiB": 44,
-        "hostRssMiB": 720
+        "hostRssMiB": 810
       },
       "counters": {
         "cbor.decode": 3179,
@@ -345,7 +346,7 @@
       },
       "memory": {
         "jsHeapUsedMiB": 45,
-        "hostRssMiB": 733
+        "hostRssMiB": 810
       },
       "counters": {
         "cbor.decode": 591,
