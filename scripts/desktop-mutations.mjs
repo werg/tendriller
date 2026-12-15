@@ -25,6 +25,7 @@ const domain = 'docs/tutorial/templates/desktop/domain.mjs', journalTest = 'scri
 const scheduler = 'docs/tutorial/shared/helpers/process-scheduler.mjs', schedulerTest = 'scripts/test/provider-runtime.test.mjs';
 const windowClose = 'docs/tutorial/templates/desktop/window-close.mjs', windowCloseTest = 'scripts/test/desktop-window-close.test.mjs';
 const provisional = 'docs/tutorial/shared/helpers/provisional-proc.mjs', provisionalTest = 'scripts/test/provisional-process.test.mjs';
+const sandbox = 'docs/tutorial/shared/helpers/local-sandbox.mjs', domainTest = 'scripts/test/desktop-domain.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
@@ -37,6 +38,11 @@ export const sites = [
     ['projection && !resizeOnly(batch.ops) && !sameProcBasis', 'projection && !sameProcBasis', 'typed input survives a resize'],
     ["ops.length > 0 && ops.every(op => op.opKind === 'resize')", "ops.length > 0 && ops.some(op => op.opKind === 'resize')",
       'input past a changed prompt is held'],
+  ]],
+  // A copy shared from a private window is used by the room as any shared window is (596751b6)
+  [domainTest, 'desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay', sandbox, [
+    ["roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers'))",
+      "processPermissions(proc.permissions, 'owner', 'writers')", 'a shared copy follows the room'],
   ]],
   [schedulerTest, 'a refused wake is tried again on the next tick, and a closed scheduler tries nothing', scheduler, [
     ['            last = undefined;\n            retry();', '            retry();', 'a failed key is forgotten'],
@@ -172,8 +178,8 @@ export const sites = [
       'a journal line keeps the fact id of its run'],
   ]],
 ];
-export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib/wasm-os-runtime.mjs'];
-const EXPECTED = 49;
+export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session'];
+const EXPECTED = 50;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

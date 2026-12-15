@@ -34,8 +34,8 @@ same tab checks the device's signed operation journal for that ID. A missing
 receipt leaves the original attempt available to retry. Unsubmitted keystrokes
 and the Private Sandbox stay in the current tab. The scratchpad's signer
 controls its private processes without requiring shared writer access.
-Sharing a checkpoint creates a new process that admitted collaborators can
-control.
+Sharing a checkpoint creates a new process with the room's rules for any
+shared window: guests who may write processes type into it and fork it.
 
 ## Shared process windows
 
