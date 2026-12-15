@@ -33,3 +33,45 @@ test('a private release opens with its entry, HTML and CSS and at most 2 MiB of 
   const all = await openPrivateRelease(app, record, { eagerTotalBytes: Infinity });
   assert.equal(all.lazy.map(f => f.path).join(), 'big.wasm', 'without the total cap only the large file waits');
 });
+
+test('a concurrent cache commit cannot strand a private release during page recovery (membership seed 31)', async () => {
+  const { app, record } = await release([['app.mjs', 128], ['app.css', 32]]);
+  const get = app.content.get, calls = [];
+  app.content.get = async (ref, options) => {
+    calls.push([ref.id, options.expectedBytes]);
+    if (calls.length === 1) throw Error('CONTENT_CACHE_CONTENTION');
+    return get(ref);
+  };
+  const opened = await openPrivateRelease(app, record);
+  assert.deepEqual(opened.files.map(f => f.path), ['app.mjs', 'app.css']);
+  assert.deepEqual(calls, [[record.files[0].content.id, 128], [record.files[1].content.id, 32], [record.files[0].content.id, 128]]);
+});
+
+test('release reads bound persistent contention and still reject corrupt or missing content', async () => {
+  for (const [reason, attempts] of [['CONTENT_CACHE_CONTENTION', 3], ['private_content_mismatch', 2], ['private_content_missing', 1]]) {
+    const { app, record } = await release([['app.mjs', 128]]);
+    let calls = 0;
+    app.content.get = async () => {
+      calls++;
+      if (reason === 'private_content_missing') return null;
+      if (reason === 'CONTENT_CACHE_CONTENTION' || calls === 1) throw Error('CONTENT_CACHE_CONTENTION');
+      return new Uint8Array(128);
+    };
+    await assert.rejects(openPrivateRelease(app, record), error => (error.code ?? error.message) === reason);
+    assert.equal(calls, attempts);
+  }
+});
+
+test('closing a page during cache contention stops recovery before another read', async () => {
+  const { app, record } = await release([['app.mjs', 128]]);
+  const controller = new AbortController();
+  app.signal = controller.signal;
+  let calls = 0;
+  app.content.get = async () => {
+    calls++;
+    controller.abort();
+    throw Error('CONTENT_CACHE_CONTENTION');
+  };
+  await assert.rejects(openPrivateRelease(app, record), { name: 'AbortError' });
+  assert.equal(calls, 1);
+});

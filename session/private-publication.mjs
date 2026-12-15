@@ -367,7 +367,19 @@ async function privateReleaseReader(app, release) {
   return async path => {
     const file = byPath.get(path);
     if (!file) return null;
-    const bytes = await app.content.get(file.content, { expectedBytes: file.size });
+    // Tabs reopening together can exhaust the local cache's immediate
+    // revision retries. Yield before retrying only this immutable read.
+    let bytes;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        bytes = await app.content.get(file.content, { expectedBytes: file.size });
+        break;
+      } catch (error) {
+        if (error?.message !== 'CONTENT_CACHE_CONTENTION' || attempt >= 2) throw error;
+        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 25 : 100));
+        app.signal?.throwIfAborted?.();
+      }
+    }
     if (!(bytes instanceof Uint8Array)) throw fail('private_content_missing', `Private file ${path} is not available yet.`);
     if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) throw fail('private_content_mismatch', `Private file ${path} failed its integrity check.`);
     return { path, bytes, type: file.type };
