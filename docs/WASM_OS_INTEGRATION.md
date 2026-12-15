@@ -1,33 +1,77 @@
 # Wasm OS, Chronolog Desktop & Interactive Apps
 
-Tendriller ships `@chronolog/wasm-os` directly inside `@tendriller/kit` so any Tendril page can run a **zero-server, deterministic multiplayer Wasm computer** inside every browser Web Worker and Node agent — no cloud VM, no video streaming, and no native host build.
+Desktop runs Wasm in a browser worker or Node participant. The page log
+shares state and the host supplies content by hash. A **private window** is
+a local workspace. A **private page** encrypts its log. Shared shell and
+Python execution require a public domain because the runtime stores results
+and checkpoints unencrypted. `DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` means the
+domain cannot run that derivation. Keep private data private. Never widen
+access as a workaround.
 
 ## Quick start (for Tendriller agents)
 
-Create a full multiplayer Wasm Desktop or public multi-user Commons in one command:
+Start from a [registered workspace](BUILD_AN_APP.md). Check `tendril status`
+and `tendril template list`. Each command below creates and publishes a
+**publicly readable** page. Choose one only when public access is intended.
 
 ```sh
-# Multiplayer Wasm Desktop (resumable apps, xterm.js shell, Named Forks gallery)
-tendril page new my-desktop --template desktop --access write --param demoMode=true
+# Public reading, writes restricted to granted participants
+tendril page new my-desktop --template desktop --access read
 
-# Public tilde-club Commons (per-user /home/<name>, shared VFS, /pkg/* tools, wall)
+# Public reading and signed-in visitor writes
 tendril page new my-commons --template commons --access write
 ```
 
-Or add a declarative `"sandbox"` block to any custom page's `tendril.json` — `tendril page init` automatically provisions `vfs`, `os/<name>`, `procs`, `/pkg/*`, and interactive app descriptors via `provisionDeclarativeSandbox`:
+`--param demoMode=true` starts the demo scene. The Desktop `--preset demo`
+also selects anonymous writing. For a private page use `--access private`
+and plan around the execution constraint above. In each case verify the
+returned page URL and try the intended access level in a fresh profile.
+
+## Check an existing Desktop
+
+1. Confirm the page ID and access. Inspect `tendril --page <slug> reducers inspect`.
+   A standard Desktop uses `os/desktop`, `vfs` and `procs` in the `os` domain.
+   Check the actual names before constructing a bridge.
+2. With a direct Chronolog `LogApplicationSession`, use `await app.caughtUp()`
+   for the first online read that requires current data. `sync()` can leave
+   checkpoints loading. Show cached UI separately. A mounted page client
+   uses its own readiness contract.
+3. Check the bound image and the job descriptors. The host can share one
+   verified image across pages. A kit update or a UI publish alone does
+   not replace a bound OS. For a template instance, inspect
+   `tendril page sync-template <slug> --dry-run` and follow the
+   [update checklist](AGENT_RESTART.md#choose-the-update). For direct OS
+   administration see [updating an image](https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md#update-an-existing-image).
+4. In a terminal with the full image, run `python3 -c 'print(6 * 7)'` and
+   check for `42`. Use `python` or `ipython` for an interactive foreground
+   job. Quit with `exit()`. On a compiler image, try `cc --version`.
+   Test a newly started job after a change. Existing jobs retain their descriptors.
+
+## Add a sandbox to a custom page
+
+Merge this fragment into `tendril.json` before data initialization. The
+page must declare the target domain. `name` selects `os/desktop`, `tools`
+lists starter programs and `topics` requests the process tree. Paths in
+the drive omit the guest's `/mnt` prefix.
 
 ```json
 {
-  "format": "tendriller-page/v1",
   "sandbox": {
-    "os": "desktop",
+    "name": "desktop",
+    "domain": "os",
     "drive": "vfs",
-    "procTopic": "procs",
-    "packages": ["js", "sqlite3", "rg", "fd", "jq", "tree-sitter", "wasm-tools", "tendril-build"],
-    "apps": ["pi"]
+    "topics": ["vfs", "procs"],
+    "writes": ["procs"],
+    "tools": [{ "name": "js" }, { "name": "jq" }, { "name": "rg" }],
+    "apps": [{ "name": "pi", "kind": "tui" }],
+    "dirs": ["/shared"]
   }
 }
 ```
+
+For copied source, `tendril page publish <slug> --init` initializes and
+publishes the configured main build on CLI versions offering that option.
+Use the separate init and publish steps when overriding a branch or build.
 
 ## Unified bidirectional bridge (`@tendriller/core/os-bridge`)
 
@@ -38,8 +82,9 @@ import { createOsBridge } from '@tendriller/core/os-bridge';
 
 const os = createOsBridge(session, { topic: 'os/desktop', procTopic: 'procs', vfsTopic: 'vfs', domain: 'os' });
 
-// 1. Shell commands: read-only runs auto-execute ephemerally on session.simulate() (~15 ms, 0 facts);
-//    mutating commands commit atomically with vfs.applyFrom.
+// Auto mode simulates first. A modifying run can commit drive edits.
+const probe = await os.run('printf hello', { mode: 'ephemeral' });
+if (!probe.ok || probe.stdout !== 'hello') throw Error('Shell probe failed');
 const listed = await os.run('ls -la /mnt/shared');
 const searched = await os.execBin('rg', ['Edge', '/mnt/shared']);
 
@@ -47,17 +92,27 @@ const searched = await os.execBin('rg', ['Edge', '/mnt/shared']);
 const note = await os.file('/shared/notes.txt').readText();
 await os.file('/shared/hello.txt').writeText('Hello from Wasm OS\n');
 const entries = await os.tree('/shared').list();
-const imgUrl = await os.file('/shared/assets/logo.svg').blobUrl();
+// In a browser, for an existing file
+const imgUrl = await os.blobUrl('/shared/assets/logo.svg');
+// Call os.revokeBlobUrls() when the view no longer uses the URLs.
 
-// 3. Resumable Asyncify Wasm processes (chronolog/proc-tree)
+// 3. Use a registered descriptor and unused PIDs for a resumable process.
+// This example assumes a program that accepts these messages.
 await os.job.spawn({ pid: 'paint-1', descriptorRef });
 await os.job.deliver('paint-1', { kind: 'message', data: { type: 'circle', x: 180, y: 150, r: 40, color: '#f59e0b' }, step: true });
-await os.job.fork('paint-1', 'paint-1-fork'); // O(1) CoW fork sharing 4 KiB Merkle-paged RAM
+await os.job.fork('paint-1', 'paint-1-fork'); // Copy-on-write fork with independent subsequent writes
 
 // 4. Who is doing what: the page presence (0 log facts), shown as the desktop's presence pills
 await session.presence.set('who', { label: 'pilot', kind: 'agent' });
 await session.presence.set('activity', { phase: 'editing', path: '/shared/app/page.tsx', summary: 'Refining layout' });
 ```
+
+Check `accepted` for the fold and `exitCode` for the program. A nonzero
+exit can belong to an accepted write. A timeout or missing retained output
+does not establish that a command failed. Preserve the operation ID and
+inspect its history before retrying. Desktop uses commit mode to journal
+shared shell output, including reads. Render the recorded output on other
+devices. Do not execute a transcript again.
 
 ## Interactive Wasm apps, UI widgets & Time-Travel
 
@@ -86,9 +141,16 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 
 ## MCP tools
 
-Both local `tendril mcp-stdio` and Hosted `/mcp` expose direct sandbox & studio tools:
-- **VFS:** `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` (preview by default; `preview: false` + stable `operationId` to commit)
-- **Processes & builds:** `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`, `page_proc_fork`, `page_presence_announce`, `page_build`, `page_tool_run`, `page_os_preview`
+- **Local MCP** uses a registered page slug. Use `page_env_inspect` first.
+  Environment installation, scratch branch handles, `page_presence_announce`
+  and `page_os_preview` use the local attachment.
+- **Hosted MCP** uses `applicationId`. Inspect `describe_application` and
+  select an approved route in `computerRoutes`. Check the advertised tools
+  before using `page_build` or `page_tool_run`.
+- **Both** can expose `page_vfs_read`, `page_vfs_tree`, `page_vfs_write`,
+  `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`
+  and `page_proc_fork`. Review the simulation before committing a write
+  with `preview: false` and a stable `operationId`. See [the two request formats](MCP_AGENT_GUIDE.md#run-a-page-computer).
 - **Named Forks Gallery:** Open **Remix workspace** in the Desktop's Apps drawer (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
 ## Outbound HTTP (`await_http`)

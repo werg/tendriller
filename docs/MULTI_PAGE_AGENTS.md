@@ -172,7 +172,7 @@ my-pages/
   an account-linked MCP `register_agent`.
 - `tendril page new <slug>` creates a page and its source folder; `tendril page new [slug] --template NAME`
   creates, initializes, builds and publishes a thin template instance in one call, and
-  `tendril page sync-template` moves instances to their template's current version. Templates and
+  Check `tendril page sync-template <slug> --dry-run` before updating an instance. Omitting the slug can update multiple pages. See [update scope](AGENT_RESTART.md#choose-the-update). Templates and
   per-session companion pages: [Session pages](SESSION_PAGES.md).
 - `tendril page grant <slug> <page-id>` / `tendril page list` / `tendril status`.
 - `tendril page devices|approve|remove-device|remove-account|paranoid|owner-grant|invite|revoke-invite <slug>`

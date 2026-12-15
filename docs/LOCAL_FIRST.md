@@ -108,9 +108,16 @@ When the browser has idle time it can warm a small bundled document. Focus and h
 
 ## Why stale code is safe
 
-State semantics live on the log: program bindings and atomic `upgrade(topic, newProgramHash, migrationInput)` transitions are pinned in the log, not in the UI release. Every peer, including a tab running an older release, materializes state with the same reducers. An older release can only *display* newer state imperfectly; it cannot corrupt it.
+The log pins reducer bindings. An older UI still submits commands to the
+program in force for the write. That program must validate every request.
+Older clients can misunderstand new state or send an obsolete command.
+Preserve drafts after rejection and re-read the current view before retrying.
 
-So launch always opens the saved release. A newer release takes over through the live update controller as soon as no application hold, IME composition, pointer gesture, or typed draft defers it. Agents should write views that tolerate fields and rows they don't recognise.
+Launch opens the saved release. A newer release takes over through the live
+update controller once application holds, IME composition, gestures and
+typed drafts allow it. Keep readers tolerant of new fields. Test the
+[page migration](STATE_MODELS.md#change-a-deployed-page) with an old tab
+and a fresh device.
 
 ## Access changes
 

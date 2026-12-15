@@ -102,6 +102,8 @@ After the first working version, use this dedicated prompt:
 
 Capture before/after screenshots for fixed friction and name the exact flows/viewports exercised. Static previews, source-only tests and deterministic provider fixtures do not establish live OAuth, Internet NAT, physical mobile execution or real inference-provider behavior.
 
+For an existing workspace, [choose the update](AGENT_RESTART.md#choose-the-update) before publishing. Record the page ID and served release. Confirm the page opens under the intended access policy and that an existing device can read the expected data after reopening. A successful source push alone does not establish delivery.
+
 ## Verify consumers after a release or restart
 
 Re-run public-package Workerd, browser, RTC/relay, SQL native/WASM and first-app composition gates against the exact new graph. Historical successful receipts do not qualify this protocol. Do not keep an old ordering path, compatibility reader or migration layer to satisfy old tests. State exact commands run and their limits. Preserve existing private device state; an artifact mismatch never authorizes deletion or an unrequested production rollout.

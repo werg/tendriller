@@ -4,7 +4,7 @@
 
 ## Install the CLI first
 
-Run one verified command from the service you use. It installs the standalone `tendril` binary (it carries its own Node, so no Node or npm is needed) after checking its SHA-256 against the release's `SHA256SUMS`; `tendril upgrade` updates it later. macOS and Linux: `curl -fsSL https://tendriller.dev/install.sh | sh`. Windows (x64): `powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | iex"`. Use the exact service origin you were given in place of `https://tendriller.dev`; its `/.well-known/tendriller.json` lists the same commands under `cli.binary.install.commands`. Developers on Node 24+ can use the npm kit instead (see the npm alternative in the build guide below).
+Run one verified command from the service you use. It installs the standalone `tendril` binary (it carries its own Node, so no Node or npm is needed) after checking its SHA-256 against the release's `SHA256SUMS`; on channel-aware builds, pin the trusted release log and run `tendril upgrade --check` before `tendril upgrade`. macOS and Linux: `curl -fsSL https://tendriller.dev/install.sh | sh`. Windows (x64): `powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | iex"`. Use the exact service origin you were given in place of `https://tendriller.dev`; its `/.well-known/tendriller.json` lists the same commands under `cli.binary.install.commands`. Developers on Node 24+ can use the npm kit instead (see the npm alternative in the build guide below).
 
 ## Start here, in order
 
@@ -70,6 +70,9 @@ Page creation or package installation alone is not completion. Verify a locally 
 - [Self-hosting](https://tendriller.dev/docs/SELF_HOSTING.md): run your own Tendriller on Cloudflare in 5 minutes with unlimited quotas and zero lock-in.
 - [Request-driven hosting](https://tendriller.dev/docs/SERVERLESS_HOST.md): explicit storage-owner serialization, authorization and bounded execution.
 
+- [Choose an update](https://tendriller.dev/docs/AGENT_RESTART.md#choose-the-update) for a binary, kit, template, page, source repository or host.
+- [Protected merges](https://tendriller.dev/docs/PROTECTED_MERGES.md) cover proposal branches and Home review.
+- [Release administration](https://tendriller.dev/docs/RELEASE_ADMINISTRATION.md) covers trusted pins, approvals and deployment.
 - [CLI](https://tendriller.dev/docs/tools/CLI.md): `tendril guide --server URL`, `tendril service --server URL`, the agent workspace (`workspace`, `page`, `agent run`), and session inspection.
 - [Preview](https://tendriller.dev/docs/tools/PREVIEW.md): static and live authored-file preview.
 - [Releases](https://github.com/werg/tendriller/releases): SDK, runtime, tools, and first-app kit archives.

@@ -12,7 +12,7 @@ export type AssistantGuideTopic = keyof typeof assistantGuides;
 function installNotice(origin: string, guide: string): string {
   const commands = cliInstallCommands(origin);
   if (guide.includes(commands.macos)) return '';
-  return `Install the tendril CLI from this service first (one verified command, no Node or npm needed; \`tendril upgrade\` updates it later):\n` +
+  return `Install the tendril CLI from this service first (one verified command, no Node or npm needed; for updates, pin the trusted release log and run \`tendril upgrade --check\` before \`tendril upgrade\`):\n` +
     `  macOS and Linux: ${commands.macos}\n  Windows (x64): ${commands.windows}\n\n`;
 }
 
