@@ -61,8 +61,7 @@
       "TendrilS18", "AdmissionS18", "AgentHubS18",
       "TendrilS19", "AdmissionS19", "AgentHubS19"
     ] },
-    { "tag": "storage-23", "new_sqlite_classes": ["TendrilS23", "AgentHubS23"] },
-    { "tag": "storage-23-drop-old", "deleted_classes": ["TendrilS21", "AdmissionS21", "AgentHubS21"] }
+    { "tag": "storage-23", "new_sqlite_classes": ["TendrilS23", "AgentHubS23"] }
   ],
   "ai": { "binding": "AI" },
   "d1_databases": [
