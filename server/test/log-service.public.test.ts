@@ -61,6 +61,10 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       genesis: { trustedIssuers: [service] },
       facts: [createAuthorityFact({ logId: 'a'.repeat(64), author: createLogIdentity(), authorTimeMs: 1, assertions: assertions as never })],
     }, 'agent:a1', service, 'host');
+    const key = createLogIdentity();
+    const wrapKeyHex = Array.from(key.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('');
+    expect(open([{ relation: 'wrap_key', wrapKeyHex }, { relation: 'display_name', displayName: 'maker' }])).toBeNull();
+    expect(open([{ relation: 'member_wrap_key', principalHex: key.publicKeyHex, wrapKeyHex }])).toBe('an agent opening a page log may not state member_wrap_key');
     // A declared group (session/log-groups.mjs): who holds its key, and nothing it inherits
     expect(open([{ relation: 'target_policy', target: 'keys:notes', inherit: false }, { relation: 'grant', subject: 'acct:owner', role: 'reader', target: 'keys:notes' }])).toBeNull();
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');

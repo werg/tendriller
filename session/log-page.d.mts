@@ -8,6 +8,8 @@ import type {
 
 /** What the page host tells a device about the page's log. */
 export interface PageLogInfo {
+  /** The service accepts the creator's own wrap key and display name in the first signed fact. */
+  readonly creatorProfile?: boolean;
   readonly logId: string | null;
   /** The host's sign-in attestation key: a log the page creates trusts it as an issuer. */
   readonly issuerPublicKeyHex: string;

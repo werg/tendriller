@@ -709,3 +709,28 @@ test('another device\'s write settles on a pushed device with nothing else writt
 
 // Readers start from checkpoints (docs/VERIFIED_CHECKPOINTS.md): never let opening a page go back to
 // replaying it from the genesis.
+
+test('agent creator profile shares the initial private group fact only on a supporting host', async t => {
+  for (const creatorProfile of [true, false]) {
+    const host = pageHost();
+    host.agents.add('agent:maker');
+    const routes = host.agentRoutes('maker');
+    let relations;
+    const { app, background } = await openLogPage({
+      base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, syncIntervalMs: 0,
+      builtins: createBuiltinRuntime(), fetch: host.fetchAs(null), identity: createLogIdentity(), ...routes,
+      pageInfo: async () => ({ ...await routes.pageInfo(), creatorProfile, name: { confirmed: 'maker' } }),
+      openLog: param => {
+        relations = param.facts.flatMap(fact => fact.parts.map(part => part.relation));
+        return routes.openLog(param);
+      },
+    });
+    t.after(() => app.close());
+    await background;
+    assert.equal(app.members().find(member => member.principalHex === app.publicKeyHex)?.displayName, 'maker');
+    assert.ok(registersOf(app).wrapKeys.has(app.publicKeyHex));
+    assert.ok(relations.includes('group_epoch'));
+    assert.equal(relations.includes('wrap_key'), creatorProfile);
+    assert.equal(relations.includes('display_name'), creatorProfile);
+  }
+});
