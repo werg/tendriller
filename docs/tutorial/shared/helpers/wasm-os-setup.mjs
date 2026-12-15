@@ -331,7 +331,8 @@ async function prepareWasmOsTopic(app, {
     const op = await app.submit({ domain, ...(content.length ? { content } : {}), operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates: commands });
     const done = await traceSpan('sandbox:setup-materialized', () => op.materialized());
     if (done.outcome !== 'accepted') {
-      const code = installing ? 'SANDBOX_PACKAGES_FAILED' : updates.length ? 'SANDBOX_POLICY_FAILED' : 'SANDBOX_APPS_FAILED';
+      const code = installing ? 'SANDBOX_PACKAGES_FAILED' : updates.length ? 'SANDBOX_POLICY_FAILED'
+        : commands.some(u => u.topic === drive) ? 'SANDBOX_SEED_FAILED' : 'SANDBOX_APPS_FAILED';
       throw new Error(`${code}:${done.rejectionCode ?? 'refused'}`);
     }
   }
@@ -496,21 +497,17 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   // 3. Seed starter directories and files on the VFS drive.
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
   const files = Array.isArray(spec.seed) ? spec.seed : [];
-  if (dirs.length && files.length && typeof app.submit === 'function') {
+  const batchSeed = dirs.length && files.length && typeof app.submit === 'function';
+  const seedUpdates = () => traceSpan('sandbox:seed-files', async () => {
     // Preserve user files on retries. A failed stat cannot establish that a path is missing.
-    await traceSpan('sandbox:seed-files', async () => {
-      const entries = [
-        ...dirs.map(path => ({ command: 'mkdir', arguments: { path } })),
-        ...files.map(({ path, text, mediaType = 'text/plain' }) => ({ command: 'writeFile', arguments: { path, text, mediaType } })),
-      ];
-      const stats = await Promise.all(entries.map(({ arguments: { path } }) => app.query(drive, { query: 'stat', arguments: { path } })));
-      const updates = entries.flatMap((input, i) => stats[i] ? [] : [{ topic: drive, command: input.command, input }]);
-      if (!updates.length) return;
-      const op = await app.submit({ domain, operationId: `setup.seed.${globalThis.crypto.randomUUID()}`, updates });
-      const done = await op.materialized();
-      if (done.outcome !== 'accepted') throw new Error(`SANDBOX_SEED_FAILED:${done.rejectionCode ?? 'refused'}`);
-    });
-  } else {
+    const entries = [
+      ...dirs.map(path => ({ command: 'mkdir', arguments: { path } })),
+      ...files.map(({ path, text, mediaType = 'text/plain' }) => ({ command: 'writeFile', arguments: { path, text, mediaType } })),
+    ];
+    const stats = await Promise.all(entries.map(({ arguments: { path } }) => app.query(drive, { query: 'stat', arguments: { path } })));
+    return entries.flatMap((input, i) => stats[i] ? [] : [{ topic: drive, command: input.command, input }]);
+  });
+  if (!batchSeed) {
     await traceSpan('sandbox:dirs', () => ensureVfsDirs(app, dirs, { vfsTopic: drive, domain }));
     if (files.length) await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, files, { vfsTopic: drive, domain }));
   }
@@ -577,7 +574,11 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     registeredApps = await traceSpan('sandbox:proc-tree', () => ensureProcTreeTopic(app, { ...procOptions, extraDescriptors: jobs, ...(prepared ? { prepared } : {}) }));
   }
 
-  await commit(setupUpdates?.(registeredApps));
+  // Check paths after binding, immediately before submitting. Files,
+  // package policy and registrations either all apply or all stay absent.
+  const extra = setupUpdates?.(registeredApps);
+  const seed = batchSeed ? await seedUpdates() : [];
+  await commit({ updates: [...seed, ...(extra?.updates ?? [])], content: extra?.content });
 
   // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):
   // members decide by their role (`writer` holds `decide`); guests only by the page's `decider` grant
