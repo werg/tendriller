@@ -635,8 +635,16 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     repositoryInfo: () => ownerCall('source.meta', [topic]),
     sealProgram: server => ownerCall('source.seal', [topic, server]),
     mainApproval: () => query({ kind: 'mainApproval' }),
-    async protectMain({ mode, server }) {
-      return submit(undefined, { action: 'protectMain', mode, server });
+    async protectMain({ mode, server, recovery }) {
+      return submit(undefined, { action: 'protectMain', mode, server, recovery });
+    },
+    async recoveryReview({ server, recovery }) {
+      const review = await query({ kind: 'recoveryReview', topic, owner: session.identity.publicKey, server, recovery });
+      if (!review) throw failure('source_recovery_invalid', 'Check the server and fresh recovery public keys.');
+      return review;
+    },
+    async recoverMain({ server, recovery, signature }) {
+      return submit(undefined, { action: 'recoverMain', server, recovery, signature });
     },
     async mergeReview(branch) {
       const from = branch.startsWith('refs/heads/') ? branch : 'refs/heads/' + branch;

@@ -37,7 +37,8 @@ workspace pin alone never changes a page log.
    recovery before relying on it.
 2. Enroll at least three maintainer device public keys, two builder public keys
    and one staging reviewer public key. Add the separate approval service's
-   public key as `mergeServer`. Collect only public keys in a roster
+   public key as `mergeServer` and the distinct [offline recovery](PROTECTED_MERGES.md)
+   public key as `mergeRecovery`. Collect only public keys in a roster
    with arrays named `maintainers`, `builders` and `reviewers`. Verify each key
    with its owner on a separate authenticated path. The current policy uses a
    strict majority of maintainers, at least two matching builders and all
@@ -64,6 +65,61 @@ workspace pin alone never changes a page log.
    required `template/home` tree and manifest hash. A distribution-only
    channel cannot serve that feed.
    Never acquire the initial pin from the same untrusted download it will verify.
+
+## Maintainer console
+
+Run the console from a trusted checkout on each maintainer device. Keep its
+mode-0600 device JSON outside the checkout, build runner and synced folders.
+It contains the independently pinned `logId`, HTTPS `logUrl`, complete
+`genesis`, public roster under `policy`, private SQLite file path `store`,
+and that device's own `signingSeed` and `wrapSeed` (32 bytes each as lowercase
+hex). Never send this file to another signer. Keep the offline recovery key
+separate. Use an independently verified copy of the exact manifest.
+
+```sh
+release() { node scripts/release-console.mjs ~/.release/device.json dist/manifest.json "$@"; }
+release status staging
+release stage staging
+# Wait for independent builders to record their own results.
+release status staging
+release prepare staging staging.json
+# On each maintainer's device, use the same draft and a different vote file.
+release sign staging staging.json alice.json
+release publish staging staging.json alice.json bob.json
+# After testing staging and recording the review, each maintainer votes.
+release approve production
+release status production
+release prepare production production.json
+release sign production production.json alice-prod.json
+release publish production production.json alice-prod.json bob-prod.json
+```
+
+Status shows the exact source commit, candidate ID, hashes, matching builder
+counts per artifact, staging reviews and promotion votes. Promotion votes
+and signatures on a channel export are separate. Review each terminal prompt.
+Drafts expire after five minutes. Use fresh filenames for a retry. Publishing
+checks the result through the deployment reader. If that check fails after
+submission, verify the live channel before issuing another publication.
+The console does not build, review staging on your behalf or deploy a host.
+Builder and reviewer actions still use the APIs below.
+
+### Recover the release log's source repository
+
+Pause publication. On another enrolled maintainer device keep the current
+pinned policy and put only the desired `mergeServer` and fresh `mergeRecovery`
+public keys in `replacements.json`. Use the offline review and signing steps
+in [Protected merges](PROTECTED_MERGES.md#recover-a-device-or-approval-service)
+between these two commands.
+
+```sh
+node scripts/release-console.mjs ~/.release/device.json replacements.json request source recovery.json
+node scripts/release-console.mjs ~/.release/device.json replacements.json recover source signature.txt
+```
+
+After finality independently verify the replacement device, service and
+offline key. Update both public pins on each signing device. The old policy
+will block publication. Discard old drafts. This rotates source control only.
+A compromised maintainer still requires quorum recovery as described below.
 
 ## Approve one source commit
 

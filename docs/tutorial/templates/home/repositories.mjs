@@ -27,14 +27,14 @@ export async function renderRepositories(root, session) {
   const result = node('p', '', { role: 'status' });
   const select = node('select', '');
   const actions = node('div', '');
-  const input = (label, placeholder) => {
+  const input = (label, placeholder, container = actions) => {
     const field = node('input', '', { placeholder, autocomplete: 'off' });
     const row = node('label', label + ' ');
     row.append(field);
-    actions.append(row, node('br', ''));
+    container.append(row, node('br', ''));
     return field;
   };
-  const button = (text, run) => {
+  const button = (text, run, container = actions) => {
     const btn = node('button', text, { type: 'button', className: 'ds-btn' });
     btn.onclick = async () => {
       btn.disabled = true;
@@ -43,7 +43,7 @@ export async function renderRepositories(root, session) {
       try { await run(); } catch (e) { result.textContent = e.message; }
       finally { btn.disabled = false; select.disabled = false; }
     };
-    actions.append(btn);
+    container.append(btn);
     return btn;
   };
   const heading = node('label', 'Repository ');
@@ -62,12 +62,14 @@ export async function renderRepositories(root, session) {
     log.style.overflowWrap = 'anywhere';
     actions.append(log);
     if (!policy) {
-      actions.append(node('p', 'Protection pins this device and the approval server for main. Other branches remain writable. Plan recovery before enabling this permanent setting.'));
+      actions.append(node('p', 'Protection pins this device and the approval server for main. Other branches remain writable. Keep a second administrator enrolled. Generate a separate offline key with scripts/recovery-key.mjs. Never enter private keys here.'));
       const key = input('Server public key', 'ML-DSA-65 public key in hex');
+      const backup = input('Offline recovery public key', 'ML-DSA-65 public key in hex');
       button('Protect main with this device and passkey', async () => {
         if (!/^[a-f0-9]{3904}$/u.test(key.value.trim())) throw Error('Enter the full server public key.');
+        if (!/^[a-f0-9]{3904}$/u.test(backup.value.trim())) throw Error('Enter the offline recovery public key.');
         if (!window.confirm('Require this device and server to merge into main for ' + topic + '? This cannot be undone here.')) { result.textContent = ''; return; }
-        await repo.protectMain({ mode: 'dual', server: key.value.trim() });
+        await repo.protectMain({ mode: 'dual', server: key.value.trim(), recovery: backup.value.trim() });
         await load();
       });
       return;
@@ -80,6 +82,38 @@ export async function renderRepositories(root, session) {
         await load();
       });
     }
+    const recoveryPanel = node('details', '');
+    recoveryPanel.append(node('summary', 'Recover or rotate keys'), node('p',
+      'This device must already be an administrator. Recovery replaces the merging device, server and offline key. It leaves branches and seals unchanged.'));
+    actions.append(recoveryPanel);
+    const service = input('Server public key to keep or replace', 'Full public key', recoveryPanel);
+    service.value = policy.server;
+    const backup = input('New offline recovery public key', 'Full public key', recoveryPanel);
+    const proposed = () => ({ server: service.value.trim(), recovery: backup.value.trim() });
+    const requestDetails = node('pre', '');
+    requestDetails.style.whiteSpace = 'pre-wrap';
+    requestDetails.style.overflowWrap = 'anywhere';
+    recoveryPanel.append(requestDetails);
+    let digest;
+    button('Download recovery request', async () => {
+      const request = await repo.recoveryReview(proposed());
+      digest = request.message;
+      requestDetails.textContent = JSON.stringify(request, null, 2);
+      const url = URL.createObjectURL(new Blob([requestDetails.textContent], { type: 'application/json' }));
+      node('a', '', { download: 'recovery.json', href: url }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      result.textContent = 'Check all fingerprints independently on the offline device before signing.';
+    }, recoveryPanel);
+    const proof = input('Offline signature', 'Signature only', recoveryPanel);
+    button('Apply recovery', async () => {
+      const keys = proposed();
+      const request = await repo.recoveryReview(keys);
+      if (request.message !== digest) throw Error('Download and sign the current request first.');
+      if (!window.confirm('Rotate keys on ' + topic + ' and invalidate pending merge approvals?')) { result.textContent = ''; return; }
+      await repo.recoverMain({ ...keys, signature: proof.value.trim() });
+      await load();
+      result.textContent = 'Recovery accepted locally. Verify finality before retiring the old keys.';
+    }, recoveryPanel);
     const from = node('select', '');
     const row = node('label', ' Proposal ');
     row.append(from);

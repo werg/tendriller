@@ -52,14 +52,53 @@ just because someone registered it. Each instance serves one log and one
 credential. A service operator can replace the credential. Treat that access
 as control of the server factor.
 
-In Home → Repositories choose the repository and paste the verified server
-public key. Enabling dual control pins the current device as the merging
+On a separate offline computer with this checkout and dependencies installed,
+generate a unique recovery key for this repository. Store its private file
+on protected media and keep a separate backup. The command refuses to overwrite
+an existing file. Only the public key goes into Home.
+
+```sh
+node scripts/recovery-key.mjs init /secure/admin.key > admin.pub
+node scripts/recovery-key.mjs public /secure/admin.key
+```
+
+In Home → Repositories choose the repository and enter both public keys. Enabling dual control pins the current device as the merging
 author. Protect the repository before giving agents access. Use **Seal
 repository program** to prevent administrators replacing the reducer. This
 permanently blocks updates to that binding. Without the seal, administrators
 can replace it. Back up the independent service and owner device first.
-There is no in-place owner or server-key recovery workflow yet. Loss of
-either key can leave main frozen. Use a disposable repository for trials.
+Keep a second admitted administrator device with access to the page. Test
+rotation on a disposable repository before sealing.
+
+## Recover a device or approval service
+
+1. On a working administrator device, open Home → Repositories → Recover or
+   rotate keys. That device becomes the new merging device. Keep the existing
+   server key or set up a replacement service with its own passkey.
+2. Generate a fresh offline key as above. Enter its public key. Download the
+   request. Transfer only the request to the current offline signer.
+3. Run the review command. Independently compare log, topic, revision, mode and
+   the fingerprints of the existing offline key, replacement administrator,
+   server and fresh offline key. Each fingerprint hashes the lowercase hex
+   public key as UTF-8 without a newline. Sign only the verified message.
+
+```sh
+node scripts/recovery-key.mjs review /secure/admin.key recovery.json
+node scripts/recovery-key.mjs sign /secure/admin.key recovery.json 'chronolog/source/recover/v1:REVIEWED_DIGEST' > signature.txt
+```
+
+4. Paste the signature into the same panel and choose **Apply recovery**.
+   After an interruption download the request again, compare it and reuse the
+   signature only if the message is identical. Verify the policy from another
+   synchronized device after finality, then retain the new offline backup.
+   Revoke lost devices separately in page administration.
+
+The offline authorization remains usable for its exact transition until the
+policy changes. A successful rotation consumes it and invalidates previous
+merge receipts. It preserves the mode, branches and seal. It cannot grant
+membership, recover page encryption keys or replace release quorum members.
+Losing all administrator access or all copies of the offline key can still
+freeze a sealed repository.
 
 ## Daily workflow
 
@@ -88,7 +127,8 @@ the service for the passkey check.
 ## Other clients and release logs
 
 `createSourceRepo(session, { topic })` exposes `repositories()`, `repositoryInfo()`,
-`protectMain({ mode, server })`, `sealProgram(server)`, `mainApproval()`,
+`protectMain({ mode, server, recovery })`, `sealProgram(server)`, `mainApproval()`,
+`recoveryReview({ server, recovery })`, `recoverMain({ server, recovery, signature })`,
 `mergeReview(branch)` and `mergeMain(review, receipt)`. Mode `dual` requires
 the enrolling device. Mode `server` allows any authorized writer with the
 service receipt. Ordinary repositories use their existing permissions.

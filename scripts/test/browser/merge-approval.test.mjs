@@ -1,13 +1,13 @@
-import { noContinuationCompiler } from '../../../tools/cli/lib/no-compiler.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
-import { build } from 'esbuild';
+import { build } from '../../lib/esbuild.mjs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { canonicalJson } from '@chronolog/peer-session';
-import { verifyMLDSA65Sync } from '@chronolog/peer-session/signing';
+import { readFile } from 'node:fs/promises';
+import { signMLDSA65Sync, verifyMLDSA65Sync } from '@chronolog/peer-session/signing';
 import { approvalService } from '../../../server/approval-service.mjs';
 import { createSourceRepo } from '../../../contract/source.mjs';
 import { sourceExtensions } from '../../../session/log-source.mjs';
@@ -73,7 +73,8 @@ test('a separate origin verifies a passkey for one exact merge and consumes the 
   await new Promise(resolve => register.close(resolve));
   await start({ ...config, credential: enrollment.credential });
   const sha = value => createHash('sha256').update(value).digest('hex');
-  await repo.protectMain({ mode: 'dual', server: enrollment.server });
+  const offline = createLogIdentity();
+  await repo.protectMain({ mode: 'dual', server: enrollment.server, recovery: offline.publicKeyHex });
   await repo.commit({ ref: 'review', files: { 'README.md': 'Proposed text' }, message: 'Propose' });
   const review = await repo.mergeReview('review');
   const { body } = review;
@@ -81,7 +82,7 @@ test('a separate origin verifies a passkey for one exact merge and consumes the 
   await page.goto(pageOrigin);
   const bundle = await build({ entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/home/repositories.mjs', import.meta.url))],
     alias: { '@tendriller/core/source': fileURLToPath(new URL('../../../contract/source.mjs', import.meta.url)) },
-    plugins: [noContinuationCompiler], bundle: true, write: false, format: 'iife', globalName: 'HomePanel' });
+    bundle: true, write: false, format: 'iife', globalName: 'HomePanel' });
   await home.addScriptTag({ content: bundle.outputFiles[0].text });
   await home.exposeFunction('ownerCall', (name, args) => methods[name](...args));
   await home.exposeFunction('readTopic', (topic, query) => app.query(topic, query));
@@ -108,4 +109,19 @@ test('a separate origin verifies a passkey for one exact merge and consumes the 
   const post = (path, data) => page.evaluate(async ([path, data]) => (await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: data })).status, [path, data]);
   assert.equal(await post('/finish', response.request().postData()), 403);
   assert.equal(await post('/begin', JSON.stringify({ ...body, topic: 'repo.other' })), 403);
+  await home.getByText('Recover or rotate keys').click();
+  const next = createLogIdentity().publicKeyHex;
+  await home.getByLabel('New offline recovery public key').fill(next);
+  const download = home.waitForEvent('download');
+  await home.getByText('Download recovery request').click();
+  const request = JSON.parse(await readFile(await (await download).path(), 'utf8'));
+  assert.equal(request.body.recovery, sha(next));
+  assert.equal(request.message, 'chronolog/source/recover/v1:' + sha(canonicalJson(request.body)));
+  const proof = signMLDSA65Sync(offline.signingSeed, Buffer.from(request.message));
+  await home.getByLabel('Offline signature').fill(Buffer.from(proof).toString('hex'));
+  home.once('dialog', dialog => dialog.accept());
+  await home.getByText('Apply recovery').click();
+  await home.getByText(/Recovery accepted locally/u).waitFor();
+  assert.equal((await repo.mainApproval()).recovery, next);
+  assert.equal(await repo.resolve('main'), review.head);
 });

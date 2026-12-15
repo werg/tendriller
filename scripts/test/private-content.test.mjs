@@ -1,6 +1,10 @@
 // Writes on a private page that bring content in: each is accepted (the sealed fact declares the
 // content it brings, Chronolog's `content`), readers read it back, and the host holds ciphertext
 // only, no plaintext, path or identity node of it.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { recoveryKey } from '../recovery-key.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MessageChannel } from 'node:worker_threads';
@@ -103,7 +107,10 @@ test('private repositories bind separately and an approval cannot move another r
   assert.equal(await primary.isInitialized(), false);
   await assert.rejects(createSourceRepo(session, { topic: 'notes' }).init(), { code: 'source_topic_invalid' });
   const signer = createLogIdentity();
-  await admin.protectMain({ mode: 'dual', server: signer.publicKeyHex });
+  const dir = mkdtempSync(join(tmpdir(), 'offline-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const offline = recoveryKey(join(dir, 'key'), true);
+  await admin.protectMain({ mode: 'dual', server: signer.publicKeyHex, recovery: offline.publicKey });
   await assert.rejects(admin.sealProgram('bad'), { code: 'source_seal_refused' });
   assert.equal(await admin.sealProgram(signer.publicKeyHex), true);
   assert.equal((await primary.repositoryInfo()).sealed, false);
@@ -116,5 +123,14 @@ test('private repositories bind separately and an approval cannot move another r
   await assert.rejects(primary.mergeMain(review, { issued, signature }), { code: 'source_review_invalid' });
   await admin.mergeMain(review, { issued, signature });
   assert.equal(await admin.resolve('main'), review.head);
+  const next = { server: createLogIdentity().publicKeyHex, recovery: createLogIdentity().publicKeyHex };
+  const request = await admin.recoveryReview(next);
+  assert.throws(() => offline.authorize(request, 'wrong'), /confirm/);
+  const proof = { ...next, signature: offline.authorize(request, request.message) };
+  await admin.recoverMain(proof);
+  assert.equal((await admin.mainApproval()).server, next.server);
+  assert.equal((await admin.repositoryInfo()).sealed, true);
+  assert.equal(await admin.resolve('main'), review.head);
+  await assert.rejects(admin.recoverMain(proof), { code: 'source:invalid_recovery' });
   assert.equal(await primary.resolve('main'), null);
 });

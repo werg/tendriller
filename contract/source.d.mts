@@ -144,8 +144,10 @@ export interface SourceRepo {
   repositories(): Promise<readonly string[]>;
   repositoryInfo(): Promise<{ readonly logId: string; readonly topic: string; readonly sealed: boolean }>;
   sealProgram(server: string): Promise<boolean>;
-  mainApproval(): Promise<{ mode: 'dual' | 'server'; owner: string; server: string; topic: string; revision: string } | null>;
-  protectMain(options: { mode: 'dual' | 'server'; server: string }): Promise<unknown>;
+  mainApproval(): Promise<{ mode: 'dual' | 'server'; owner: string; server: string; recovery: string; topic: string; revision: string } | null>;
+  recoveryReview(options: { server: string; recovery: string }): Promise<{ body: Record<string, string>; message: string }>;
+  recoverMain(options: { server: string; recovery: string; signature: string }): Promise<unknown>;
+  protectMain(options: { mode: 'dual' | 'server'; server: string; recovery: string }): Promise<unknown>;
   mergeReview(branch: string): Promise<MergeReview>;
   mergeMain(review: MergeReview, receipt: { issued: number; signature: string }): Promise<unknown>;
   readonly privateLog: boolean;
