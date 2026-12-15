@@ -30,7 +30,7 @@ import { endSfuSession, loadSfuSessions, nextSfuDeadline, sweepSfuSessions } fro
 import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
+import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
@@ -42,6 +42,7 @@ import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
 import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
+import { releasePageFiles, storedFileObject } from './shared-files';
 import { centralDue, deliverCentralIfDue } from './central-access';
 import { handleHomeDelegationInternal, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
@@ -709,6 +710,7 @@ export class Tendril extends DurableObject<Env> {
     let version = 0;
     const copied = (files ?? []) as Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
     if (copyFrom && copied.length > 0) {
+      const sourceId = copyFrom.sourceId as string;
       const ent = await getAccountEntitlements(this.env, account, now).catch(() => null);
       const pageLimit = ent?.quotas.pageStorageBytes;
       const versionMap = new Map<string, VersionFile>();
@@ -716,13 +718,12 @@ export class Tendril extends DurableObject<Env> {
       const entries: Record<string, string> = Object.create(null);
       const blobRefs = new Map<string, string>();
       for (const file of copied) {
-        const sourceKey = `t/${copyFrom.sourceId}/files/${file.hash}`;
         if (file.path !== "configuration.json") {
-          await copyContent(this, { key: sourceKey, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, { pageLimit });
+          await copyContent(this, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, { pageLimit });
           versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
           let ref = blobRefs.get(file.hash);
           if (ref === undefined) {
-            const object = await this.env.FILES.get(fileKey(this, file.hash));
+            const object = await storedFileObject(this.env, this.tid, file.hash);
             if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
             ref = releaseBlobRef(new Uint8Array(await object.arrayBuffer()));
             blobRefs.set(file.hash, ref);
@@ -731,7 +732,7 @@ export class Tendril extends DurableObject<Env> {
           continue;
         }
         // The source's app configuration stays; its page identity is replaced by the new page's.
-        const object = file.size <= 256 * 1024 ? await this.env.FILES.get(sourceKey) : null;
+        const object = file.size <= 256 * 1024 ? await storedFileObject(this.env, sourceId, file.hash) : null;
         let appConfig: Record<string, unknown>;
         try {
           const decoded = JSON.parse(await object!.text()) as Record<string, unknown>;
@@ -1581,6 +1582,8 @@ export class Tendril extends DurableObject<Env> {
     }
     if (id) {
       await releasePageImages(this, id).catch(error => console.error("Releasing a deleted page's shared images failed", error));
+      // Its publication files: the host's copies go with their last page
+      await releasePageFiles(this.env, id);
       let cursor: string | undefined;
       do {
         const list = await this.env.FILES.list({ prefix: `t/${id}/`, cursor, limit: 1000 });

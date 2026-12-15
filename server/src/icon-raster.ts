@@ -4,7 +4,8 @@
 // SVGs once (it has the emoji font) and stores 512px PNGs here.
 import type { Tendril } from "./tendril";
 import { HttpError } from "./http";
-import { fileKey, servedVersion, versionFile } from "./files";
+import { servedVersion, versionFile } from "./files";
+import { storedFileObject } from "./shared-files";
 import { allPageBases, decodeDataUri, iconBlobUrl, resolvePageIcon } from "./page-icon";
 import { assertSafeExternalUrl } from "./oauth-outbound/providers";
 
@@ -84,7 +85,7 @@ export async function resolvedIconSize(t: Tendril, requestBase: string): Promise
   const cacheKey = "icon_size:" + icon.hash;
   const cached = t.db.get<Size | null>(cacheKey, null);
   if (cached) return cached;
-  const object = await t.env.FILES.get(fileKey(t, icon.hash), { range: { offset: 0, length: 65536 } });
+  const object = await storedFileObject(t.env, t.tid, icon.hash, { range: { offset: 0, length: 65536 } });
   const size = object ? imageSize(new Uint8Array(await object.arrayBuffer())) : null;
   if (size) t.db.set(cacheKey, size);
   return size;
@@ -169,7 +170,7 @@ async function publishedIconSize(t: Tendril, icon: string, pageBases: string[]):
   if (!file) return null;
   const cacheKey = "icon_size:" + file.hash, cached = t.db.get<Size | null>(cacheKey, null);
   if (cached) return cached;
-  const object = await t.env.FILES.get(fileKey(t, file.hash), { range: { offset: 0, length: 65536 } });
+  const object = await storedFileObject(t.env, t.tid, file.hash, { range: { offset: 0, length: 65536 } });
   const size = object ? imageSize(new Uint8Array(await object.arrayBuffer())) : null;
   if (size) t.db.set(cacheKey, size);
   return size;

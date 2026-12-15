@@ -6,7 +6,7 @@
 // release the host serves until the log names one (a browser-first page's first deploy).
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { DEFAULT_BRANCH } from './branch-delivery';
-import { createVersion, storeContent, type VersionFile } from './files';
+import { createVersion, storeContent, takeHeldContent, type VersionFile } from './files';
 import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
 import { notifyPublicationWatchers } from './publication-watch';
@@ -52,8 +52,9 @@ function base64Bytes(value: unknown): Uint8Array {
 }
 
 /**
- * `POST …/log/assets`: `{ have: [hash] }` answers which are missing; `{ assets: [{ hash, bytes, type }] }`
- * stores them (each checked against its sha256). Only a principal that may publish to the page calls
+ * `POST …/log/assets`: `{ have: [hash] }` answers which are missing, after taking those the host
+ * already holds for other pages (shared-files.ts); `{ assets: [{ hash, bytes, type }] }` stores them
+ * (each checked against its sha256). Only a principal that may publish to the page calls
  * it (the page owner, or a granted agent with `publication:write`).
  */
 export async function handleLogAssets(t: Tendril, req: Request): Promise<Response> {
@@ -61,8 +62,10 @@ export async function handleLogAssets(t: Tendril, req: Request): Promise<Respons
   const body = await readJson<{ have?: unknown; assets?: unknown }>(req, Math.ceil(LOG_ASSET_REQUEST_BYTES / 3) * 4 + 64 * 1024);
   if (Array.isArray(body.have)) {
     if (body.have.length > RESOURCE_LIMITS.files_per_publication) throw new HttpError(400, 'release_assets_invalid', 'Too many hashes');
-    const missing = body.have.filter((h): h is string => typeof h === 'string' && HASH.test(h))
-      .filter(h => t.db.one<{ status: string }>('SELECT status FROM stored_files WHERE hash=?', h)?.status !== 'ready');
+    // A file the host holds for another page is taken from there (shared-files.ts): not sent again
+    const owner = t.db.get<string | null>('owner_account', null);
+    const pageLimit = owner ? (await cachedAccountEntitlements(t.env, owner).catch(() => null))?.quotas.pageStorageBytes : undefined;
+    const missing = await takeHeldContent(t, body.have.filter((h): h is string => typeof h === 'string' && HASH.test(h)), { pageLimit });
     return json({ missing });
   }
   if (!Array.isArray(body.assets)) throw new HttpError(400, 'release_assets_invalid', 'Send { have } or { assets }');

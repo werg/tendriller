@@ -6,7 +6,7 @@
 import type { Env } from "./env";
 import type { Tendril } from "./tendril";
 import type { VersionFile } from "./files";
-import { fileKey } from "./files";
+import { storedFileImmutable } from "./shared-files";
 import { immutableObject } from "./immutable-cache";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { DEFAULT_THEME_COLOR, iconMediaType, isEmojiIcon } from "./pwa";
@@ -362,7 +362,7 @@ export async function serveIconBlob(t: Tendril, tag: string, file: string, head:
 
   if (file === "authored") {
     if (resolved.kind === "published") {
-      const obj = await immutableObject(t.env, fileKey(t, resolved.hash), { head, context: t.ctx });
+      const obj = await storedFileImmutable(t.env, t.tid, resolved.hash, { head, context: t.ctx });
       if (!obj) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
       return new Response(head ? null : obj.body, {
         status: 200,
@@ -388,7 +388,7 @@ export async function serveIconBlob(t: Tendril, tag: string, file: string, head:
     else if ((resolved.kind === "published" || resolved.kind === "data") && resolved.type === "image/svg+xml") {
       let bytes: Uint8Array;
       if (resolved.kind === "published") {
-        const obj = await immutableObject(t.env, fileKey(t, resolved.hash), { context: t.ctx });
+        const obj = await storedFileImmutable(t.env, t.tid, resolved.hash, { context: t.ctx });
         if (!obj) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         bytes = new Uint8Array(await obj.arrayBuffer());
       } else {

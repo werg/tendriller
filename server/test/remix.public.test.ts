@@ -6,6 +6,7 @@ import { sha256Hex } from '../src/ids';
 import { allocateFork } from '../src/owner-pages';
 import { versionTreeRoot } from '../src/release-tree';
 import { preparePublication } from '../../session/publication.mjs';
+import { sharedFileKey } from '../src/shared-files';
 
 describe('One-click Remix / Fork isolation', () => {
   it('copies ONLY immutable public publication files with rewritten configuration.json and zero private state, and enforces owner/public boundaries', async () => {
@@ -57,7 +58,7 @@ describe('One-click Remix / Fork isolation', () => {
     expect(leakCheck.cfgFile?.hash).toBeTruthy();
 
     // Verify configuration.json was rewritten to target the NEW applicationId & page_url
-    const cfgObj = await env.FILES.get(`t/${remixed.id}/files/${leakCheck.cfgFile!.hash}`);
+    const cfgObj = await env.FILES.get(sharedFileKey(leakCheck.cfgFile!.hash));
     expect(cfgObj).toBeTruthy();
     const copiedConfig = new Uint8Array(await cfgObj!.arrayBuffer());
     const parsedCfg = JSON.parse(new TextDecoder().decode(copiedConfig)) as { applicationId: string; page_url: string };

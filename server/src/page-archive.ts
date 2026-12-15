@@ -27,6 +27,7 @@ import { keepLocal } from './lifetime';
 import { DEFAULT_BRANCH } from './branch-delivery';
 import { notaryLogBytes } from './log-r2-store';
 import { abandonLostLog, evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
+import { releasePageFiles } from './shared-files';
 
 const ARCHIVED = 'archived_at';
 const DELETED = 'host_data_deleted_at';
@@ -164,6 +165,8 @@ async function purge(t: Tendril, body: Record<string, unknown>): Promise<Respons
     if (list.objects.length) await t.env.FILES.delete(list.objects.map(o => o.key));
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
+  // Its references to the host's publication files: a copy no other page refers to goes
+  await releasePageFiles(t.env, t.tid);
   t.transaction(() => {
     for (const table of FREED_TABLES) t.db.run(`DELETE FROM ${table}`);
     for (const key of FREED_META) t.db.del(key);
