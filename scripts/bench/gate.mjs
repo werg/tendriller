@@ -35,6 +35,10 @@
 // Checkpoint publication cost (`checkpoints.<page>`, from the bench's `checkpoints`): publications
 // per seeded page, requests and bytes uploaded per publication, so a cadence that publishes too
 // eagerly or a bundle that grows shows up as cost. Both are always enforced and kept on rewrite.
+// Pinned counts (`pinnedCounts.<scenario>.<metric>`) are likewise decisions, on a load metric's
+// worst run: solo-join's page-log requests until a lone new device can author
+// (`logRequestsUntilWritable`). A scenario budget written by hand before its first baseline has no
+// `counters`: it is gated on its pinned counts and times until a baseline adds them.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,7 +48,9 @@ import { checkFinality } from './finality-guard.mjs';
 // cold-agent: a fresh device whose only online member is the agent program (no owner browser as a
 // peer). A staging regression once left such devices waiting ~16 s for admission and without data
 // while every scenario with a browser peer online stayed fast.
-export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent'];
+// solo-join: a fresh device with nobody online (no owner browser, no agent) admits itself and
+// authors; its time to author is budgeted (warned), its page-log requests until then pinned.
+export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent', 'solo-join'];
 export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
 export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
 /**
@@ -60,7 +66,7 @@ export const HOST_REPORTED_METRICS = ['hostRssMiB', 'hostFrontToHostMiB', 'hostF
 /** Chronolog's count of a device's own writes refused for good, by code: always budget 0 (`check`, `budgets.checkpoints`). */
 export const OWN_WRITE_REFUSED = 'session.ownWrite.refused:';
 /** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
-export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent'] : TIME_METRICS;
+export const timeMetricsOf = name => name === 'solo-join' ? ['canAuthor'] : ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent'] : TIME_METRICS;
 const TIME_FACTOR = 2.0, COUNTER_FACTOR = 1.35, COUNTER_SLACK = 15, NEW_COUNTER_ALLOWANCE = 50;
 const MEMORY_FACTOR = 1.5, MEMORY_FLOOR_MIB = 32;
 export const LARGE_TIME = Object.freeze({ factor: 1.2, floorMs: 1000 });
@@ -147,6 +153,13 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
       const value = counts.length ? Math.max(...counts) : 0;
       rows.push({ scenario: name, kind: 'route', metric: endpoint, value, budget: limit, ok: value <= limit, enforced: true });
     }
+    for (const [metric, limit] of Object.entries(budgets.pinnedCounts?.[name] ?? {})) {
+      if (metric.startsWith('//')) continue;
+      const value = scenario.summary[metric]?.max ?? null;
+      rows.push({ scenario: name, kind: 'count', metric, value, budget: limit, ok: value !== null && value <= limit, enforced: true, pinned: true });
+    }
+    // Not baselined yet (a hand-written budget): no counters to compare
+    if (budget.counters === undefined) continue;
     const seen = byCounterKey(scenario.counters);
     if (!Object.keys(seen).length) rows.push({ scenario: name, kind: 'counter', metric: 'worker:perf-counters', value: null, budget: null, ok: false, enforced: true });
     const pinned = budgets.pinnedCounters?.[name] ?? {};
@@ -333,9 +346,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const only = values.scenarios?.split(',').map(name => name.trim()).filter(Boolean);
     const fresh = budgetsFrom(result, only ? { scenarios: only } : {});
     const kept = existsSync(values.budgets) ? JSON.parse(readFileSync(values.budgets, 'utf8')) : null;
-    // Pinned counters and checkpoint cost budgets are decisions, not measurements: a rewrite keeps them
+    // Pinned counters and counts and checkpoint cost budgets are decisions, not measurements: a rewrite keeps them
     const written = only && kept ? mergeBudgets(kept, fresh)
-      : { ...fresh, ...(kept?.pinnedCounters ? { pinnedCounters: kept.pinnedCounters } : {}), ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}) };
+      : { ...fresh, ...(kept?.pinnedCounters ? { pinnedCounters: kept.pinnedCounters } : {}), ...(kept?.pinnedCounts ? { pinnedCounts: kept.pinnedCounts } : {}),
+        ...(kept?.checkpoints ? { checkpoints: kept.checkpoints } : {}) };
     writeFileSync(values.budgets, JSON.stringify(written, null, 2) + '\n');
     console.log(`perf gate: wrote budgets to ${values.budgets}`);
   } else {

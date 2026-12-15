@@ -513,7 +513,7 @@ jobs:
         id: bench
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
-          npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent,large
+          npm run bench -- --runs 5 --scenarios cold,warm,fresh-large,cold-agent,solo-join,large
           --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object
           --out .results/performance/bench.json
       - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
