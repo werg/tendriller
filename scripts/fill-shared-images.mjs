@@ -157,11 +157,9 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
     return { filled: [], complete: [], missing: [], failed: [] };
   }
   const { images = [] } = await listed.json();
-  const complete = [], lacking = [];
-  for (const root of images) {
-    const status = await (await fetcher(`${base}/_tendril/shared/roots/${root}`)).json();
-    (status.state === 'complete' ? complete : lacking).push(root);
-  }
+  const states = await readRootStates(base, images, fetcher);
+  const complete = images.filter(root => states[root] === 'complete');
+  const lacking = images.filter(root => states[root] !== 'complete');
   const filled = [], failed = [];
   // The kit's content first (the tools and apps a setup installs): it hashes in seconds
   const kit = lacking.length > 0 ? await kitContent() : null;
@@ -221,12 +219,24 @@ export async function hostImageStates(service, { fetch: fetcher = globalThis.fet
     throw new Error(`SHARED_IMAGES_UNLISTED:${listed.status}`);
   }
   const { images = [] } = await listed.json();
+  return { images, states: await readRootStates(base, images, fetcher) };
+}
+
+// Each image has independent readiness. Bound simultaneous requests while keeping
+// release order for deterministic fill decisions and diagnostics.
+async function readRootStates(base, images, fetcher) {
   const states = {};
-  for (const root of images) {
-    const status = await fetcher(`${base}/_tendril/shared/roots/${root}`, { signal: AbortSignal.timeout(30_000) });
-    states[root] = status.ok ? (await status.json()).state : `HTTP ${status.status}`;
+  for (let at = 0; at < images.length; at += 8) {
+    const group = images.slice(at, at + 8);
+    const results = await Promise.all(group.map(async root => {
+      const status = await fetcher(`${base}/_tendril/shared/roots/${root}`, { signal: AbortSignal.timeout(30_000) });
+      if (status.ok) return (await status.json()).state;
+      await status.body?.cancel();
+      return `HTTP ${status.status}`;
+    }));
+    group.forEach((root, i) => { states[root] = results[i]; });
   }
-  return { images, states };
+  return states;
 }
 
 /**
