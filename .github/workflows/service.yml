@@ -552,6 +552,8 @@ jobs:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.STAGING_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.STAGING_STORAGE_SCHEMA == needs.check.outputs.storage_schema
     needs: [check, browser, performance, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
+    # The image fill below is bounded on its own; the rest of the job takes minutes
+    timeout-minutes: 150
     environment: staging
     outputs:
       deployed: ${{ steps.smoke.outputs.deployed }}
@@ -605,10 +607,10 @@ jobs:
         run: >-
           node scripts/deploy-config.mjs server/wrangler.staging.jsonc
           && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
-          --var "SERVICE_SOURCE_COMMIT:$TENDRILLER_EXPECTED_SOURCE_COMMIT"
-          --var "SERVICE_COMPOSITION_ID:$TENDRILLER_EXPECTED_COMPOSITION_ID"
       # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # Resumable: a re-run asks the host what it still lacks and sends only that
       - if: steps.current.outputs.current == 'true'
+        timeout-minutes: 120
         run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
       - if: steps.current.outputs.current == 'true'
         id: smoke
@@ -617,6 +619,10 @@ jobs:
             --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID" \
             --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
+      # A fresh accounts database starts with creation paused; once the checks pass, open it for
+      # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.mjs)
+      - if: steps.current.outputs.current == 'true'
+        run: node scripts/open-creation.mjs --config server/wrangler.staging.jsonc
 
   staging_acceptance:
     if: needs.staging.outputs.deployed == 'true'
@@ -626,9 +632,11 @@ jobs:
       manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
     secrets: inherit
 
+  # After acceptance: its credential renewal (wrangler secret bulk) replaces the Worker version,
+  # and acceptance checks the live source commit the deploy set
   staging_mcp_qualification:
     if: needs.staging.outputs.deployed == 'true'
-    needs: [staging, artifacts]
+    needs: [staging, artifacts, staging_acceptance]
     uses: ./.github/workflows/plugin-qualification.yml
     with:
       environment: staging
@@ -639,6 +647,7 @@ jobs:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.PRODUCTION_READY == 'true' && needs.check.outputs.storage_schema != '' && vars.PRODUCTION_STORAGE_SCHEMA == needs.check.outputs.storage_schema
     needs: [check, staging_acceptance, staging_mcp_qualification, native-owner, artifacts, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 150
     environment: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -688,13 +697,17 @@ jobs:
         run: >-
           node scripts/deploy-config.mjs server/wrangler.production.jsonc
           && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
-          --var "SERVICE_SOURCE_COMMIT:$TENDRILLER_EXPECTED_SOURCE_COMMIT"
-          --var "SERVICE_COMPOSITION_ID:$TENDRILLER_EXPECTED_COMPOSITION_ID"
       # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # Resumable: a re-run asks the host what it still lacks and sends only that
       - if: steps.current.outputs.current == 'true'
+        timeout-minutes: 120
         run: node scripts/fill-shared-images.mjs https://tendriller.dev
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/check-deployment.mjs https://tendriller.dev --assistant
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
+      # After staging's acceptance and MCP qualification of this build: open a fresh accounts
+      # database once its checks pass; a pause made since stays (scripts/open-creation.mjs)
+      - if: steps.current.outputs.current == 'true'
+        run: node scripts/open-creation.mjs --config server/wrangler.production.jsonc

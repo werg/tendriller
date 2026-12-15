@@ -91,8 +91,11 @@ Intentional unpublished branch previews use their separate workflow.
 
 The deployment jobs also run `check-deployment-artifacts.mjs`: the checkout must still be
 clean, its engine archive and served starter must match the prepared hashes,
-and the served runtime bytes must match their manifest. Wrangler then receives
-`SERVICE_SOURCE_COMMIT` and `SERVICE_COMPOSITION_ID` as public deployment metadata.
+and the served runtime bytes must match their manifest. `scripts/deploy-config.mjs`
+then writes `SERVICE_SOURCE_COMMIT` and `SERVICE_COMPOSITION_ID` from the build's
+`dist/manifest.json` into the generated deploy config's `vars` (checked against the
+expected values), so every deploy of that config carries them as public deployment
+metadata; a `wrangler deploy --var` would carry them only for the one command.
 Readiness and MCP discovery report these as `build.sourceCommit` and
 `build.compositionId`; an absent or invalid setting is explicitly `null`.
 
