@@ -241,7 +241,11 @@ test.describe('Unified Log Service E2E (Cloudflare Worker DO + Node 24+ Fallback
       expect(res.bobTeamCount).toBe(2);
       expect(res.proofValid).toBe(true);
     } finally {
-      await new Promise<void>(r => appSrv.close(() => r()));
+      // The page is still open: Chromium may hold a spare connection it never sent on, which
+      // close() alone waits on until the page closes (after this test's timeout)
+      const closed = new Promise<void>(r => appSrv.close(() => r()));
+      appSrv.closeAllConnections();
+      await closed;
       await nodeSrv.close();
     }
   });

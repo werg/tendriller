@@ -359,6 +359,12 @@ export async function createNodeLogServiceServer(options = {}) {
     }
   });
   const signals = serveSignalSockets(server, service.host);
+  // Connections no request has arrived on (a browser opens spare ones ahead of need). Node's
+  // close() keeps waiting on them, and stops the headers timeout that would end them, so a close
+  // with one open hung until the client left; close() ends them.
+  const unused = new Set();
+  server.on('connection', socket => { unused.add(socket); socket.once('close', () => unused.delete(socket)); });
+  server.on('request', req => unused.delete(req.socket));
   await new Promise((resolve, reject) => {
     const onError = err => { server.off('listening', onListen); reject(err); };
     const onListen = () => { server.off('error', onError); resolve(); };
@@ -374,8 +380,10 @@ export async function createNodeLogServiceServer(options = {}) {
     host: service.host,
     close: () => new Promise(resolve => {
       signals.closeAll();
+      server.close(() => { try { service.close(); } finally { resolve(); } });
+      // After close(): no connection is taken after the ones ended here
+      for (const socket of unused) if (socket.bytesRead === 0) socket.destroy();
       server.closeIdleConnections?.();
-      server.close(() => { service.close(); resolve(); });
     }),
   };
 }
