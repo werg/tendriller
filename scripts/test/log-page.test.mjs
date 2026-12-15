@@ -788,3 +788,30 @@ test('only the creator can defer page bindings into the OS batch and a retry fin
   assert.equal(retry.initialBindings, undefined);
   assert.ok(registersOf(retry.app).bindings.has('notes'));
 });
+
+test('browser creator uses the page clock and keys its device without separate profile pulls', async t => {
+  const host = pageHost(), store = new MemoryBytesStore(), calls = [];
+  const local = host.fetchAs('acct:owner');
+  const options = { base: BASE, store, imports, topics, privateLog:true, syncIntervalMs:0, builtins:createBuiltinRuntime(),
+    fetch: async (url, init) => {
+      const method = new URL(url).pathname.split('/').at(-1);
+      calls.push(method);
+      const response = await local(url, init);
+      return method === 'page' && !host.logId
+        ? Response.json({ ...await response.json(), creatorProfile:true, nowMs:Date.now(), name:{confirmed:'Owner'} })
+        : response;
+    },
+  };
+  const first = await openLogPage(options);
+  t.after(() => first.app.close());
+  await first.background;
+  assert.equal(first.app.members().find(member => member.principalHex === first.app.publicKeyHex)?.displayName, 'Owner');
+  assert.ok(registersOf(first.app).wrapKeys.has(first.app.publicKeyHex));
+  assert.equal(calls.filter(method => method === 'boot').length, 1, calls.join(', '));
+  assert.deepEqual(calls.filter(method => method === 'info' || method === 'pullAfter'), []);
+  await first.app.close();
+  const next = await openLogPage(options);
+  t.after(() => next.app.close());
+  assert.equal(next.created, false);
+  assert.ok(registersOf(next.app).wrapKeys.has(next.app.publicKeyHex));
+});

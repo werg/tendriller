@@ -1290,9 +1290,18 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (logId !== null) {
       try { genesisWire = encodeLogWire(await logServiceHost(tendril).service.genesisOf(logId)); } catch { /* restoreLogId / missing store handled downstream */ }
     }
+    const owner = principal?.role === 'owner';
+    const [name, homeInbox, home, rosterLogId, centralAccess] = await Promise.all([
+      principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
+      owner ? ownerHomeInbox(tendril) : null,
+      owner ? homeOfPage(tendril).catch(() => null) : null,
+      owner ? rosterLogIdOfPage(tendril).catch(() => null) : null,
+      owner ? centralAccessOffer(tendril) : null,
+    ]);
     return json({
       logId,
       ...(genesisWire !== null ? { genesisWire } : {}),
+      ...(owner && logId === null ? { creatorProfile:true, nowMs:Date.now() } : {}),
       // The log the host lost: a device that holds its history restores it (session/log-page.mjs)
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
       // The log its administrators deleted last: a device that kept it does not bring it back
@@ -1302,20 +1311,20 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       accountId: principal?.accountId ?? null,
       role: principal?.role ?? null,
       // The name the signed-in person shows here (page-names.ts): joins carry it, the name line offers it
-      ...(principal?.accountId ? { name: await pageNameInfo(tendril, principal.accountId).catch(() => null) } : {}),
+      ...(principal?.accountId ? { name } : {}),
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
       ...(principal?.role === 'guest' && inviteOfLink(tendril, principal.linkId) ? { invite: inviteOfLink(tendril, principal.linkId) } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
-      ...(principal?.role === 'owner' ? { homeInbox: await ownerHomeInbox(tendril) } : {}),
+      ...(principal?.role === 'owner' ? { homeInbox } : {}),
       // The Home log whose list of people the page follows (session/log-home-delegation.mjs): the
       // owner's Personal Home, or for a team's page the team's Home
-      ...(principal?.role === 'owner' ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
+      ...(principal?.role === 'owner' ? { homeLogId: home?.logId ?? null } : {}),
       // The team's roster log (team-roster.ts), on a team's page or its Home: followed like Home's list
-      ...(principal?.role === 'owner' ? { rosterLogId: await rosterLogIdOfPage(tendril).catch(() => null) } : {}),
+      ...(principal?.role === 'owner' ? { rosterLogId } : {}),
       // The host's central-access keyring (null: off, paranoid or a public page), which the owner's device admits
-      ...(principal?.role === 'owner' ? { centralAccess: await centralAccessOffer(tendril) } : {}),
+      ...(principal?.role === 'owner' ? { centralAccess } : {}),
       ...(principal?.role === 'owner' ? openerHints(tendril) : {}),
     });
   }

@@ -645,12 +645,11 @@ export async function openLogPage({
       ...policies.map(p => ({ group: p.group, key: generateEpochKey() })),
     ];
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
-    // The agent's fresh page response already supplies the service clock
-    // and issuer needed to date the genesis. Older hosts expose them via info.
+    // Use the service's clock from the fresh page lookup for both browser and agent opens.
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
-    const opener = openLog ? { info, openLog } : host;
+    const opener = { info, openLog: openLog ?? (params => host.openLog(params)) };
     const initialAuthority = policies.flatMap(p => groupPolicyAssertions(p.group, p.policy));
     // A private page already signs its first key epoch. Include the same
     // device profile that boot and background name sync would otherwise send.
