@@ -4,7 +4,7 @@ import { ACTIONS, applyEntry, paramsStillValid } from './actions.mjs';
 import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs, pendingTabs } from './model.mjs';
 import { checkViewSafety, checkRevocation, checkMembership, compareSnapshots, snapshotDigest, createAppliedTracker, missingFrom, classifyMessages, INJECTED_FAULTS, checkFalseEmpty, checkHistoryWhilePending, leftoverLocalData } from './invariants.mjs';
 export { INJECTED_FAULTS };
-import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
+import { EXECUTORS, isConnectedAndReady, isLocallyReady, hasConnectedPeers, reloadRecovery, createRuntime, completeApprovals, entryUrl, watchPage, openTabOn, poll, readAgentRows, readTabRows, readTabState, readExcludedFacts, readLocalData, sample, waitReady } from './driver.mjs';
 import { summarizeRequests } from '../../scripts/harness/front-worker.mjs';
 import { uiMarker } from './environment.mjs';
 import { callPage, participantKey, readCallView, MEDIA_EXECUTORS } from './media.mjs';
@@ -281,8 +281,10 @@ export async function runChaos({ world, config, planner, replay, injectFault, lo
           return { transport, lastError, entries: perf.entries.slice(-60).map(e => ({ t: Math.round(e.t), name: e.name, ...(e.ms !== undefined ? { ms: Math.round(e.ms) } : {}), ...(e.detail?.error ? { error: e.detail.error } : {}) })) };
         }).catch(error => ({ error: String(error?.message ?? error).slice(0, 200) }));
         await page.reload({ timeout: 60_000 }).catch(() => {});
-        const recovered = await poll(() => readTabState(page), isLocallyReady, { timeoutMs: 60_000, intervalMs: 1_000 });
-        afterReload[id] = recovered.ok ? 'recovered' : { peer: recovered.value?.peer ?? null, data: recovered.value?.data ?? null };
+        // The heal expects every tab to link to a peer: a reloaded tab that is ready but links to
+        // nobody within the bound has not recovered
+        const recovered = await poll(() => readTabState(page), view => reloadRecovery(view).recovered, { timeoutMs: 60_000, intervalMs: 1_000 });
+        afterReload[id] = recovered.ok ? 'recovered' : reloadRecovery(recovered.value);
       }
       found.push({ invariant: 'not-stuck-connecting', deadlineMs: deadline, tabs: clip(last.notConnected), recoversOnReload: clip(afterReload), stuckTimeline, agentKeys });
     }
