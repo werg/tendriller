@@ -151,9 +151,9 @@ export function formatPhases(phases, { minShare = 0.02, minMs = 250 } = {}) {
     .map(p => `${p.name} ${(p.ms / 1000).toFixed(1)} s/${p.requests} req`).join('; ');
 }
 
-// Two fresh accounts took 52 requests each with the template already on
-// the host. Include untraced calls and allow six requests for timing variation.
-export const MAX_DESKTOP_REQUESTS = 58;
+// Two fresh accounts took 34 requests each with the template already on
+// the host. Include untraced calls and allow three requests for timing variation.
+export const MAX_DESKTOP_REQUESTS = 37;
 export function desktopRequestFailures(pages) {
   return pages.filter(page => !page.official &&
     (!Number.isSafeInteger(page.requests) || page.requests < 1 || page.requests > MAX_DESKTOP_REQUESTS));
