@@ -3,6 +3,7 @@ import { serviceSession } from "./auth";
 import { sessionCookieHeader } from "./local-auth";
 import { errorResponse, HttpError, readBody } from "../http";
 import { publicBase } from "../urls";
+import { storedFileObject } from "../shared-files";
 import { announceTeamRoster, bumpTeamRoster } from "../team-roster";
 
 type FileRow = { hash: string; size: number };
@@ -129,7 +130,7 @@ export async function accountData(req: Request, env: Env, url: URL): Promise<Res
             put(`${JSON.stringify({ ...row, ...meta }).slice(0, -1)},"files":[`);
             let firstFile = true;
             for (const file of stored_files) {
-              const object = await env.FILES.get(`t/${row.id}/files/${file.hash}`);
+              const object = await storedFileObject(env, row.id, file.hash);
               if (!object) throw new Error(`Missing file ${file.hash}`);
               const bytes = new Uint8Array(await object.arrayBuffer());
               const content = base64(bytes);

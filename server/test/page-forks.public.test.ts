@@ -5,6 +5,7 @@ import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { FORK_INTENT_TTL, FORK_INTENTS_PER_ACCOUNT, announceFork, announcedForks, handlePageForks } from '../src/page-forks';
+import { sharedFileKey } from '../src/shared-files';
 
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json() as T & { error?: { code?: string; message?: string } };
@@ -58,7 +59,7 @@ it('retains one owner allocation across retries, copies public UI only and refus
     }));
     expect(snapshot.mcp).toEqual([]);
     expect(snapshot.log).toBeNull(); // the copy's log is created by the target device
-    const config = JSON.parse(await (await env.FILES.get(`t/${allocated.id}/files/${snapshot.config!.hash}`))!.text());
+    const config = JSON.parse(await (await env.FILES.get(sharedFileKey(snapshot.config!.hash)))!.text());
     expect(config.applicationId).toBe(allocated.application.id);
     expect(config.optionalFeature).toBe('kept');
     expect(config.blueprint).toBeUndefined();

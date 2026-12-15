@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { createVersion, fileKey, listVersions, storeContent, type VersionFile } from "../src/files";
+import { createVersion, listVersions, storeContent, type VersionFile } from "../src/files";
+import { sharedFileKey } from "../src/shared-files";
 import { create, inDO } from "./helpers";
 
 function bytes(text: string): ArrayBuffer {
@@ -41,15 +42,15 @@ describe("Aggressive publication version GC and oldest-version pruning", () => {
       // Pruned versions' unique blobs (v1, v2) were immediately removed from stored_files AND R2
       expect(t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ?", hashes[0]!)).toBeNull();
       expect(t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ?", hashes[1]!)).toBeNull();
-      expect(await env.FILES.head(fileKey(t, hashes[0]!))).toBeNull();
-      expect(await env.FILES.head(fileKey(t, hashes[1]!))).toBeNull();
+      expect(await env.FILES.head(sharedFileKey(hashes[0]!))).toBeNull();
+      expect(await env.FILES.head(sharedFileKey(hashes[1]!))).toBeNull();
 
       // Retained versions (v3, v4, v5) and shared blob remain intact in stored_files & R2
       expect(t.db.one("SELECT status FROM stored_files WHERE hash = ?", sharedHash)).toEqual({ status: "ready" });
-      expect(await env.FILES.head(fileKey(t, sharedHash))).not.toBeNull();
+      expect(await env.FILES.head(sharedFileKey(sharedHash))).not.toBeNull();
       for (const kept of hashes.slice(2)) {
         expect(t.db.one("SELECT status FROM stored_files WHERE hash = ?", kept)).toEqual({ status: "ready" });
-        expect(await env.FILES.head(fileKey(t, kept))).not.toBeNull();
+        expect(await env.FILES.head(sharedFileKey(kept))).not.toBeNull();
       }
     });
   });
@@ -85,7 +86,7 @@ describe("Aggressive publication version GC and oldest-version pruning", () => {
 
       expect(listVersions(t).map((v) => v.version)).toEqual([3, 2]);
       expect(t.db.one("SELECT 1 AS x FROM stored_files WHERE hash = ?", v1.hash)).toBeNull();
-      expect(await env.FILES.head(fileKey(t, v1.hash))).toBeNull();
+      expect(await env.FILES.head(sharedFileKey(v1.hash))).toBeNull();
       expect(t.db.one("SELECT status FROM stored_files WHERE hash = ?", v3.hash)).toEqual({ status: "ready" });
 
       // A single upload that exceeds the cap even with only the current version retained still rejects cleanly with 413
