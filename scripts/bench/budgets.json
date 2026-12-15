@@ -164,7 +164,7 @@
       }
     },
     "large": {
-      "//": "memory (every scenario): hostHeapUsedAfterGcMiB and hostArrayBuffersAfterGcMiB are what the bench process retains after a full collection, from CI 49460500056 (a485e922) by the gate's rule, max(1.5x, +32 MiB) of the worst run. hostRssMiB is reported, not budgeted: it is the allocator's high-water mark and followed the bytes the HTTP/2 front carried (806-816 MiB there, failing the earlier RSS budgets of 803/810). The large page's ArrayBuffers (186 MiB) survive the collection while its contexts are open and are freed by cold-agent (23 MiB): what holds them is under attribution.",
+      "//": "memory (every scenario): hostHeapUsedAfterGcMiB and hostArrayBuffersAfterGcMiB are what the bench process retains after a full collection, from CI 49460500056 (a485e922) by the gate's rule, max(1.5x, +32 MiB) of the worst run. hostRssMiB is reported, not budgeted: it is the allocator's high-water mark and followed the bytes the HTTP/2 front carried (806-816 MiB there, failing the earlier RSS budgets of 803/810). The large page's ArrayBuffers (186 MiB there) were mostly Playwright's: a local heap snapshot found two thirds of them were the browsers' request bodies, kept by Playwright's server (then in the bench process) and by the owner profile's request records, freed when the pages closed (cold-agent, 23 MiB). The bench now runs Playwright's server in its own process and records no owner request, so these budgets are upper bounds until they are re-derived from a run with that change.",
       "optional": true,
       "fixture": {
         "ops": 2000,

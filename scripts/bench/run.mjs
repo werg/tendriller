@@ -179,7 +179,8 @@ try {
   // The owner's first browser creates each page's data (browser-first) and stays
   // online for the whole run as the member that admits every new device.
   log('bench: owner browser creates page data and seeds notes');
-  const owner = await profile({ label: 'owner', expected: 0 });
+  // No measurement reads the owner's requests; recording them would keep each seeding write's body in this process
+  const owner = await profile({ label: 'owner', expected: 0, recordRequests: false });
   await owner.context.addInitScript(captureSession);
   const ownerTabs = {};
   const seedSeq = await hostLog.seq();
@@ -455,6 +456,14 @@ setInterval(() => {
       transport: { before: transportBefore, after: await hostLog.transport() }, hostRoutes: aggregateRoutes(await hostLog.since(seq)) };
     log(`bench: converge remote median ${result.scenarios.converge.summary.remoteMs.median} ms`);
   });
+
+  // The warm profile's last scenario has run: close it, so no later measurement of this process
+  // carries its pages (the owner's tabs stay: later scenarios write and admit through them)
+  if (warm) {
+    await warm.fresh.context.close().catch(() => {});
+    if (profiles.includes(warm.fresh)) profiles.splice(profiles.indexOf(warm.fresh), 1);
+    warm = null;
+  }
 
   if (scenarios.includes('fresh-large')) await runScenario('fresh-large', async () => {
     const loads = [];
