@@ -3,7 +3,7 @@
 // - The Shared Terminal taking input from two browser tabs at once and converging in both
 // - Game of Life (the shared simulation `life`) converging across tabs, with a take-over from a
 //   sealed moment that a guest may start too
-// - The Pi agent as the proc-tree program: an O(1) CoW fork a guest may not make, a fork from a past
+// - The Pi agent as the proc-tree program: an O(1) CoW fork a guest makes too, a fork from a past
 //   step and a private copy promoted to the shared workspace
 // - Shared windows on the other tab's taskbar while maximizing stays local
 // The host's OS image fill (minutes on a loaded machine), the workspace and the deploy run once in
@@ -691,7 +691,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await lifeView(tabB).locator('[data-sim="live"]').click();
 
     mark('3b. The Pi agent is the proc-tree program');
-    // 3b. The Pi agent is the proc-tree program: an O(1) CoW fork of its process, which a guest may not make
+    // 3b. The Pi agent is the proc-tree program: an O(1) CoW fork of its process. On a page that
+    // collaborates by default, a guest who may type into a process may fork it too: its spawn takes the
+    // room's process permissions (roomProcessPermissions, 596751b6), which give guests fork with deliver.
     await launch(tabA, '#open-pi');
     const piWinA = tabA.locator('.wm-window.shared[data-app-name="pi"]').first();
     await piWinA.waitFor({ timeout: 60_000 });
@@ -702,18 +704,18 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await piWinA.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 15_000 });
     const forkButton = piWinB.locator('button[data-action="fork"]');
     const forkedWinB = tabB.locator(`.wm-window.shared[data-app-name="pi"]:not([data-pid="${origPid}"])`).first();
-    await forkButton.click();
-    await piWinB.locator('[data-process-fork-status]', {
-      hasText: 'Ask the page owner for writer access to fork this app.',
-    }).waitFor({ timeout: 30_000 });
-    assert.equal(await forkedWinB.count(), 0);
-
-    const bobKey = await tabB.evaluate(() => window.fixtureKey);
-    await tabA.evaluate(key => window.fixtureAdmit(key), bobKey);
-    await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
+    assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
     await forkButton.click();
     await forkedWinB.waitFor({ timeout: 60_000 });
     await forkedWinB.locator('.cterm-screen', { hasText: 'model:alpha' }).waitFor({ state: 'attached', timeout: 60_000 });
+    // Ada sees the guest's fork, then makes Bob a writer (3c takes over as one).
+    // TODO(DX19, a71584c8e536795f1): a guest write is lost when its author is admitted before it reaches
+    // the host (the fork vanished from both tabs and from history, wm11/wm13). Once that Chronolog fix
+    // lands, add the immediate variant: admit Bob before his fork reaches the host; the fork must survive.
+    await tabA.locator(`.wm-window.shared[data-app-name="pi"]:not([data-pid="${origPid}"])`).first().waitFor({ timeout: 60_000 });
+    const bobKey = await tabB.evaluate(() => window.fixtureKey);
+    await tabA.evaluate(key => window.fixtureAdmit(key), bobKey);
+    await tabB.waitForFunction(() => window.fixtureWriter(), null, { timeout: 60_000 });
 
     // Change the FORKED agent's model -> the fork says beta while the original keeps alpha
     await piModel(tabB, forkedWinB, 'beta');
@@ -758,8 +760,12 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeEnabled({ timeout: 30_000 });
     await lifeView(tabB).locator('[data-sim="takeover"]').click();
     const lifeCopy = `.wm-window.shared[data-app-name="life"]:not([data-win-id="${simWindows.life}"]) .sim-view`;
+    // Ada did not open Bob's copy: it shows her a summary until she chooses Open (observed-window.mjs, 905dc494)
+    await tabA.locator(`.wm-window.shared[data-app-name="life"]:not([data-win-id="${simWindows.life}"]) [data-action="open-observed"]`).click({ timeout: 60_000 });
     for (const tab of [tabA, tabB]) await lifeGeneration(tab, lifeCopy, before + 1);
     await lifeView(tabB).locator('[data-sim="live"]').click();
+    // Opening the copy put it on Ada's stage (two windows at most): her taskbar brings the original back
+    await tabA.locator(`.wtab[data-tab-win-id="${simWindows.life}"]`).click();
     await lifeView(tabA).locator('[data-sim="step"]').click();
     await lifeGeneration(tabB, life, before + 2);
     await lifeGeneration(tabB, lifeCopy, before + 1);
