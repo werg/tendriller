@@ -3,7 +3,7 @@
 // roots; an unchanged install reuses them.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,20 +11,34 @@ import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 
 const { releaseSharedRoots } = await import('../lib/os-images.mjs');
 
+/**
+ * A workspace with this checkout's wasm-os (its files copied, so it resolves packages from here),
+ * and `companions` of tools, apps and peer-session linked beside it. Returns its @chronolog directory.
+ */
+function workspace(directory, companions = ['wasm-os-tools', 'wasm-os-apps', 'peer-session']) {
+  const modules = join(directory, 'node_modules'), chronolog = join(modules, '@chronolog');
+  mkdirSync(chronolog, { recursive: true });
+  const source = resolveWasmOsDir();
+  cpSync(join(source, 'src'), join(chronolog, 'wasm-os/src'), { recursive: true });
+  cpSync(join(source, 'package.json'), join(chronolog, 'wasm-os/package.json'));
+  cpSync(join(source, 'artifacts'), join(chronolog, 'wasm-os/artifacts'), { recursive: true });
+  for (const name of companions) symlinkSync(join(source, '..', name), join(chronolog, name));
+  for (const name of readdirSync(join(source, '../../'))) if (name !== '@chronolog' && name !== '.bin') symlinkSync(join(source, '../..', name), join(modules, name));
+  return chronolog;
+}
+
+/** Run `fn` with TENDRIL_SANDBOX_ROOT at `dir`, then put it back. */
+async function withSandboxRoot(dir, fn) {
+  const saved = process.env.TENDRIL_SANDBOX_ROOT;
+  process.env.TENDRIL_SANDBOX_ROOT = dir;
+  try { return await fn(); } finally { if (saved === undefined) delete process.env.TENDRIL_SANDBOX_ROOT; else process.env.TENDRIL_SANDBOX_ROOT = saved; }
+}
+
 test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, and an unchanged install reuses them', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'os-images-cache-'));
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
   try {
-    // A workspace with this checkout's wasm-os, tools and apps, and an image package installed
-    // from a tarball the lockfile names by path (its integrity never changes here)
-    const modules = join(directory, 'node_modules'), chronolog = join(modules, '@chronolog');
-    mkdirSync(chronolog, { recursive: true });
-    const source = resolveWasmOsDir();
-    cpSync(join(source, 'src'), join(chronolog, 'wasm-os/src'), { recursive: true });
-    cpSync(join(source, 'package.json'), join(chronolog, 'wasm-os/package.json'));
-    cpSync(join(source, 'artifacts'), join(chronolog, 'wasm-os/artifacts'), { recursive: true });
-    for (const name of ['wasm-os-tools', 'wasm-os-apps', 'peer-session']) symlinkSync(join(source, '..', name), join(chronolog, name));
-    for (const name of readdirSync(join(source, '../../'))) if (name !== '@chronolog' && name !== '.bin') symlinkSync(join(source, '../..', name), join(modules, name));
+    const chronolog = workspace(directory);
     const lock = { lockfileVersion: 3, packages: { 'node_modules/@chronolog/wasm-os-nixpkgs': { resolved: 'file:image.tgz', integrity: 'sha512-unchanged' } } };
     writeFileSync(join(directory, 'package-lock.json'), JSON.stringify(lock));
 
@@ -48,8 +62,8 @@ test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, 
 
     let computed = 0;
     const compute = roots => async () => { computed++; return roots; };
-    const first = { osImages: ['a1'.repeat(32)], kitContent: ['c1'.repeat(32)] };
-    const second = { osImages: ['a2'.repeat(32)], kitContent: ['c1'.repeat(32)] };
+    const first = { osImages: ['a1'.repeat(32), 'b1'.repeat(32)], kitContent: ['c1'.repeat(32)] };
+    const second = { osImages: ['a2'.repeat(32), 'b2'.repeat(32)], kitContent: ['c1'.repeat(32)] };
 
     install('version one');
     assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(first) }), first);
@@ -66,6 +80,40 @@ test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, 
     assert.equal(computed, 2);
   } finally {
     if (saved === undefined) delete process.env.TENDRIL_SANDBOX_ROOT; else process.env.TENDRIL_SANDBOX_ROOT = saved;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a build whose installed wasm-os cannot compute the image roots, or that has no tools or apps, fails naming the cause and caches nothing', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'os-images-stale-'));
+  try {
+    // A stale install: a wasm-os older than the release's, without osImageRoot
+    const stale = join(directory, 'stale');
+    const chronolog = workspace(stale);
+    writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), 'export const PREINSTALLED_DIR = null;\n');
+    await withSandboxRoot(join(chronolog, 'wasm-os'), () => assert.rejects(releaseSharedRoots(stale),
+      error => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /has no osImageRoot/u.test(error.message) && /run npm ci/u.test(error.message)));
+    assert.equal(existsSync(join(stale, '.cache/os-images.json')), false, 'nothing is cached');
+
+    // Images, but no tools or apps installed: no kit content root
+    const bare = join(directory, 'bare');
+    const without = workspace(bare, ['peer-session']);
+    writeFileSync(join(without, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
+export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas:sha256-' + (exceptions ? 'e' : 'b').repeat(64) }; }\n`);
+    await withSandboxRoot(join(without, 'wasm-os'), () => assert.rejects(releaseSharedRoots(bare),
+      error => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /no kit content root/u.test(error.message) && /run npm ci/u.test(error.message)));
+    assert.equal(existsSync(join(bare, '.cache/os-images.json')), false, 'nothing is cached');
+
+    // A cache an older build wrote with empty lists is computed again, and refused
+    await withSandboxRoot(join(chronolog, 'wasm-os'), async () => {
+      const { sharedRootsInputs } = await import('../lib/os-images.mjs');
+      mkdirSync(join(stale, '.cache'));
+      writeFileSync(join(stale, '.cache/os-images.json'), JSON.stringify({ key: await sharedRootsInputs(), osImages: [], kitContent: [] }));
+      await assert.rejects(releaseSharedRoots(stale), /SHARED_ROOTS_UNAVAILABLE/u);
+      // An incomplete computation is refused too
+      await assert.rejects(releaseSharedRoots(stale, { compute: async () => ({ osImages: [], kitContent: ['c'.repeat(64)] }) }), /incomplete roots/u);
+    });
+  } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 });
