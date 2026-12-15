@@ -38,7 +38,7 @@ async function connect() {
     session = attachment.session;
     session.onStatus(status => { canAuthor = status.canAuthor; const node = $('#connection-status'); node.dataset.ready = status.canAuthor ? 'author' : ''; node.textContent = `${status.canAuthor ? 'Local signing and storage ready' : 'This browser is not admitted yet (see Devices and access)'} · ${status.connectedPeers} connected peers. Peer availability never gates saving.`; render(); });
     window.tendril.application.install(createApplicationBackend(session));
-    devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage });
+    devices = mountDevices({ root: $('#devices'), session, pageUrl: location.origin, storage });
     // Page options → An agent offers explicit owner opt-in for each linked OAuth client; nothing connects automatically.
     hostedMcp = enableHostedMcp({ runtime: window.tendril, session, label: 'Review checklist' });
     live = createLiveView(session, deriveChecklist, { onError: error => { $('#view-error').hidden = false; $('#view-error').textContent = `View not current: ${error.message}. The last snapshot is retained.`; } });

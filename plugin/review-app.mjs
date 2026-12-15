@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adoptWorkspace, workspaceKey } from '@tendriller/tools/workspace';
 import { definition, imports, topics } from './review-domain.mjs';
-import { createReviewPage, registerAgentThroughMcp } from './review-setup.mjs';
+import { createReviewPage, registerAgentThroughMcp, publicReviewConfiguration } from './review-setup.mjs';
 import * as local from './review-local.mjs';
 import { initializePageData } from './support/page-data.mjs';
 import { prepareHost } from './support/prepare-host.mjs';
@@ -55,12 +55,7 @@ if (mode === 'build') {
   await rm(output, { recursive: true, force: true });
   try {
     await mkdir(output);
-    await writeFile(new URL('configuration.json', output), JSON.stringify({
-      applicationId: context.page.applicationId,
-      page_url: context.page.pageUrl,
-      serviceOrigin: context.service,
-      pageId: context.page.id,
-    }, null, 2) + '\n');
+    await writeFile(new URL('configuration.json', output), JSON.stringify(publicReviewConfiguration(context.page), null, 2) + '\n');
     await copyFile(new URL('./review-index.html', import.meta.url), new URL('index.html', output));
     await build({
       absWorkingDir: root,
