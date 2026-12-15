@@ -15,3 +15,16 @@ export function accessFeedback(error, fallback = 'We could not confirm that chan
   if (/ROOT|root|MISMATCH|INVALID|digest|verification|verify|SEALED|POLICY/i.test(code)) return 'This request could not be verified. Ask for a new invitation or reopen the page from your Home.';
   return fallback;
 }
+
+/**
+ * What a new invite link lets whoever holds it do, plainly (the devices view's share control). A link
+ * that carries the page key (`carriesKeys`) reads the page with nobody else online; a public one
+ * does so for anyone who has it.
+ */
+export function inviteLinkHint(invite, binding) {
+  const again = ' This page won’t show it again.';
+  if (!invite?.carriesKeys) return binding?.kind === 'public' ? `Anyone with this link can join until it expires or you revoke it.${again}` : `Send it only to them: the link is the key.${again}`;
+  if (binding.kind === 'public') return `Anyone with this link can read this page, even when nobody else is online, until it expires or you revoke it.${again}`;
+  if (binding.kind === 'email') return `Only ${binding.email}, signed in, can use it. It opens the page even when nobody else is online.${again}`;
+  return `Whoever opens this link first can read this page, even when nobody else is online. Send it only to them.${again}`;
+}
