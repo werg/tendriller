@@ -28,7 +28,7 @@ import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { showInvite } from './invite.mjs';
 import { offerSeat } from './seat-invites.mjs';
 import './games-tour.mjs';
-import { mountObservedWindow, mountWhenShown, partOfWindow } from './observed-window.mjs';
+import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from './observed-window.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
@@ -626,9 +626,9 @@ const boot = async () => {
     if (focusInput) entry.controller?.focus?.();
   }
 
-  // Shared app windows this visitor chose to open here (a tab, Open, a link). Others show their
-  // latest signed step without loading the app (observed-window.mjs).
-  const openedHere = new Set();
+  // Shared app windows this visitor chose to open here (a tab, Open, a link), kept across reloads.
+  // Others show their latest signed step without loading the app (observed-window.mjs).
+  const openedHere = rememberedOpens({ storage: () => processStorage?.storage ?? null, viewer: () => session?.publicKeyHex ?? null });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   const partHere = win => partOfWindow(win, { opened: openedHere,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });

@@ -2,7 +2,7 @@
 // - A private shell on a native scratchpad branch, with no shared writes
 // - The Shared Terminal taking input from two browser tabs at once and converging in both
 // - Game of Life (the shared simulation `life`) converging across tabs, with a take-over from a
-//   sealed moment that only a writer may start
+//   sealed moment that a guest may start too
 // - The Pi agent as the proc-tree program: an O(1) CoW fork a guest may not make, a fork from a past
 //   step and a private copy promoted to the shared workspace
 // - Shared windows on the other tab's taskbar while maximizing stays local
@@ -668,6 +668,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     simWindows.life = await lifeWinA.getAttribute('data-win-id');
     const life = simSelector('life');
     const lifeView = tab => tab.locator(life);
+    // Bob did not open this window: it shows him a summary until he chooses Open (observed-window.mjs, 905dc494)
+    await tabB.locator(`.wm-window[data-win-id="${simWindows.life}"] [data-action="open-observed"]`).click({ timeout: 60_000 });
     await lifeView(tabB).waitFor({ timeout: 60_000 });
     await lifeView(tabA).locator('[data-seat="0"]').click();
     await lifeView(tabA).locator('[data-seat="0"]').filter({ hasText: 'Leave' }).waitFor({ timeout: 30_000 });
@@ -679,11 +681,13 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await lifeGeneration(tabA, life, before + 1);
     // Tab B renders the same generation
     await lifeGeneration(tabB, life, before + 1);
-    // A signed-in guest can watch and rewind the board. Taking over from a past moment needs writer access.
+    // A signed-in guest, not a writer, can watch and rewind the board and take over from a sealed
+    // moment: a take-over opens a new shared window, which the wm topic accepts from a guest within its
+    // window limit (domain.mjs launch with a source, 99a6f717), as the Desktop's canWrite offers it.
     assert.equal(await tabB.evaluate(() => window.fixtureWriter()), false);
     await lifeView(tabB).locator('[data-sim="rewind"]').click();
     await tabB.waitForFunction(at => document.querySelector(at)?.dataset.scrub, life, { timeout: 60_000 });
-    await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeDisabled();
+    await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeEnabled();
     await lifeView(tabB).locator('[data-sim="live"]').click();
 
     mark('3b. The Pi agent is the proc-tree program');
