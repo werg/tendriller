@@ -6,6 +6,13 @@
 import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
 import { openNativePage } from '../native-page.mjs';
 
+// A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
+// when no tracer is installed (every normal run, browsers included), else timed and nested by it.
+const traceSpan = (name, run) => {
+  const tracer = globalThis[Symbol.for('tendriller.trace')];
+  return tracer ? tracer.span(name, run) : run();
+};
+
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
@@ -37,7 +44,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
     throw Object.assign(Error('Retained initialized.json belongs to another page or signer; inspect it, nothing was replaced.'), { code: 'page_marker_mismatch' });
   }
-  const page = await context.host.request('/log/page', { signal: context.signal });
+  const page = await traceSpan('init:log-probe', () => context.host.request('/log/page', { signal: context.signal }));
   let created = false;
   let dataInitialized = typeof page?.logId === 'string';
   if (!browserFirst || dataInitialized) {
@@ -51,9 +58,11 @@ export async function initializePageData(context, { imports, topics, browserFirs
         throw Object.assign(Error(`The page log was created without groups ${missing.join(', ')}; key groups are fixed when a page log is created.`), { code: 'page_groups_fixed', groups: missing });
       }
       // The agent created the log, so it holds the owner role these settings need
-      if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
-      if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
-      if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
+      await traceSpan('init:settings', async () => {
+        if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
+        if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
+        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
+      });
       dataInitialized = true;
     } finally {
       await owner.close();

@@ -12,7 +12,14 @@
 //
 // The run fails when a page after the first sent more than --max-page-bytes request bytes
 // (default MAX_LATER_PAGE_BYTES).
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+//
+// Each page also records where its time went (`phases`, scripts/bench/phases.mjs): the CLI
+// processes run with scripts/bench/trace-preload.mjs, which records the phases the tools, kit and
+// SDK mark and every request the processes make, and each host request is put in the phase running
+// when the host got it. `pulls` groups the page's `pullAfter` requests by the process, phase and
+// code that made them, with how many came back empty. The raw trace is written next to --out
+// (`<out>.<slug>.trace.jsonl`).
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -21,6 +28,7 @@ import { createLocalDispatcher } from '../first-app-fixture.mjs';
 import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { aggregateRoutes } from './stats.mjs';
+import { formatPhases, phaseBreakdown, pullBreakdown, readTrace, untracedRoutes } from './phases.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 /** Request bytes a Desktop after the first may send: its log's facts and its own content, well under 1 MB. */
@@ -43,19 +51,33 @@ const directory = await mkdtemp(join(tmpdir(), 'tbc-'));
 let world;
 try {
   const pages = Array.from({ length: count }, (_, i) => ({ slug: `desktop-${i}`, template: 'desktop', browserFirst: false, access: 'write' }));
-  world = await prepareWorld({ root: measured, directory, port, pages, log, aroundPage: async (slug, service, work) => {
+  const tracePreload = join(import.meta.dirname, 'trace-preload.mjs');
+  world = await prepareWorld({ root: measured, directory, port, pages, log, tracePreload, aroundPage: async (slug, service, work) => {
     const hostLog = createHostLog(service);
+    const trace = join(directory, `trace-${slug}.jsonl`);
     const seq = await hostLog.seq(), started = Date.now();
-    const done = await work();
+    process.env.TENDRIL_BENCH_TRACE = trace;
+    let done;
+    try { done = await work(); } finally { delete process.env.TENDRIL_BENCH_TRACE; }
+    const ended = Date.now();
     const items = await hostLog.since(seq);
+    const records = await readTrace(trace);
+    await mkdir(resolve(outPath, '..'), { recursive: true });
+    await copyFile(trace, `${outPath.replace(/\.json$/u, '')}.${slug}.trace.jsonl`).catch(() => {});
     const image = items.filter(item => /\/shared-images(\/|$)|\/_tendril\/shared\//u.test(item.route ?? ''));
     const sample = {
-      slug, ms: Date.now() - started, requests: items.length, requestBytes: sum(items, 'requestBytes'), responseBytes: sum(items, 'bytes'),
+      slug, ms: ended - started, requests: items.length, requestBytes: sum(items, 'requestBytes'), responseBytes: sum(items, 'bytes'),
       imageRequests: image.length, imageRequestBytes: sum(image, 'requestBytes'),
       routes: aggregateRoutes(items).slice(0, 10).map(({ endpoint, count, bytes, requestBytes }) => ({ endpoint, count, bytes, requestBytes })),
+      phases: phaseBreakdown({ records, requests: items, start: started, end: ended }),
+      pulls: pullBreakdown({ records, start: started }),
+      tracedFetches: records.filter(r => r.type === 'fetch').length,
+      untraced: untracedRoutes({ records, requests: items }),
     };
     result.pages.push(sample);
     log(`${slug}: ${sample.requests} requests, ${(sample.requestBytes / 1e6).toFixed(2)} MB sent (${(sample.imageRequestBytes / 1e6).toFixed(2)} MB to the shared image), ${sample.ms} ms`);
+    log(`${slug} phases: ${formatPhases(sample.phases)}`);
+    log(`${slug} pullAfter: ${sample.pulls.slice(0, 4).map(g => `${g.count} by ${g.step}${g.phase ? ' › ' + g.phase : ''} (${g.caller.slice(0, 3).join(' < ') || '?'}): ${g.empty} empty, ${g.withEntries} with entries, ${g.distinctCursors} cursors, gap ${g.medianGapMs} ms`).join('; ') || 'none traced'}`);
     return done;
   } });
   result.fill = world.fill;

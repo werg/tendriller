@@ -368,6 +368,18 @@ requests, request bytes, and the part that went to the shared OS image routes
 the run when a page after the first sends more than N bytes). `prepareWorld` fills the host
 whenever a page uses the desktop template, so `bench:desktop-os` gets a filled host too.
 
+Each page also says where its time went. The CLI processes run with `trace-preload.mjs`, which
+writes a trace (next to the result, `<out>.<slug>.trace.jsonl`) of the phases the tools, kit, SDK
+and Desktop setup mark (`traceSpan`: a plain call without the preload) and of every request the
+processes make, with the code that made it. `phases.mjs` puts each moment in the innermost phase
+running then (a marked span, else the CLI process: its startup, module loading and unmarked work,
+else the bench between processes) and each host request in the phase running when the host got it:
+`phases: [{ name, ms, totalMs, count, requests, bytes, sentBytes, receivedBytes }]`, where `ms` is
+exclusive (the phases add up to the page's time) and `totalMs` includes nested phases. `pulls`
+groups the page's `pullAfter` requests by process, phase and caller, with how many came back empty
+(no entries, nothing more: a poll that waited), the domains and cursors asked for and the median
+gap between them; `untraced` lists host requests no traced fetch made (WebSockets).
+
 `npm run bench:desktop-os` (`desktop-os.mjs`) publishes the desktop template in the same kind of
 world (created `--access write`, as the desktop e2e does: the owner claims it and the creating
 workspace agent runs to admit devices) and measures, per fresh owner device: the desktop's marks
