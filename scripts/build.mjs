@@ -18,6 +18,7 @@ import { runtimeManifest } from "./runtime-manifest.mjs";
 import { buildOnboardingAssets, TUTORIAL_FILES, tutorialSource } from "./onboarding.mjs";
 import { buildBootstrap } from "./build-bootstrap.mjs";
 import { buildReleaseChangelog } from "./release-changelog.mjs";
+import { addRuntimeOutputs, runtimeBootClosure } from "./lib/runtime-boot.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const out = join(root, "server/public");
@@ -60,9 +61,10 @@ export async function buildPublicArtifacts() {
   rmSync(kit, { recursive: true, force: true });
   mkdirSync(assets, { recursive: true }); mkdirSync(sdk, { recursive: true }); mkdirSync(kit, { recursive: true });
   const common = { bundle: true, format: "iife", target: "es2022", minify: !watching && !process.env.NO_MINIFY, sourcemap: watching ? "inline" : false, logLevel: "warning" };
-  const graphs = {};
+  const graphs = {}, bootGraph = {};
   for (const [source, target, format] of [["runtime/src/index.ts", "tendril.js", "iife"], ["runtime/src/kernel.ts", "kernel.mjs", "esm"], ["runtime/src/sw.ts", "sw.js", "iife"], ["runtime/src/voice/index.ts", "voice.mjs", "esm"], ["runtime/src/voice/worker.ts", "voice-worker.js", "iife"], ["runtime/src/voice/pcm-worklet.ts", "voice-pcm-worklet.js", "iife"]]) {
     const result = await build({ ...common, format, entryPoints: [join(root, source)], outfile: join(assets, target), metafile: true });
+    addRuntimeOutputs(bootGraph, result.metafile, { assets });
     const inputs = Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort();
     graphs[target] = { inputs, bytes: readFileSync(join(assets, target)).length, gzip: gzipSync(readFileSync(join(assets, target))).length };
   }
@@ -72,6 +74,7 @@ export async function buildPublicArtifacts() {
   {
     const result = await build({ ...common, format: "esm", stdin: { contents: "export { verifyBroadcastSignature } from './contract/broadcasts.mjs';", resolveDir: root, loader: "js" },
       outfile: join(assets, "broadcast-verify.mjs"), metafile: true });
+    addRuntimeOutputs(bootGraph, result.metafile, { assets });
     graphs["broadcast-verify.mjs"] = { inputs: Object.keys(result.metafile.inputs).map(path => relative(root, join(process.cwd(), path)).replaceAll("\\", "/")).sort(), bytes: readFileSync(join(assets, "broadcast-verify.mjs")).length, gzip: gzipSync(readFileSync(join(assets, "broadcast-verify.mjs"))).length };
   }
   writeJson(join(runtime, "inputs.json"), graphs["kernel.mjs"].inputs);
@@ -87,7 +90,10 @@ export async function buildPublicArtifacts() {
     copyFileSync(join(root, "docs/assets", source), join(assets, "brand", target));
   const resources = RUNTIME_RESOURCES.map(({url,sha256,type}) => ({url,sha256,type}));
   writeJson(join(assets, "resources.json"), { features: RUNTIME_FEATURES, resources });
-  const entries = filesUnder(assets).map(path => { const data = readFileSync(path); return { path: relative(assets, path).replaceAll("\\", "/"), sha256: sha256(data), size: data.length, type: contentType(path), preload: ["tendril.js", "sw.js"].includes(relative(assets, path).replaceAll("\\", "/")) }; });
+  // What a page's boot loads of the runtime, by the build's own graph from what the host injects
+  // into every page and the Service Worker: the Service Worker saves these with each release
+  const boot = runtimeBootClosure(bootGraph, ["tendril.js", "sw.js"]);
+  const entries = filesUnder(assets).map(path => { const data = readFileSync(path); return { path: relative(assets, path).replaceAll("\\", "/"), sha256: sha256(data), size: data.length, type: contentType(path), preload: boot.has(relative(assets, path).replaceAll("\\", "/")) }; });
   const manifest = runtimeManifest({ version: CORE_RELEASE, contract: CONTRACT_VERSION, assets: entries, resources });
   const { id } = manifest;
   writeJson(join(assets, "manifest.json"), manifest);

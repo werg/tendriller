@@ -95,6 +95,39 @@ test('open tabs keep the code graph of their release; reloads open the latest; a
   await context.setOffline(false);
 });
 
+test('a release counts as saved only with its whole boot closure, a file its boot reads that would otherwise wait for first use included', async ({ page, context }) => {
+  // The build's boot hints name what the boot opens: here a JSON configuration, which the Service
+  // Worker otherwise leaves to first use (only core JSON is saved with a release)
+  const boot = (configuration: string) => ({ type: 'application/json', body: JSON.stringify({ format: 'tendriller-boot/v1', document: 'index.html', configuration, modules: ['app.js'] }) });
+  const fixture = mock.create({ noSw: false, html: '<h1 id="h">Page A</h1><script src="app.js"></script>' });
+  fixture.files['app.js'] = { type: 'text/javascript', body: "window.__app = 'A';" };
+  fixture.files['settings.json'] = { type: 'application/json', body: '{"release":"A"}' };
+  fixture.files['tendriller-boot.json'] = boot('settings.json');
+  await open(page, fixture); expect(await savedForOffline(page)).toBe('1');
+  const prepare = () => page.evaluate(() => new Promise<string>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = event => resolve(event.data?.status);
+    navigator.serviceWorker.controller!.postMessage({ t: 'publication_prepare' }, [channel.port2]);
+  }));
+  const saved = (version: number, path: string) => page.evaluate(async url => !!(await caches.match(url)), `${mock.url(fixture)}_publications/${version}/${path}`);
+  // A newer release: saving it saves its boot configuration too, so it opens offline
+  fixture.version = 2; fixture.html = '<h1 id="h">Page B</h1><script src="app.js"></script>';
+  fixture.files['app.js'] = { type: 'text/javascript', body: "window.__app = 'B';" };
+  fixture.files['settings.json'] = { type: 'application/json', body: '{"release":"B"}' };
+  expect(await prepare()).toBe('ready');
+  expect(await saved(2, 'settings.json')).toBe(true);
+  await context.setOffline(true);
+  expect(await page.evaluate(async url => (await fetch(url)).json(), `${mock.url(fixture)}_publications/2/settings.json`)).toEqual({ release: 'B' });
+  await context.setOffline(false);
+  // A release whose boot file cannot be downloaded is not saved: the switch then keeps the page as it is
+  fixture.version = 3;
+  fixture.files['settings.json'] = { type: 'application/json', body: '{"release":"C"}' };
+  mock.faults.set('_publications/3/settings.json', 1_000);
+  expect(await prepare()).toBe('error');
+  expect(await saved(3, 'settings.json')).toBe(false);
+  mock.faults.delete('_publications/3/settings.json');
+});
+
 test("the small utility observes active sensors without opening one and stops tracked use", async ({ page }) => {
   await page.addInitScript(() => {
     (window as any).mediaCalls = 0;

@@ -13,10 +13,11 @@ test.beforeAll(async () => { mock = new MockServer(); await mock.start(); });
 test.afterAll(async () => { await mock.stop(); });
 
 async function setupUpdates(page: Page, html = '<button id="outside">Outside</button>', pinned = false, gated = false) {
-  let stream!: WebSocketRoute;
+  let stream!: WebSocketRoute, latest = 1;
   await page.clock.install();
+  // A watch that reconnects (after time passes or the device was offline) hears the current release, as from the host
   await page.routeWebSocket('**/_tendril/publication-ready', route => {
-    stream = route; route.send(JSON.stringify({ type: 'publication', version: 1, current: 1 }));
+    stream = route; route.send(JSON.stringify({ type: 'publication', version: 1, current: latest }));
   });
   await page.goto(mock.origin);
   await page.setContent(html);
@@ -32,6 +33,7 @@ async function setupUpdates(page: Page, html = '<button id="outside">Outside</bu
   }, { origin: mock.origin, pinned, gated });
   await expect.poll(() => !!stream).toBe(true);
   return async (current: number) => {
+    latest = current;
     stream.send(JSON.stringify({ type: 'publication', version: 1, current }));
     await expect.poll(() => page.evaluate(() => (window as any).updates.updateAvailable)).toBe(current !== 1 && current !== 0);
   };
@@ -150,6 +152,64 @@ test('live stays on its release while the newer one cannot be saved (offline), a
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(2);
   await page.evaluate(() => (window as any).prepared(true));
+  await expect.poll(() => reloads(page)).toBe(1);
+});
+
+test('a save that does not answer within its bound is not a save: the page keeps its release and composer, and tries again', async ({ page }) => {
+  const notice = await setupUpdates(page, '<textarea id="composer"></textarea>', false, true);
+  const prepares = () => page.evaluate(() => (window as any).prepares);
+  const reasons = () => page.evaluate(() => (window as any).notices.at(-1)?.reasons);
+  await notice(2);
+  await expect.poll(prepares).toBe(1);
+  await page.evaluate(() => { const w = window as any; w.firstPrepared = w.prepared; });
+  // The Service Worker is still saving (queued behind another tab's save, or stalled) after 20 s
+  await page.clock.runFor(20_000);
+  await expect.poll(reasons).toEqual(['Waiting to save the new version on this device']);
+  expect(await reloads(page)).toBe(0);
+  // Its late answer does not switch
+  await page.evaluate(() => (window as any).firstPrepared(true));
+  await page.clock.runFor(1_000);
+  expect(await reloads(page)).toBe(0);
+  expect(await prepares()).toBe(1);
+  // 30 s on the page asks again; still not saved, so it stays
+  await page.clock.runFor(30_000);
+  await expect.poll(prepares).toBe(2);
+  await page.evaluate(() => (window as any).prepared(false));
+  await expect.poll(reasons).toEqual(['Waiting to save the new version on this device']);
+  expect(await reloads(page)).toBe(0);
+  // The composer takes a draft meanwhile; once it is cleared the switch asks again and goes ahead when saved
+  await page.locator('#composer').fill('still taking a draft');
+  await expect.poll(reasons).toEqual(['Unsaved text draft']);
+  await page.locator('#composer').fill('');
+  await expect.poll(prepares).toBe(3);
+  expect(await reloads(page)).toBe(0);
+  await page.evaluate(() => (window as any).prepared(true));
+  await expect.poll(() => reloads(page)).toBe(1);
+});
+
+test('offline, a switch no Service Worker could save does not reload; back online it does', async ({ page }) => {
+  const notice = await setupUpdates(page, '<textarea id="composer"></textarea>', false, true);
+  // The device's connectivity as the page sees it (the publication watch stays as it is)
+  await page.evaluate(() => { const w = window as any; w.online = true; Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => w.online }); });
+  await notice(2);
+  await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(1);
+  // The device goes offline while the switch runs, and nothing saved the release (no Service Worker)
+  await page.evaluate(() => { (window as any).online = false; window.dispatchEvent(new Event('offline')); });
+  await page.evaluate(() => (window as any).prepared());
+  await expect.poll(() => page.evaluate(() => (window as any).notices.at(-1)?.reasons)).toEqual(['Waiting to save the new version on this device']);
+  expect(await reloads(page)).toBe(0);
+  await page.locator('#composer').fill('kept while offline');
+  await page.locator('#composer').fill('');
+  // Any attempt while still offline stays on the release
+  await page.clock.runFor(30_000);
+  if (await page.evaluate(() => (window as any).prepares) > 1) await page.evaluate(() => (window as any).prepared());
+  await page.clock.runFor(1_000);
+  expect(await reloads(page)).toBe(0);
+  // Online again: the reload can reach the host
+  const asked = await page.evaluate(() => (window as any).prepares);
+  await page.evaluate(() => { (window as any).online = true; window.dispatchEvent(new Event('online')); });
+  await expect.poll(() => page.evaluate(() => (window as any).prepares)).toBe(asked + 1);
+  await page.evaluate(() => (window as any).prepared());
   await expect.poll(() => reloads(page)).toBe(1);
 });
 

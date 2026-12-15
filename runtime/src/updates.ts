@@ -162,14 +162,18 @@ const holdingStatus = (state: string) => state === "connected" ? "Your agent is 
   : state === "session_expired" ? "Your sign-in expired. Reload this page to sign in again."
   : "This page could not be opened. Select Check now to try again.";
 
-/** Asks the controlling Service Worker to save the selected release; resolves when it answers (or at once without one). */
-function prepareWithServiceWorker(): Promise<boolean> {
+/**
+ * Asks the controlling Service Worker to save the selected release, its whole boot closure
+ * included; resolves with its answer: true saved, false not. Without a Service Worker nothing can
+ * save it (undefined): the reload then needs the network.
+ */
+function prepareWithServiceWorker(): Promise<boolean | void> {
   const controller = typeof navigator === "undefined" ? null : navigator.serviceWorker?.controller ?? null;
-  if (!controller || typeof MessageChannel === "undefined") return Promise.resolve(true);
-  return new Promise<boolean>(resolve => {
+  if (!controller || typeof MessageChannel === "undefined") return Promise.resolve();
+  return new Promise<boolean | void>(resolve => {
     const channel = new MessageChannel();
     channel.port1.onmessage = event => { channel.port1.close(); resolve(event.data?.status === "ready"); };
-    try { controller.postMessage({ t: "publication_prepare" }, [channel.port2]); } catch { resolve(true); }
+    try { controller.postMessage({ t: "publication_prepare" }, [channel.port2]); } catch { resolve(); }
   });
 }
 
@@ -186,10 +190,12 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   /**
    * Saves the newer release on this device before the switch (default: the Service Worker saves
    * it). The page stays as usable as before while it runs; the reload then opens from the saved copy.
-   * `false`: it could not be saved (offline, the host failing), so the page stays on its release.
+   * `true`: saved. `false`: it could not be saved (offline, the host failing), so the page stays on
+   * its release. Nothing (undefined): there was nothing to save it with, so the page switches only
+   * while the device is online.
    */
   prepare?: () => Promise<boolean | void>;
-  /** How long a switch waits for `prepare` before it reloads anyway (default 20 s). */
+  /** How long a switch waits for `prepare`; past it the release counts as not saved (default 20 s). */
   prepareTimeoutMs?: number;
   onAgents?: (notice: AgentsRosterNotice) => void;
   onMcpSync?: (notice: McpSyncNotice) => void;
@@ -298,17 +304,20 @@ export function watchPublicationUpdates(cfg: TendrilConfig, options: {
   // The newer release is saved on this device first: until then the page keeps working on the
   // release it runs (a save, a draft), and the reload after it opens at once instead of downloading
   // the release while the composer is gone. Whatever started meanwhile (a typed draft) defers it.
-  // A release that could not be saved (offline, the host failing) is not switched to: a reload then
-  // would open a blank page or wait on the network. The page keeps its release and tries again when
-  // the device is back online, or after `PREPARE_RETRY_MS`.
+  // A release that could not be saved (offline, the host failing), or whose save did not answer
+  // within `prepareTimeoutMs`, is not switched to: a reload then would open a blank page or wait on
+  // the network. Nor is one nothing could save while the device is offline. The page keeps its
+  // release and tries again when the device is back online, or after `PREPARE_RETRY_MS`.
   let prepareRetry: ReturnType<typeof setTimeout> | undefined;
   const prepareThenReload = () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const bound = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), prepareTimeoutMs); });
-    void Promise.race([prepare().then(saved => saved !== false, () => false), bound]).then(saved => {
+    const bound = new Promise<"timeout">(resolve => { timer = setTimeout(() => resolve("timeout"), prepareTimeoutMs); });
+    const answer = prepare().then(saved => saved === true ? "saved" as const : saved === false ? "unsaved" as const : "unconfirmed" as const, () => "unsaved" as const);
+    void Promise.race([answer, bound]).then(outcome => {
       clearTimeout(timer);
       if (closed || available === null || options.pinned) { switching = false; return; }
-      if (!saved) {
+      const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+      if (outcome === "unsaved" || outcome === "timeout" || (outcome === "unconfirmed" && offline)) {
         switching = false;
         clearTimeout(prepareRetry);
         prepareRetry = setTimeout(attempt, PREPARE_RETRY_MS);
