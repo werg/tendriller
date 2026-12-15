@@ -337,6 +337,11 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     expect(verified.valid).toBe(true);
     expect(bundled!.payload.audiences).toEqual(["agents", "mcp"]);
 
+    const pinned = { ...env, OFFICIAL_RELEASE_CHANNEL_LOG_ID: 'a'.repeat(64),
+      OFFICIAL_RELEASE_CHANNEL_LOG_URL: 'https://releases.example/_tendril/log' } as Env;
+    const localOnly = await listActiveBroadcasts(pinned, { audience: 'agents' });
+    expect(localOnly.broadcasts.some(b => b.payload.id === releaseId)).toBe(false);
+
     // Dashboard feed must NOT contain deploy-driven feature broadcasts.
     const dashFeed = await (await req("/api/broadcasts?audience=dashboard", { anonymous: true })).json() as { broadcasts: SignedBroadcast[] };
     expect(dashFeed.broadcasts.some(b => b.payload.id === releaseId)).toBe(false);
@@ -350,4 +355,22 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     const afterRevoke = await (await req("/api/broadcasts?audience=agents", { anonymous: true })).json() as { broadcasts: SignedBroadcast[] };
     expect(afterRevoke.broadcasts.some(b => b.payload.id === releaseId)).toBe(false);
   });
+});
+
+it('a pinned host serves cached quorum advisories separately and refuses older cuts', async () => {
+  const { releaseChannelFixture } = await import('../../tools/cli/test/fixtures/release-channel.mjs');
+  const { refreshChannelNotices, channelNotices } = await import('../src/channel-notices');
+  const fixture = await releaseChannelFixture();
+  const host = { FILES: env.FILES, OFFICIAL_RELEASE_CHANNEL_LOG_ID: fixture.source.logId,
+    OFFICIAL_RELEASE_CHANNEL_LOG_URL: fixture.source.logUrl } as Env;
+  const entry = { id: 'release', title: 'Update', kind: 'upgrade', severity: 'info', audiences: ['mcp'] };
+  const old = await fixture.publish({ 'advisory/release': entry });
+  await refreshChannelNotices(host, fixture.fetch);
+  expect((await channelNotices(host, ['mcp']))?.active).toMatchObject([{ ...entry, provenance: 'channel-quorum' }]);
+  expect((await channelNotices(host, ['agents']))?.active).toEqual([]);
+  await fixture.publish({ 'advisory/release': { ...entry, revoked: true } });
+  await refreshChannelNotices(host, fixture.fetch);
+  fixture.serveAt(old.cutTimeMs);
+  await refreshChannelNotices(host, fixture.fetch);
+  expect((await channelNotices(host, ['mcp']))?.active).toEqual([]);
 });

@@ -932,20 +932,20 @@ function hasExplicitVersionMatch(match) {
  */
 // Pages one `tendril broadcasts` reads at most (the feed's listMax notices each)
 const BROADCAST_SYNC_PAGES = 20;
-export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, now = Date.now() } = {}) {
-  const client = await workspace.client();
+export async function syncWorkspaceBroadcasts(workspace, { signal, remote = true, all = false, now = Date.now(), versions: installedVersions } = {}) {
+  const client = remote ? await workspace.client() : null;
   const [versions, state] = await Promise.all([
-    detectWorkspaceVersions(workspace.root, workspace.config.kit),
+    installedVersions ?? detectWorkspaceVersions(workspace.root, workspace.config.kit),
     readBroadcastState(workspace),
   ]);
   let trustedKeys = state.trustedKeys;
   try {
-    const fetchedKeys = await client.broadcastKeys({ signal });
-    if (fetchedKeys.keys.length) trustedKeys = fetchedKeys.keys;
+    const fetchedKeys = await client?.broadcastKeys({ signal });
+    if (fetchedKeys?.keys.length) trustedKeys = fetchedKeys.keys;
   } catch { /* fall back to cached trusted keys */ }
   // The feed pages forward from the cursor: read pages until one comes back empty
-  const feed = { issuer: null, latest_seq: all ? 0 : (state.lastSeq ?? 0), verified: [], rejected: [] };
-  for (let page = 0; page < BROADCAST_SYNC_PAGES; page++) {
+  const feed = { issuer: client ? null : new URL(workspace.config.service).origin, latest_seq: all ? 0 : (state.lastSeq ?? 0), verified: [], rejected: [] };
+  for (let page = 0; client && page < BROADCAST_SYNC_PAGES; page++) {
     const next = await client.broadcasts({ audience: 'agents', since: feed.latest_seq, verifyKeys: trustedKeys, signal });
     feed.issuer = next.issuer;
     feed.verified.push(...next.verified);
@@ -973,6 +973,7 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, 
       const predatesWorkspace = baselineSeq > 0 && signed.payload.seq <= baselineSeq && !hasExplicitVersionMatch(signed.payload.match);
       return {
         ...signed.payload,
+        provenance: 'host-local',
         signed,
         signature: signed.signature,
         verified: true,
@@ -983,7 +984,7 @@ export async function syncWorkspaceBroadcasts(workspace, { signal, all = false, 
       };
     });
   const nextSeq = Math.max(state.lastSeq, feed.latest_seq);
-  await saveBroadcastState(workspace, {
+  if (remote) await saveBroadcastState(workspace, {
     lastSeq: nextSeq,
     baselineSeq,
     acknowledged: state.acknowledged,

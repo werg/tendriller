@@ -16,7 +16,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { listInstances, loadTemplate } from './templates.mjs';
 import { evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
-import { refreshReleaseAdvisories, sameAdvisorySource, workspaceReleaseChannel } from './release-channels.mjs';
+import { readReleaseAdvisoryCache, refreshReleaseAdvisories, workspaceReleaseChannel } from './release-channels.mjs';
 
 async function readJsonSafe(filePath) {
   if (!filePath) return null;
@@ -35,62 +35,61 @@ async function detectInstalledChronologVersion(workspace, versions) {
   return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
 }
 
-/**
- * Read cached advisories and stale-channel notices written after verification
- * (`.tendriller/agent/channel-advisories.json`) without making any network requests.
- */
-async function readChannelFollowerCache(workspace, { channelAdvisories, refreshChannel, versions, fetcher, signal }) {
-  let raw = channelAdvisories;
+/** Read release advisories and their cut separately from the service-signed host feed. */
+export async function workspaceReleaseAdvisories(workspace, {
+  channelAdvisories, refreshChannel = false, versions, fetcher, signal, audiences = ['agents', 'mcp'], now = Date.now(),
+} = {}) {
   let source;
   try { source = workspaceReleaseChannel(workspace); } catch {
-    return { advisories: [], staleChannels: [{ alias: 'release', viewName: 'channel/production', ageMs: 0, reason: 'release_channel_config' }] };
+    return { scope: 'release-channel', source: null, cut: null, active: [], all: [], stale: true,
+      staleChannels: [{ alias: 'release', viewName: 'channel/production', ageMs: 0, reason: 'release_channel_config' }] };
   }
-  if (!raw && workspace?.paths?.agent) {
-    if (source && refreshChannel) raw = await refreshReleaseAdvisories(workspace, { fetcher, signal }).catch(() => null);
-    raw ??= await readJsonSafe(join(workspace.paths.agent, 'channel-advisories.json'));
-    if (!source || !sameAdvisorySource(raw, source)) raw = null;
-  }
-  if (!raw || typeof raw !== 'object') return { advisories: [], staleChannels: [] };
-  const ack = new Set(Array.isArray(raw.acknowledged) ? raw.acknowledged : []);
-  const items = Array.isArray(raw.advisories) ? raw.advisories : (Array.isArray(raw) ? raw : []);
-  const advisories = [];
-  for (const item of items) {
-    if (!item || typeof item !== 'object' || item.revoked === true) continue;
-    const id = String(item.id ?? '');
-    if (!id || ack.has(id)) continue;
-    const match = evaluateBroadcastMatch({ ...item, expires_at: item.expiresAtMs, audiences: item.audiences ?? ['agents', 'mcp'] },
-      { audiences: ['agents', 'mcp'], versions });
-    if (!match.matched) continue;
-    const isRelevant = item.kind === 'upgrade'
-      || item.kind === 'security'
-      || item.severity === 'critical'
-      || item.severity === 'warning';
-    if (!isRelevant) continue;
-    advisories.push({
-      id,
+  if (!source && !channelAdvisories) return null;
+  let cache = channelAdvisories;
+  if (!cache && source && refreshChannel) cache = await refreshReleaseAdvisories(workspace, { fetcher, signal, now }).catch(() => null);
+  cache ??= await readReleaseAdvisoryCache(workspace, source);
+  const acknowledgedIds = new Set(Array.isArray(cache?.acknowledged) ? cache.acknowledged : []);
+  const authKind = cache?.cut?.authKind;
+  const provenance = authKind === 'quorum' ? 'channel-quorum' : authKind === 'observation' ? 'channel-observation' : 'release-channel';
+  const all = [];
+  for (const item of Array.isArray(cache?.advisories) ? cache.advisories : []) {
+    if (typeof item?.id !== 'string' || Number.isFinite(item.expiresAtMs) && item.expiresAtMs <= now) continue;
+    const match = evaluateBroadcastMatch({ ...item, audiences: item.audiences ?? ['agents', 'mcp'] }, { audiences, versions, now });
+    all.push({
+      id: item.id,
+      provenance,
+      seq: item.seq ?? null,
       kind: String(item.kind ?? 'upgrade'),
       severity: String(item.severity ?? 'info'),
-      title: String(item.title ?? item.summary ?? id),
+      title: String(item.title ?? item.summary ?? item.id),
+      summary: typeof item.summary === 'string' ? item.summary : '',
+      body: typeof item.body === 'string' ? item.body : '',
+      docsPath: typeof item.docsPath === 'string' ? item.docsPath : null,
       action: typeof item.action === 'string' && item.action.trim() ? item.action.trim() : null,
-      channel: typeof item.channel === 'string' ? item.channel : 'channel/production',
+      channel: cache?.source?.viewName ?? item.channel ?? 'channel/production',
+      expiresAtMs: item.expiresAtMs ?? null,
+      matched: match.matched,
+      acknowledged: acknowledgedIds.has(item.id),
+      revoked: item.revoked === true,
     });
   }
-  const staleChannels = Array.isArray(raw.staleChannels)
-    ? raw.staleChannels
-        .filter(s => s && typeof s === 'object' && typeof s.alias === 'string')
-        .map(s => ({
-          alias: s.alias,
-          viewName: typeof s.viewName === 'string' ? s.viewName : 'channel/production',
-          ageMs: Number.isFinite(s.ageMs) ? s.ageMs : 0,
-          nextAction: 'tendril status',
-        }))
+  const staleChannels = Array.isArray(cache?.staleChannels)
+    ? cache.staleChannels.filter(item => typeof item?.alias === 'string').map(item => ({ ...item, nextAction: 'tendril status' }))
     : [];
-  const cadence = source?.expectedCadenceMs ?? raw.source?.expectedCadenceMs;
-  const ageMs = Number.isSafeInteger(raw.cut?.cutTimeMs) ? Math.max(0, Date.now() - raw.cut.cutTimeMs) : 0;
+  const cadence = source?.expectedCadenceMs ?? cache?.source?.expectedCadenceMs;
+  const ageMs = Number.isSafeInteger(cache?.cut?.cutTimeMs) ? Math.max(0, now - cache.cut.cutTimeMs) : 0;
   if (Number.isFinite(cadence) && ageMs > cadence && staleChannels.length === 0) {
-    staleChannels.push({ alias: 'release', viewName: raw.source?.viewName ?? 'channel/production', ageMs, nextAction: 'tendril status' });
+    staleChannels.push({ alias: 'release', viewName: cache?.source?.viewName ?? 'channel/production', ageMs, nextAction: 'tendril status' });
   }
-  return { advisories, staleChannels };
+  return {
+    scope: 'release-channel',
+    source: cache?.source ?? (source ? { logId: source.logId, viewName: source.viewName ?? 'channel/production', authPolicy: source.authPolicy ?? 'quorum' } : null),
+    cut: cache?.cut ?? null,
+    all,
+    stale: staleChannels.length > 0,
+    active: all.filter(item => item.matched && !item.acknowledged && !item.revoked),
+    staleChannels,
+  };
 }
 
 async function detectTemplatesBehind(workspace) {
@@ -231,13 +230,15 @@ export async function collectUpgradeAdvisories(workspace, {
 } = {}) {
   const chronologVersion = await detectInstalledChronologVersion(workspace, versions);
   const [channelCache, templatesBehind, upstreamPages] = await Promise.all([
-    readChannelFollowerCache(workspace, { channelAdvisories, refreshChannel, versions: { ...versions, chronolog: chronologVersion }, fetcher, signal }),
+    workspaceReleaseAdvisories(workspace, { channelAdvisories, refreshChannel, versions: { ...versions, chronolog: chronologVersion }, fetcher, signal }),
     checkTemplates ? detectTemplatesBehind(workspace) : Promise.resolve([]),
     detectUpstreamPages(workspace, { checkUpstream, upstreamInspections, fetcher }),
   ]);
 
-  const advisories = channelCache.advisories;
-  const staleChannels = channelCache.staleChannels;
+  const advisories = (channelCache?.active ?? [])
+    .filter(item => item.kind === 'upgrade' || item.kind === 'security' || item.severity === 'critical' || item.severity === 'warning')
+    .map(({ id, kind, severity, title, action, channel }) => ({ id, kind, severity, title, action, channel }));
+  const staleChannels = channelCache?.staleChannels ?? [];
 
   const workspaceUpgrade = catchup?.stale
     ? {

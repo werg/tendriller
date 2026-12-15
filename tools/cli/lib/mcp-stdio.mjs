@@ -1,3 +1,4 @@
+import { RELEASE_ADVISORY_ID } from './release-channels.mjs';
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
 import { once } from 'node:events';
@@ -97,11 +98,12 @@ const TOOL_SPECS = [
   },
   {
     name: 'system_broadcasts',
-    description: 'Fetch and verify ML-DSA-65-signed system broadcasts (new capabilities, deprecations, dependency upgrades, security advisories, maintenance notices) matched against this workspace, or acknowledge a broadcast by id.',
+    description: 'Read verified host-local broadcasts and release-channel advisories for this workspace. The two feeds have separate provenance and acknowledgements.',
     inputSchema: {
       type: 'object',
       properties: {
-        acknowledgeId: { type: 'string', pattern: '^bc_[a-z2-7]{26}$', description: 'Optional broadcast id to mark acknowledged locally.' },
+        acknowledgeId: { type: 'string', pattern: '^bc_[a-z2-7]{26}$', description: 'Host broadcast ID to acknowledge locally.' },
+        acknowledgeAdvisoryId: { type: 'string', pattern: RELEASE_ADVISORY_ID.source, description: 'Release advisory ID to acknowledge locally.' },
       },
       additionalProperties: false,
     },
@@ -455,8 +457,14 @@ function validateArguments(name, args, tools) {
       throw invalid('Every command needs a name, input and stable operationId');
   };
   if (!GLOBAL_TOOLS.has(name) && (typeof args.page !== 'string' || !args.page.trim() || args.page.length > 64)) throw invalid('Supply the page slug or id');
-  if (name === 'system_broadcasts' && args.acknowledgeId !== undefined && (typeof args.acknowledgeId !== 'string' || !/^bc_[a-z2-7]{26}$/.test(args.acknowledgeId))) {
-    throw invalid('acknowledgeId must be a valid broadcast id (bc_...)');
+  if (name === 'system_broadcasts') {
+    if (args.acknowledgeId !== undefined && (typeof args.acknowledgeId !== 'string' || !/^bc_[a-z2-7]{26}$/.test(args.acknowledgeId))) {
+      throw invalid('acknowledgeId must be a valid broadcast id (bc_...)');
+    }
+    if (args.acknowledgeAdvisoryId !== undefined && (typeof args.acknowledgeAdvisoryId !== 'string' || !RELEASE_ADVISORY_ID.test(args.acknowledgeAdvisoryId))) {
+      throw invalid('acknowledgeAdvisoryId must be a valid release advisory ID');
+    }
+    if (args.acknowledgeId !== undefined && args.acknowledgeAdvisoryId !== undefined) throw invalid('Choose one acknowledgement');
   }
   if (name === 'platform_changelog') {
     if (args.since !== undefined && (typeof args.since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(args.since))) throw invalid('since must be YYYY-MM-DD');
@@ -532,11 +540,17 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       let instructions;
       if (typeof pages.broadcasts === 'function') {
         try {
-          const feed = await pages.broadcasts({ signal });
-          const active = Array.isArray(feed?.active) ? feed.active : [];
-          if (active.length) {
-            instructions = `Active signed Tendriller broadcasts (${active.length}): ${active.slice(0, 3).map(b => `[${b.kind}/${b.severity}] ${b.title}`).join('; ')}. Call system_broadcasts (or platform_changelog when returning to a fallow workspace) for full details.`;
-          }
+          const feed = await pages.broadcasts({ cached: true, signal });
+          const describe = (rows, label) => {
+            if (!Array.isArray(rows) || !rows.length) return null;
+            const titles = rows.slice(0, 3).map(row => String(row.title).replace(/\s+/gu, ' ').slice(0, 120));
+            return `${label} (${rows.length}) ${titles.join(', ')}.`;
+          };
+          const notices = [
+            describe(feed?.active, 'Host-local broadcasts'),
+            describe(feed?.releaseChannel?.active, 'Release channel advisories'),
+          ].filter(Boolean);
+          if (notices.length) instructions = notices.join(' ') + ' Call system_broadcasts for details.';
         } catch { /* non-fatal when offline */ }
       }
       return ok({
@@ -569,7 +583,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
       }
       if (name === 'system_broadcasts') {
         if (typeof pages.broadcasts !== 'function') return toolErr('broadcasts_unavailable', 'System broadcasts are not available in this context');
-        return toolOk(await pages.broadcasts({ ...(args.acknowledgeId ? { acknowledgeId: args.acknowledgeId } : {}), signal }));
+        return toolOk(await pages.broadcasts({ ...args, signal }));
       }
       if (name === 'platform_changelog') {
         if (typeof pages.changelog !== 'function') return toolErr('changelog_unavailable', 'Platform changelog is not available in this context');

@@ -1,6 +1,7 @@
 // Tendriller Worker entry: routes requests; the Tendril Durable Object owns all per-tendril logic.
 // First: install ML-DSA-65 before any module can sign.
 import "./mldsa65";
+import { refreshChannelNotices } from "./channel-notices";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { route } from "./router";
@@ -40,6 +41,7 @@ export default {
     return route(req, env, ctx);
   },
   scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): void {
+    ctx.waitUntil(refreshChannelNotices(env).catch(error => console.error("Release advisory refresh failed", error)));
     ctx.waitUntil(pruneDailyDoUsage(env));
     ctx.waitUntil(sweepSharedRoots(env).catch(error => console.error("Shared image retention sweep failed; the next one resumes it", error)));
     ctx.waitUntil(sweepSharedFiles(env).catch(error => console.error("Shared publication file sweep failed; the next one resumes it", error)));

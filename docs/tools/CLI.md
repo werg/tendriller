@@ -65,10 +65,16 @@ Use the selected connector service origin for every step. Before package acquisi
 defaults to production; an origin with a path, query, fragment or credentials is
 refused without echoing it.
 
-Inside a workspace, `tendril broadcasts` re-verifies every notice it holds and lists, under
-`active`, each verified, unacknowledged, unexpired notice with its full signed text, even when
-`tendril agent run`, a conversation bridge or `tendril status` fetched it first. `--all`
-refetches from sequence 0; only `tendril broadcasts --ack ID` acknowledges.
+Inside a workspace, `tendril broadcasts` lists verified, unacknowledged host notices in
+`active`. Use `--all` to fetch the host feed from sequence zero. A pinned workspace also
+returns release notices in `releaseChannel.active` with the source and cut that authorized them.
+Use `--ack ID` for a host notice and `--ack-advisory ID` for a channel advisory. Acknowledging
+a notice on one feed leaves the other feed unchanged.
+
+Local MCP clients can read the same feeds through `system_broadcasts`. Hosted MCP
+`get_broadcasts` reads the host's scheduled cache when its operator has configured a
+release log. Check `releaseChannel.stale` before relying on a hosted notice. On a pinned
+host, deploy-time changelog entries are excluded from the host broadcast feed.
 
 ## Upgrade, export, or re-enroll a workspace
 
