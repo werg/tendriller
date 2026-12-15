@@ -7,21 +7,24 @@
 //   its release admits it (`{ admitted, state }`, state null when the host has none of it).
 // - `GET /_tendril/shared/roots`: the image roots this host's release admits (`{ images }`).
 // - `POST /_tendril/shared/roots/<root>` (`put_shared_content`): send nodes of an admitted root's
-//   graph, parent before child, as frames `hash (32 bytes) | length (u32 BE) | node bytes`. The
-//   answer says what was stored, what was refused and which nodes the root still lacks. An empty
-//   body only asks. A root the release does not list is refused, so nothing else gets in.
+//   graph, the ones the last answer named missing, as frames `hash (32 bytes) | length (u32 BE) |
+//   node bytes`. The answer says what was stored, what was refused and which nodes the root still
+//   lacks (`?advance=0`: none, the call skips the walk). An empty body only asks. A root the release
+//   does not list is refused, so nothing else gets in.
 import type { Env } from './env';
 import { HttpError, errorResponse, json } from './http';
 import { assetResponse, immutableObject, type CacheContext } from './immutable-cache';
 import { requireWritesOpen } from './service-state';
 import {
-  SHARED_BATCH_NODES, SHARED_CAS_PREFIX, admitSharedRoot, advanceSharedRoot, putSharedNodes, releaseImageRoots,
-  serveSharedNode, sharedRoot,
+  SHARED_BATCH_NODES, admitSharedRoot, advanceSharedRoot, putSharedNodes, releaseImageRoots, serveSharedNode, sharedRoot,
 } from './shared-content';
+
+export { encodeSharedFrames } from './shared-content';
 import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 
 const NODE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+/** Bytes per upload call: the call holds its body and the pack it writes at once. */
+const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
 const HEADERS: Record<string, string> = {
   ...PUBLIC_CORS_HEADERS,
   'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
@@ -46,21 +49,8 @@ export function decodeSharedFrames(body: Uint8Array): { hash: string; bytes: Uin
     if (at + 36 > body.byteLength) throw new Error('frame');
     const length = view.getUint32(at + 32);
     if (at + 36 + length > body.byteLength) throw new Error('frame');
-    out.push({ hash: hex(body.subarray(at, at + 32)), bytes: body.slice(at + 36, at + 36 + length) });
+    out.push({ hash: hex(body.subarray(at, at + 32)), bytes: body.subarray(at + 36, at + 36 + length) });
     at += 36 + length;
-  }
-  return out;
-}
-
-export function encodeSharedFrames(nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[]): Uint8Array {
-  const out = new Uint8Array(nodes.reduce((n, node) => n + 36 + node.bytes.byteLength, 0));
-  const view = new DataView(out.buffer);
-  let at = 0;
-  for (const node of nodes) {
-    for (let i = 0; i < 32; i++) out[at + i] = parseInt(node.hash.slice(2 * i, 2 * i + 2), 16);
-    view.setUint32(at + 32, node.bytes.byteLength);
-    out.set(node.bytes, at + 36);
-    at += 36 + node.bytes.byteLength;
   }
   return out;
 }
@@ -78,7 +68,8 @@ export async function handleSharedContent(req: Request, env: Env, path: string, 
     if (req.method !== 'GET' && req.method !== 'HEAD') return errorResponse(405, 'method_not_allowed', 'Only GET, HEAD and OPTIONS.', undefined, NO_STORE);
     const hash = node[1]!;
     // A node of no live root (absent, or its image is being collected): the reader asks a peer
-    const object = await serveSharedNode(env, hash) ? await immutableObject(env, SHARED_CAS_PREFIX + hash, { head: req.method === 'HEAD', context }) : null;
+    const at = await serveSharedNode(env, hash);
+    const object = at === null ? null : await immutableObject(env, at.key, { head: req.method === 'HEAD', context, range: { offset: at.offset, length: at.length } });
     if (object === null) return errorResponse(404, 'shared_node_not_found', 'This host does not serve that node.', undefined, NO_STORE);
     const headers = new Headers(object.headers);
     headers.set('Content-Type', 'application/octet-stream');
@@ -99,7 +90,7 @@ export async function handleSharedContent(req: Request, env: Env, path: string, 
   if (body.byteLength > MAX_UPLOAD_BYTES) return errorResponse(413, 'shared_upload_too_large', `At most ${MAX_UPLOAD_BYTES} bytes per call.`, undefined, NO_STORE);
   let nodes: { hash: string; bytes: Uint8Array }[];
   try { nodes = decodeSharedFrames(body); } catch { return errorResponse(400, 'shared_frames_invalid', 'Expected frames of hash (32 bytes), length (u32 BE) and node bytes.', undefined, NO_STORE); }
-  try { return json(await sendSharedNodes(env, hash, nodes), 200, NO_STORE); }
+  try { return json(await sendSharedNodes(env, hash, nodes, { advance: new URL(req.url).searchParams.get('advance') !== '0' }), 200, NO_STORE); }
   catch (error) { if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message, undefined, NO_STORE); throw error; }
 }
 
@@ -109,11 +100,13 @@ export async function sharedRootStatus(env: Env, root: string): Promise<{ root: 
 }
 
 /** `put_shared_content`: take nodes of admitted `root` and say what it still lacks. */
-export async function sendSharedNodes(env: Env, root: string, nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[]) {
+export async function sendSharedNodes(env: Env, root: string, nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[], { advance = true } = {}) {
   if (!releaseImageRoots().has(root)) throw new HttpError(403, 'shared_root_not_admitted', 'This host\'s release does not admit that image. An operator admits an image with the release that ships it.');
   if (nodes.length > SHARED_BATCH_NODES) throw new HttpError(413, 'shared_upload_too_large', `At most ${SHARED_BATCH_NODES} nodes per call.`);
   await requireWritesOpen(env);
-  await admitSharedRoot(env, root);
+  const record = await admitSharedRoot(env, root);
   const put = await putSharedNodes(env, root, nodes);
+  // Calls in flight at once skip the walk (`advance=0`); the uploader then asks once
+  if (!advance) return { root, ...put, state: record.state, missing: [] };
   return { root, ...put, ...await advanceSharedRoot(env, root) };
 }

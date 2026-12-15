@@ -39,16 +39,17 @@ function fakeHost({ admitted, held = new Map(), answerNodes = 64 }) {
     held,
     async request(path, { method = 'GET', body } = {}) {
       requests.push({ path, method, nodes: body?.nodes?.length ?? 0 });
-      // The host refuses more than 64 nodes a call (server/src/shared-content.ts SHARED_BATCH_NODES)
-      assert.ok((body?.nodes?.length ?? 0) <= 64, `a call of ${body?.nodes?.length} nodes`);
+      // The host refuses more than 1024 nodes a call (server/src/shared-content.ts SHARED_BATCH_NODES)
+      assert.ok((body?.nodes?.length ?? 0) <= 1024, `a call of ${body?.nodes?.length} nodes`);
       if (path === '/shared-images') return { images: admitted.map(root => ({ root, admitted: true, state: status(root)?.length === 0 ? 'complete' : held.has(root) ? 'filling' : null })) };
       const root = /^\/shared-images\/([0-9a-f]{64})$/u.exec(path)?.[1];
       assert.ok(root && admitted.includes(root), `asked about an admitted root: ${path}`);
       if (!held.has(root)) held.set(root, undefined);
-      for (const node of body.nodes) held.set(node.hash, new Uint8Array(Buffer.from(node.bytes, 'base64')));
-      if (held.get(root) === undefined) return { state: 'filling', missing: [root] };
+      let stored = 0;
+      for (const node of body.nodes) { if (!(held.get(node.hash) instanceof Uint8Array)) stored++; held.set(node.hash, new Uint8Array(Buffer.from(node.bytes, 'base64'))); }
+      if (held.get(root) === undefined) return { stored, state: 'filling', missing: [root] };
       const missing = status(root);
-      return missing.length === 0 ? { state: 'complete', missing: [] } : { state: 'filling', missing: missing.slice(0, answerNodes) };
+      return missing.length === 0 ? { stored, state: 'complete', missing: [] } : { stored, state: 'filling', missing: missing.slice(0, answerNodes) };
     },
   };
 }
@@ -140,7 +141,7 @@ test('a host that holds its images whole, or lists none, is not filled and its i
   assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [] });
 });
 
-test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 64 MiB route', async () => {
+test('an image of large nodes goes up in calls the host takes: the setup under its 12 MB route, the fill under its 32 MiB route', async () => {
   const { fillSharedImage, FILL_BYTES } = await import('../fill-shared-images.mjs');
   const { UPLOAD_BYTES } = await import('../../docs/tutorial/shared/helpers/shared-os-image.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -162,11 +163,11 @@ test('an image of large nodes goes up in calls the host takes: the setup under i
   assert.ok(bodies.filter(size => size > 100).length > 1, 'the setup split the image over several calls');
   assert.ok(UPLOAD_BYTES * 4 / 3 < 12_000_000);
 
-  // Fill: every call's body stays under the shared route's 64 MiB (server/src/shared-content-http.ts)
+  // Fill: every call's body stays under the shared route's 32 MiB (server/src/shared-content-http.ts)
   const host = fakeHost({ admitted: [root] });
   const posts = [];
   const fetch = async (url, { body }) => {
-    assert.ok(body.byteLength <= 64 * 1024 * 1024, `a fill call of ${body.byteLength} bytes`);
+    assert.ok(body.byteLength <= 32 * 1024 * 1024, `a fill call of ${body.byteLength} bytes`);
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const frames = [];
     for (let at = 0; at < body.byteLength;) {
@@ -182,13 +183,13 @@ test('an image of large nodes goes up in calls the host takes: the setup under i
   assert.ok(posts.filter(size => size > 0).length > 1 && Math.max(...posts) <= FILL_BYTES, 'the fill split the image under FILL_BYTES a call');
 });
 
-test('a host that answers more than 64 missing nodes at once still gets at most 64 a call', async () => {
+test('a host that answers more than 1024 missing nodes at once still gets at most 1024 a call', async () => {
   const { fillSharedImage } = await import('../fill-shared-images.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const chunks = await Promise.all(Array.from({ length: 200 }, (_, i) => cas.put(utf8(`many ${i}`), [], 'public')));
+  const chunks = await Promise.all(Array.from({ length: 1500 }, (_, i) => cas.put(utf8(`many ${i}`), [], 'public')));
   const root = await cas.put(utf8('wide image'), chunks, 'public');
-  // The real host's missing list can run past its own batch (advanceSharedRoot lists 64 a page)
-  const host = fakeHost({ admitted: [root], answerNodes: 150 });
+  // The real host names up to 4096 missing nodes (SHARED_MISSING_NODES), more than it takes a call
+  const host = fakeHost({ admitted: [root], answerNodes: 1500 });
   const fetch = async (url, { body }) => {
     const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
     const frames = [];
@@ -201,8 +202,8 @@ test('a host that answers more than 64 missing nodes at once still gets at most 
   };
   assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), chunks.length + 1);
   for (const hash of [root, ...chunks]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
-  // The setup's upload keeps to 64 a call too (fakeHost refuses more)
-  const wide = fakeHost({ admitted: [root], answerNodes: 150 });
+  // The setup's upload keeps to 1024 a call too (fakeHost refuses more)
+  const wide = fakeHost({ admitted: [root], answerNodes: 1500 });
   await uploadSharedImage(cas, wide, root);
   for (const hash of [root, ...chunks]) assert.ok(wide.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
 });
@@ -289,4 +290,44 @@ test('a host holding only another profile\'s image says so; one still receiving 
   const stuck = listing(() => [{ root: hex(eh), admitted: true, state: 'filling' }]);
   await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, stuck, { exceptions: 'wasm-eh-v1', waitMs: 50, pollMs: 10, log: () => {} }),
     /OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after/);
+});
+
+test('the fill sends what the host names missing, several calls at once, each node once, and asks once a level', async () => {
+  const { fillSharedImage, FILL_NODES } = await import('../fill-shared-images.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  // Three levels: 1, 1000 and 3000 nodes, the last more than two calls
+  const leaves = await Promise.all(Array.from({ length: 3000 }, (_, i) => cas.put(utf8(`leaf ${i}`), [], 'public')));
+  const mids = await Promise.all(Array.from({ length: 1000 }, (_, i) => cas.put(utf8(`mid ${i}`), leaves.slice(3 * i, 3 * i + 3).sort(), 'public')));
+  const root = await cas.put(utf8('root'), [...mids].sort(), 'public');
+  // A host as shared-content.ts behaves: it takes a node only once a held node links it, and its
+  // walk names at most 4096 missing nodes
+  const pending = new Set([root]), held = new Set(), sent = [];
+  let inFlight = 0, most = 0, walks = 0;
+  const fetch = async (url, { body }) => {
+    inFlight++; most = Math.max(most, inFlight);
+    await new Promise(resolve => setTimeout(resolve, 2));
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const refused = [];
+    let count = 0;
+    for (let at = 0; at < body.byteLength; count++) {
+      const length = view.getUint32(at + 32);
+      const hash = Buffer.from(body.subarray(at, at + 32)).toString('hex');
+      const bytes = body.subarray(at + 36, at + 36 + length);
+      at += 36 + length;
+      sent.push(hash);
+      if (!pending.has(hash)) { refused.push(hash); continue; }
+      pending.delete(hash); held.add(hash);
+      for (const link of decodeCasNode(bytes).links) if (!held.has(link)) pending.add(link);
+    }
+    assert.ok(count <= FILL_NODES, `at most ${FILL_NODES} nodes a call`);
+    inFlight--;
+    if (new URL(url).searchParams.get('advance') === '0') return Response.json({ stored: count - refused.length, refused, state: 'filling', missing: [] });
+    walks++;
+    return Response.json({ stored: count - refused.length, refused, state: pending.size === 0 ? 'complete' : 'filling', missing: [...pending].slice(0, 4096) });
+  };
+  assert.equal(await fillSharedImage('https://host.test', cas, root, { fetch }), 4001);
+  assert.equal(new Set(sent).size, sent.length, 'each node sent once');
+  assert.equal(held.size, 4001);
+  assert.equal(most, 3, 'the leaves go as three calls at once');
+  assert.equal(walks, 4, 'one ask first and one after each level');
 });

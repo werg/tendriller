@@ -13,6 +13,8 @@ const toBase64 = bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byte
  */
 /** Node bytes per setup upload call: base64 of this stays under the host route's 12 MB body. */
 export const UPLOAD_BYTES = 7 * 1024 * 1024;
+/** Nodes per setup upload call: the host takes at most 1024 (server/src/shared-content.ts SHARED_BATCH_NODES). */
+export const UPLOAD_NODES = 1024;
 
 export async function uploadSharedImage(cas, host, root) {
   const send = nodes => host.request(`/shared-images/${root}`, { method: 'POST', body: { nodes } });
@@ -23,7 +25,7 @@ export async function uploadSharedImage(cas, host, root) {
     // grows them by a third); what is not sent stays missing and the next answer asks again
     const nodes = [];
     let bytes = 0;
-    for (const hash of answer.missing.slice(0, 64)) {
+    for (const hash of answer.missing.slice(0, UPLOAD_NODES)) {
       const node = await cas.get(hash, 'public');
       if (node === null) throw new Error(`SHARED_IMAGE_NODE_MISSING:${hash}`);
       const encoded = encodeCasNode(node.bytes, node.links);

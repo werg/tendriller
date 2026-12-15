@@ -1,40 +1,51 @@
 // One copy of an OS image per host, shared by every page (docs/design/SHARED_OS_IMAGE.md).
 //
-// `shared/cas/v1/<hash>` in `FILES` holds public CAS nodes in the page logs' own encoding. A node
-// enters only as part of the graph of an admitted image root, one the release manifest lists
-// (`runtime-release.json` `osImages`). Pages never write here, so it is no way around their
-// quotas, and a page's sweeper never sees it (it is outside `t/<tid>/`). Nothing here is trusted:
-// a reader checks every node against its hash.
+// The store holds public CAS nodes in the page logs' own encoding, in packs: one object per
+// upload call holding that call's nodes as `put_shared_content` frames. A node enters only as part
+// of the graph of an admitted image root, one the release manifest lists (`runtime-release.json`
+// `osImages`), and only once a node of that graph already taken links it. Pages never write here,
+// so it is no way around their quotas, and a page's sweeper never sees it (it is outside
+// `t/<tid>/`). Nothing here is trusted: a reader checks every node against its hash.
 //
-// Records, all under `shared/`:
-// - `roots/v1/<root>`: the root's state (`filling`, `complete`, `collecting`), the day it was
+// A call's storage work is a few writes, whatever its node count: its pack and its batch record.
+// What a root waits for is computed in memory from its batch records, never stored per node.
+//
+// Records, all under `shared/` in `FILES`:
+// - `roots/v2/<root>`: the root's state (`filling`, `complete`, `collecting`), the day it was
 //   admitted and the day a node of it was last served.
-// - `pending/v1/<root>/<hash>`: a node the root's graph needs that is not confirmed yet. A node
-//   is taken for a root only while it is pending there, so only nodes reachable from an admitted
-//   root get in. A pending node the store already holds (shared with another image) is confirmed
-//   without being sent again.
-// - `members/v1/<root>/<hash>`: the root's confirmed nodes, what collection walks. A member's
-//   node is stored and each of its links is a member or pending, so a root with nothing pending
-//   is whole.
-// - `node-roots/v1/<hash>`: the roots a node belongs to: what a read and a collection look up.
+// - `packs/v2/<pack>`: one upload call's nodes, as frames; `<pack>` is the SHA-256 of their hashes.
+// - `batches/v2/<root>/<batch>`: the nodes one call (or one walk) took for the root, each as
+//   `[hash, pack, offset, length, links]`. A walk that finds a node in another held image records
+//   it pointing into that image's pack, so the node is neither sent nor stored again.
+// - `index/v2/<root>`: a complete root's whole graph in the same entries, written once: what reads
+//   look up (cached per isolate, so a warm read looks nothing up).
 // - `refs/v1/<root>/<tid>`: a page whose OS binding names the root.
 import { casNodeLinks } from './bytes';
 import type { Env } from './env';
+import { sha256Hex } from './ids';
 import runtimeRelease from './runtime-release.json';
 
 const HEX = /^[0-9a-f]{64}$/u;
-export const SHARED_CAS_PREFIX = 'shared/cas/v1/';
-const ROOTS = 'shared/roots/v1/';
-const PENDING = 'shared/pending/v1/';
-const MEMBERS = 'shared/members/v1/';
-const NODE_ROOTS = 'shared/node-roots/v1/';
+const ROOTS = 'shared/roots/v2/';
+const PACKS = 'shared/packs/v2/';
+const BATCHES = 'shared/batches/v2/';
+const INDEX = 'shared/index/v2/';
 const REFS = 'shared/refs/v1/';
 
-/** A cold root no release lists is collected this many days after its last use. */
+/** Days a root no page references and no reader asks for stays after its release stops listing it. */
 export const SHARED_GRACE_DAYS = 90;
-/** Most nodes one upload takes, and most pending nodes one advance confirms. */
-export const SHARED_BATCH_NODES = 64;
-/** A CAS node is at most a 64 KiB chunk plus its links; anything larger is not one. */
+/**
+ * Most nodes one upload call takes. Its storage work does not grow with them (one pack, one batch
+ * record); its CPU is the hashing of its bytes, bounded by the route's byte cap.
+ */
+export const SHARED_BATCH_NODES = 1024;
+/** Most missing nodes a walk names: an uploader sends them and asks again. */
+export const SHARED_MISSING_NODES = 4096;
+/**
+ * A root marked for collection keeps its packs this long: a walk of another root that found it
+ * still complete just before has written its references to them by then.
+ */
+export const SHARED_COLLECT_DELAY_MS = 60 * 60 * 1000;
 const MAX_NODE_BYTES = 1024 * 1024;
 
 export type SharedRootState = 'filling' | 'complete' | 'collecting';
@@ -45,7 +56,14 @@ export interface SharedRootRecord {
   readonly admittedDay: string;
   /** UTC day a node of the root was last served (written at most once a day). */
   readonly lastServedDay: string | null;
+  /** Collecting: when it was marked, the state it had, and whether its packs are being deleted. */
+  readonly collectingSince?: number;
+  readonly collectingFrom?: 'filling' | 'complete';
+  readonly deleting?: boolean;
 }
+
+/** A node of a root: its hash, the pack holding it, where, and its links. */
+type Entry = readonly [hash: string, pack: string, offset: number, length: number, links: readonly string[]];
 
 /** The image roots this release admits: their graphs may be uploaded, and they are never collected. */
 export function releaseImageRoots(): ReadonlySet<string> {
@@ -59,20 +77,38 @@ const EMPTY = new Uint8Array(0);
 const nameOf = (key: string) => key.slice(key.lastIndexOf('/') + 1);
 
 // Per-isolate caches: a warm read looks nothing up, and the reads of a day write one
-// last-served day per root.
+// last-served day per root. A complete root's index never changes; a filling root's batches are
+// listed again after ROOT_TTL_MS (an upload in this isolate adds its own at once).
 const ROOT_TTL_MS = 30_000;
 const rootCache = new Map<string, { readonly record: SharedRootRecord | null; readonly at: number }>();
-const nodeRootsCache = new Map<string, readonly string[]>();
+let rootListCache: { readonly roots: readonly string[]; readonly at: number } | null = null;
+interface RootMap { readonly entries: Map<string, Entry>; readonly batches: Set<string>; complete: boolean; at: number }
+const mapCache = new Map<string, RootMap>();
 const servedCache = new Map<string, string>();
 
 /** Tests: forget what this isolate cached. */
 export function clearSharedContentCaches(): void {
-  rootCache.clear(); nodeRootsCache.clear(); servedCache.clear();
+  rootCache.clear(); mapCache.clear(); servedCache.clear(); rootListCache = null;
 }
 
 async function readJson<T>(env: Env, key: string): Promise<T | null> {
   const object = await env.FILES.get(key);
   return object === null ? null : await object.json<T>();
+}
+
+async function listKeys(env: Env, prefix: string): Promise<string[]> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.FILES.list({ prefix, cursor });
+    for (const object of page.objects) keys.push(object.key);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  return keys;
+}
+
+async function deleteKeys(env: Env, keys: readonly string[]): Promise<void> {
+  for (let at = 0; at < keys.length; at += 1000) await env.FILES.delete(keys.slice(at, at + 1000));
 }
 
 export async function sharedRoot(env: Env, root: string, now = Date.now()): Promise<SharedRootRecord | null> {
@@ -86,47 +122,60 @@ export async function sharedRoot(env: Env, root: string, now = Date.now()): Prom
 async function writeRoot(env: Env, record: SharedRootRecord, now: number): Promise<void> {
   await env.FILES.put(ROOTS + record.root, JSON.stringify(record));
   rootCache.set(record.root, { record, at: now });
+  if (rootListCache !== null && !rootListCache.roots.includes(record.root)) rootListCache = { ...rootListCache, roots: [...rootListCache.roots, record.root] };
 }
 
-async function nodeRoots(env: Env, hash: string): Promise<readonly string[]> {
-  const hit = nodeRootsCache.get(hash);
-  if (hit !== undefined) return hit;
-  const roots = (await readJson<string[]>(env, NODE_ROOTS + hash)) ?? [];
-  if (nodeRootsCache.size > 65_536) nodeRootsCache.clear();
-  nodeRootsCache.set(hash, roots);
-  return roots;
+/** The roots this host has records for. */
+async function rootList(env: Env, now: number, fresh = false): Promise<readonly string[]> {
+  if (!fresh && rootListCache !== null && now >= rootListCache.at && now - rootListCache.at < ROOT_TTL_MS) return rootListCache.roots;
+  rootListCache = { roots: (await listKeys(env, ROOTS)).map(nameOf), at: now };
+  return rootListCache.roots;
 }
 
-/** Add `root` to the roots of `hash`: a conditional write, so concurrent fills of two images race safely. */
-async function addNodeRoot(env: Env, hash: string, root: string): Promise<void> {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const object = await env.FILES.get(NODE_ROOTS + hash);
-    const roots: string[] = object === null ? [] : await object.json<string[]>();
-    if (roots.includes(root)) { nodeRootsCache.set(hash, roots); return; }
-    const next = [...roots, root].sort();
-    const won = await env.FILES.put(NODE_ROOTS + hash, JSON.stringify(next),
-      { onlyIf: object === null ? { etagDoesNotMatch: '*' } : { etagMatches: object.etag } });
-    if (won !== null) { nodeRootsCache.set(hash, next); return; }
+/**
+ * The nodes `root` holds: its index once complete, else its batch records (listed again when
+ * `fresh`, or after ROOT_TTL_MS).
+ */
+async function rootMap(env: Env, root: string, now: number, { fresh = false } = {}): Promise<RootMap> {
+  let map = mapCache.get(root);
+  if (map?.complete) return map;
+  if (map === undefined) {
+    const index = await readJson<{ entries: Entry[] }>(env, INDEX + root);
+    map = { entries: new Map(index?.entries.map(entry => [entry[0], entry])), batches: new Set(), complete: index !== null, at: -Infinity };
+    mapCache.set(root, map);
+    if (map.complete) return map;
   }
-  throw new Error('SHARED_CONTENT_BUSY');
+  if (!fresh && now >= map.at && now - map.at < ROOT_TTL_MS) return map;
+  const keys = (await listKeys(env, BATCHES + root + '/')).filter(key => !map!.batches.has(key));
+  for (let at = 0; at < keys.length; at += 16) {
+    const batches = await Promise.all(keys.slice(at, at + 16).map(key => readJson<{ entries: Entry[] }>(env, key)));
+    batches.forEach((batch, i) => addBatch(map!, keys[at + i]!, batch?.entries ?? []));
+  }
+  map.at = now;
+  return map;
 }
 
-const exists = async (env: Env, key: string) => (await env.FILES.head(key)) !== null;
+function addBatch(map: RootMap, key: string, entries: readonly Entry[]): void {
+  map.batches.add(key);
+  for (const entry of entries) if (!map.entries.has(entry[0])) map.entries.set(entry[0], entry);
+}
 
-/** The roots of `hash` that serve it: any not being collected. */
-async function liveRoots(env: Env, hash: string, now: number): Promise<SharedRootRecord[]> {
-  const out: SharedRootRecord[] = [];
-  for (const root of await nodeRoots(env, hash)) {
+/** The live roots (not being collected) holding `hash`, with its entry in each. */
+async function holders(env: Env, hash: string, now: number): Promise<{ record: SharedRootRecord; entry: Entry }[]> {
+  const out: { record: SharedRootRecord; entry: Entry }[] = [];
+  for (const root of await rootList(env, now)) {
     const record = await sharedRoot(env, root, now);
-    if (record !== null && record.state !== 'collecting') out.push(record);
+    if (record === null || record.state === 'collecting') continue;
+    const entry = (await rootMap(env, root, now)).entries.get(hash);
+    if (entry !== undefined) out.push({ record, entry });
   }
   return out;
 }
 
-/** Whether the host holds the whole graph under `hash`: from the admission index, never a walk. */
+/** Whether the host holds the whole graph under `hash`: from a complete root's index, never a walk. */
 export async function holdsWhole(env: Env, hash: string, now = Date.now()): Promise<boolean> {
   if (!HEX.test(hash)) return false;
-  return (await liveRoots(env, hash, now)).some(record => record.state === 'complete');
+  return (await holders(env, hash, now)).some(({ record }) => record.state === 'complete');
 }
 
 /** A node of `record` was served: at most one write per root per day. */
@@ -140,21 +189,26 @@ async function noteServed(env: Env, record: SharedRootRecord, now: number): Prom
   await writeRoot(env, { ...current, lastServedDay: today }, now);
 }
 
+/** Where a shared node's bytes are: a key of `FILES` and the range in it. */
+export interface SharedNodeLocation { readonly key: string; readonly offset: number; readonly length: number }
+
 /**
- * Whether `hash` may be served from the shared store: it belongs to a root not being collected
- * (otherwise a reader takes it from a peer). Records the serve on its roots.
+ * Where to read `hash` from the shared store, when a root not being collected holds it (otherwise
+ * a reader takes it from a peer). Records the serve on its roots.
  */
-export async function serveSharedNode(env: Env, hash: string, now = Date.now()): Promise<boolean> {
-  if (!HEX.test(hash)) return false;
-  const live = await liveRoots(env, hash, now);
-  for (const record of live) await noteServed(env, record, now);
-  return live.length > 0;
+export async function serveSharedNode(env: Env, hash: string, now = Date.now()): Promise<SharedNodeLocation | null> {
+  if (!HEX.test(hash)) return null;
+  const held = await holders(env, hash, now);
+  for (const { record } of held) await noteServed(env, record, now);
+  const entry = held[0]?.entry;
+  return entry === undefined ? null : { key: PACKS + entry[1], offset: entry[2], length: entry[3] };
 }
 
 /** A shared node's stored bytes, or null when the host does not serve it. */
 export async function readSharedNode(env: Env, hash: string, now = Date.now()): Promise<Uint8Array | null> {
-  if (!(await serveSharedNode(env, hash, now))) return null;
-  const object = await env.FILES.get(SHARED_CAS_PREFIX + hash);
+  const at = await serveSharedNode(env, hash, now);
+  if (at === null) return null;
+  const object = await env.FILES.get(at.key, { range: { offset: at.offset, length: at.length } });
   return object === null ? null : new Uint8Array(await object.arrayBuffer());
 }
 
@@ -178,59 +232,140 @@ export function sharedContentSource(env: Env, now: () => number = Date.now) {
 
 /**
  * Admit `root` (the release lists it): its graph may be uploaded from now on. Idempotent. A root a
- * sweep had started to collect is first collected to the end, since its members no longer
- * describe what is stored, then filled again from its root.
+ * sweep had marked for collection goes back to what it was if none of its packs were deleted yet;
+ * otherwise it is collected to the end, then filled again from its root.
  */
 export async function admitSharedRoot(env: Env, root: string, now = Date.now()): Promise<SharedRootRecord> {
   if (!HEX.test(root)) throw new Error('SHARED_ROOT_INVALID');
   const current = await readJson<SharedRootRecord>(env, ROOTS + root);
   if (current !== null && current.state !== 'collecting') return current;
-  if (current !== null) while (!(await collect(env, root, 1000, now)).finished) { /* in pages */ }
-  await env.FILES.put(PENDING + root + '/' + root, EMPTY);
+  if (current !== null && current.deleting !== true) {
+    const { collectingSince: _since, collectingFrom, deleting: _deleting, ...kept } = current;
+    const record: SharedRootRecord = { ...kept, state: collectingFrom ?? 'filling' };
+    await writeRoot(env, record, now);
+    return record;
+  }
+  if (current !== null) while (!(await collect(env, root, 1000, now, { force: true })).finished) { /* in pages */ }
   const record: SharedRootRecord = { root, state: 'filling', admittedDay: utcDay(now), lastServedDay: current?.lastServedDay ?? null };
   await writeRoot(env, record, now);
   return record;
 }
 
-/** Confirm stored `hash` as a node of `root`: index it, and ask for each of its links. */
-async function confirm(env: Env, root: string, hash: string, links: readonly string[]): Promise<void> {
-  await addNodeRoot(env, hash, root);
-  // A link already a member is dropped from pending by the next advance
-  for (const link of links) await env.FILES.put(PENDING + root + '/' + link, EMPTY);
-  await env.FILES.put(MEMBERS + root + '/' + hash, EMPTY);
-  await env.FILES.delete(PENDING + root + '/' + hash);
-}
-
 export interface SharedUploadResult {
   /** Nodes written to the store. */
   readonly stored: number;
-  /** Nodes refused: not pending for the root, not hashing to their name, or not a CAS node. */
+  /** Nodes refused: not linked by a node the root holds, not hashing to their name, or not a CAS node. */
   readonly refused: readonly string[];
 }
 
+/** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node bytes. */
+export function encodeSharedFrames(nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[]): Uint8Array {
+  const out = new Uint8Array(nodes.reduce((n, node) => n + 36 + node.bytes.byteLength, 0));
+  const view = new DataView(out.buffer);
+  let at = 0;
+  for (const node of nodes) {
+    for (let i = 0; i < 32; i++) out[at + i] = parseInt(node.hash.slice(2 * i, 2 * i + 2), 16);
+    view.setUint32(at + 32, node.bytes.byteLength);
+    out.set(node.bytes, at + 36);
+    at += 36 + node.bytes.byteLength;
+  }
+  return out;
+}
+
 /**
- * Take nodes for admitted `root` (`put_shared_content`). A node is taken only while the root waits
- * for it (it is the root, or a confirmed node links it) and only if its bytes hash to its name. A
- * node the store holds already is confirmed without writing it again.
+ * Take nodes for admitted `root` (`put_shared_content`). A node is taken only if the root waits for
+ * it (it is the root, or a node the root holds links it, one taken earlier in the same call
+ * included) and only if its bytes hash to its name. A node the root holds already is skipped, and
+ * one another complete image holds points into that image's pack. The nodes taken go to the store
+ * as one pack and one batch record, whatever their number.
  */
 export async function putSharedNodes(
   env: Env,
   root: string,
   nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[],
+  now = Date.now(),
 ): Promise<SharedUploadResult> {
   if (nodes.length > SHARED_BATCH_NODES) throw new Error('SHARED_BATCH_TOO_LARGE');
-  let stored = 0;
+  const record = await readJson<SharedRootRecord>(env, ROOTS + root);
+  if (record === null) throw new Error('SHARED_ROOT_NOT_ADMITTED');
+  const map = await rootMap(env, root, now, { fresh: record.state === 'filling' });
   const refused: string[] = [];
+  let waiting: { hash: string; bytes: Uint8Array; links: readonly string[] }[] = [];
+  const seen = new Set<string>();
   for (const node of nodes) {
-    const links = node.bytes.byteLength > MAX_NODE_BYTES ? null : casNodeLinks(node.hash, node.bytes);
-    if (links === null || !(await exists(env, PENDING + root + '/' + node.hash))) { refused.push(node.hash); continue; }
-    if (!(await exists(env, SHARED_CAS_PREFIX + node.hash))) {
-      await env.FILES.put(SHARED_CAS_PREFIX + node.hash, node.bytes);
-      stored++;
-    }
-    await confirm(env, root, node.hash, links);
+    if (seen.has(node.hash) || map.entries.has(node.hash)) continue;
+    seen.add(node.hash);
+    const links = record.state !== 'filling' || node.bytes.byteLength > MAX_NODE_BYTES ? null : casNodeLinks(node.hash, node.bytes);
+    if (links === null) refused.push(node.hash);
+    else waiting.push({ hash: node.hash, bytes: node.bytes, links });
   }
-  return { stored, refused };
+  // What the root waits for: its root, and every link of a node it holds or takes now
+  const wanted = new Set([root]);
+  for (const entry of map.entries.values()) for (const link of entry[4]) wanted.add(link);
+  const taken: typeof waiting = [];
+  for (let progress = true; progress && waiting.length > 0;) {
+    progress = false;
+    const later: typeof waiting = [];
+    for (const node of waiting) {
+      if (!wanted.has(node.hash)) { later.push(node); continue; }
+      taken.push(node);
+      for (const link of node.links) wanted.add(link);
+      progress = true;
+    }
+    waiting = later;
+  }
+  refused.push(...waiting.map(node => node.hash));
+  // A node another complete image holds is taken from there, not stored again
+  const fromDonor = donorsOf(env, root, now);
+  const borrowed: Entry[] = [], fresh: typeof taken = [];
+  for (const node of taken) {
+    const entry = await fromDonor(node.hash);
+    if (entry === undefined) fresh.push(node);
+    else borrowed.push(entry);
+  }
+  if (fresh.length > 0) {
+    const pack = await sha256Hex(fresh.map(node => node.hash).join(''));
+    const entries: Entry[] = [];
+    let offset = 0;
+    for (const node of fresh) {
+      entries.push([node.hash, pack, offset + 36, node.bytes.byteLength, node.links]);
+      offset += 36 + node.bytes.byteLength;
+    }
+    // The pack first: a batch record never names bytes the store lacks
+    await env.FILES.put(PACKS + pack, encodeSharedFrames(fresh));
+    await writeBatch(env, map, root, pack, entries);
+  }
+  await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
+  return { stored: fresh.length, refused: refused.sort() };
+}
+
+/**
+ * Where a node `root` lacks is held by another complete image: its entry there, or undefined. The
+ * images are read when first asked, not from a cache, so a root a sweep has marked for collection
+ * gives nothing (SHARED_COLLECT_DELAY_MS covers a call that read it just before).
+ */
+function donorsOf(env: Env, root: string, now: number): (hash: string) => Promise<Entry | undefined> {
+  let donors: Promise<RootMap[]> | null = null;
+  return async hash => {
+    donors ??= (async () => {
+      const out: RootMap[] = [];
+      for (const other of await rootList(env, now, true)) {
+        if (other === root || (await readJson<SharedRootRecord>(env, ROOTS + other))?.state !== 'complete') continue;
+        out.push(await rootMap(env, other, now));
+      }
+      return out;
+    })();
+    for (const donor of await donors) { const entry = donor.entries.get(hash); if (entry !== undefined) return entry; }
+    return undefined;
+  };
+}
+
+/** Record `entries` as a batch of `root` named `name`, unless empty. */
+async function writeBatch(env: Env, map: RootMap, root: string, name: string, entries: readonly Entry[]): Promise<void> {
+  if (entries.length === 0) return;
+  const key = BATCHES + root + '/' + name;
+  await env.FILES.put(key, JSON.stringify({ entries }));
+  addBatch(map, key, entries);
 }
 
 export interface SharedAdvance {
@@ -240,32 +375,33 @@ export interface SharedAdvance {
 }
 
 /**
- * Move `root` toward complete: drop pending nodes that are members already, confirm the ones the
- * store holds (shared with another image), and report the ones it lacks. Complete once nothing is
- * pending. Bounded per call: an uploader alternates this with `putSharedNodes`.
+ * Walk `root`'s graph over the nodes it holds. A node it lacks that another complete image holds
+ * is taken from that image (recorded pointing into its pack: never sent or stored again); the rest
+ * are reported missing, at most `limit` of them. With nothing missing the root's index is written
+ * and it is complete. The walk is in memory: its storage work is reading the root's batch records
+ * and at most three writes.
  */
-export async function advanceSharedRoot(env: Env, root: string, now = Date.now(), budget = SHARED_BATCH_NODES): Promise<SharedAdvance> {
+export async function advanceSharedRoot(env: Env, root: string, now = Date.now(), limit = SHARED_MISSING_NODES): Promise<SharedAdvance> {
   const record = await readJson<SharedRootRecord>(env, ROOTS + root);
   if (record === null) throw new Error('SHARED_ROOT_NOT_ADMITTED');
   if (record.state !== 'filling') return { state: record.state, missing: [] };
-  const missing = new Set<string>();
-  let work = 0, cursor: string | undefined;
-  do {
-    const listed = await env.FILES.list({ prefix: PENDING + root + '/', limit: budget, cursor });
-    for (const object of listed.objects) {
-      const hash = nameOf(object.key);
-      if (await exists(env, MEMBERS + root + '/' + hash)) { await env.FILES.delete(object.key); continue; }
-      const held = await env.FILES.get(SHARED_CAS_PREFIX + hash);
-      if (held === null) { missing.add(hash); continue; }
-      // Only checked nodes are ever stored; one that no longer decodes is asked for again
-      const links = casNodeLinks(hash, new Uint8Array(await held.arrayBuffer()));
-      if (links === null) { missing.add(hash); continue; }
-      await confirm(env, root, hash, links);
-      if (++work >= budget) break;
-    }
-    cursor = listed.truncated && work < budget && missing.size < budget ? listed.cursor : undefined;
-  } while (cursor !== undefined);
-  if ((await env.FILES.list({ prefix: PENDING + root + '/', limit: 1 })).objects.length > 0) return { state: 'filling', missing: [...missing] };
+  const map = await rootMap(env, root, now, { fresh: true });
+  const fromDonor = donorsOf(env, root, now);
+  const reached: Entry[] = [], borrowed: Entry[] = [], missing: string[] = [];
+  const seen = new Set([root]);
+  for (const stack = [root]; stack.length > 0;) {
+    const hash = stack.pop()!;
+    let entry = map.entries.get(hash);
+    if (entry === undefined && (entry = await fromDonor(hash)) !== undefined) borrowed.push(entry);
+    if (entry === undefined) { missing.push(hash); continue; }
+    reached.push(entry);
+    for (const link of entry[4]) if (!seen.has(link)) { seen.add(link); stack.push(link); }
+  }
+  await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);
+  if (missing.length > 0) return { state: 'filling', missing: missing.slice(0, limit) };
+  // Whole: the index is the graph reached from the root, each node hash-checked when it was taken
+  await env.FILES.put(INDEX + root, JSON.stringify({ entries: reached }));
+  mapCache.set(root, { entries: new Map(reached.map(entry => [entry[0], entry])), batches: map.batches, complete: true, at: now });
   await writeRoot(env, { ...record, state: 'complete' }, now);
   return { state: 'complete', missing: [] };
 }
@@ -309,93 +445,78 @@ export async function notePageImages(env: Env, tid: string, before: readonly str
 export interface SharedSweepResult {
   readonly kept: readonly string[];
   readonly collected: readonly string[];
-  /** Roots being collected whose sweep ran out of budget: the next sweep goes on. */
+  /** Roots being collected that are not finished: the next sweep goes on. */
   readonly collecting: readonly string[];
-  readonly deletedNodes: number;
+  /** Packs deleted. */
+  readonly deletedPacks: number;
 }
 
 /**
  * Collect retired, cold images. A root is kept if the current release lists it, a page references
  * it, or its last use (admission or a serve) is within `SHARED_GRACE_DAYS`. Otherwise it is marked
- * `collecting` first (its nodes stop being served), then its nodes are deleted in pages; a node
- * another root holds is kept for that root. The record goes last. A sweep that stops midway resumes
- * where it stopped, and one over a finished root does nothing.
+ * `collecting` first (its nodes stop being served); SHARED_COLLECT_DELAY_MS later its packs are
+ * deleted, in pages, except a pack another root's nodes point into. The record goes last. A sweep
+ * that stops midway resumes where it stopped, and one over a finished root does nothing.
  */
 export async function sweepSharedRoots(env: Env, options: {
   readonly current?: ReadonlySet<string>;
   readonly now?: number;
-  /** Most member visits in this call. */
+  /** Most objects deleted in this call. */
   readonly budget?: number;
 } = {}): Promise<SharedSweepResult> {
   const current = options.current ?? releaseImageRoots();
   const now = options.now ?? Date.now(), today = utcDay(now);
   let budget = options.budget ?? 2000;
   const kept: string[] = [], collected: string[] = [], collecting: string[] = [];
-  let deletedNodes = 0, cursor: string | undefined;
-  do {
-    const page = await env.FILES.list({ prefix: ROOTS, cursor });
-    for (const object of page.objects) {
-      let record = await readJson<SharedRootRecord>(env, object.key);
-      if (record === null) continue;
-      if (current.has(record.root)) {
-        // Never collect the current release's image. One a sweep had begun on (the release
-        // listed it again) is filled again.
-        if (record.state === 'collecting') record = await admitSharedRoot(env, record.root, now);
-        kept.push(record.root);
-        continue;
-      }
-      if (record.state !== 'collecting') {
-        const referenced = (await env.FILES.list({ prefix: REFS + record.root + '/', limit: 1 })).objects.length > 0;
-        const lastUse = record.lastServedDay !== null && record.lastServedDay > record.admittedDay ? record.lastServedDay : record.admittedDay;
-        if (referenced || daysBetween(lastUse, today) < SHARED_GRACE_DAYS) { kept.push(record.root); continue; }
-        record = { ...record, state: 'collecting' };
-        await writeRoot(env, record, now);
-      }
-      if (budget <= 0) { collecting.push(record.root); continue; }
-      const done = await collect(env, record.root, budget, now);
-      deletedNodes += done.deleted;
-      budget -= done.visited;
-      (done.finished ? collected : collecting).push(record.root);
+  let deletedPacks = 0;
+  for (const key of await listKeys(env, ROOTS)) {
+    let record = await readJson<SharedRootRecord>(env, key);
+    if (record === null) continue;
+    if (current.has(record.root)) {
+      // Never collect the current release's image. One a sweep had marked (the release lists it
+      // again) is admitted again.
+      if (record.state === 'collecting') record = await admitSharedRoot(env, record.root, now);
+      kept.push(record.root);
+      continue;
     }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor !== undefined);
-  return { kept, collected, collecting, deletedNodes };
+    if (record.state !== 'collecting') {
+      const referenced = (await env.FILES.list({ prefix: REFS + record.root + '/', limit: 1 })).objects.length > 0;
+      const lastUse = record.lastServedDay !== null && record.lastServedDay > record.admittedDay ? record.lastServedDay : record.admittedDay;
+      if (referenced || daysBetween(lastUse, today) < SHARED_GRACE_DAYS) { kept.push(record.root); continue; }
+      record = { ...record, state: 'collecting', collectingSince: now, collectingFrom: record.state };
+      await writeRoot(env, record, now);
+    }
+    if (budget <= 0) { collecting.push(record.root); continue; }
+    const done = await collect(env, record.root, budget, now);
+    deletedPacks += done.deleted;
+    budget -= done.visited;
+    (done.finished ? collected : collecting).push(record.root);
+  }
+  return { kept, collected, collecting, deletedPacks };
 }
 
-async function collect(env: Env, root: string, budget: number, now: number): Promise<{ readonly finished: boolean; readonly deleted: number; readonly visited: number }> {
-  let deleted = 0, visited = 0;
-  while (visited < budget) {
-    const page = await env.FILES.list({ prefix: MEMBERS + root + '/', limit: Math.min(1000, budget - visited) });
-    if (page.objects.length === 0) break;
-    for (const object of page.objects) {
-      const hash = nameOf(object.key);
-      const keep: string[] = [];
-      for (const other of (await readJson<string[]>(env, NODE_ROOTS + hash)) ?? []) {
-        if (other !== root && (await readJson<SharedRootRecord>(env, ROOTS + other)) !== null) keep.push(other);
-      }
-      if (keep.length > 0) {
-        await env.FILES.put(NODE_ROOTS + hash, JSON.stringify(keep));
-        nodeRootsCache.set(hash, keep);
-      } else {
-        await env.FILES.delete([SHARED_CAS_PREFIX + hash, NODE_ROOTS + hash]);
-        nodeRootsCache.delete(hash);
-        deleted++;
-      }
-      // The member goes last: a sweep stopped before it visits this node again
-      await env.FILES.delete(object.key);
-      visited++;
-    }
+async function collect(env: Env, root: string, budget: number, now: number, { force = false } = {}): Promise<{ readonly finished: boolean; readonly deleted: number; readonly visited: number }> {
+  const record = await readJson<SharedRootRecord>(env, ROOTS + root);
+  if (record === null) return { finished: true, deleted: 0, visited: 0 };
+  if (!force && now - (record.collectingSince ?? 0) < SHARED_COLLECT_DELAY_MS) return { finished: false, deleted: 0, visited: 0 };
+  if (record.deleting !== true) await writeRoot(env, { ...record, deleting: true }, now);
+  // Its own packs (its upload batches are named by them), less those another root's nodes point into
+  const batches = await listKeys(env, BATCHES + root + '/');
+  const own = new Set(batches.map(nameOf).filter(name => HEX.test(name)));
+  for (const other of await rootList(env, now, true)) {
+    if (other === root) continue;
+    const map = await rootMap(env, other, now, { fresh: true });
+    for (const entry of map.entries.values()) own.delete(entry[1]);
   }
-  if ((await env.FILES.list({ prefix: MEMBERS + root + '/', limit: 1 })).objects.length > 0) return { finished: false, deleted, visited };
-  for (const prefix of [PENDING + root + '/', REFS + root + '/']) {
-    let cursor: string | undefined;
-    do {
-      const page = await env.FILES.list({ prefix, cursor });
-      if (page.objects.length > 0) await env.FILES.delete(page.objects.map(o => o.key));
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor !== undefined);
-  }
+  const stored = (await listKeys(env, PACKS)).map(nameOf).filter(pack => own.has(pack));
+  const deleting = stored.slice(0, budget);
+  await deleteKeys(env, deleting.map(pack => PACKS + pack));
+  if (deleting.length < stored.length) return { finished: false, deleted: deleting.length, visited: deleting.length };
+  // The batch records go after the packs: a sweep stopped before this finds the packs again
+  await deleteKeys(env, [...batches, INDEX + root, ...await listKeys(env, REFS + root + '/')]);
   await env.FILES.delete(ROOTS + root);
   rootCache.set(root, { record: null, at: now });
-  return { finished: true, deleted, visited };
+  mapCache.delete(root);
+  if (rootListCache !== null) rootListCache = { ...rootListCache, roots: rootListCache.roots.filter(r => r !== root) };
+  return { finished: true, deleted: deleting.length, visited: deleting.length + batches.length };
 }

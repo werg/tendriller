@@ -64,8 +64,9 @@ Desktop needs only the root node, not the bytes.
 
 ### Where the nodes live
 
-- **One host-wide store, `shared/cas/v1/<hash>` in the `FILES` bucket.** It holds public nodes
-  only, in the same canonical encoding the page log's CAS stores.
+- **One host-wide store, packs under `shared/packs/v2/` in the `FILES` bucket.** It holds public
+  nodes only, in the same canonical encoding the page log's CAS stores. A pack is one upload
+  call's nodes, so a fill writes a few objects per call, not several per node.
 - **What may go in:** a node enters only if it is reachable from an **admitted image root**. The
   host's release manifest lists those roots, as it lists its runtime and pinned verifiers.
   Operators admit a root with the release that ships the matching kit. Pages cannot put arbitrary
@@ -113,9 +114,9 @@ Who fills the shared store, once per host per image:
 
 1. **At deploy.** The release step fetches the image tarball with `scripts/fetch-artifacts.mjs`
    (SHA-256 pinned in `test/artifacts/external.json`). It converts the tarball with
-   `imagePackages` into nodes, writes the missing ones to `shared/cas/v1/`, and lists the root in
-   the release manifest. This is the normal path. It is idempotent: nodes already present are
-   skipped by a `head`.
+   `imagePackages` into nodes, sends the ones the host names missing
+   (`scripts/fill-shared-images.mjs`), and lists the root in the release manifest. This is the
+   normal path. It is idempotent: a host that holds the root whole answers the first ask.
 2. **From setup or the kit, if the host lacks it.** Setup knows the image root: it ships as a
    small constant in the kit with its SHA-256, or it reads it from the installed package.
    - Before binding, setup asks the service whether it holds the root completely (below).
@@ -226,21 +227,28 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 - **Admission.** `runtime-release.json` lists the release's image roots as `osImages`. A root it
   lists is admitted the first time it is asked about or uploaded to.
 - **Records,** all under `shared/` in `FILES`:
-  - `roots/v1/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
+  - `roots/v2/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
     admitted and the day it was last served;
-  - `pending/v1/<root>/<hash>`: nodes the root waits for;
-  - `members/v1/<root>/<hash>`: its confirmed nodes;
-  - `node-roots/v1/<hash>`: the roots each node belongs to (the admission index);
+  - `packs/v2/<pack>`: one upload call's nodes, as the call's frames;
+  - `batches/v2/<root>/<batch>`: the nodes one call took for the root, each with its pack, offset,
+    length and links;
+  - `index/v2/<root>`: a complete root's whole graph in the same entries, written once; reads
+    look nodes up here (cached per isolate);
   - `refs/v1/<root>/<tid>`: pages whose binding names the root.
 - **Upload,** `POST /_tendril/shared/roots/<root>` (`put_shared_content`):
-  - The body is frames: a 32-byte hash, a big-endian u32 length, then the node, at most 64 nodes
-    a call, parent before child.
-  - A node is taken only while the root is waiting for it, and only if it hashes to its name.
-  - A node the store already holds for another image is confirmed without being sent.
-  - The answer lists what was stored, what was refused and what the root still lacks. An empty
-    body only asks.
-  - The root is complete once nothing is pending. Each confirmed node's links are pending or
-    members, so a complete root's whole graph is stored.
+  - The body is frames: a 32-byte hash, a big-endian u32 length, then the node, at most 1,024
+    nodes and 32 MiB a call.
+  - A node is taken only if the root waits for it (it is the root, or a node the root holds, or
+    one taken earlier in the call, links it), and only if it hashes to its name.
+  - A node another complete image holds is recorded pointing into that image's pack: neither
+    sent nor stored again.
+  - A call's storage work does not grow with its nodes: one pack and one batch record written,
+    the root's batch records listed (and read once per isolate). A 64-node call does 9 storage
+    operations (server/test/shared-content.public.test.ts holds it to 10).
+  - The answer lists what was stored, what was refused and what the root still lacks: a walk of
+    the root's graph in memory over its batch records, naming at most 4,096 nodes. `?advance=0`
+    skips the walk, for calls in flight at once. An empty body only asks.
+  - The root is complete when the walk reaches no missing node; its index is written then.
 - **Probe.** `GET /_tendril/shared/roots/<root>` returns `{ admitted, state }`.
 - **Serving.**
   - `GET /_tendril/shared/cas/<hash>` returns a node to anyone, this host's devices or another
@@ -249,8 +257,10 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   - It answers 404 for a node of no live root, including one being collected, so the reader
     asks a peer.
 - **Retention.** The 15-minute cron runs `sweepSharedRoots`. It never collects a root the current
-  release lists. A collecting root the release lists again is collected to the end, then filled
-  again.
+  release lists. A root it collects is marked first (no longer served); an hour later its packs
+  are deleted, except one another root's nodes point into, then its records. A marked root the
+  release lists again is held again at once if no pack was deleted yet, otherwise collected to
+  the end and filled again.
 - **Pages.** Every page's log service reads through to the store (`sharedContentSource(env)` in
   `openStatelessLogHost`), so `getContent` serves a held image's nodes and `holdsContent` names
   a held root, and nothing of the image is stored under the page. When a page's bindings change,

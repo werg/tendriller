@@ -16,6 +16,8 @@ export async function immutableObject(env: Env, key: string, options: {
   javascriptSha256?: string;
   sharedPublicContent?: boolean;
   context?: CacheContext;
+  /** Only these bytes of the object (a node in a pack): cached as their own entry. */
+  range?: { readonly offset: number; readonly length: number };
 } = {}): Promise<Response | null> {
   // A named cache and an unrouted key keep private bytes out of the public CDN
   // response cache. No visitor-supplied URL, cookie, or header becomes identity.
@@ -26,7 +28,8 @@ export async function immutableObject(env: Env, key: string, options: {
   const verification = publicHash ? `public-publication-sha256:${publicHash}`
     : options.sha256 ? `sha256:${options.sha256}`
       : options.javascriptSha256 ? `javascript-sha256:${options.javascriptSha256}` : 'trusted-object';
-  const identity = [verification, ...(publicHash ? [] : key.split('/'))].map(encodeURIComponent).join('/');
+  const range = options.range;
+  const identity = [verification, ...(publicHash ? [] : key.split('/')), ...(range ? [`${range.offset}+${range.length}`] : [])].map(encodeURIComponent).join('/');
   const cacheKey = new Request(new URL('/_tendril/_cached-bytes/v1/' + identity, env.PUBLIC_BASE));
   let cache: Cache | undefined;
   try {
@@ -42,15 +45,16 @@ export async function immutableObject(env: Env, key: string, options: {
     await hit?.body?.cancel();
   } catch { /* An unavailable/evicted cache never makes immutable storage unavailable. */ }
 
-  const object = options.head ? await env.FILES.head(key) : await env.FILES.get(key);
+  const object = options.head ? await env.FILES.head(key) : await env.FILES.get(key, range ? { range } : undefined);
   if (!object) return null;
-  if (options.expectedBytes !== undefined && object.size !== options.expectedBytes) {
+  const size = range ? range.length : object.size;
+  if (options.expectedBytes !== undefined && size !== options.expectedBytes) {
     if ('body' in object) await (object as R2ObjectBody).body.cancel();
     throw new HttpError(503, 'integrity_mismatch', 'Immutable content length does not match the publication');
   }
-  const headers = publicHash ? new Headers({
+  const headers = publicHash || range ? new Headers({
     'Cache-Control': CACHE_CONTROL,
-    'Content-Length': String(object.size),
+    'Content-Length': String(size),
   }) : objectHeaders(object);
   if (options.head) return new Response(null, { headers });
 
@@ -65,10 +69,10 @@ export async function immutableObject(env: Env, key: string, options: {
     body = bytes;
   }
   const response = new Response(body, { headers });
-  if (cache && object.size <= MAX_CACHE_BYTES) {
+  if (cache && size <= MAX_CACHE_BYTES) {
     // Only complete successful bytes enter the cache. Conditions, ranges and
     // page-specific headers are applied by the caller after this copy is made.
-    if (object.size <= MAX_BACKGROUND_BYTES) {
+    if (size <= MAX_BACKGROUND_BYTES) {
       const saved = cache.put(cacheKey, response.clone()).catch(() => {});
       if (options.context) options.context.waitUntil(saved);
       else await saved;
@@ -87,7 +91,7 @@ export async function immutableObject(env: Env, key: string, options: {
       await target.put(cacheKey, new Response(body, { headers }));
       return;
     }
-    const fill = await env.FILES.get(key);
+    const fill = await env.FILES.get(key, range ? { range } : undefined);
     if (!fill) return;
     if (fill.etag !== stored.etag || fill.size !== stored.size) {
       await fill.body.cancel();
