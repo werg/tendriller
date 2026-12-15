@@ -107,6 +107,13 @@ export const sites = [
       '  const operation = await session.submit({ assumes: [{ topic: workflowTopic, lastOpId: await (async () => { const v = await session.readView({ provisional: false }); try { return v.topicLastOpId(workflowTopic); } finally { await v.release(); } })() }],\n    operationId,',
       'first holds the approval'],
   ]],
+  // A kernel run names its kernel's last input, and assumes no topic's last write
+  ['scripts/test/notebook-host.test.mjs', 'a run lands though another process got input or the drive changed meanwhile; another run on its kernel first makes it stale', 'docs/tutorial/templates/desktop/notebook-host.mjs', [
+    ["arguments: { ...update.input.arguments, inputAfter: proc?.lastInput ?? null } }", "arguments: { ...update.input.arguments } }", 'a run after another run on its kernel is stale'],
+    ["const options = { operationId: 'kernel.' + crypto.randomUUID(), authorTimeMs: Date.now() };",
+      "const options = { operationId: 'kernel.' + crypto.randomUUID(), authorTimeMs: Date.now(), assumes: Object.entries((await read(mode, expected?.pid ?? args.pid)).reads ?? {}).map(([name, lastOpId]) => ({ topic: name, lastOpId })) };",
+      'the run lands though another process got input'],
+  ]],
   // A refusal after the tab showed the input stays on the pill until dismissed
   ['scripts/test/provisional-process.test.mjs', 'input the log refuses after this tab showed it stays on the pill until dismissed, never only a notice that times out',
     'docs/tutorial/shared/helpers/provisional-proc.mjs', [
@@ -253,7 +260,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 72;
+const EXPECTED = 74;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
