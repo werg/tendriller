@@ -209,12 +209,32 @@ export async function installWasiToolPackage(app, { topic, domain = 'os', pkgNam
  * state, its settings and the job builds running processes use. Needs the log's bind right (an
  * owner or administrator device). Returns `{ upgraded: false }` when the OS is not bound or is
  * already current, and submits nothing then.
+ *
+ * With `host` (a page context's), the OS names the host's shared image root of its exceptions
+ * profile (`sharedOsImage`, as setup does), so a device without the image package upgrades too.
+ * When neither the host nor this device has the image, nothing changes: `{ upgraded: false,
+ * skipped }` says why, and the OS keeps its image.
  */
-export async function upgradeWasmOsTopic(app, { name, domain = 'os', exceptions } = {}, { callerDir = null } = {}) {
+export async function upgradeWasmOsTopic(app, { name, domain = 'os', exceptions } = {}, { callerDir = null, host = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { osTopic, upgradeOs } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
-  if (!app.session.authority?.latest().registers.bindings?.has(osTopic(name))) return { upgraded: false };
-  return upgradeOs(app, { name, domain, ...(exceptions ? { exceptions } : {}) });
+  const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  if (!app.session.authority?.latest().registers.bindings?.has(os.osTopic(name))) return { upgraded: false };
+  const profile = exceptions ? { exceptions } : {};
+  let image = null;
+  try {
+    // An upgrade never waits for a host still receiving its image: the next start picks it up
+    image = await sharedOsImage(app, os, host, { ...profile, waitMs: 0, log: () => {} });
+  } catch (error) {
+    if (String(error?.message).startsWith('OS_IMAGE_UNAVAILABLE')) return { upgraded: false, skipped: error.message };
+    throw error;
+  }
+  if (image !== null) return os.upgradeOs(app, { name, domain, image, ...profile });
+  try {
+    return await os.upgradeOs(app, { name, domain, ...profile });
+  } catch (error) {
+    if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
+    return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
+  }
 }
 
 /**
