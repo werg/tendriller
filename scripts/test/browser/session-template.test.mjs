@@ -142,21 +142,31 @@ async function open(t, { viewport = { width: 390, height: 844 }, colorScheme = '
   return { page, errors };
 }
 
+// A tab's panels render in the hashchange that shows them (ef0858b8: only panels on screen render),
+// the same task that switches body[data-view], so nothing paints between the two. click() returns
+// before that task runs: wait for the view, then read what it shows.
+async function showTab(page, name) {
+  const link = page.getByRole('link', { name });
+  const view = await link.getAttribute('data-view');
+  await link.click();
+  await page.waitForFunction(view => document.body.dataset.view === view, view);
+}
+
 test('the session page renders every component from one snapshot, with safe links and no horizontal scroll at 390 px', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   assert.equal(await page.title(), 'Fix login');
   assert.equal(await page.locator('.sc-phase').textContent(), 'Working');
   assert.equal(await page.locator('[role=progressbar]').getAttribute('aria-valuenow'), '50');
   assert.equal(await page.locator('#needs-count').textContent(), '2');
-  await page.getByRole('link', { name: 'Tasks' }).click();
+  await showTab(page, 'Tasks');
   assert.match(await page.locator('#todos .sc-card-meta').textContent(), /1 of 3 done/);
   assert.equal(await page.locator('#burndown svg[role=img]').count(), 1);
   assert.match(await page.locator('#burndown svg').getAttribute('aria-label'), /Burn-down: 5 of 6 planned units remain/);
-  await page.getByRole('link', { name: 'Activity' }).click();
+  await showTab(page, 'Activity');
   assert.match(await page.locator('#metrics').textContent(), /cpu62%/);
   assert.equal(await page.locator('#charts h3').textContent(), 'Tests');
   assert.equal(await page.locator('#timeline a').getAttribute('href'), 'https://example.test/log');
-  await page.getByRole('link', { name: 'Now' }).click();
+  await showTab(page, 'Now');
   assert.equal(await page.locator('#artifacts a').count(), 1, 'a javascript: link renders as text, never an anchor');
   assert.equal(await page.locator('#artifacts strong').textContent(), 'Bad link');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -167,11 +177,11 @@ test('phone tabs are hash views: Back returns to the previous view and item deep
   const { page, errors } = await open(t);
   assert.equal(await page.evaluate(() => document.body.dataset.view), 'now');
   assert.equal(await page.locator('#todos').isVisible(), false);
-  await page.getByRole('link', { name: 'Tasks' }).click();
+  await showTab(page, 'Tasks');
   await page.locator('#todos').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#now').isVisible(), false);
   assert.equal(await page.getByRole('link', { name: 'Tasks' }).getAttribute('aria-current'), 'page');
-  await page.getByRole('link', { name: 'Chat' }).click();
+  await showTab(page, 'Chat');
   await page.locator('#chat').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#todos').isVisible(), false);
   await page.goBack();
@@ -281,7 +291,7 @@ test('first visit: the first result renders while the device still catches up, m
   }, initArg: CATCHING_UP });
   assert.equal(await page.locator('#open-status').textContent(), 'Syncing…');
   assert.equal(await page.locator('#open-status').isVisible(), true);
-  await page.getByRole('link', { name: 'Tasks' }).click();
+  await showTab(page, 'Tasks');
   assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
   assert.doesNotMatch(await page.locator('main').innerText(), /No tasks yet|No key points yet|No activity yet/, 'nothing claims the session is empty while it syncs');
   // A converged host round: the page's own empty states, and the syncing line goes away.
@@ -299,7 +309,7 @@ for (const existing of [false, true]) {
       window.fixtureRaw = { meta: [['status', JSON.stringify({ text: 'Running the auth tests', phase: 'working' }), 'a'.repeat(64), now]],
         todos: [], points: [], events: [], charts: [], series: [], artifacts: [], decisions: [] };
     }, initArg: CATCHING_UP });
-    await page.getByRole('link', { name: 'Tasks' }).click();
+    await showTab(page, 'Tasks');
     assert.equal(await page.locator('#todos .sc-empty').textContent(), 'Syncing existing records…');
     await page.evaluate(() => { fixture.holdReads(true); fixture.changed(); });
     await page.waitForFunction(() => fixture.heldReads === 1);
