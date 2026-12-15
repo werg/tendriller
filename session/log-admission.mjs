@@ -9,7 +9,7 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from '@chronolog/peer-session';
 import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, registersOf, setGrant, setOwnerGrant, signedInRoleOf } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
@@ -66,11 +66,21 @@ async function setGuestWriters(app, who, targets) {
  * reads so, and a guest level keeps the topics the page set for guests. Needs an owner or admin
  * device. A private log takes only `private`.
  */
-export async function setAccess(app, level) {
+export async function setAccess(app, level, { newlyCreated = false } = {}) {
   const plan = Object.hasOwn(ACCESS_LEVELS, level) ? ACCESS_LEVELS[level] : null;
   if (!plan) throw refused('ACCESS_INPUT_INVALID', `Page access is ${Object.keys(ACCESS_LEVELS).join(', ')}.`);
   if (level !== 'private' && publicDomains(app).length === 0) {
     throw refused('ACCESS_PRIVATE_LOG', 'This page\'s data is encrypted for its members, so it cannot be opened to everyone. Publish a public copy of it instead (tendril page fork <slug> --public).');
+  }
+  // On a fresh, entirely public log none of these grants distribute or rotate encryption keys.
+  const regs = registersOf(app);
+  if (newlyCreated && publicDomains(app).length === app.genesis.domains.length && app.openRole === null && !guestWritesOf(regs)) {
+    await submitAssertions(app, [
+      ...replaceGrantAssertions(regs, ANYONE, plan.anyone),
+      ...replaceGrantAssertions(regs, SIGNED_IN, plan.signedIn),
+      ...(plan.guests === null ? [] : guestTargets(app, null).map(target => ({ relation: 'grant', subject: plan.guests, role: 'writer', target }))),
+    ]);
+    return;
   }
   if (app.openRole !== plan.anyone) await app.setOpenRole(plan.anyone);
   await setGrant(app, SIGNED_IN, plan.signedIn);

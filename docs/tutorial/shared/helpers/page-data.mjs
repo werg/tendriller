@@ -19,7 +19,8 @@ const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owne
 // `open`: more of `openNativePage`'s options for the page's session (`definition`, `derive`), and
 // `withOwner(owner)`: work a template does in the same session once the page's data is set up,
 // before it closes (one open and close instead of two).
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, withOwner = null } = {}) {
+// `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, withOwner = null, withInitializedOwner = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
@@ -47,9 +48,12 @@ export async function initializePageData(context, { imports, topics, browserFirs
   if (existing && JSON.stringify({ ...existing, creator: marker.creator }) !== JSON.stringify(marker)) {
     throw Object.assign(Error('Retained initialized.json belongs to another page or signer; inspect it, nothing was replaced.'), { code: 'page_marker_mismatch' });
   }
-  const page = await traceSpan('init:log-probe', () => context.host.request('/log/page', { signal: context.signal }));
   let created = false;
-  let dataInitialized = typeof page?.logId === 'string';
+  const creator = () => existing?.creator ?? (created ? 'agent' : marker.creator);
+  const saveInitialization = () => existing ? undefined : context.savePrivate('initialized.json', { ...marker, creator: creator() });
+  // Native open reads the log status itself. Browser-first needs a probe to decide whether to open.
+  let dataInitialized = browserFirst && typeof (await traceSpan('init:log-probe', () =>
+    context.host.request('/log/page', { signal: context.signal })))?.logId === 'string';
   if (!browserFirst || dataInitialized) {
     const owner = await openNativePage(context, { ...open, imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
     try {
@@ -64,15 +68,18 @@ export async function initializePageData(context, { imports, topics, browserFirs
       await traceSpan('init:settings', async () => {
         if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
         if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
-        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
+        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access, { newlyCreated: created });
       });
       dataInitialized = true;
       await withOwner?.(owner);
+      if (withInitializedOwner) {
+        await saveInitialization();
+        await withInitializedOwner(owner);
+      }
     } finally {
       await owner.close();
     }
   }
-  const creator = existing?.creator ?? (created ? 'agent' : marker.creator);
-  if (!existing) await context.savePrivate('initialized.json', { ...marker, creator });
-  return { created, dataInitialized, creator };
+  if (!dataInitialized || !withInitializedOwner) await saveInitialization();
+  return { created, dataInitialized, creator: creator() };
 }

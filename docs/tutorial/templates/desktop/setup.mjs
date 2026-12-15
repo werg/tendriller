@@ -100,8 +100,9 @@ export const DESKTOP_SANDBOX = Object.freeze({
 export const DESKTOP_SUDO = Object.freeze({ voters: 'members', minQuorum: 2 });
 
 // `--access` (or the template's `demo` preset, which sets write-anonymous) decides who may use it
-export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}) {
+export async function initializePage(context, { groups = null, browserFirst = false, ownerGrant, access, paranoid } = {}, publication) {
   const prepared = await traceSpan('init:prepare-host', () => prepareHost(context, { definition }));
+  publication?.prepare();
   // The Desktop is set up in the page data's session (`withOwner`), opened as the Desktop's own
   // (its definition, submitters trusted for derivations). That session creates the log of an
   // agent-first Desktop, so it brings the OS's settlement, as the browser worker (worker.mjs) and
@@ -110,7 +111,12 @@ export async function initializePage(context, { groups = null, browserFirst = fa
   let setUp = false;
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
     open: { definition, derive: 'submitters', settlement: osSettlement },
-    withOwner: async owner => { await traceSpan('init:desktop', () => setUpDesktop(owner.app, context)); setUp = true; } }));
+    withOwner: async owner => {
+      await traceSpan('init:desktop', () => setUpDesktop(owner.app, context));
+      setUp = true;
+    },
+    ...(publication ? { withInitializedOwner: owner => publication.publish(owner.session) } : {}),
+  }));
   // A kit without `withOwner` closed its session: the Desktop opens its own
   if (data.dataInitialized && !setUp) await traceSpan('init:desktop', () => openForDesktop(context));
   return { ...prepared, ...data };
@@ -130,6 +136,7 @@ async function setUpDesktop(app, context) {
     callerDir: import.meta.dirname,
     // The host's one shared copy of the OS image: the page stores and uploads none of it
     host: context.host,
+    sync: false,
   }));
   const { bindOsServices } = await importWasmOs('os.mjs', { callerDir: import.meta.dirname });
   const bindings = app.session.authority.latest().registers.bindings;

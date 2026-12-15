@@ -4,7 +4,7 @@
 // recorded as `fill`), publish the official open Desktop template page as the operator
 // (scripts/publish-official-templates.mjs; its release makes the template's files public), then
 // create private Desktop pages one after another, as workspace agents of `--accounts` accounts do
-// in turn (setup new, init, deploy), each from a workspace that, like a user's, has no image
+// in turn (setup new, deploy --init), each from a workspace that, like a user's, has no image
 // package. Each page records what its creation sent the host: requests, request bytes, the bytes of
 // the shared image routes and the routes it used. No page should send any of the image, and every
 // page after the first (the template page; without it, the first Desktop) sends only what is its
@@ -12,7 +12,7 @@
 // a page takes another account's private files only by sending them.
 //
 //   node scripts/bench/desktop-create.mjs [--root DIR] [--pages 3] [--accounts 1] [--access private]
-//     [--no-official-template] [--out FILE] [--max-page-bytes N]
+//     [--no-official-template] [--out FILE] [--max-page-bytes N] [--legacy-setup]
 //
 // The run fails when a page after the first sent more than --max-page-bytes request bytes
 // (default MAX_LATER_PAGE_BYTES).
@@ -41,6 +41,7 @@ const { values } = parseArgs({ options: {
   root: { type: 'string' }, port: { type: 'string', default: '8798' }, pages: { type: 'string', default: '3' }, out: { type: 'string' },
   keep: { type: 'boolean' }, 'max-page-bytes': { type: 'string', default: String(MAX_LATER_PAGE_BYTES) },
   accounts: { type: 'string', default: '1' }, access: { type: 'string', default: 'private' }, 'official-template': { type: 'boolean', default: true },
+  'legacy-setup': { type: 'boolean' },
 }, allowNegative: true });
 const count = Number(values.pages), port = Number(values.port), accounts = Number(values.accounts);
 if (!(Number.isSafeInteger(accounts) && accounts >= 1)) throw new Error(`--accounts must be a positive whole number, not ${values.accounts}`);
@@ -61,7 +62,7 @@ try {
   const pages = [...(official ? [{ official: 'desktop' }] : []), ...Array.from({ length: count }, (_, i) =>
     ({ slug: `desktop-${i}`, template: 'desktop', browserFirst: false, access: values.access, account: (official ? 1 : 0) + (i % accounts) }))];
   const tracePreload = join(import.meta.dirname, 'trace-preload.mjs');
-  world = await prepareWorld({ root: measured, directory, port, pages, log, tracePreload, aroundPage: async (slug, service, work) => {
+  world = await prepareWorld({ root: measured, directory, port, pages, log, tracePreload, combinedDesktopSetup: !values['legacy-setup'], aroundPage: async (slug, service, work) => {
     const hostLog = createHostLog(service);
     const trace = join(directory, `trace-${slug}.jsonl`);
     const seq = await hostLog.seq(), started = Date.now();
@@ -81,6 +82,8 @@ try {
       routes: aggregateRoutes(items).sort((a, b) => b.requestBytes - a.requestBytes).slice(0, 10).map(({ endpoint, count, bytes, requestBytes }) => ({ endpoint, count, bytes, requestBytes })),
       phases: phaseBreakdown({ records, requests: items, start: started, end: ended }),
       pulls: pullBreakdown({ records, start: started }),
+      ownerOpens: records.filter(r => r.type === 'span' && r.name === 'session:open').length,
+      publicationLogProbes: records.filter(r => r.type === 'span' && r.name === 'publish:log-probe').length,
       tracedFetches: records.filter(r => r.type === 'fetch').length,
       untraced: untracedRoutes({ records, requests: items }),
     };
@@ -103,6 +106,13 @@ try {
   if (over.length > 0) {
     process.exitCode = 1;
     console.error(`Pages after the first sent more than ${limit} bytes: ${over.map(p => `${p.slug} ${p.requestBytes}`).join(', ')}`);
+  }
+  if (!values['legacy-setup']) {
+    const redundant = result.pages.filter(p => p.ownerOpens !== 1 || p.publicationLogProbes !== 0);
+    if (redundant.length > 0) {
+      process.exitCode = 1;
+      console.error(`Expected one owner open and zero publication log probes: ${redundant.map(p => `${p.slug} had ${p.ownerOpens} opens and ${p.publicationLogProbes} probes`).join(', ')}`);
+    }
   }
 } finally {
   await mkdir(resolve(outPath, '..'), { recursive: true });

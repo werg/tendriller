@@ -231,6 +231,50 @@ test('one-step template publication reports unconfirmed owner chat before an age
   assert.equal(page.conversationDelivery.finding.severity, 'error');
 });
 
+test('one-step template publication uses the setup owner and does not probe or reopen its log', async t => {
+  const root = await workspaceFolder(t);
+  const { workspace } = stubWorkspace(root);
+  const originalContext = workspace.pageContext;
+  const originalCreate = workspace.createPage;
+  workspace.createPage = (slug, options) => workspace.config.pages[slug] ? workspace.page(slug) : originalCreate(slug, options);
+  const requests = [];
+  workspace.pageContext = async slug => ({
+    ...await originalContext(slug),
+    host: { async request(path) { requests.push(path); throw Error('unexpected host request'); } },
+  });
+  const template = join(root, 'templates', 'tiny');
+  await writeFile(join(template, 'setup.mjs'), `
+    export async function initializePage(context, { interrupt }, publication) {
+      globalThis.calls.push(['open']);
+      try {
+        publication?.prepare();
+        if (interrupt) throw Error('setup interrupted');
+        await publication?.publish({ publishRelease() {} });
+        return { creator: 'agent' };
+      } finally {
+        globalThis.calls.push(['close']);
+      }
+    }
+  `);
+  await writeFile(join(template, 'publish.mjs'), `
+    export async function publishPage(context, { session }) {
+      if (typeof session?.publishRelease !== 'function') throw Error('setup owner missing');
+      globalThis.calls.push(['publish']);
+      return { publicationId: 'published' };
+    }
+  `);
+  globalThis.calls = [];
+  await assert.rejects(createPageFromTemplate(workspace, { template: 'tiny', slug: 'retry', genesis: { interrupt: true } }), /setup interrupted/);
+  assert.deepEqual(globalThis.calls.map(call => call[0]), ['open', 'close']);
+  const originalId = workspace.config.pages.retry.id;
+  globalThis.calls = [];
+  const result = await createPageFromTemplate(workspace, { template: 'tiny', slug: 'retry' });
+  assert.equal(result.id, originalId);
+  assert.equal(result.publicationId, 'published');
+  assert.deepEqual(globalThis.calls.map(call => call[0]), ['open', 'build', 'publish', 'close']);
+  assert.deepEqual(requests, []);
+});
+
 test('page new --no-publish initializes the page, so the suggested tendril page publish can build and sign it', async t => {
   const root = await workspaceFolder(t);
   const { workspace } = stubWorkspace(root);

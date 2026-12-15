@@ -43,7 +43,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null }) {
+export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null, combinedDesktopSetup = false }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -157,6 +157,8 @@ export async function prepareWorld({ root, directory, port, pages, log = console
       const { page, publication } = await aroundPage(slug, SERVICE, async () => {
         // Each page its own agent handle: a workspace's handles are distinct
         const page = await ws.setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
+        if (combinedDesktopSetup && template === 'desktop' && !browserFirst)
+          return { page, publication: await ws.tendril(['page', 'publish', slug, '--init', '--access', access]) };
         // Browser-first: the owner's first browser creates the page's data (no agent program needed to admit it).
         await ws.setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
         return { page, publication: await ws.setup(['deploy', slug]) };

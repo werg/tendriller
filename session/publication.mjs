@@ -107,8 +107,8 @@ export async function uploadReleaseAssets(request, files, assets) {
  */
 export async function publishPageRelease({ request, session, files, assets, treeRoot, entry = 'index.html', branch }) {
   const uploaded = await uploadReleaseAssets(request, files, assets);
-  const page = await traceSpan('publish:log-probe', () => request('/log/page'));
-  if (page?.logId === null || page?.logId === undefined) {
+  const logId = typeof session?.logId === 'string' ? session.logId : (await traceSpan('publish:log-probe', () => request('/log/page')))?.logId;
+  if (logId === null || logId === undefined) {
     const { version } = await request('/log/bootstrap-release', {
       method: 'POST', body: { ...(branch ? { branch } : {}), entry, files: files.map(({ path, hash, size, type }) => ({ path, hash, size, type })), treeRoot },
     });

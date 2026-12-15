@@ -17,7 +17,7 @@ export declare const ACCESS_LEVELS: Readonly<Record<'private' | 'read' | 'write'
   readonly guests: '@signed-in' | '@anyone' | null;
 }>>;
 /** Set the page's access level on its log (owner or admin device); a private log takes only `private`. */
-export declare function setAccess(app: LogApplicationSession, level: 'private' | 'read' | 'write' | 'write-anonymous'): Promise<void>;
+export declare function setAccess(app: LogApplicationSession, level: 'private' | 'read' | 'write' | 'write-anonymous', options?: { newlyCreated?: boolean }): Promise<void>;
 /** The access level the log's registers give. */
 export declare function accessOf(app: LogApplicationSession): 'private' | 'read' | 'write' | 'write-anonymous';
 export declare function admissionState(app: LogApplicationSession, options?: { readonly now?: number }): Promise<Record<string, unknown>>;

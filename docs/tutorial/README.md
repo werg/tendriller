@@ -47,6 +47,8 @@ The owner signs in on the published page. The browser Worker (`shared/helpers/pa
 
 ## Templates and session pages
 
+After copying the Desktop template with `npm run page:new -- <slug> --template desktop`, initialize and publish it with `npm run deploy -- <slug> --init --access private`. The bundle builds while the agent provisions the log, and the same agent session publishes it.
+
 The bundled templates are `home`, `notes`, `project-hub`, and `session`.
 Run `tendril template list` before workspace initialization to list the built-ins. Once in a
 workspace, the same command also lists workspace and repository templates.
