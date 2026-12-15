@@ -41,7 +41,12 @@ account and role), fetches the log's genesis, and opens a `LogApplicationSession
 store. A device that already holds the page opens from its store without the host (it keeps the
 last page info and genesis) and catches up in the background. When the page has no log yet, its
 signed-in owner, or an agent that manages it, creates one; anyone else gets `PAGE_LOG_MISSING`.
-Once open, a device that may `bind` binds the app's topics to their pinned modules on-log.
+Once open, a device that may `bind` binds the app's topics to their pinned modules on-log, and
+brings topics a setup bound (a process tree, an OS, a repository) to the standard programs its
+build ships (`standardUpgrades`), keeping their own program, config and state. So a page bound
+with an older Chronolog takes a fixed rule, such as who may press ^C, at its owner's next open,
+with nobody pressing anything. Each is a rebind that names the program it replaces: two owner
+devices opening at once leave one effective rebind, and a device without `bind` writes nothing.
 Application schema and policy changes are ordinary signed writes.
 
 If the host lost the page's log (`log/page` names it as `restoreLogId`, or it answers `LOG_NOT_FOUND`),

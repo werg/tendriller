@@ -261,6 +261,36 @@ const configText = value => JSON.stringify(value ?? null, (_key, v) => v !== nul
   ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v);
 
 /**
+ * The rebinds that bring bound topics to this build's standard programs (`std`: specifier ->
+ * ref, as `seedStandardModules` gives them): a binding that imports a `chronolog/*` program at
+ * another ref takes this build's, and one whose program is such an import (a topic bound to
+ * `chronolog/source` itself) runs the new one. Its program, export, builtins, config and interpreter stay, and
+ * so does its state (a rebind). Topics `declared(topic)` are bound from the app's own map, and
+ * `$` topics by their own owners. Nothing when every binding is current, so a second device that
+ * opens with the same build, or after the first one's rebind, writes nothing.
+ */
+export function standardUpgrades(bindings, std, declared = () => false, domainOf = () => null) {
+  const out = [];
+  for (const [topic, have] of [...(bindings ?? new Map())].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (declared(topic) || topic.startsWith('$') || !have?.module) continue;
+    const imports = { ...(have.imports ?? {}) };
+    let module = have.module;
+    for (const [specifier, ref] of Object.entries(have.imports ?? {})) {
+      if (!specifier.startsWith('chronolog/') || typeof std[specifier] !== 'string' || std[specifier] === ref) continue;
+      imports[specifier] = std[specifier];
+      if (have.module === ref) module = std[specifier];
+    }
+    if (module === have.module && sameStringMap(imports, have.imports)) continue;
+    const domain = domainOf(topic);
+    if (!domain) continue;
+    out.push({ domain, topic, module, exportName: have.exportName ?? 'default', imports,
+      ...(Object.keys(have.builtins ?? {}).length ? { builtins: { ...have.builtins } } : {}), ...(have.config != null ? { config: have.config } : {}),
+      ...(have.interpreter && have.interpreter !== 'quickjs' ? { interpreter: have.interpreter } : {}) });
+  }
+  return out;
+}
+
+/**
  * Bind every app topic whose on-log binding differs from what this build pins (the owner's or an
  * admin's device does this; others read the bindings from the log). A binding with the same
  * module, export, imports, builtins and config is left alone, so opening the page again writes
@@ -287,6 +317,10 @@ export async function bindPageTopics(app, { cas, imports, topics }) {
     binds.push({ domain, topic, module, exportName, imports: map,
       ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}), ...(spec.config != null ? { config: spec.config } : {}) });
   }
+  // Topics this app does not declare (a process tree, an OS, a repository a setup bound) move to this
+  // build's standard programs, keeping their own program and config: a rebind each, which names the
+  // program it replaces, so two owner devices doing this at once leave one effective rebind
+  binds.push(...standardUpgrades(current, map, topic => topic in (topics ?? {}), topic => app.session.domainOfTopic(topic)));
   const results = await bindTopicsOf(app.session, binds);
   for (const [i, res] of results.entries()) {
     if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });

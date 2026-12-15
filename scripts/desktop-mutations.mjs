@@ -26,6 +26,7 @@ const scheduler = 'docs/tutorial/shared/helpers/process-scheduler.mjs', schedule
 const windowClose = 'docs/tutorial/templates/desktop/window-close.mjs', windowCloseTest = 'scripts/test/desktop-window-close.test.mjs';
 const provisional = 'docs/tutorial/shared/helpers/provisional-proc.mjs', provisionalTest = 'scripts/test/provisional-process.test.mjs';
 const sandbox = 'docs/tutorial/shared/helpers/local-sandbox.mjs', domainTest = 'scripts/test/desktop-domain.test.mjs';
+const logPage = 'session/log-page.mjs', logPageTest = 'scripts/test/log-page.test.mjs';
 const refusals = 'docs/tutorial/templates/desktop/refused-writes.mjs', refusalsTest = 'scripts/test/refused-writes.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
@@ -39,6 +40,13 @@ export const sites = [
     ['projection && !resizeOnly(batch.ops) && !sameProcBasis', 'projection && !sameProcBasis', 'typed input survives a resize'],
     ["ops.length > 0 && ops.every(op => op.opKind === 'resize')", "ops.length > 0 && ops.some(op => op.opKind === 'resize')",
       'input past a changed prompt is held'],
+  ]],
+  // An owner's open brings what a setup bound to this build's standard programs; nobody else's does
+  [logPageTest, 'an owner\'s open brings topics the app does not declare to this build\'s standard programs; two owner devices at once rebind once in effect, a member never', logPage, [
+    ['  binds.push(...standardUpgrades(current, map,', '  binds.concat(standardUpgrades(current, map,', 'the owner\'s open rebinds both topics'],
+    ['      if (have.module === ref) module = std[specifier];\n', '', 'the process tree runs this build\'s chronolog/proc-tree'],
+    ['    if (module === have.module && sameStringMap(imports, have.imports)) continue;\n', '', 'nothing is left to upgrade'],
+    ["      if (!app.can('bind')) return;\n      if (builders", '      if (builders', 'a member\'s open writes nothing'],
   ]],
   // A refused write is told and kept in the tray, also when the service refuses it after this device showed it
   [refusalsTest, 'a fork this device showed and the service then refused is told once, with its reason, and stays in the tray', refusals, [
@@ -194,8 +202,8 @@ export const sites = [
       'a journal line keeps the fact id of its run'],
   ]],
 ];
-export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session'];
-const EXPECTED = 55;
+export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs'];
+const EXPECTED = 59;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

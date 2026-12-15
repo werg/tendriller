@@ -5,10 +5,10 @@
 // log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules } from '@chronolog/peer-session/log-service';
 import { deviceSubjectOf, domainLabel } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.mjs';
-import { PAGE_HOST_SETTLEMENT, bindPageTopics, bindTopicsOf, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
+import { PAGE_HOST_SETTLEMENT, bindPageTopics, bindTopicsOf, standardUpgrades, pageDerive, pageLogDomains, pageRunOptions, pageSettlement, sameStringMap, watchAccountRoles } from '../../session/log-page.mjs';
 import { admissionExtensions, groupExtensions } from '../../session/log-admission.mjs';
 import { branchExtensions } from '../../session/publication.mjs';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.mjs';
@@ -564,6 +564,64 @@ test('binding the same sources again writes nothing: the comparison ignores the 
   // A bound topic's new program goes through `rebind` (its state stays)
   assert.deepEqual(later.map(a => a.relation), ['rebind']);
   await again.app.close();
+});
+
+test('an owner\'s open brings topics the app does not declare to this build\'s standard programs; two owner devices at once rebind once in effect, a member never', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const open = (account, store = new MemoryBytesStore()) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const first = await open('acct:owner');
+  const second = await open('acct:owner');
+  const member = await open('acct:guest');
+  await handKeys(first);
+  for (const device of [second, member]) await device.app.sync();
+  assert.ok(second.app.can('bind') && !member.app.can('bind'));
+  // A process tree and a repository a setup bound with an older Chronolog: the tree runs the old
+  // chronolog/proc-tree itself, the repository's program imports an old chronolog/text
+  const std = await seedStandardModules(first.app.cas);
+  const put = async text => `cas:sha256-${await first.app.cas.put(new TextEncoder().encode(text), [], 'public')}`;
+  const oldTree = await put('export default { reduce(state) { return { ok: true, state }; } }; // proc-tree, an older release');
+  const oldText = await put('export const text = 1; // chronolog/text, an older release');
+  const program = await put('export default { reduce(state) { return { ok: true, state }; } };');
+  const domain = first.app.genesis.domains.find(d => d.isDefaultDomain).domain;
+  const bound = await first.app.session.bindTopics([
+    { domain, topic: 'procs', module: oldTree, imports: { ...std, 'chronolog/proc-tree': oldTree }, config: { derive: { descriptors: [] } } },
+    { domain, topic: 'repo', module: program, imports: { ...std, 'chronolog/text': oldText } },
+  ]);
+  assert.ok(bound.every(r => r.ok), JSON.stringify(bound));
+  for (const device of [second, member]) await device.app.sync();
+  const bindingsOf = device => device.app.session.authority.latest().registers.bindings;
+  const counting = app => {
+    const facts = [];
+    const submit = app.session.submitAuthority.bind(app.session);
+    app.session.submitAuthority = async assertions => { facts.push(assertions.map(a => a.relation)); return submit(assertions); };
+    return facts;
+  };
+  // A member (no bind capability) never rebinds: its open writes nothing and the old programs stay
+  const byMember = counting(member.app);
+  await assert.doesNotReject(member.bindTopics(), 'a member\'s open writes nothing');
+  assert.deepEqual(byMember, [], 'a member\'s open writes nothing');
+  assert.equal(bindingsOf(member).get('procs').module, oldTree, 'a member\'s open leaves the binding as it is');
+  // Both owner devices open at once: each rebinds both topics (a rebind is a fact per topic, naming the
+  // program it replaces), nothing is refused, and the later of two equal rebinds folds as a no-op
+  const byFirst = counting(first.app), bySecond = counting(second.app);
+  await Promise.all([first.bindTopics(), second.bindTopics()]);
+  assert.deepEqual(byFirst, [['rebind'], ['rebind']], 'the owner\'s open rebinds both topics');
+  for (const device of [first, second, member]) await device.app.sync();
+  for (const device of [first, second, member]) {
+    const procs = bindingsOf(device).get('procs'), repo = bindingsOf(device).get('repo');
+    assert.equal(procs.module, std['chronolog/proc-tree'], 'the process tree runs this build\'s chronolog/proc-tree');
+    assert.equal(procs.imports['chronolog/proc-tree'], std['chronolog/proc-tree']);
+    assert.deepEqual(JSON.parse(JSON.stringify(procs.config)), { derive: { descriptors: [] } }, 'its config stays');
+    assert.equal(repo.module, program, 'a program of its own stays');
+    assert.equal(repo.imports['chronolog/text'], std['chronolog/text'], 'and imports this build\'s chronolog/text');
+  }
+  assert.deepEqual(standardUpgrades(bindingsOf(first), std, () => false, () => domain), [], 'nothing is left to upgrade');
+  // Opening again, on either device, writes nothing: no ping-pong
+  const before = [byFirst.length, bySecond.length];
+  await Promise.all([first.bindTopics(), second.bindTopics()]);
+  assert.deepEqual([byFirst.length, bySecond.length], before, 'a current binding is never bound again');
+  for (const device of [first, second, member]) await device.app.close();
 });
 
 // A device the host pushes to does not poll. Facts settle when the host's anchor statements seal
