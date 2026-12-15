@@ -29,7 +29,7 @@ import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
 import { retireInviteKeyrings } from './log-invite-keyring.mjs';
-import { pageNames } from './log-names.mjs';
+import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
 import { PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf } from './log-grants.mjs';
@@ -655,6 +655,13 @@ export async function openLogPage({
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     const opener = openLog ? { info: () => host.info(), openLog } : host;
     const initialAuthority = policies.flatMap(p => groupPolicyAssertions(p.group, p.policy));
+    // A private page already signs its first key epoch. Include the same
+    // device profile that boot and background name sync would otherwise send.
+    if (keys.length && page.creatorProfile === true) {
+      initialAuthority.push({ relation: 'wrap_key', wrapKeyHex: bytesHex(identity.wrapPublicKey) });
+      const { chosen, name } = pageNameTarget(page.name);
+      if (chosen && name !== null) initialAuthority.push({ relation: 'display_name', displayName: name });
+    }
     genesis = await createLog(opener, {
       creator: identity,
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out

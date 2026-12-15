@@ -459,11 +459,11 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
  * Open or adopt the page's log as `accountId` (the signed-in owner, or the granted agent that
  * prepares a page before anyone claims it): one log per page, opened once.
  */
-/** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies. */
+/** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies, and its own profile. */
 // What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
-// and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
+// its own wrap key and display name (both scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
 // session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis.
-const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode']);
+const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name']);
 const AGENT_GENESIS_KEY_RELATIONS: Readonly<Record<string, number>> = { target_policy: 0, grant: 2 };
 const agentMayState = (part: { readonly relation?: unknown; readonly tuple?: unknown }): boolean => {
   const relation = String(part.relation);
@@ -478,7 +478,7 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 /**
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
- * log an agent opens starts with nothing but its key groups and their policies.
+ * log an agent opens starts with its own profile, key groups and their policies.
  */
 export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host'): string | null {
   const p = param as { readonly genesis?: Record<string, unknown>; readonly facts?: readonly { readonly parts?: readonly { readonly kind?: unknown; readonly relation?: unknown; readonly tuple?: unknown }[] }[] } | null;
@@ -1031,7 +1031,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     // A team's page or Home: catch up with a roster change its Home did not take yet
     catchUpTeamRoster(tendril);
     return json({
-      logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent',
+      logId, ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', creatorProfile: true,
       // An agent appears under its handle on the page, with no prompt
       name: agentNameInfo(tendril, agent.agentId),
       // A lost log is restored from a device that holds it, never replaced by a new one
