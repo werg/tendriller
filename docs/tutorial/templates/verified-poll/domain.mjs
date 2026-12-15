@@ -111,6 +111,7 @@ export const TALLY_PROJECTION = Object.freeze({ kind: 'page-sequence', program: 
  * the ballots domain, consented on the log to anyone (`to: '*'`), and an outbox in the public domain.
  */
 export const observations = Object.freeze({
-  exports: Object.freeze([Object.freeze({ name: 'tally', topic: 'ballots', projection: TALLY_PROJECTION, to: '*' })]),
+  // evidence: 'proof': shared with its proof only, never by a replay (which would hand over the ballots)
+  exports: Object.freeze([Object.freeze({ name: 'tally', topic: 'ballots', projection: TALLY_PROJECTION, evidence: 'proof', to: '*' })]),
   outbox: true,
 });
