@@ -8,7 +8,7 @@ import runtimeRelease from '../src/runtime-release.json';
 import { decodeSharedFrames, encodeSharedFrames, handleSharedContent, sendSharedNodes, sharedRootStatus } from '../src/shared-content-http';
 import {
   SHARED_COLLECT_DELAY_MS, SHARED_GRACE_DAYS, admitSharedRoot, advanceSharedRoot, boundImageRoots, clearSharedContentCaches, holdsWhole, notePageImages,
-  putSharedNodes, readSharedNode, referenceSharedRoot, releasePageKitContent, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
+  putSharedNodes, readSharedNode, referenceSharedRoot, releasePageSharedRoots, releaseSharedRoot, sharedContentSource, sweepSharedRoots,
 } from '../src/shared-content';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { agentReq, create, req } from './helpers';
@@ -92,6 +92,21 @@ beforeEach(async () => {
 afterEach(() => { delete release.osImages; delete release.kitContent; });
 
 describe('shared OS image store', () => {
+  it('deleting one page releases only its references in one batch without reading every image', async () => {
+    const roots = Array.from({ length: 12 }, () => image().root.hash);
+    release.kitContent = [roots[0]!];
+    for (const root of roots) await admitSharedRoot(env, root, T0);
+    for (const id of ['gone', 'kept']) await referenceSharedRoot(env, roots[0]!, id);
+    clearSharedContentCaches();
+    const counted = countingWrites();
+    await releasePageSharedRoots(counted.env, 'gone');
+    const keys = async () => (await env.FILES.list({ prefix: 'shared/refs/v1/' })).objects.map(o => o.key);
+    expect(await keys()).toEqual(['shared/refs/v1/' + roots[0] + '/kept']);
+    expect(counted.ops()).toBeLessThanOrEqual(2);
+    await releasePageSharedRoots(counted.env, 'gone');
+    expect(await keys()).toEqual(['shared/refs/v1/' + roots[0] + '/kept']);
+  });
+
   it('a warm fill checks only donors of matching content, independent of unrelated complete images', async () => {
     const images = Array.from({ length: 12 }, () => image());
     for (const img of images) await fill(img);
@@ -287,7 +302,7 @@ describe('the kit\'s content', () => {
     expect(swept.kept).toContain(kit.root.hash);
     expect(swept.collecting).toContain(img.root.hash);
     // A deleted page lets go: it is collected
-    await releasePageKitContent(env, h.id);
+    await releasePageSharedRoots(env, h.id);
     expect(await refs(kit.root.hash)).toEqual([]);
     expect((await sweepSharedRoots(env, { current: new Set(), now: later })).collecting).toContain(kit.root.hash);
   });

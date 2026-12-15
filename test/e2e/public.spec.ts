@@ -23,7 +23,11 @@ async function cleanPages() {
             headers: { Authorization: `Bearer ${handle.token}` } });
           // A deleted page (404) or revoked agent (401) is already cleaned up.
           if (response.ok || response.status === gone) return true;
-        } catch { /* Retry a lost deletion response with the same handle. */ }
+          console.warn('Staging cleanup', gone === 404 ? 'page' : 'agent', attempt + 1, response.status);
+        } catch (error) {
+          console.warn('Staging cleanup', gone === 404 ? 'page' : 'agent', attempt + 1,
+            error instanceof Error ? error.name : 'request error');
+        }
         if (attempt < 2) await delay(500);
       }
       return false;
