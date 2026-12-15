@@ -32,6 +32,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   t.after(closing(remote));
 
   const hostRequests = [];
+  const missing = [];
   const markup = /<div id="http-prompt"[\s\S]*?\n {6}<\/div>\n/u.exec(await readFile(new URL('docs/tutorial/templates/desktop/index.html', root), 'utf8'))?.[0];
   assert.ok(markup, 'the desktop ships the internet access prompt');
   const page = createServer(async (request, response) => {
@@ -53,9 +54,11 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
       let file = null;
       if (path === '/harness.mjs') file = new URL('scripts/test/browser/fixtures/http-egress-harness.mjs', root);
       else if (path === '/http-egress.mjs') file = new URL('docs/tutorial/shared/helpers/http-egress.mjs', root);
-      else if (/^\/wasm-os\/[a-z-]+\.mjs$/u.test(path)) file = new URL(path.slice('/wasm-os/'.length), wasmOs);
+      // Any module of the wasm-os source the gateway imports (http.mjs reaches base64.mjs, which a
+      // letters-only pattern refused, leaving the page waiting with no error)
+      else if (/^\/wasm-os\/[A-Za-z0-9/_.-]+\.mjs$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/wasm-os/'.length), wasmOs);
       else if (/^\/peer-session\/[A-Za-z0-9/_.-]+\.mjs$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/peer-session/'.length), peerSession);
-      if (!file) { response.writeHead(404); response.end(); return; }
+      if (!file) { missing.push(path); response.writeHead(404); response.end(); return; }
       response.setHeader('Content-Type', 'text/javascript');
       response.end(await readFile(file));
     } catch (error) {
@@ -75,7 +78,11 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   tab.on('pageerror', error => errors.push(error.message));
   tab.setDefaultTimeout(15_000);
   await tab.goto(`http://127.0.0.1:${pagePort}/`);
-  await tab.waitForFunction(() => window.egress?.ready);
+  // A module the page cannot load leaves it short of ready: say which, rather than time out silently
+  await tab.waitForFunction(() => window.egress?.ready).catch(error => {
+    throw new Error(`the egress page never got ready (${error.message}); not served: ${JSON.stringify(missing)}; page errors: ${JSON.stringify(errors)}`);
+  });
+  assert.deepEqual(missing, [], 'the page loads every module it imports');
 
   const cors = `https://cors.localhost:${remotePort}`, plain = `https://plain.localhost:${remotePort}`;
   const prompt = tab.locator('#http-prompt');
