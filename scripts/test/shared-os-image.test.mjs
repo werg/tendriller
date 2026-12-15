@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ContentAddressedStore, MemoryBytesStore, decodeCasNode } from '@chronolog/peer-session/kernel';
 import { sharedOsImage, uploadSharedImage } from '../../docs/tutorial/shared/helpers/shared-os-image.mjs';
+import { putOsImageRoot, readOsImageRoot } from '@chronolog/wasm-os/browser';
 
 const utf8 = text => new TextEncoder().encode(text);
 
@@ -52,7 +53,10 @@ function fakeHost({ admitted, held = new Map(), answerNodes = 64 }) {
   };
 }
 
-const osOf = (cas, ref) => ({ osImageRoot: async () => { if (ref === null) throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); return { ref }; } });
+const osOf = (cas, ref, profiles = {}) => ({
+  osImageRoot: async () => { if (ref === null) throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); return { ref }; },
+  readOsImageRoot: async (_cas, rootRef) => ({ exceptions: profiles[rootRef] ?? null }),
+});
 
 test('a device with the image fills a host that admits and lacks it, once, and names it; a device without it names the host\'s copy', async () => {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -229,4 +233,60 @@ test('every template setup that provisions an OS passes the host its shared imag
   }
   assert.ok(calls.some(c => c.path.includes('/commons/')) && calls.some(c => c.path.includes('/desktop/')), 'the Desktop and Commons provision an OS');
   assert.deepEqual(calls.filter(c => !c.host), [], 'name the host (`host: context.host`) in each OS setup');
+});
+
+/** Two image roots as a release admits them, base and wasm-eh-v1, in a host's store. */
+async function profiledRoots() {
+  const store = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const leaf = async text => `cas:sha256-${await store.put(utf8(text), [], 'public')}`;
+  const parts = { image: await leaf('image'), shell: await leaf('shell'), descriptor: await leaf('descriptor') };
+  const base = await putOsImageRoot(store, parts);
+  const eh = await putOsImageRoot(store, { ...parts, descriptor: await leaf('descriptor eh'), exceptions: 'wasm-eh-v1' });
+  const hex = ref => ref.slice('cas:sha256-'.length);
+  return { store, base, eh, hex };
+}
+
+/** A device without the image: its page session fetches a node alone from the host's store. */
+function bareDevice(store) {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const fetched = [];
+  const session = { async fetchContent([hash], _onto, { links }) {
+    assert.equal(links, false, 'a root is read alone');
+    fetched.push(hash);
+    const node = await store.get(hash, 'public');
+    await cas.put(node.bytes, node.links, 'public');
+    return 1;
+  } };
+  return { app: { cas, session }, fetched };
+}
+
+const noImage = { osImageRoot: async () => { throw new Error('PREINSTALLED_IMAGE_MISSING: no image'); }, readOsImageRoot };
+const listing = states => ({ async request(path) { assert.equal(path, '/shared-images'); return { images: states() }; } });
+
+test('a device without the image names the host\'s root of the profile the OS asks for, read from the root itself', async () => {
+  const { store, base, eh, hex } = await profiledRoots();
+  const host = listing(() => [{ root: hex(base), admitted: true, state: 'complete' }, { root: hex(eh), admitted: true, state: 'complete' }]);
+  for (const [exceptions, expected] of [[undefined, base], ['wasm-eh-v1', eh]]) {
+    const { app, fetched } = bareDevice(store);
+    assert.equal(await sharedOsImage(app, noImage, host, { exceptions }), expected, `profile ${exceptions ?? 'base'}`);
+    assert.ok(fetched.every(hash => hash === hex(base) || hash === hex(eh)), 'only roots are read');
+  }
+});
+
+test('a host holding only another profile\'s image says so; one still receiving it is waited for, at most the bound', async () => {
+  const { store, base, eh, hex } = await profiledRoots();
+  const onlyBase = listing(() => [{ root: hex(base), admitted: true, state: 'complete' }, { root: hex(eh), admitted: true, state: null }]);
+  await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, onlyBase, { exceptions: 'wasm-eh-v1' }),
+    /OS_IMAGE_UNAVAILABLE: the host holds the OS image only for exceptions profile base, and this OS asks for wasm-eh-v1/);
+
+  let polls = 0;
+  const lines = [];
+  const finishing = listing(() => [{ root: hex(base), admitted: true, state: 'complete' }, { root: hex(eh), admitted: true, state: ++polls < 3 ? 'filling' : 'complete' }]);
+  assert.equal(await sharedOsImage(bareDevice(store).app, noImage, finishing, { exceptions: 'wasm-eh-v1', pollMs: 10, log: line => lines.push(line) }), eh);
+  assert.equal(polls, 3);
+  assert.match(lines[0], /Waiting for the host to finish receiving its OS image/);
+
+  const stuck = listing(() => [{ root: hex(eh), admitted: true, state: 'filling' }]);
+  await assert.rejects(sharedOsImage(bareDevice(store).app, noImage, stuck, { exceptions: 'wasm-eh-v1', waitMs: 50, pollMs: 10, log: () => {} }),
+    /OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after/);
 });
