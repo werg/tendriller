@@ -50,13 +50,14 @@ export async function publishPage(context, { root, session, derivation, branch }
 
 /**
  * Two-layer private publication:
- * 1. Publishes the generic public shell and preloaded shared dependencies (`publicRoot`) as the
- *    page's public release (when given).
- * 2. Publishes the bespoke app (files, CSS, private params, on-demand `externalBlobs`) as a private
+ * 1. Publishes the bespoke app (files, CSS, private params, on-demand `externalBlobs`) as a private
  *    release of the target key group (`default` or a declared group): the page's owner (the agent
  *    program or the page Worker, `privatePub.publish`) seals each file as the group's private
  *    content and writes the release to the group's encrypted releases topic
  *    (`@tendriller/core/private-publication`).
+ * 2. Then publishes the generic public shell and preloaded shared dependencies (`publicRoot`) as
+ *    the page's public release (when given). In this order an open page learns of the private
+ *    release before the shell update, and holds the switch until the release is on its device.
  */
 export async function publishEncryptedPage(context, {
   session,
@@ -74,12 +75,15 @@ export async function publishEncryptedPage(context, {
   if (derivation) {
     throw Object.assign(Error('Release provenance (a derivation claim) is not on the page log yet; publish without it.'), { code: 'publish_provenance_unported' });
   }
-  let publicResult = null;
-  if (publicRoot) publicResult = await publishPage(context, { root: publicRoot, session });
   const files = [...encryptedFiles, ...externalBlobs].map(file => ({
     path: file.path, bytes: file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes), ...(file.type ? { type: file.type } : {}),
   }));
+  // The private release first: a member's page switches to the new shell only once the private
+  // release it opens is on the device (the loader's guardPrivateSwitch), so the release must be in
+  // the log before the shell's update reaches the page
   const published = await session.extensions.call('privatePub.publish', [{ files, entry, css, params: params ?? {}, group, branch }], { timeoutMs: 300_000 });
+  let publicResult = null;
+  if (publicRoot) publicResult = await publishPage(context, { root: publicRoot, session });
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && branch !== 'main' && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/#~${branch}` : pageUrl;
   return {

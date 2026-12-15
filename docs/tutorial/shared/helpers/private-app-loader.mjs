@@ -8,6 +8,8 @@
 // them in the Service Worker at `/_tendril/private/<treeRoot>/*` (a Blob URL fallback on a cold
 // first visit), hydrates the private HTML, CSS and params, and runs the private application.
 import { resolveEncryptedBranch } from '@tendriller/core/private-publication';
+import { browserProfileId } from './browser-profile.mjs';
+import { openPageStorage } from './page-storage.mjs';
 
 function parseFragmentBranch() {
   if (typeof location === 'undefined') return null;
@@ -147,6 +149,142 @@ async function openReleaseViaSession({ session, release }) {
   return { ...opened, rootHash: rootHashOf(opened.treeRoot) };
 }
 
+/** A release whose files this device has not fetched yet (`private_content_missing`). */
+const contentMissing = error => error?.code === 'private_content_missing' || /private_content_missing|is not available yet/u.test(String(error?.message ?? error));
+
+/**
+ * The private releases this device opened, newest first (at most `REMEMBERED_RELEASES` per group
+ * and branch). A device that started from a checkpoint holds no command older than it, and the
+ * releases program keeps only each branch's current release, so the log alone cannot name a
+ * release this device ran before. Each record is sealed under its group's key in the device's
+ * local content store (`privatePub.remember`); the page's own storage (removed with the page's
+ * local data) keeps only the sealed references, so it tells no more than the log at rest.
+ */
+export const REMEMBERED_RELEASES = 2;
+const rememberedKey = (group, branch) => `private-releases:${group}:${branch}`;
+const sameRef = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function rememberedRefs(storage, group, branch) {
+  try {
+    const list = JSON.parse(storage?.getItem(rememberedKey(group, branch)) ?? '[]');
+    return Array.isArray(list) ? list.filter(ref => ref && typeof ref === 'object') : [];
+  } catch { return []; }
+}
+/** The releases this device remembers for `group` and `branch`, newest first (those it can still open). */
+export async function rememberedReleases(session, storage, group, branch) {
+  const out = [];
+  for (const ref of rememberedRefs(storage, group, branch)) {
+    const release = await session.extensions.call('privatePub.recall', [{ ref }]).catch(() => null);
+    if (release && typeof release.treeRoot === 'string' && Array.isArray(release.files)) out.push(release);
+  }
+  return out;
+}
+/** Remember `release` as opened on this device (sealed; see `rememberedReleases`). */
+export async function rememberRelease(session, storage, group, branch, release) {
+  if (!storage || !release || typeof release.treeRoot !== 'string') return;
+  let ref;
+  try { ref = await session.extensions.call('privatePub.remember', [{ release, group }]); }
+  catch (error) { if (typeof window !== 'undefined' && window.__TENDRIL_PRIVATE_BOOT__) window.__TENDRIL_PRIVATE_BOOT__.rememberError = String(error?.code ?? error?.message ?? error).slice(0, 200); return; }
+  if (!ref) return;
+  // Sealing is convergent: the same release has the same reference
+  const list = [ref, ...rememberedRefs(storage, group, branch).filter(other => !sameRef(other, ref))];
+  try { storage.setItem(rememberedKey(group, branch), JSON.stringify(list.slice(0, REMEMBERED_RELEASES))); } catch { return; }
+  for (const dropped of list.slice(REMEMBERED_RELEASES)) void session.extensions.call('privatePub.forget', [{ ref: dropped }]).catch(() => {});
+}
+
+/** This page's storage for the remembered releases, or null without a page configuration or storage. */
+function releaseStorage(configuration) {
+  try { return configuration?.applicationId ? openPageStorage({ profileId: browserProfileId(configuration.applicationId) }).storage : null; }
+  catch { return null; }
+}
+
+/**
+ * Open `release`, or, while its files are not on this device yet (it was published while the device
+ * was offline, or the device has not fetched it), the newest earlier release of its branch whose
+ * files are: a page that opens offline right after a publish runs the release it already had, never
+ * an error. The newer release opens on a later load; meanwhile it is fetched once the device is online.
+ */
+export async function openReadableRelease({ session, release, group = 'default', branch = 'main', open = openReleaseViaSession, storage = null }) {
+  // What this boot tried, for diagnosis (`window.__TENDRIL_PRIVATE_BOOT__`)
+  const record = { newest: release.treeRoot, tried: [], history: null };
+  if (typeof window !== 'undefined') window.__TENDRIL_PRIVATE_BOOT__ = record;
+  const attempt = async candidate => {
+    try {
+      const opened = await open({ session, release: candidate });
+      record.tried.push({ treeRoot: candidate.treeRoot, opened: true });
+      void rememberRelease(session, storage, group, branch, candidate);
+      return opened;
+    }
+    catch (error) { record.tried.push({ treeRoot: candidate.treeRoot, error: String(error?.code ?? error?.message ?? error).slice(0, 200) }); throw error; }
+  };
+  try { return { opened: await attempt(release), release, newer: null }; }
+  catch (error) {
+    if (!contentMissing(error)) throw error;
+    // The releases this device opened before, then the earlier ones its log still holds
+    const remembered = await rememberedReleases(session, storage, group, branch);
+    record.remembered = remembered.map(r => r.treeRoot);
+    record.storage = storage ? rememberedRefs(storage, group, branch).length : null;
+    let history = [];
+    try { history = await session.extensions.call('privatePub.history', [{ group, branch }]); }
+    catch (failure) { record.history = String(failure?.code ?? failure?.message ?? failure).slice(0, 200); }
+    if (Array.isArray(history)) record.history = history.map(h => h?.treeRoot);
+    const seen = new Set([release.treeRoot]);
+    for (const earlier of [...remembered, ...[...(Array.isArray(history) ? history : [])].reverse()]) {
+      if (!earlier || seen.has(earlier.treeRoot) || !Array.isArray(earlier.files)) continue;
+      seen.add(earlier.treeRoot);
+      try { return { opened: await attempt(earlier), release: earlier, newer: release }; }
+      catch (failure) { if (!contentMissing(failure)) throw failure; }
+    }
+    throw error;
+  }
+}
+
+/** The reason a private page gives while it holds a release switch (see `guardPrivateSwitch`). */
+export const PRIVATE_RELEASE_PENDING = 'Waiting to fetch the new private release on this device';
+
+/**
+ * Hold `publication`'s release switches (window.tendril.publication) until the newest private
+ * release of `branch` is on this device: a page never reloads into a release whose private files it
+ * cannot open. `running` is the release this page runs. Before a switch, the newest release is
+ * fetched (its eager files, as a boot reads them; lazy files stay lazy); while it is not on the
+ * device the switch is held, and the fetch is retried when the device is back online or the log
+ * changes. Returns a stop function.
+ */
+export function guardPrivateSwitch({ session, publication, group, branch, running, newest = async () => {
+  const resolved = resolveEncryptedBranch({ publicationsByGroup: await readDecryptedPublications(session), fragmentBranch: branch });
+  return resolved && resolved.group === group && resolved.branch === branch ? resolved.record : null;
+}, fetchRelease = release => openReleaseViaSession({ session, release }), target = typeof window !== 'undefined' ? window : null }) {
+  if (!publication || typeof publication.onBeforeReload !== 'function' || typeof publication.hold !== 'function') return () => {};
+  const local = new Set([running]);
+  let release = null, fetching = null, stopped = false;
+  const fetchNewest = async () => {
+    const record = await newest().catch(() => null);
+    if (!record || local.has(record.treeRoot)) return true;
+    fetching ??= fetchRelease(record).then(() => { local.add(record.treeRoot); }).finally(() => { fetching = null; });
+    await fetching;
+    return true;
+  };
+  const retry = () => {
+    if (stopped || !release) return;
+    void fetchNewest().then(() => { const done = release; release = null; done?.(); }, () => {});
+  };
+  const stopBefore = publication.onBeforeReload(async () => {
+    const record = await newest().catch(() => null);
+    if (!record || local.has(record.treeRoot)) return;
+    // Held until the newest release is fetched; its release lets the switch go ahead
+    release ??= publication.hold(PRIVATE_RELEASE_PENDING);
+    retry();
+    return false;
+  });
+  target?.addEventListener?.('online', retry);
+  const stopChange = session.onChange?.(retry);
+  return () => {
+    stopped = true;
+    stopBefore?.(); stopChange?.();
+    target?.removeEventListener?.('online', retry);
+    const done = release; release = null; done?.();
+  };
+}
+
 async function hydrateEncryptedHtml(htmlText, { files, assetUrl, styleNodes }) {
   const parser = new DOMParser();
   const parsed = parser.parseFromString(htmlText, 'text/html');
@@ -249,8 +387,14 @@ export async function bootPrivateApp({
   });
   if (!resolved) return null;
 
-  const { group, branch, record: release, available } = resolved;
-  const opened = await openReleaseViaSession({ session, release });
+  const { group, branch, record: newest, available } = resolved;
+  const { opened, newer } = await openReadableRelease({ session, release: newest, group, branch, storage: releaseStorage(configuration) });
+  // The newest release waits on this device's network: fetch it once online, for the next load
+  if (newer && typeof window !== 'undefined') {
+    const fetchNewer = () => { void openReleaseViaSession({ session, release: newer }).catch(() => {}); };
+    if (typeof navigator !== 'undefined' && navigator.onLine !== false) fetchNewer();
+    else window.addEventListener('online', fetchNewer, { once: true });
+  }
 
   const swMounted = await mountInServiceWorker(opened.rootHash, opened.files, controller);
   const blobUrls = new Map();
@@ -316,6 +460,8 @@ export async function bootPrivateApp({
       return attachment;
     },
   };
+
+  guardPrivateSwitch({ session, publication: globalThis.tendril?.publication, group, branch, running: opened.treeRoot });
 
   if (typeof window !== 'undefined') {
     window.__TENDRIL_PRIVATE__ = api;
