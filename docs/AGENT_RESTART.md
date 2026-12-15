@@ -13,6 +13,45 @@ domain command/read and the participant's lifetime instead; report unavailable
 consumer-liveness or receipt evidence explicitly. Do not add or change a signed
 definition merely to satisfy this restart checklist.
 
+## Choose the update
+
+Start in the retained workspace. Check the service origin, `tendril --version`,
+`tendril status`, `tendril broadcasts` and the target page ID. Read the
+service's own agent guide and the installed CLI help. A newer checkout can
+describe features the deployed service lacks. Treat a stale notice or a
+missing page as a reason to check identity and service history before creating
+anything. The revision 23 storage reset retired the previous accounts and
+pages. Installing new tools cannot restore them.
+
+| Intended change | Check first | Apply and verify |
+| --- | --- | --- |
+| Standalone CLI | On channel-aware builds, configure the [trusted release log](tools/CLI.md#upgrade-export-or-re-enroll-a-workspace), then run `tendril upgrade --check`. | Run `tendril upgrade` for the reviewed channel. Restart the running agent and verify its version. |
+| npm kit and managed workspace files | Run `tendril workspace upgrade --plan`. Inspect the signed source, local edits and conflicts. The npm CLI's `--check` checks the installed composition locally. | Back up the workspace and run `tendril workspace upgrade`. Resolve conflicts deliberately. Verify the composition and restart the agent. |
+| One template instance | Run `tendril page sync-template <slug> --dry-run`. Include `--std-modules` only if reviewing those bindings too. | Repeat the reviewed command without `--dry-run`. This can both rebind topics and publish files. Inspect the bindings and served release. |
+| Copied or ejected page | Review local source changes, any upstream diff and compatibility with the current reducer. | Publish the intended UI with `tendril page publish <slug>`. Check its release, load it in a fresh browser and test a retained device. |
+| Protected repository | Confirm the remote, topic, target and proposal head. | Push a separate proposal branch. The [Home reviewer](PROTECTED_MERGES.md) checks and approves the exact fast-forward. Check the resulting main ref. |
+| Host or distribution release | Check the target channel, source commit, sealed manifest and its approvals. | Follow [release administration](RELEASE_ADMINISTRATION.md). Verify the live source, composition and readiness on the intended origin. |
+
+When the standalone executable runs a workspace upgrade it also checks or
+updates itself unless `--no-binary` is set. Its `--check` can therefore
+require the network. A first install does not establish a trusted release
+log. If the pin is missing or verification fails, stop that update and obtain
+the trusted configuration independently. Keep the existing workspace intact.
+Use `--kit` only for an explicitly trusted local kit.
+
+If a protected repository needs key rotation, follow the
+[offline recovery procedure](PROTECTED_MERGES.md) on an admitted
+administrator device. Recheck the new policy on a second device before
+resuming proposals. Recovery leaves the branch refs and binding seal intact.
+
+Review the scope of `upgradeAdvisories.nextActions`. Omitting the slug from
+template sync can affect multiple pages. `--republish` can rebuild and
+publish the entire workspace. A Git branch view shares live application
+state. Use an isolated copy for destructive migration tests. For an OS page
+check [the image, jobs and bindings](WASM_OS_INTEGRATION.md#check-an-existing-desktop)
+separately. After any restart, use the checklist below to confirm that the
+intended agent and listener are serving the current application.
+
 ## What survives, and what must start again
 
 | Change | Retained evidence | Work to re-arm |

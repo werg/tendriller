@@ -47,9 +47,11 @@ The owner signs in on the published page. The browser Worker (`shared/helpers/pa
 
 ## Templates and session pages
 
+For shell and Python execution, use a public OS domain with permission to share the files and results. For example, `tendril page new my-desktop --template desktop --access read` publishes a publicly readable Desktop with restricted writing. Use `--access write` only if signed-in visitors should also write. A private window is local to the visitor.
+
 To create and publish a private Desktop, run `tendril page new <slug> --handle <distinct-handle> --template desktop --access private`. The agent builds the bundle while it provisions the log, then publishes from the same session. Private Desktops can install the public tools, but cannot run shell commands or Python. Chronolog refuses those runs because the results and checkpoints would be stored unencrypted.
 
-The bundled templates are `home`, `notes`, `project-hub`, and `session`.
+Bundled templates include `home`, `notes`, `project-hub`, `session`, `desktop` and `commons`.
 Run `tendril template list` before workspace initialization to list the built-ins. Once in a
 workspace, the same command also lists workspace and repository templates.
 See the [template catalog](https://cookbooks.tendriller.dev/) for optional
@@ -145,6 +147,6 @@ Use `shared/helpers/agent-requests.mjs` for durable requests, receipts and answe
 
 ### Desktop 2 migration
 
-Use the kit built with @chronolog/wasm-os 0.7.0. The Desktop 2.0.0 template and application interface v2 keep the existing window data format. Update the UI and pinned window reducer together with `tendril page sync-template <slug>`. Template sync leaves runtime-managed topics such as `runs` alone. Existing installations with a pre-reconciliation execution program need an administrator to grant a known package again to bind the new program while retaining grants. Recheck the build and descriptor before doing this.
+Use the kit built with @chronolog/wasm-os 0.7.0. The Desktop 2.0.0 template and application interface v2 keep the existing window data format. Review `tendril page sync-template <slug> --dry-run` before applying `tendril page sync-template <slug>`. Verify the served UI and pinned window reducer separately. Template sync leaves runtime-managed topics such as `runs` alone. Existing installations with a pre-reconciliation execution program need an administrator to grant a known package again to bind the new program while retaining grants. Recheck the build and descriptor before doing this.
 
 Call `submitStep(session, window, client, args, options)` for normal input. Each writer's browser runs its own step; there is no provider, offer or delegated request. The step program no longer carries a provider epoch or request, so an administrator grants each installed package again after the update. Application code can no longer supply a prediction or choose a separate stale-edit submission method.

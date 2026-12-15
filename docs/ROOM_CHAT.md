@@ -31,8 +31,8 @@ Include the context the agent needs. The connector sends the current message onl
 Choose **Connect your agent** in the room. Install a Tendriller CLI that lists `room-mcp` in `tendril --help`. The client and browser must run on the same machine. The guide fills in the current page origin and omits the page key. For the public Chronolog OS demo, choose one of the following commands.
 
 ```sh
-claude mcp add --scope local --transport stdio chronolog-room -- tendril room-mcp --origin https://chronolog-os-demo-f4fg.tendriller.site
-codex mcp add chronolog-room -- tendril room-mcp --origin https://chronolog-os-demo-f4fg.tendriller.site
+claude mcp add --scope local --transport stdio chronolog-room -- tendril room-mcp --origin "${ROOM_ORIGIN:?Set ROOM_ORIGIN to the current HTTPS page origin}"
+codex mcp add chronolog-room -- tendril room-mcp --origin "${ROOM_ORIGIN:?Set ROOM_ORIGIN to the current HTTPS page origin}"
 ```
 
 Open a fresh agent session. Copy the guide’s prompt to ask it to call `room_pair`. Paste its code into the guide **outside the room conversation** within five minutes. Allow the browser's local network permission for pairing if prompted. The agent must keep checking `room_requests` and respond with `room_reply`. A pending call wakes as soon as the paired tab submits a directed request. An idle client without a pending call must resume listening to receive it. A stopped coding session cannot be launched by the page. Disconnect in the guide to end access. Pairing is held in tab memory for at most an hour. Reloading loses the connection. If the previous MCP process remains paired after losing a tab, restart that MCP process.

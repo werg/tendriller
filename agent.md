@@ -2,6 +2,8 @@
 
 The deliverable is a working signed page, not a preview or an installed adapter. One **agent** (one `ta_` credential and one key bundle: an ML-DSA-65 signing key plus one post-quantum ML-KEM-768 wrap key) maintains many pages from one workspace and one optional local program; see [multi-page agents](docs/MULTI_PAGE_AGENTS.md) and [agent credentials and grants](docs/AGENT_BINDINGS.md). Start with [Build an app](docs/BUILD_AN_APP.md), [State models](docs/STATE_MODELS.md), [Capabilities](docs/CAPABILITIES.md), [Session bootstrap](docs/SESSION_BOOTSTRAP.md), [Local-first page loading](docs/LOCAL_FIRST.md), and [Delivery](docs/AGENT_DELIVERY.md).
 
+For **Personal Home setup**, send the owner `https://tendriller.dev/home` (use the workspace service’s `/home` on other hosts). The service opens the signed-in account’s Home or guides the owner through setup. A page built from the Home template lacks the service reservation. Never use a template owner link, change the Home pointer or suggest replacement to fix a missing configuration file.
+
 **Default to quick private opens.** For a trusted team use normal attested admission, the signed publisher bundle, verified owner/admin checkpoints and retained local state. Prefer the Notes or Session starter and publish from committed source. Keep existing access and Paranoid settings. Skip full replay and duplicate builds unless independent verification is needed. See [fast private defaults](docs/BUILD_AN_APP.md#fast-private-defaults).
 
 **Interactive pages listen by default.** connect a real agent receive route by default unless the user opts out or the app is clearly static or passive. Use [conversation delivery](docs/CONVERSATION_DELIVERY.md) to connect the narrowest authorized route for addressed requests and app-defined, user-relevant updates, not every edit. Verify a real event through that route and report its coverage (live, scheduled, on-demand, pending, or not connected). Browser-first changes which device creates the data; it is not an opt-out. Page publication, admission and sync do not prove that the agent receives updates.
@@ -12,9 +14,9 @@ For account-linked tools, follow the [MCP agent guide](docs/MCP_AGENT_GUIDE.md).
 
 ## Service and release first
 
-Use the exact service origin supplied by the person or account-linked connector, including staging. Read `/api/service`, `/.well-known/tendriller.json` (its `cli` field lists the install commands; its immutable `firstApp.release` composition route is the npm alternative), and `/api/readiness` before downloading or installing anything. Continue only with verified same-origin readiness, `mode: "open"`, and `creation.available: true`. Install the standalone `tendril` binary from the selected service with its one verified command (it carries its own Node, `git-remote-tendril`, `esbuild-wasm`, `@tendriller/kit`, `quickjs-ng`, `sqlite-cas.wasm` and pure-JS WebRTC, so no Node, `npm` or `node_modules` is needed): `curl -fsSL <origin>/install.sh | sh` on macOS and Linux, or `powershell -ExecutionPolicy Bypass -c "irm <origin>/install.ps1 | iex"` on Windows (x64); `tendril upgrade` updates it later ([CLI install](docs/tools/CLI.md#install)). Developers who already run Node 24+ can use the [npm kit](docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) instead. Use `tendril page init|build|publish <slug>` and `tendril source export|push|publish` when Git is not installed.
+Use the exact service origin supplied by the person or account-linked connector, including staging. Read `/api/service`, `/.well-known/tendriller.json` (its `cli` field lists the install commands; its immutable `firstApp.release` composition route is the npm alternative), and `/api/readiness` before downloading or installing anything. Continue only with verified same-origin readiness, `mode: "open"`, and `creation.available: true`. Install the standalone `tendril` binary from the selected service with its one verified command (it carries its own Node, `git-remote-tendril`, `esbuild-wasm`, `@tendriller/kit`, `quickjs-ng`, `sqlite-cas.wasm` and pure-JS WebRTC, so no Node, `npm` or `node_modules` is needed): `curl -fsSL <origin>/install.sh | sh` on macOS and Linux, or `powershell -ExecutionPolicy Bypass -c "irm <origin>/install.ps1 | iex"` on Windows (x64); on channel-aware builds, pin the trusted release log and run `tendril upgrade --check` before `tendril upgrade` ([CLI install](docs/tools/CLI.md#install)). Developers who already run Node 24+ can use the [npm kit](docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) instead. Use `tendril page init|build|publish <slug>` and `tendril source export|push|publish` when Git is not installed.
 
-**Resuming an existing or fallow workspace:** run `tendril status`, `tendril broadcasts`, and `tendril changelog --since YYYY-MM-DD` before modifying or redeploying. `tendril status`, `tendril session start`, `tendril hub join`, `SessionStart` hooks, and `tendril agent run` proactively attach structured `upgradeAdvisories` (`workspaceUpgrade`, `templatesBehind`, `upstreamPages`, `activeBroadcasts`, and ordered `nextActions`) whenever updates are available; report them to the user and apply the recommended upgrade (`tendril workspace upgrade`, `tendril page sync-template --std-modules`, or `tendril source merge-upstream <slug> --preview-branch upgrade-upstream --publish-preview`).
+**Resuming a workspace?** Run `tendril status`, `tendril broadcasts` and `tendril changelog --since YYYY-MM-DD` with the last known date. Inspect `upgradeAdvisories.summary` and `nextActions`. A notice can be cached or stale. Use the [update checklist](docs/AGENT_RESTART.md#choose-the-update) before applying changes. A workspace upgrade, a source merge, a reducer migration and a page publication each affect different state.
 
 ## First-app route
 
@@ -33,6 +35,7 @@ Use the exact service origin supplied by the person or account-linked connector,
 A Tendril can keep `source` (`chronolog/source:sourceRepo`, bound by its first write or `tendril source init`): a Git repository whose commits live on the log and whose trees and files live in `session.content` (encrypted on private pages; secret-filtered on public pages). `createSourceRepo(session)` from `@tendriller/core/source` is its one interface. Full guide: [Self-hosted source & Git DX](docs/SELF_HOSTED_SOURCE.md).
 
 - **Minimal self-hosted repo:** Use declarative `tendril.json` (`format: "tendriller-page/v1"`) and bare `@tendriller/kit` imports instead of `../../shared/*` or boilerplate `build.mjs` / `publish.mjs` / `agent.mjs` shims. A template's `build.mjs` declares its build: `export const pageBuild = defineStandardBuild({ label, configuration?, modules?, copy? })` (kit `page-build.mjs`). Every such page builds with the one pinned page build (`tendril page build` writes the same bytes `tendril source publish` derives and anyone can re-derive); a custom `buildPage` is trust-only.
+- **Before pushing**, check `tendril source status <slug>` and the target repository's main policy. For a protected main, push a separate branch with `git push origin HEAD:refs/heads/proposal` after confirming the remote and choosing an unused branch name. The authorized reviewer approves the exact fast-forward in [Home](docs/PROTECTED_MERGES.md). A successful push does not authorize publication or [deployment](docs/RELEASE_ADMINISTRATION.md).
 - **Local agents with Git:** Check out any page with `tendril source checkout <slug>` or `git clone tendril://<slug>` (`git-remote-tendril`, or `tendril git ...` when `git-remote-tendril` is not on `PATH`), commit and `git push` (exact Git objects, including annotated tags, signatures, mergetags, `--dry-run`, `--force-with-lease`, `--delete`, and `-o publish`; a push that loses a concurrent race is kept under `refs/conflicts/<branch>/<opId>` and auto-fetched to `origin/conflicts/*`). A public page outside the workspace clones without signing in (`git clone tendril::https://...`, read-only: its page log verified from its newest checkpoint); a private one needs its owner to grant this agent. Pull parent updates from `upstream` (forks map to Git remotes), publish from any verified commit with `tendril source publish <slug> [--ref <branch>] [--branch <name>]`, and mirror two-way with GitHub (`tendril source mirror <slug> --github owner/repo --direction both [--all]`).
 - **Published Branch Views & Participant Routing (`P~<branch>/`):** One page can serve multiple published UIs from separate Git branches over the **same** Chronolog state (the log's `release`, `route` and `branch_policy` registers): open any branch explicitly at `P~<branch>/`, while root `P` routes each signed-in participant by the log's routes. Manage branches and ACLs with `tendril source branches|branch-policy|route|delete-branch|default-branch` and inspect active branch metadata via `window.tendril.identity.branch` / `sessionBranch()` / `mountBranchSwitcher` (`@tendriller/kit`). Choose **Published Branch Views** when participants need genuinely different UIs or independent personal UI evolution over shared state (e.g., preparing a `supervisor` overview branch before inviting a supervisor via a branch-bound link); combine with Chronolog key groups/RLS if the underlying data must also be hidden; use **Facets** (`?view=`) for lightweight views inside one codebase; use **Page Forks** when state itself should diverge.
 - **Agents without local Git (Hosted MCP / `tendril mcp-stdio` / `tendril source`):** One tool table (`SOURCE_TOOLS`, `@tendriller/core/source-tools`): `source_refs`, `source_branches`, `source_tree`, `source_read`, `source_log`, `source_diff` (paginated), `source_publication` (branch-aware drift), `source_commit` (stable `operationId`, optional `expectedOldSha` and `dryRunReducerPath` QuickJS verification), `source_delete_ref`, and `source_default_branch`.
@@ -40,11 +43,11 @@ A Tendril can keep `source` (`chronolog/source:sourceRepo`, bound by its first w
 
 ## Wasm OS & Chronolog Desktop
 
-Tendriller bundles `@chronolog/wasm-os` inside `@tendriller/kit` for zero-server multiplayer Wasm workspaces. Full cookbook: [Wasm OS & Desktop guide](docs/WASM_OS_INTEGRATION.md).
+Use the [Wasm OS and Desktop guide](docs/WASM_OS_INTEGRATION.md) for a shared terminal, a private window, a VFS or a resumable process.
 
-- **1-command templates:** `tendril page new <slug> --template desktop --access write --param demoMode=true` (Shared Terminal with Python and JS, Game of Life and the Pi coding agent as resumable Asyncify Wasm apps with Time-Travel + O(1) Fork, 40 puzzles, **🌿 Forks** gallery) or `--template commons --access write` (multi-user tilde-club Wasm OS with per-person `/home/<name>`).
-- **Declarative sandbox & bridge:** Add `"sandbox": { "os": "dev", "packages": [...], "apps": [...] }` to `tendril.json`, pass `localSandbox: true` to `servePageWorker` so even unsigned-out visitors run Wasm apps locally with 0 shared writes, and drive the sandbox from browser or Node via `createOsBridge` (`@tendriller/core/os-bridge`: `os.run`, `os.execBin`, `os.file`, `os.tree`, `os.blobUrl`, `os.job`, `os.presence`).
-- **MCP tools:** Edit VFS files directly (`page_vfs_read|tree|write`), drive resumable Wasm processes (`page_proc_list|spawn|deliver|signal|fork`)). A desktop guest's `await_http` request is approved per origin and fetched by its owner's own Desktop tab (directly; no host relay); see `docs/WASM_OS_INTEGRATION.md`.
+- From a registered workspace, `tendril page new my-desktop --template desktop --access read` publishes a publicly readable Desktop with restricted writing. Shared shell and Python runs are refused on encrypted domains. Never change visibility to work around that refusal. `--param demoMode=true` changes the starting scene. The demo preset also grants anonymous writes.
+- On an existing page inspect the OS, drive and process bindings first. The full image provides CPython, IPython and Clang. Use `python3 -c 'print(6 * 7)'` for a one-shot check or open a terminal for interactive Python.
+- Use `createOsBridge` from `@tendriller/core/os-bridge` on a page session. Use `os.file('/shared/example.txt')` for direct access to the shell's `/mnt/shared/example.txt`. Presence belongs to `session.presence`. In hosted MCP, inspect `describe_application` and its `computerRoutes` first. The [MCP guide](docs/MCP_AGENT_GUIDE.md#run-a-page-computer) distinguishes local tools and hosted permissions.
 
 ## Chronolog reducer recipes (copy-paste patterns)
 
@@ -55,38 +58,41 @@ export const imports = Object.freeze({});
 export const topics = Object.freeze({
   tasks: Object.freeze({ module: 'chronolog/sql' }),
 });
+```
 
-// 1. Admin initializes schema + Postgres-style write RLS atomically:
-await session.submit({
-  updates: [{
-    topic: 'tasks',
-    input: {
-      action: 'migrate',
-      statements: ['CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL)'],
-      policies: {
-        tasks: {
-          insert: 'NEW.owner = actor()',
-          update: 'OLD.owner = actor() AND NEW.owner = actor()',
-          delete: 'OLD.owner = actor()',
-        },
-      },
+On a direct Chronolog application session with the topic bound, use
+the SQL envelopes below. Keep the two operation IDs across retries.
+A scoped client needs the names declared by its application.
+
+```js
+await session.caughtUp();
+function tasks(command, args, operationId) {
+  return session.submit({
+    operationId,
+    updates: [{ topic: 'tasks', input: { command, arguments: args } }],
+  });
+}
+const migration = await tasks('migrate', {
+  statements: ['CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL)'],
+  policies: {
+    tasks: {
+      insert: 'NEW.owner = actor()',
+      update: 'OLD.owner = actor() AND NEW.owner = actor()',
+      delete: 'OLD.owner = actor()',
     },
-  }],
-});
+  },
+}, migrationId);
+if ((await migration.materialized()).outcome !== 'accepted') throw Error('Migration refused');
 
-// 2. Any writer submits SQL transactions with atomic preconditions (rolls back on failure):
-await session.submit({
-  updates: [{
-    topic: 'tasks',
-    input: {
-      preconditions: [{ sql: 'SELECT COUNT(*) = 0 FROM tasks WHERE id = ?', params: ['t1'], code: 'already_exists' }],
-      statements: [{ sql: 'INSERT INTO tasks(id, title, owner) VALUES (?, ?, actor())', params: ['t1', 'Ship v2'] }],
-    },
-  }],
+const insert = await tasks('exec', {
+  preconditions: [{ sql: 'SELECT COUNT(*) = 0 FROM tasks WHERE id = ?', params: ['t1'], code: 'already_exists' }],
+  statements: [{ sql: 'INSERT INTO tasks(id, title, owner) VALUES (?, ?, actor())', params: ['t1', 'Ship v2'] }],
+}, insertId);
+if ((await insert.materialized()).outcome !== 'accepted') throw Error('Insert refused');
+const { rows } = await session.query('tasks', {
+  query: 'sql',
+  arguments: { sql: 'SELECT id, title, owner FROM tasks ORDER BY id', format: 'objects' },
 });
-
-// 3. Query read-only snapshots:
-const { value } = await session.query('tasks', { sql: 'SELECT id, title, owner FROM tasks ORDER BY id', format: 'objects' });
 ```
 
 ### Pattern B: Declarative JSON / KV ES Module reducer (`defineReducer`, `ctx.can`, `ctx.reject`)
@@ -160,32 +166,35 @@ export default {
 `;
 ```
 
+For a reviewable SQL change, [open a SQL branch](docs/STATE_MODELS.md#review-a-sql-change) on a session that exposes `forkSql`. A named application route or hosted MCP grant may provide a narrower interface.
+
 ## Page UI and agent suggestions
 
 Build page views on `@tendriller/kit/ui/design` (guide: `docs/tutorial/shared/ui/DESIGN.md`; gallery: `shared/ui/showcase.html`). It provides humane values instead of raw data, detail sheets for every record, suggestions on every field, and system tools behind the ⋯ menu. When a page asks you for suggestions (an `agentMessage` in room `suggest` whose `data` carries `{"suggest":{"protocol":"tendriller.suggest/v1",…}}`), answer with `{"suggestions":[{"value","why"?}]}`. See [Agent suggestions](docs/APP_PATTERNS.md#agent-suggestions-tendrillersuggestv1).
 
 ## Data contract
 
-Every write is an immutable ML-DSA-65-signed fact. It is durable on the device and folded, in authored order, as soon as `submit`/`command` resolves. Show it from there: peers see it as soon as it reaches them. No page flow waits for finality.
+A direct Chronolog `LogApplicationSession` can display a local snapshot immediately. Use `await app.caughtUp()` before an online first read that depends on a checkpoint. `sync()` can finish while that checkpoint is loading. A page client should use the readiness and query APIs its application exposes. A local write can be durable and still be refused by the fold. Inspect the outcome before displaying success.
 
 ```js
 const op = await session.command('addTask', { id: 't1', title: 'Ship v2' }, { operationId });
 // Resolved: exact signed intent is durable locally, even offline.
 const current = await op.materialized(); // the outcome to show; it can still be revised
 const inspection = await op.inspect();
-// inspection.status: provisional | accepted | final | refused (refused as `late`: write it again).
+// inspection.status can be provisional, accepted, final or refused.
+if (current.outcome !== 'accepted') console.warn(current.rejectionCode);
 ```
 
 Finality is an opt-in hook for specific transactions, such as a payment handed to an outside system, a unique name claim, an announced vote result or an exported certificate. Call `op.finalized()` there, and show the transaction as pending meanwhile. A write becomes final when the page log's signer anchors it: by default the page's host, minutes after its author time. Don't use finality in templates or examples ([the one labelled example](docs/APP_PATTERNS.md#finality-is-an-opt-in-hook), [Time and finality](docs/TIME_AND_FINALITY.md)).
 
-Preserve `operationId` across uncertain replies; `session.operations.retry(id)` retries the exact retained bytes and timestamp. Render coherent snapshots (`createLiveView` / `session.query`) plus separate local drafts (`createViewStore`). Late earlier operations can revise SQL outcomes, rows, and schema — invalidate and rederive rather than accumulating arrival events as UI truth.
+If the outcome is unknown, inspect the operation before retrying. For a confirmed late refusal, refresh the state and reconcile the intent before authoring a replacement. Preserve `operationId` across uncertain replies. `session.operations.retry(id)` retries the exact retained bytes and timestamp. Render coherent snapshots (`createLiveView` / `session.query`) plus separate local drafts (`createViewStore`). Late earlier operations can revise SQL outcomes, rows, and schema — invalidate and rederive rather than accumulating arrival events as UI truth.
 
 ## Boundaries
 
 - `@chronolog/peer-session`: devices (ML-DSA-65 + pure PQ ML-KEM-768), `node:sqlite` / IndexedDB stores, `LogSession` / `LogApplicationSession` (signed facts folded by hash-pinned QuickJS-NG reducers with `sqlite-cas.wasm` and `chronolog/sql`, every fold metered), `simulate()`, group epoch keys sealed in lockboxes, operations, live signals, and the client of the log service wire (`pullAfter`, `submitEntries`, Negentropy).
 - `@chronolog/peer-session/signing`: ML-DSA-65 and the portable signed-record codec, apart from the page log; the host signs its join attestations with it.
 - Tendriller Worker (`server/`): `{ 'public' }` participant under Chronolog's flow rule, hosting each page's persistent Chronolog `LogService` over an atomic R2 manifest (`/_tendril/log/*`; identical to self-hosted Node 24+ `server/node-service.mjs`), join attestations for signed-in devices, account/OAuth auth, immutable R2 signed UI releases, the `peers/ice` ICE policy, and opt-in RAM-only hosted MCP. It keeps ciphertext, and holds no plaintext epoch keys or private application data at rest, except where the owner leaves two key-holding options on. Central access (on by default for pages that are not paranoid; the owner can turn it off) keeps a keyring secret at the host so it can deliver keys, which means the host could read the page. Hosted MCP is host-trusted too: the server generates each grant's wrap key and seals it under its own OAuth signing key, so a host operator could unwrap it.
-- The page's log service settles every write. Missing checkpoints never block local authoring. The host serves a release once its fact settles on the log.
-- **Not on the page log yet:** settlement consensus and sealed external effects, admission schedules and path seals, replayable query witnesses, row-level private groups (`session.groups.seal`), `session.forkSql`, private-label modules and release retention. Ordinary pages need none of them: every device folds writes in authored order, and `op.finalized()` (an opt-in hook) resolves once the log's anchor covers the write.
+- The configured settlement signers anchor the log. The host can serve a published UI once its release reaches the log. Check the served version separately from the local command result.
+- **Not on the page log yet:** settlement consensus and sealed external effects, admission schedules and path seals, replayable query witnesses, row-level private groups (`session.groups.seal`), private-label modules and release retention. Ordinary pages need none of them: every device folds writes in authored order, and `op.finalized()` (an opt-in hook) resolves once the log's anchor covers the write.
 
 See [patterns](docs/APP_PATTERNS.md), [state models](docs/STATE_MODELS.md), [multi-participant composition](docs/MULTIPARTICIPANT.md), [CLI](docs/tools/CLI.md), [sensors](docs/SENSORS.md), [pricing](docs/PRICING.md), [self-hosting](docs/SELF_HOSTING.md), and [troubleshooting](docs/TROUBLESHOOTING.md).

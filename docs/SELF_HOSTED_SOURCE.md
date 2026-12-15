@@ -10,6 +10,10 @@ selects one repository for Git reads and writes. With main protected, use
 `git push review HEAD:refs/heads/proposal` and confirm the exact fast-forward
 in Home → Repositories. See [protected merges](PROTECTED_MERGES.md) for
 enrollment and the difference between merge and deployment authority.
+Check that the installed Home panel and source program both support
+offline recovery before sealing a binding. Only public keys belong in
+enrollment. Keep the offline signer separate from the workspace and
+retain a second administrator device.
 
 ## 1. The minimal self-hosted Tendril (`tendril.json` + `@tendriller/kit`)
 
@@ -114,6 +118,8 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 Use `tendril::chronolog://<logId>` with Git to select an attached source log by identity.
 For public reads use `tendril::chronolog+https://<host>/<logId>`. The helper checks
 the log ID before using the repository.
+
+The following direct pushes assume **unprotected** main and permission to update it. For [protected main](PROTECTED_MERGES.md), push a separate proposal branch first. The reviewer's approved fast-forward precedes staging the exact merged commit. Never use a push option to bypass review.
 
 - `git push -o propose origin main` updates the source branch and writes `refs/proposals/main` for review. The published page stays unchanged.
 - On a release log with co-located source, registry and releases, commit

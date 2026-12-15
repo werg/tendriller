@@ -44,8 +44,9 @@ export function cliInstallShell({ releaseBase, version, origin }) {
   return `#!/bin/sh
 # Install the standalone tendril CLI ${version} for this service (${new URL(origin).origin}), verified against the release's SHA256SUMS.
 #   curl -fsSL ${new URL(origin).origin}/install.sh | sh
-# Installs tendril (and git-remote-tendril, a link to it) into \${TENDRIL_INSTALL_DIR:-$HOME/.local/bin}. Rerun, or run
-# \`tendril upgrade\`, to update it. The binary carries its own Node: no Node, npm or node_modules is needed.
+# Installs tendril (and git-remote-tendril, a link to it) into \${TENDRIL_INSTALL_DIR:-$HOME/.local/bin}.
+# For updates, pin the trusted release log and run \`tendril upgrade --check\` before \`tendril upgrade\`.
+# The binary includes Node and runs without npm or node_modules.
 set -eu
 release=${quote(String(releaseBase).replace(/\/+$/u, ''))}
 version=${quote(version)}
@@ -103,7 +104,8 @@ export function cliInstallPowerShell({ releaseBase, version, origin }) {
   return `# Install the standalone tendril CLI ${version} for this service (${new URL(origin).origin}), verified against the release's SHA256SUMS.
 #   powershell -ExecutionPolicy Bypass -c "irm ${new URL(origin).origin}/install.ps1 | iex"
 # Installs tendril.exe into $env:TENDRIL_INSTALL_DIR (default %LOCALAPPDATA%\\Programs\\tendril) and adds it to the user PATH.
-# Rerun, or run \`tendril upgrade\`, to update it. The binary carries its own Node: no Node, npm or node_modules is needed.
+# For updates, pin the trusted release log and run \`tendril upgrade --check\` before \`tendril upgrade\`.
+# The binary includes Node and runs without npm or node_modules.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

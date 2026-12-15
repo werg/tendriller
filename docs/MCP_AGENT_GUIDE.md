@@ -224,13 +224,19 @@ the page's live application state.
 
 Start `tendril agent run`, then attach with `tendril mcp-stdio`. Pass
 the same `page` slug on every call. Tendriller bundles `@chronolog/wasm-os`
-starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`, `py`,
+starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`,
 `sqlite3`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, and the pre-instrumented
 `pi` coding agent) out of
 the box; set `TENDRIL_SANDBOX_ROOT` only when overriding them with a local
 Chronolog OS checkout. See [Wasm OS & Desktop](WASM_OS_INTEGRATION.md) for
 `--template desktop --param demoMode=true`, `localSandbox: true`, and Named Forks
 (`tendril page fork --description --announce`).
+
+Python comes from the bound OS image. The full image includes CPython 3.13
+and interactive jobs. A private window is local to the visitor. A shared
+Python or shell derivation on an encrypted domain is refused with
+`DERIVE_PRIVATE_DOMAIN_UNSUPPORTED`. Never make private data public to retry.
+Check [Desktop access and image requirements](WASM_OS_INTEGRATION.md#check-an-existing-desktop).
 
 Local MCP also exposes VFS and presence tools:
 `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` and `page_presence_announce`.

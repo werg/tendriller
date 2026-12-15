@@ -65,7 +65,7 @@ and verify `tendril --version`. Edit the absolute workspace path (and the
 `deploy/dev.tendriller.agent.plist`. The binary unpacks its embedded runtime once
 into a private cache, so the systemd unit gives it a writable one
 (`CacheDirectory=tendriller`, `TENDRIL_SEA_CACHE_DIR=/var/cache/tendriller`).
-Upgrade with `sudo tendril upgrade`, then restart the unit. Create the dedicated service user and
+For a system-wide update, configure the [trusted channel](tools/CLI.md#upgrade-export-or-re-enroll-a-workspace) for the account performing the installation. Verify the executable path and run `tendril upgrade --check` there before applying `tendril upgrade` with that account's installation privileges. A privileged shell may have a different workspace and environment. Restart the unit and verify the running version. Create the dedicated service user and
 private `.tendriller` directory before installing the unit; systemd's writable
 path must exist and contain the retained agent credential, signer and page stores. Do not put credentials in
 unit arguments. The systemd template permits writes only in that state directory;

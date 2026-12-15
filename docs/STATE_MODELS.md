@@ -6,7 +6,7 @@ Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: 
 
 | Requirement | Start with |
 | --- | --- |
-| Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs (zero-copy branching, `session.forkSql`, is not on the page log yet) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.mjs`) + `shared/helpers/proposals.mjs`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
+| Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs and [SQL branches](#review-a-sql-change) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.mjs`) + `shared/helpers/proposals.mjs`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
 | Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"], "topics": ["journal"] } }`, members by person and role); the app keeps using the plain topic name ([Declared key groups](MEMBERSHIP.md#key-groups--declared-groups)) |
 | Fine-grained row/project encryption inside a shared private log | Not on the page log yet (private groups: `chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`, `chronolog/rls` `groupBoxPolicy`, `sealRecipientsPolicy`). Declare a key group per audience instead (the row above) |
 | Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` |
@@ -57,42 +57,105 @@ export const topics = Object.freeze({
 });
 ```
 
-A binding on the page log names a module, its export, its imports and an optional initial state; there is no per-binding `config`, so set SQL options such as `allowUserDdl` with the administrator operation `setConfig`. Row-level private groups (`chronolog/groups` `privateGroups`) are not on the page log yet.
+A page log binding names a module, its export and imports. It can also
+carry configuration and initial state. For an existing SQL topic, check
+the current settings and use the administrator command `setConfig` to
+change `allowUserDdl`. A changed initial state does not reset a live topic.
+
+### Review a SQL change
+
+A direct Chronolog `LogApplicationSession` or connected owner client can
+open a local SQL branch on a topic importing `chronolog/sql` and supporting
+its envelopes. Inspect the interface before assuming a scoped client
+exposes this method. If the binding lacks the import, expect
+`SQL_BRANCH_UNSUPPORTED`. Do not replace the page's program to bypass
+a restriction.
+
+```js
+// app is a direct online session and inventory is an existing SQL topic.
+await app.caughtUp();
+const branch = await app.forkSql('inventory');
+try {
+  await branch.exec('UPDATE inventory SET units = ? WHERE id = ?', [20, 'beans']);
+  const proposal = await branch.toProposal({ withRowGuards: true });
+  console.log(proposal);
+} finally {
+  branch.close();
+}
+```
+
+This example leaves the log unchanged. For an authorized direct merge,
+keep the reviewed branch open and use `await branch.merge({ operationId })`
+before closing. Inspect the returned operation's materialized outcome.
+The default topic guard rejects a changed base. Refresh and review a new
+diff if it moves. Where a workflow requires a vote, submit the proposal
+through that workflow instead.
+
+### Change a deployed page
+
+1. Inspect the active program, imports and topic with `tendril --page <slug> reducers inspect`. Confirm the caller has the required authority and capture the starting data and version.
+2. Test the change on isolated data. For SQL, run a declared administrator migration and check the materialized outcome. Include a rejected migration and confirm that the original rows and schema remain usable.
+3. For a program change, use the [CLI binding tools](tools/CLI.md). On a page, binding a module, migrating SQL and publishing UI files are separate actions. Chronolog's lower-level kernel upgrade part does not turn these calls into one transaction.
+4. Keep each intermediate state readable by existing clients. Add compatible fields first, update readers and writers, then retire obsolete fields only after checking saved clients and drafts. Reopen from a fresh device and compare the reported schema, rows and binding with the retained device.
 
 ### Supported operations on `chronolog/sql`
 
-Named standard programs use the same command/query envelopes as application programs. Use `session.command('inventory:migrate', arguments)` for administrator migrations; `exec` applies SQL under the writer's RLS policy. `setRls` and `setConfig` are administrator operations.
+A direct session submits command envelopes to the SQL topic. Named
+routes on a bound application use the names declared in its definition.
+`migrate`, `setRls` and `setConfig` require an administrator. `exec` applies
+the writer's row policies.
+
+This example assumes a fresh inventory topic and a direct Chronolog
+application session called `session`. Use an administrator who can also write. Supply
+a unique `runId` for this initialization and keep it across retries.
 
 ```js
-await session.command('inventory:migrate', {
+async function apply(action, input, step) {
+  const operation = await session.submit({
+    operationId: runId + '.' + step,
+    updates: [{ topic: 'inventory', input: { command: action, arguments: input } }],
+  });
+  const result = await operation.materialized();
+  if (result.outcome !== 'accepted') throw Error(result.rejectionCode ?? 'Inventory change refused');
+}
+await apply('migrate', {
   statements: [
     'CREATE TABLE inventory (id TEXT PRIMARY KEY, units INTEGER NOT NULL CHECK (units >= 0), owner TEXT NOT NULL)',
-    'CREATE TABLE bin_grants (grantee TEXT PRIMARY KEY NOT NULL)',
   ],
   policies: {
     inventory: {
       insert: 'NEW.owner = actor()',
-      update: 'OLD.owner = actor() OR EXISTS (SELECT 1 FROM bin_grants WHERE grantee = actor())',
+      update: 'OLD.owner = actor() AND NEW.owner = OLD.owner',
       delete: 'OLD.owner = actor()',
     },
   },
-});
-await session.command('inventory:exec', {
-  preconditions: [{
-    sql: 'SELECT units >= ? FROM inventory WHERE id = ?',
-    params: [3, 'source'], code: 'insufficient_stock',
+}, 'schema');
+await apply('exec', {
+  statements: [{
+    sql: 'INSERT INTO inventory (id, units, owner) VALUES (?, 10, actor()), (?, 0, actor())',
+    params: ['source', 'destination'],
   }],
+}, 'seed');
+await apply('exec', {
+  preconditions: [
+    { sql: 'SELECT COUNT(*) = 1 FROM inventory WHERE id = ? AND units >= ?', params: ['source', 3], code: 'insufficient_stock' },
+    { sql: 'SELECT COUNT(*) = 1 FROM inventory WHERE id = ?', params: ['destination'], code: 'missing_destination' },
+  ],
   statements: [
     { sql: 'UPDATE inventory SET units = units - ? WHERE id = ?', params: [3, 'source'] },
     { sql: 'UPDATE inventory SET units = units + ? WHERE id = ?', params: [3, 'destination'] },
   ],
-  events: [{ topic: 'inventory.transferred', payload: { units: 3 } }],
+}, 'transfer');
+const { rows } = await session.query('inventory', {
+  query: 'sql',
+  arguments: { sql: 'SELECT * FROM inventory ORDER BY id', params: [], format: 'objects' },
 });
-const rows = await session.query('inventory:sql', {
-  sql: 'SELECT * FROM inventory ORDER BY id', params: [], format: 'objects',
-});
-const schema = await session.query('inventory:schema', {});
+const schema = await session.query('inventory', { query: 'schema', arguments: {} });
 ```
+
+Expect 3 units in `destination` and 7 in `source`. On isolated data, try a
+second transfer with a new operation ID and a missing destination. Expect
+`missing_destination` and the same balances.
 
 An ordinary failed precondition, constraint, or RLS check rejects the operation and rolls back every update. A program may instead declare an explicit alternative such as recording a conflict; that is an accepted transition with its own outcome data. Writers may create and alter their own personal tables when `allowUserDdl` is enabled; `_rls_table_owners` enforces ownership. `tables`, `schema`, `audit`, and `conflicts` are named queries. Querying `conflicts` with an `opId` selects that operation's conflict records directly.
 
@@ -110,12 +173,12 @@ const review = sqlProposals({ sqlTopic: 'db', workflowTopic: 'proposals' });
 // Include review.imports and review.topics in the application's domain.mjs imports and topics.
 const proposed = await proposeSqlBranch(session, {
   sqlTopic: 'db', title: 'Reconcile reviewed stock',
-  mutate(branch) { branch.exec('UPDATE stock SET units = ? WHERE id = ?', [20, 'beans']); },
+  async mutate(branch) { await branch.exec('UPDATE stock SET units = ? WHERE id = ?', [20, 'beans']); },
 });
 const result = await approveSqlProposal(session, { id: proposed.id });
 ```
 
-`proposeSqlBranch` captures an isolated SQL diff and row preconditions with `session.forkSql`, which is not on the page log yet. Approval submits the workflow transition and SQL application together, guarded by the workflow head read from one verified view. The pinned coordinator checks their signed ordering and exact reviewed payload. A partial M-of-N vote records approval without applying SQL; the final vote applies it. A SQL failure rejects the whole operation, including the workflow transition, unless the signed candidate selects `recordConflictOnRace: true` (the helper default). An accepted conflict has `conflictRecorded: true` and `applied: false`; acceptance alone never means that the proposed SQL ran.
+`proposeSqlBranch` captures an isolated SQL diff and row preconditions with `session.forkSql` on a compatible session. Approval submits the workflow transition and SQL application together, guarded by the workflow head read from one verified view. The pinned coordinator checks their signed ordering and exact reviewed payload. A partial M-of-N vote records approval without applying SQL; the final vote applies it. A SQL failure rejects the whole operation, including the workflow transition, unless the signed candidate selects `recordConflictOnRace: true` (the helper default). An accepted conflict has `conflictRecorded: true` and `applied: false`; acceptance alone never means that the proposed SQL ran.
 
 To compose this with an existing application, pass `programModule` and `module` to `sqlProposals`. The inventory starter wraps its own pinned command program this way, retaining RLS, named commands, and its normal read projection. The coordinator adds the approval command and conflict review surface.
 
