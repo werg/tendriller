@@ -386,7 +386,7 @@ requests, request bytes, and the part that went to the shared OS image routes
 (docs/design/SHARED_OS_IMAGE.md). No page should send any of the image (`--max-page-bytes N` fails
 the run when a page after the first sends more than N bytes). `prepareWorld` fills the host
 whenever a page uses the desktop template, so `bench:desktop-os` gets a filled host too.
-With the official template in place, the default private setup also fails above 70 host requests per Desktop. The template publication and the legacy setup comparison are counted separately.
+With the official template in place, the default private setup also fails above 58 host requests per Desktop. The template publication and the legacy setup comparison are counted separately.
 
 Each page also says where its time went. The CLI processes run with `trace-preload.mjs`, which
 writes a trace (next to the result, `<out>.<slug>.trace.jsonl`) of the phases the tools, kit, SDK

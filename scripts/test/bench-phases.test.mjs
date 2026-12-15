@@ -83,7 +83,7 @@ test('without a tracer, a phase is a plain call of its function', async () => {
 });
 
 test('private Desktop creation counts all requests after the operator has published the template', () => {
-  const pages = [{ official: true, requests: 85 }, { slug: 'exact', requests: 70 },
-    { slug: 'extra', requests: 71 }, { slug: 'old', requests: 113 }, { slug: 'missing' }]
+  const pages = [{ official: true, requests: 85 }, { slug: 'exact', requests: 58 },
+    { slug: 'extra', requests: 59 }, { slug: 'old', requests: 113 }, { slug: 'missing' }]
   assert.deepEqual(desktopRequestFailures(pages).map(page => page.slug), ['extra', 'old', 'missing'])
 })
