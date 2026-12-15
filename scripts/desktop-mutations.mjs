@@ -34,7 +34,15 @@ export const sites = [
   // The builds an OS image pins are outside its closure: the fill sends each as a root of its own
   ['scripts/test/shared-os-image.test.mjs', 'the fill sends the builds an OS image pins as roots of their own and the wait requires them; an image without builds fills as before',
     'scripts/fill-shared-images.mjs', [
-      ['    for (const build of image.builds ?? []) {', '    for (const build of []) {', 'each build is filled as its own root'],
+      ["    const pending = (image.builds ?? []).filter(unfilled);", '    const pending = [];', 'each build is filled as its own root'],
+    ]],
+  ['scripts/test/shared-os-image.test.mjs', 'the builds an image pins go out several at a time, each root whole within the per-root caps, and the fill logs their count, bytes and time',
+    'scripts/fill-shared-images.mjs', [
+      ['Array.from({ length: Math.min(BUILD_FILL_CONCURRENCY, pending.length) }', 'Array.from({ length: 1 }', 'builds go out several at a time'],
+    ]],
+  ['scripts/test/shared-os-image.test.mjs', 'a build root whose calls fail is retried alone and logged by root and attempt; one that keeps failing fails alone, and the others are filled',
+    'scripts/fill-shared-images.mjs', [
+      ['        } catch (error) {\n          log(`${build}: a build', '        } catch (error) {\n          throw error;\n          log(`${build}: a build', 'SHARED_IMAGE_REFUSED'],
     ]],
   [windowCloseTest, 'a process another window still shows, or one that no longer runs, does not end with the window', windowClose, [
     ['  const ends = Boolean(win.pid) && running(procOf(win)) &&', '  const ends = Boolean(win.pid) &&', 'a process that ended is not signalled'],
@@ -212,7 +220,7 @@ export const sites = [
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 61;
+const EXPECTED = 63;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

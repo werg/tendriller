@@ -134,11 +134,11 @@ test('a host that holds its images whole, or lists none, is not filled and its i
     return new URL(url).pathname === '/_tendril/shared/roots' ? Response.json({ images: roots }) : Response.json({ state: 'complete' });
   };
   const started = Date.now();
-  assert.deepEqual(await fillHostImages('https://host.test/', { fetch: whole }), { filled: [], complete: roots, missing: [] });
+  assert.deepEqual(await fillHostImages('https://host.test/', { fetch: whole }), { filled: [], complete: roots, missing: [], failed: [] });
   assert.deepEqual(asked, ['/_tendril/shared/roots', ...roots.map(root => `/_tendril/shared/roots/${root}`)]);
   assert.ok(Date.now() - started < 2_000, 'no image was hashed');
   const older = async () => new Response('not found', { status: 404 });
-  assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [] });
+  assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [], failed: [] });
 });
 
 test('a host whose release admits this checkout\'s kit content is filled with it, from its tools and apps', async () => {
@@ -213,7 +213,7 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
   // A release that admits the image and its builds: each build is filled, whole, as its own root
   const host = fakeHost({ admitted, answerNodes: 1024 });
   const result = await fillHostImages('https://host.test', { fetch: routes(host, admitted), osImage: profile({ builds }) });
-  assert.deepEqual(result.filled.map(f => f.root), admitted, 'each build is filled as its own root');
+  assert.deepEqual(result.filled.map(f => f.root).sort(), [...admitted].sort(), 'each build is filled as its own root');
   assert.deepEqual(result.missing, []);
   for (const hash of [...builds, ...buildNodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
   assert.deepEqual((await waitForHostImages('https://host.test', { fetch: routes(host, admitted), ...timing })).images, admitted);
@@ -233,6 +233,102 @@ test('the fill sends the builds an OS image pins as roots of their own and the w
   const only = await fillHostImages('https://host.test', { fetch: routes(plain, [root]), osImage: profile({ builds }) });
   assert.deepEqual(only.filled.map(f => f.root), [root]);
   assert.deepEqual(plain.requests.filter(r => r.method === 'POST' && !r.path.endsWith(root)), []);
+});
+
+test('the builds an image pins go out several at a time, each root whole within the per-root caps, and the fill logs their count, bytes and time', async () => {
+  const { fillHostImages, BUILD_FILL_CONCURRENCY } = await import('../fill-shared-images.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const { root } = await image(cas);
+  // More builds than fill at once, each a root over a few chunks
+  const builds = [], parts = new Map();
+  for (let i = 0; i < BUILD_FILL_CONCURRENCY + 4; i++) {
+    const chunks = await Promise.all([0, 1, 2].map(j => cas.put(utf8(`build ${i} chunk ${j}`), [], 'public')));
+    const build = await cas.put(utf8(`build ${i}`), chunks, 'public');
+    builds.push(build);
+    parts.set(build, chunks);
+  }
+  const admitted = [root, ...builds];
+  const host = fakeHost({ admitted, answerNodes: 1024 });
+  // Calls take a while, so the fill overlaps those it can; count the roots being sent at once
+  const active = new Map();
+  let most = 0;
+  const fetch = async (url, { method = 'GET', body } = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
+    if (method === 'GET') return Response.json({ state: (await host.request('/shared-images')).images.find(e => path.endsWith(e.root))?.state ?? 'filling' });
+    const at = path.slice(path.lastIndexOf('/') + 1);
+    active.set(at, (active.get(at) ?? 0) + 1);
+    if (builds.includes(at)) most = Math.max(most, [...active.keys()].filter(r => builds.includes(r)).length);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const frames = [];
+    for (let offset = 0; offset < body.byteLength;) {
+      const length = view.getUint32(offset + 32);
+      frames.push({ hash: Buffer.from(body.subarray(offset, offset + 32)).toString('hex'), bytes: Buffer.from(body.subarray(offset + 36, offset + 36 + length)).toString('base64') });
+      offset += 36 + length;
+    }
+    try {
+      return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
+    } finally {
+      if (active.get(at) === 1) active.delete(at); else active.set(at, active.get(at) - 1);
+    }
+  };
+  const logged = [];
+  const result = await fillHostImages('https://host.test', { fetch, log: line => logged.push(line),
+    osImage: async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
+  assert.equal(most, BUILD_FILL_CONCURRENCY, 'builds go out several at a time');
+  assert.deepEqual(result.missing, []);
+  for (const build of builds) {
+    for (const hash of [build, ...parts.get(build)]) assert.ok(host.held.get(hash) instanceof Uint8Array, `each root whole: ${hash}`);
+  }
+  const line = logged.find(l => l.startsWith('Builds the base OS image pins'));
+  assert.match(line ?? '', new RegExp(`^Builds the base OS image pins: ${builds.length} filled, ${builds.length * 4} nodes \\(0\\.0 MiB\\) sent in \\d+\\.\\d s$`, 'u'));
+});
+
+test('a build root whose calls fail is retried alone and logged by root and attempt; one that keeps failing fails alone, and the others are filled', async () => {
+  const { fillHostImages, FILL_ATTEMPTS } = await import('../fill-shared-images.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const { root } = await image(cas);
+  const builds = [];
+  for (let i = 0; i < 5; i++) builds.push(await cas.put(utf8(`build ${i}`), [await cas.put(utf8(`build ${i} chunk`), [], 'public')], 'public'));
+  const [flaky, broken] = builds;
+  const admitted = [root, ...builds];
+  const host = fakeHost({ admitted, answerNodes: 1024 });
+  // `flaky` is refused busy twice and then taken; `broken` is refused busy on every call
+  const refusals = new Map();
+  const fetch = async (url, { method = 'GET', body } = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
+    if (method === 'GET') return Response.json({ state: (await host.request('/shared-images')).images.find(e => path.endsWith(e.root))?.state ?? 'filling' });
+    const at = path.slice(path.lastIndexOf('/') + 1);
+    const refused = refusals.get(at) ?? 0;
+    if ((at === flaky && refused < 2) || at === broken) {
+      refusals.set(at, refused + 1);
+      return new Response('busy', { status: 503, headers: { 'Retry-After': '0.001' } });
+    }
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const frames = [];
+    for (let offset = 0; offset < body.byteLength;) {
+      const length = view.getUint32(offset + 32);
+      frames.push({ hash: Buffer.from(body.subarray(offset, offset + 32)).toString('hex'), bytes: Buffer.from(body.subarray(offset + 36, offset + 36 + length)).toString('base64') });
+      offset += 36 + length;
+    }
+    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
+  };
+  const logged = [];
+  const result = await fillHostImages('https://host.test', { fetch, log: line => logged.push(line),
+    osImage: async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, builds } : null });
+  // The flaky root is filled after two retries, each logged with its root and attempt
+  assert.ok(result.filled.some(f => f.root === flaky), 'a root that fails twice is filled');
+  assert.deepEqual(logged.filter(line => line.startsWith(flaky)), [`${flaky}: HTTP 503; retrying (1/${FILL_ATTEMPTS})`, `${flaky}: HTTP 503; retrying (2/${FILL_ATTEMPTS})`]);
+  // The broken root fails alone after its attempts, named in the log and the result
+  assert.equal(refusals.get(broken), FILL_ATTEMPTS);
+  assert.deepEqual(result.failed, [{ root: broken, error: `SHARED_IMAGE_REFUSED:${broken}:503` }]);
+  assert.deepEqual(result.missing, [broken]);
+  assert.ok(logged.includes(`${broken}: a build the base OS image pins failed: SHARED_IMAGE_REFUSED:${broken}:503`));
+  // The others are unaffected: filled whole
+  for (const build of builds.filter(b => b !== broken)) assert.equal(host.held.get(build) instanceof Uint8Array, true, `the host holds ${build}`);
+  assert.ok(logged.some(line => /^Builds the base OS image pins: 4 filled, 1 failed, \d+ nodes /u.test(line)), 'the summary counts the failed build');
 });
 
 test('a fill call the host answers busy or restarting is sent again after the host\'s Retry-After; a refusal fails at once', async () => {

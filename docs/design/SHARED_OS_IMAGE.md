@@ -229,8 +229,13 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   `osImageBuilds`, the roots of the builds the images' packages pin (`tool.builds`: the Python
   image's one-shot builds of the interpreter and every extension module, `osImageRoot` `builds`).
   They are lazy references outside every image's closure, so each is a root of its own: the fill
-  sends them after their image, `--wait` waits for them like any admitted root, and a device fetches
-  a build only when a run takes it. A wasm-os that names no builds adds none. A root it lists is
+  sends them after their image, `BUILD_FILL_CONCURRENCY` (8) roots at once, each whole within the
+  per-root caps (182 small roots, about 130 MiB for the Python image: about 870 calls one after
+  another, so their time is the calls', not the bytes'). Each call is retried as any fill call is,
+  logged with its root and attempt; a root that still fails fails alone, logged by root and listed
+  as failed, and the others go on. The fill logs one line with the builds filled and failed, the
+  nodes and bytes sent and the time taken. `--wait` waits for them like any admitted root, and a
+  device fetches a build only when a run takes it. A wasm-os that names no builds adds none. A root it lists is
   admitted the first time it is asked about or uploaded to.
 - **Records,** all under `shared/` in `FILES`:
   - `roots/v2/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
