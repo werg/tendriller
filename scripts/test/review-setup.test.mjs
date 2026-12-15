@@ -49,11 +49,13 @@ test('cleanup of an uncertain creation deletes only the page with the exact reta
   assert.deepEqual(calls.filter(call => call.startsWith('DELETE')), ['DELETE ' + service + '/api/agent/pages/bbbbbbbbbbbb', 'DELETE ' + service + '/api/agent']);
 });
 
-test('the review release carries only the application ID even when setup has an owner link', async () => {
+test('the review release provides the Worker a bare page URL even when setup has an owner link', async () => {
   const { refuseLinkKey } = await import('../../docs/tutorial/shared/helpers/public-links.mjs');
   const page = { applicationId: '12'.repeat(32), pageUrl: 'https://page.example/s/example-owner-key/' };
   const config = publicReviewConfiguration(page);
-  assert.deepEqual(config, { applicationId: page.applicationId });
+  const { pageApiBase } = await import('../../docs/tutorial/shared/helpers/page-api.mjs');
+  assert.equal(pageApiBase(config, null), 'https://page.example/');
+  assert.deepEqual(config, { applicationId: page.applicationId, page_url: 'https://page.example/' });
   const check = value => refuseLinkKey([{ path: 'configuration.json', bytes: Buffer.from(JSON.stringify(value)) }], page.pageUrl);
   check(config);
   assert.throws(() => check({ ...config, page_url: page.pageUrl }), { code: 'public_owner_link' });
