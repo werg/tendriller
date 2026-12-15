@@ -14,10 +14,10 @@
 // 1800): live acceptance waits for it before it opens a Desktop or the Commons.
 //
 // Each run reports how long it took, and adds it to the GitHub step summary when there is one.
-import { encodeCasNode } from '@chronolog/peer-session/kernel';
+import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { OS_IMAGE_PROFILES, kitContent, osImage } from './lib/os-images.mjs';
 
-/** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node (server/src/shared-content-http.ts). */
+/** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node body (server/src/shared-content-http.ts). */
 export function encodeSharedFrames(nodes) {
   const out = new Uint8Array(nodes.reduce((n, node) => n + 36 + node.bytes.byteLength, 0));
   const view = new DataView(out.buffer);
@@ -32,11 +32,16 @@ export function encodeSharedFrames(nodes) {
 }
 
 /**
- * Node bytes per fill call, framing included (the host takes 32 MiB). A Worker may run the
+ * Bytes per fill call, framing included (the host takes 32 MiB). A Worker may run the
  * FILL_CONCURRENCY calls in one isolate, whose memory is 128 MB: each holds its body (stored as
  * its pack, not copied), so 4 calls of 8 MiB hold about 32 MiB together.
  */
 export const FILL_BYTES = 8 * 1024 * 1024;
+/**
+ * Canonical bytes per fill call, as its nodes inflate (the host takes 32 MiB,
+ * SHARED_CALL_PLAIN_BYTES): what the host inflates and hashes for one call, one node at a time.
+ */
+export const FILL_PLAIN_BYTES = 32 * 1024 * 1024;
 /** Nodes per fill call: the host takes at most SHARED_BATCH_NODES (1024) a call (server/src/shared-content.ts). */
 export const FILL_NODES = 1024;
 /** Attempts per fill call before a busy, restarting or unreachable host fails the fill. */
@@ -56,9 +61,9 @@ export const FILL_PROGRESS_MS = 5_000;
  * Send `cas`'s nodes of `root` to `service` until it holds the root whole; returns the nodes sent.
  * The host walks the root's graph over what it holds and names what it lacks (a node another of
  * its images holds is taken from there, never sent). This sends those in calls of at most
- * FILL_NODES nodes and FILL_BYTES, FILL_CONCURRENCY at once and without a walk each (`advance=0`),
+ * FILL_NODES nodes, FILL_BYTES and FILL_PLAIN_BYTES, FILL_CONCURRENCY at once and without a walk each (`advance=0`),
  * then asks again: one round per level of the image. A host that holds the root whole answers the
- * first ask.
+ * first ask. Nodes go as Chronolog stores them (`encodeCasBody`), and the host keeps them so.
  */
 export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {}, concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS, tally = null, quiet = false } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
@@ -88,9 +93,10 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
   const encoded = async hash => {
     const node = await cas.get(hash, 'public');
     if (node === null) throw new Error(`SHARED_IMAGE_NODE_MISSING:${hash}`);
-    const bytes = encodeCasNode(node.bytes, node.links);
+    const plain = encodeCasNode(node.bytes, node.links);
+    const bytes = encodeCasBody(plain);
     if (bytes.byteLength + 36 > FILL_BYTES) throw new Error(`SHARED_IMAGE_NODE_TOO_LARGE:${hash}:${bytes.byteLength}`);
-    return { hash, bytes };
+    return { hash, bytes, plainBytes: plain.byteLength };
   };
   let answer = await send([]);
   if (answer.state === 'complete') return 0;
@@ -105,12 +111,13 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
         const claimed = missing.slice(at, at += FILL_NODES);
         for (let from = 0; from < claimed.length;) {
           const nodes = [];
-          let size = 0;
+          let size = 0, plainSize = 0;
           for (; from < claimed.length; from++) {
             const node = await encoded(claimed[from]);
-            if (nodes.length > 0 && size + node.bytes.byteLength + 36 > FILL_BYTES) break;
+            if (nodes.length > 0 && (size + node.bytes.byteLength + 36 > FILL_BYTES || plainSize + node.plainBytes > FILL_PLAIN_BYTES)) break;
             nodes.push(node);
             size += node.bytes.byteLength + 36;
+            plainSize += node.plainBytes;
           }
           stored += (await send(nodes, false)).stored;
           sent += nodes.length;

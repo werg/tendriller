@@ -51,7 +51,7 @@ async function sharedKeys(): Promise<Set<string>> {
   const keys = new Set<string>();
   let cursor: string | undefined;
   do {
-    const page = await env.FILES.list({ prefix: 'shared/packs/v2/', cursor });
+    const page = await env.FILES.list({ prefix: 'shared/packs/v3/', cursor });
     for (const o of page.objects) {
       const pack = new Uint8Array(await (await env.FILES.get(o.key))!.arrayBuffer());
       for (const n of decodeSharedFrames(pack)) keys.add(n.hash);
@@ -310,7 +310,7 @@ describe('upload calls', () => {
       expect(calls).toBeLessThan(20);
       // Halfway, a call lands on a fresh isolate: it reads the root's batch records once more
       const fresh = calls === 5;
-      if (fresh) { clearSharedContentCaches(); cold.batches = (await env.FILES.list({ prefix: `shared/batches/v2/${root.hash}/` })).objects.length; }
+      if (fresh) { clearSharedContentCaches(); cold.batches = (await env.FILES.list({ prefix: `shared/batches/v3/${root.hash}/` })).objects.length; }
       const before = counted.ops();
       answer = await sendSharedNodes(counted.env, root.hash, answer.missing.slice(0, 64).map(hash => all.get(hash)!));
       if (fresh) cold = { ...cold, ops: counted.ops() - before };

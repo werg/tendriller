@@ -64,9 +64,12 @@ Desktop needs only the root node, not the bytes.
 
 ### Where the nodes live
 
-- **One host-wide store, packs under `shared/packs/v2/` in the `FILES` bucket.** It holds public
-  nodes only, in the same canonical encoding the page log's CAS stores. A pack is one upload
-  call's nodes, so a fill writes a few objects per call, not several per node.
+- **One host-wide store, packs under `shared/packs/v3/` in the `FILES` bucket.** It holds public
+  nodes only, as Chronolog's CAS stores and sends them (`encodeCasBody`): a compressed frame of
+  the node's canonical bytes, or the canonical bytes where compressing saves too little. A node's
+  name is still the hash of its canonical bytes. A pack is one upload call's nodes, so a fill
+  writes a few objects per call, not several per node. (v3 began with this form; the store of
+  the v2 form, canonical bytes, is not read, and a host fills v3 afresh.)
 - **What may go in:** a node enters only if it is reachable from an **admitted image root**. The
   host's release manifest lists those roots, as it lists its runtime and pinned verifiers.
   Operators admit a root with the release that ships the matching kit. Pages cannot put arbitrary
@@ -238,24 +241,31 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   device fetches a build only when a run takes it. A wasm-os that names no builds adds none. A root it lists is
   admitted the first time it is asked about or uploaded to.
 - **Records,** all under `shared/` in `FILES`:
-  - `roots/v2/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
+  - `roots/v3/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
     admitted and the day it was last served;
-  - `packs/v2/<pack>`: one upload call's nodes, as the call's frames;
-  - `batches/v2/<root>/<batch>`: the nodes one call took for the root, each with its pack, offset,
-    length and links;
-  - `index/v2/<root>`: a complete root's whole graph in the same entries, written once; reads
+  - `packs/v3/<pack>`: one upload call's nodes, as the call's frames;
+  - `batches/v3/<root>/<batch>`: the nodes one call took for the root, each with its pack, offset,
+    stored length and links;
+  - `index/v3/<root>`: a complete root's whole graph in the same entries, written once; reads
     look nodes up here (cached per isolate);
   - `refs/v1/<root>/<tid>`: pages whose binding names the root.
 - **Upload,** `POST /_tendril/shared/roots/<root>` (`put_shared_content`):
-  - The body is frames: a 32-byte hash, a big-endian u32 length, then the node, at most 1,024
-    nodes and 32 MiB a call.
+  - The body is frames: a 32-byte hash, a big-endian u32 length, then the node's body
+    (`encodeCasBody`), at most 1,024 nodes and 32 MiB a call, and at most 32 MiB of canonical
+    bytes as the bodies inflate (`SHARED_CALL_PLAIN_BYTES`, read from the frames' headers before
+    anything is inflated): the bound on what one call costs to inflate and hash.
+  - A node the root holds already is skipped by its hash, before it is inflated. A frame's
+    compression need not be the same from one fill to the next: nodes are named and skipped by
+    the hash of their canonical bytes.
   - A node is taken only if the root waits for it (it is the root, or a node the root holds, or
-    one taken earlier in the call, links it), and only if it hashes to its name.
+    one taken earlier in the call, links it), and only if its body inflates (one node at a time,
+    at most 1 MiB, nothing kept but its links) to canonical bytes that hash to its name.
   - A node another complete image holds is recorded pointing into that image's pack: neither
     sent nor stored again.
   - A call that takes every node it sent, in order, stores its body as the pack, without a
-    second copy. The fill sends 8 MiB a call, four at once, so calls sharing one Worker isolate
-    hold about 32 MiB together.
+    second copy. The fill sends 8 MiB a call (and at most 32 MiB of canonical bytes,
+    `FILL_PLAIN_BYTES`), four at once, so calls sharing one Worker isolate hold about 32 MiB
+    together.
   - A call's storage work does not grow with its nodes: one pack and one batch record written,
     the root's batch records listed (and read once per isolate). A 64-node call does 9 storage
     operations (server/test/shared-content.public.test.ts holds it to 10).
@@ -265,8 +275,16 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   - The root is complete when the walk reaches no missing node; its index is written then.
 - **Probe.** `GET /_tendril/shared/roots/<root>` returns `{ admitted, state }`.
 - **Serving.**
-  - `GET /_tendril/shared/cas/<hash>` returns a node to anyone, this host's devices or another
-    host's pages, edge-cached and immutable.
+  - `GET /_tendril/shared/cas/<hash>` returns a node's stored body to anyone, this host's devices
+    or another host's pages, edge-cached and immutable. The reader inflates it (`decodeCasBody`)
+    and checks it against the hash it asked for.
+  - A page's log service reads a content answer's nodes in batches (Chronolog
+    `getTransferBodies` through the shared store's `getMany`, `readSharedNodes`). The nodes of a
+    batch are read by pack, in runs by offset: one ranged read for each run, merging across gaps
+    of at most 64 KiB (`SHARED_RANGE_GAP_BYTES`), each read at most 2 MiB
+    (`SHARED_RANGE_MAX_BYTES`, an answer's byte budget). An answer of about 160 nodes takes at most
+    three reads (server/test/shared-content-reads.public.test.ts). The answer carries each body as
+    stored, and Chronolog checks every node against its hash as it reads it.
   - It is limited per requester address (`SHARED_RATE`, 3,000 a minute).
   - It answers 404 for a node of no live root, including one being collected, so the reader
     asks a peer.
@@ -274,7 +292,8 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   release lists. A root it collects is marked first (no longer served); an hour later its packs
   are deleted, except one another root's nodes point into, then its records. A marked root the
   release lists again is held again at once if no pack was deleted yet, otherwise collected to
-  the end and filled again.
+  the end and filled again. It sweeps the v3 records only: frames at rest began on fresh storage
+  (storage 23), so there are no v2 records to collect or migrate.
 - **Pages.** Every page's log service reads through to the store (`sharedContentSource(env)` in
   `openStatelessLogHost`), so `getContent` serves a held image's nodes and `holdsContent` names
   a held root, and nothing of the image is stored under the page. When a page's bindings change,

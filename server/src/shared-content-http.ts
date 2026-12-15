@@ -1,14 +1,16 @@
 // HTTP surface of the shared image store (docs/design/SHARED_OS_IMAGE.md):
 //
-// - `GET|HEAD /_tendril/shared/cas/<hash>`: a shared node's bytes, for this host's devices and for
-//   other hosts and their pages. Public and anonymous, edge-cached by key, limited per requester.
-//   The host vouches for nothing: a reader checks the bytes against the hash it asked for.
+// - `GET|HEAD /_tendril/shared/cas/<hash>`: a shared node's stored body (Chronolog `encodeCasBody`:
+//   a compressed frame, or the canonical bytes), for this host's devices and for other hosts and
+//   their pages. Public and anonymous, edge-cached by key, limited per requester. The host vouches
+//   for nothing: a reader inflates the body (`decodeCasBody`) and checks it against the hash it
+//   asked for.
 // - `GET /_tendril/shared/roots/<root>`: whether this host holds an image root whole, and whether
 //   its release admits it (`{ admitted, state }`, state null when the host has none of it).
 // - `GET /_tendril/shared/roots`: the image roots this host's release admits (`{ images }`).
 // - `POST /_tendril/shared/roots/<root>` (`put_shared_content`): send nodes of an admitted root's
 //   graph, the ones the last answer named missing, as frames `hash (32 bytes) | length (u32 BE) |
-//   node bytes`. The answer says what was stored, what was refused and which nodes the root still
+//   node body` (`encodeCasBody`; at most SHARED_CALL_PLAIN_BYTES as they inflate). The answer says what was stored, what was refused and which nodes the root still
 //   lacks (`?advance=0`: none, the call skips the walk). An empty body only asks. A root the release
 //   does not list is refused, so nothing else gets in.
 import type { Env } from './env';
@@ -16,7 +18,7 @@ import { HttpError, errorResponse, json } from './http';
 import { assetResponse, immutableObject, type CacheContext } from './immutable-cache';
 import { requireWritesOpen } from './service-state';
 import {
-  SHARED_BATCH_NODES, admitSharedRoot, advanceSharedRoot, putSharedNodes, releaseSharedRoots, serveSharedNode, sharedRoot,
+  SHARED_BATCH_NODES, SHARED_CALL_PLAIN_BYTES, admitSharedRoot, advanceSharedRoot, putSharedNodes, releaseSharedRoots, serveSharedNode, sharedPlainLength, sharedRoot,
 } from './shared-content';
 
 export { encodeSharedFrames } from './shared-content';
@@ -104,6 +106,9 @@ export async function sendSharedNodes(env: Env, root: string, nodes: readonly { 
   { advance = true, frames }: { advance?: boolean; frames?: Uint8Array } = {}) {
   if (!releaseSharedRoots().has(root)) throw new HttpError(403, 'shared_root_not_admitted', 'This host\'s release does not admit that root. An operator admits a root with the release that ships it.');
   if (nodes.length > SHARED_BATCH_NODES) throw new HttpError(413, 'shared_upload_too_large', `At most ${SHARED_BATCH_NODES} nodes per call.`);
+  if (nodes.reduce((n, node) => n + sharedPlainLength(node.bytes), 0) > SHARED_CALL_PLAIN_BYTES) {
+    throw new HttpError(413, 'shared_upload_too_large', `At most ${SHARED_CALL_PLAIN_BYTES} bytes of nodes per call, as they inflate.`);
+  }
   await requireWritesOpen(env);
   const record = await admitSharedRoot(env, root);
   const put = await putSharedNodes(env, root, nodes, Date.now(), { frames });

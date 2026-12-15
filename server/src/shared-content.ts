@@ -1,8 +1,11 @@
 // One copy of an OS image per host, shared by every page (docs/design/SHARED_OS_IMAGE.md), and
 // of the kit's content (its tools and apps, docs/tutorial/shared/helpers/kit-content.mjs) alike.
 //
-// The store holds public CAS nodes in the page logs' own encoding, in packs: one object per
-// upload call holding that call's nodes as `put_shared_content` frames. A node enters only as part
+// The store holds public CAS nodes as Chronolog stores and sends them (`encodeCasBody`: a
+// compressed frame of the canonical bytes, or the canonical bytes when compressing saves too
+// little), in packs: one object per upload call holding that call's nodes as
+// `put_shared_content` frames. A node's name is the hash of its canonical bytes: a call's frames
+// are inflated and hashed as they are taken, and an answer goes out as it is stored. A node enters only as part
 // of the graph of an admitted root, one the release manifest lists (`runtime-release.json`
 // `osImages`, `kitContent` and `osImageBuilds`), and only once a node of that graph already taken links it. Pages never write here,
 // so it is no way around their quotas, and a page's sweeper never sees it (it is outside
@@ -12,26 +15,29 @@
 // What a root waits for is computed in memory from its batch records, never stored per node.
 //
 // Records, all under `shared/` in `FILES`:
-// - `roots/v2/<root>`: the root's state (`filling`, `complete`, `collecting`), the day it was
+// - `roots/v3/<root>`: the root's state (`filling`, `complete`, `collecting`), the day it was
 //   admitted and the day a node of it was last served.
-// - `packs/v2/<pack>`: one upload call's nodes, as frames; `<pack>` is the SHA-256 of their hashes.
-// - `batches/v2/<root>/<batch>`: the nodes one call (or one walk) took for the root, each as
-//   `[hash, pack, offset, length, links]`. A walk that finds a node in another held image records
+// - `packs/v3/<pack>`: one upload call's nodes, as frames; `<pack>` is the SHA-256 of their hashes.
+// - `batches/v3/<root>/<batch>`: the nodes one call (or one walk) took for the root, each as
+//   `[hash, pack, offset, length, links]` (the stored body's place and length). A walk that finds a node in another held image records
 //   it pointing into that image's pack, so the node is neither sent nor stored again.
-// - `index/v2/<root>`: a complete root's whole graph in the same entries, written once: what reads
+// - `index/v3/<root>`: a complete root's whole graph in the same entries, written once: what reads
 //   look up (cached per isolate, so a warm read looks nothing up).
 // - `refs/v1/<root>/<tid>`: a page whose OS binding names the root, or (a kit root) whose log took
 //   content under it from the host.
+import { compressedCasBodyPlainLength, decodeCasBody } from '@chronolog/peer-session/kernel';
+import { LOG_SERVICE_CONTENT_BATCH_BYTES } from '@chronolog/peer-session/log-service';
 import { casNodeLinks } from './bytes';
 import type { Env } from './env';
 import { sha256Hex } from './ids';
 import runtimeRelease from './runtime-release.json';
 
 const HEX = /^[0-9a-f]{64}$/u;
-const ROOTS = 'shared/roots/v2/';
-const PACKS = 'shared/packs/v2/';
-const BATCHES = 'shared/batches/v2/';
-const INDEX = 'shared/index/v2/';
+// v3: nodes as stored bodies (frames). Storage of the v2 form (canonical bytes) is not read.
+const ROOTS = 'shared/roots/v3/';
+const PACKS = 'shared/packs/v3/';
+const BATCHES = 'shared/batches/v3/';
+const INDEX = 'shared/index/v3/';
 const REFS = 'shared/refs/v1/';
 
 /** Days a root no page references and no reader asks for stays after its release stops listing it. */
@@ -48,7 +54,29 @@ export const SHARED_MISSING_NODES = 4096;
  * still complete just before has written its references to them by then.
  */
 export const SHARED_COLLECT_DELAY_MS = 60 * 60 * 1000;
+/** Most canonical bytes of one node. */
 const MAX_NODE_BYTES = 1024 * 1024;
+/**
+ * Most canonical bytes one upload call's nodes inflate to, what it may cost to inflate and hash
+ * (a call's body is at most 32 MiB; it inflates one node at a time, keeping none).
+ */
+export const SHARED_CALL_PLAIN_BYTES = 32 * 1024 * 1024;
+
+/** The canonical bytes `body` stands for, as its frame declares (checked when it is inflated). */
+export function sharedPlainLength(body: Uint8Array): number {
+  return compressedCasBodyPlainLength(body) ?? body.byteLength;
+}
+
+/**
+ * The links of the node `body` (a stored body, `encodeCasBody`) holds, when it inflates to at most
+ * MAX_NODE_BYTES of canonical bytes hashing to `hash`; null otherwise.
+ */
+function sharedBodyLinks(hash: string, body: Uint8Array): readonly string[] | null {
+  if (sharedPlainLength(body) > MAX_NODE_BYTES) return null;
+  let plain: Uint8Array;
+  try { plain = decodeCasBody(body, MAX_NODE_BYTES); } catch { return null; }
+  return casNodeLinks(hash, plain);
+}
 
 export type SharedRootState = 'filling' | 'complete' | 'collecting';
 export interface SharedRootRecord {
@@ -241,15 +269,69 @@ export async function readSharedNode(env: Env, hash: string, now = Date.now()): 
   return object === null ? null : new Uint8Array(await object.arrayBuffer());
 }
 
+/** Bytes between two nodes of one pack that one ranged read may carry and drop, rather than read twice. */
+export const SHARED_RANGE_GAP_BYTES = 64 * 1024;
+/** Most bytes one ranged read carries: a content answer's byte budget. */
+export const SHARED_RANGE_MAX_BYTES = LOG_SERVICE_CONTENT_BATCH_BYTES;
+
+/**
+ * Shared nodes' stored bytes, in the order of `hashes` (null for one the host does not serve, or
+ * a null hash): the nodes of one pack in as few ranged reads as their places allow. Nodes of a
+ * pack are read in runs by offset; a run takes the next node while the gap before it is at most
+ * SHARED_RANGE_GAP_BYTES and the run stays within SHARED_RANGE_MAX_BYTES. The reads go out at
+ * once. The host vouches for nothing: the reader checks each node against its hash.
+ */
+export async function readSharedNodes(env: Env, hashes: readonly (string | null)[], now = Date.now()): Promise<(Uint8Array | null)[]> {
+  // One after another: the first reads the roots' indexes into this isolate, the rest find them there
+  const places: (SharedNodeLocation | null)[] = [];
+  for (const hash of hashes) places.push(hash === null ? null : await serveSharedNode(env, hash, now));
+  const byPack = new Map<string, { readonly offset: number; readonly length: number; readonly index: number }[]>();
+  places.forEach((at, index) => {
+    if (at === null) return;
+    const list = byPack.get(at.key) ?? [];
+    list.push({ offset: at.offset, length: at.length, index });
+    byPack.set(at.key, list);
+  });
+  const out: (Uint8Array | null)[] = hashes.map(() => null);
+  const reads: Promise<void>[] = [];
+  for (const [key, list] of byPack) {
+    list.sort((a, b) => a.offset - b.offset);
+    for (let first = 0; first < list.length;) {
+      const start = list[first]!.offset;
+      let end = start + list[first]!.length, last = first + 1;
+      for (; last < list.length; last++) {
+        const next = list[last]!;
+        const reach = Math.max(end, next.offset + next.length);
+        if (next.offset - end > SHARED_RANGE_GAP_BYTES || reach - start > SHARED_RANGE_MAX_BYTES) break;
+        end = reach;
+      }
+      const run = list.slice(first, last);
+      reads.push((async () => {
+        const object = await env.FILES.get(key, { range: { offset: start, length: end - start } });
+        if (object === null) return;
+        const bytes = new Uint8Array(await object.arrayBuffer());
+        for (const node of run) out[node.index] = bytes.slice(node.offset - start, node.offset - start + node.length);
+      })());
+      first = last;
+    }
+  }
+  await Promise.all(reads);
+  return out;
+}
+
+const sharedHash = (key: string): string | null => key.startsWith('cas/pub/') ? key.slice('cas/pub/'.length) : null;
+
 /**
  * The shared store as a page log's service reads it (Chronolog `LogServiceOptions.sharedContent`):
- * read-only public CAS keys (`cas/pub/<hash>`) and the whole-graph answer.
+ * read-only public CAS keys (`cas/pub/<hash>`), one at a time or a batch in a few ranged reads
+ * (`getMany`, what a content answer reads), and the whole-graph answer.
  */
 export function sharedContentSource(env: Env, now: () => number = Date.now, tid: string | null = null) {
   const readOnly = () => Promise.reject(new Error('SHARED_CONTENT_READ_ONLY'));
   return {
     store: {
-      get: async (key: string) => key.startsWith('cas/pub/') ? readSharedNode(env, key.slice('cas/pub/'.length), now()) : null,
+      get: async (key: string) => { const hash = sharedHash(key); return hash === null ? null : readSharedNode(env, hash, now()); },
+      getMany: (keys: readonly string[]) => readSharedNodes(env, keys.map(sharedHash), now()),
       put: readOnly,
       delete: readOnly,
     },
@@ -310,9 +392,11 @@ export function encodeSharedFrames(nodes: readonly { readonly hash: string; read
 /**
  * Take nodes for admitted `root` (`put_shared_content`). A node is taken only if the root waits for
  * it (it is the root, or a node the root holds links it, one taken earlier in the same call
- * included) and only if its bytes hash to its name. A node the root holds already is skipped, and
- * one another complete image holds points into that image's pack. The nodes taken go to the store
- * as one pack and one batch record, whatever their number.
+ * included) and only if its body (`encodeCasBody`) inflates to canonical bytes hashing to its name.
+ * A node the root holds already is skipped by its hash, before it is inflated, and one another
+ * complete image holds points into that image's pack. The nodes taken go to the store as their
+ * bodies came, in one pack and one batch record, whatever their number. A call whose bodies
+ * inflate to more than SHARED_CALL_PLAIN_BYTES is refused whole (SHARED_BATCH_TOO_LARGE).
  */
 export async function putSharedNodes(
   env: Env,
@@ -323,6 +407,7 @@ export async function putSharedNodes(
   { frames }: { frames?: Uint8Array } = {},
 ): Promise<SharedUploadResult> {
   if (nodes.length > SHARED_BATCH_NODES) throw new Error('SHARED_BATCH_TOO_LARGE');
+  if (nodes.reduce((n, node) => n + sharedPlainLength(node.bytes), 0) > SHARED_CALL_PLAIN_BYTES) throw new Error('SHARED_BATCH_TOO_LARGE');
   const record = await readJson<SharedRootRecord>(env, ROOTS + root);
   if (record === null) throw new Error('SHARED_ROOT_NOT_ADMITTED');
   const map = await rootMap(env, root, now, { fresh: record.state === 'filling' });
@@ -332,7 +417,7 @@ export async function putSharedNodes(
   for (const node of nodes) {
     if (seen.has(node.hash) || map.entries.has(node.hash)) continue;
     seen.add(node.hash);
-    const links = record.state !== 'filling' || node.bytes.byteLength > MAX_NODE_BYTES ? null : casNodeLinks(node.hash, node.bytes);
+    const links = record.state !== 'filling' ? null : sharedBodyLinks(node.hash, node.bytes);
     if (links === null) refused.push(node.hash);
     else waiting.push({ hash: node.hash, bytes: node.bytes, links });
   }
