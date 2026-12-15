@@ -734,3 +734,30 @@ test('agent creator profile shares the initial private group fact only on a supp
     assert.equal(relations.includes('display_name'), creatorProfile);
   }
 });
+
+test('fresh private creator installs its keys before the first sync even with slow local storage', async t => {
+  const host = pageHost();
+  host.agents.add('agent:maker');
+  const routes = host.agentRoutes('maker');
+  const localFetch = host.fetchAs(null), methods = [];
+  class Disk extends MemoryBytesStore {
+    async get(key) {
+      if (key.startsWith('tendriller/log-page-group/')) await new Promise(resolve => setTimeout(resolve, 50));
+      return super.get(key);
+    }
+  }
+  const { app, background } = await openLogPage({
+    base: BASE, store: new Disk(), imports, topics, privateLog: true, syncIntervalMs: 0,
+    builtins: createBuiltinRuntime(), identity: createLogIdentity(), ...routes,
+    fetch: (url, init) => {
+      methods.push(new URL(url).pathname.split('/').at(-1));
+      return localFetch(url, init);
+    },
+    pageInfo: async () => ({ ...await routes.pageInfo(), creatorProfile: true }),
+  });
+  t.after(() => app.close());
+  await background;
+  assert.ok(!methods.includes('fetchLockbox'), methods.join(', '));
+  assert.equal(methods.filter(m => m === 'boot').length, 1, methods.join(', '));
+  assert.equal(methods.filter(m => m === 'pullAfter').length, 0, methods.join(', '));
+});
