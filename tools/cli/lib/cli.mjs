@@ -47,7 +47,7 @@ Workspace (one agent credential and signing key for many pages):
   workspace adopt --service URL --credential FILE [--force]                                  Retain the saved register_agent result
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
   workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan|--dry-run] [--keep-local | --force] [--no-install] [--no-binary] [--republish] [--no-export] [--check]
-                                        Fetch the host's verified release kit (or use --kit), replace unmodified kit files,
+                                        Fetch the pinned channel’s signed kit (or use --kit), replace unmodified kit files,
                                         prune stale archives, regenerate package-lock.json, npm ci --ignore-scripts, verify;
                                         auto-exports readable page snapshots before upgrading when the agent daemon is active.
                                         --republish rebuilds & republishes all pages (including declared branchGroups).
@@ -270,7 +270,7 @@ const arity = { 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0
 const workspaceFree = new Set(['room-mcp', 'guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade']);
 
 /**
- * Update the standalone binary to its service's current release (`tendril upgrade`, and the first step of
+ * Update the standalone binary from its pinned channel (`tendril upgrade`, and the first step of
  * `tendril workspace upgrade` in the binary). The service is --server / TENDRIL_SERVER, else the workspace's, else the default.
  */
 async function upgradeStandaloneBinary(flags, signal, { workspaceRoot, check = false } = {}) {

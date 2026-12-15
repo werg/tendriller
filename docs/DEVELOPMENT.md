@@ -120,7 +120,10 @@ last. Package versions may stay unchanged across source checkpoints; the existin
 `v0.3.0-rc.17` release is never overwritten. Missing or different published bytes
 fail closed; an interrupted publication can resume only with identical assets.
 
-Publication is an explicit dependency of staging deployment. Both staging and
+[Release administration](RELEASE_ADMINISTRATION.md) describes the separate approval
+step after artifact publication. The release channel must authorize the exact
+manifest before staging or production changes the host. A missing pin stops
+the deployment. Publication is an explicit dependency of staging deployment. Both staging and
 production restore the same manifest-bound deployment archive, check its entire
 file graph and the engine/runtime/starter identities, and deploy the packaged
 Worker with bundling disabled. They never rebuild deployment bytes. Staging

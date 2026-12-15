@@ -385,7 +385,7 @@ test('a package the new kit no longer ships leaves packages/ and the workspace d
   assert.match(await readFile(join(work, 'node_modules/@tendriller/tools/index.mjs'), 'utf8'), /new/);
 });
 
-test('upgradeWorkspace auto-fetches and SHA-256-verifies the host kit when --kit is omitted', async t => {
+test('online workspace upgrades require a current signed kit and a matching composition', async t => {
   const work = await mkdtemp(join(tmpdir(), 'ws-autofetch-'));
   const kitDir = await mkdtemp(join(tmpdir(), 'kit-autofetch-'));
   const archiveDir = await mkdtemp(join(tmpdir(), 'kit-autofetch-tgz-'));
@@ -400,24 +400,40 @@ test('upgradeWorkspace auto-fetches and SHA-256-verifies the host kit when --kit
 
   await writeFile(join(work, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://host.example', agent: { id: 'ag_1', handle: 'atlas' }, pages: {} }));
 
-  const makeFetcher = (sumsContent) => async url => {
-    const u = String(url);
-    if (u === 'https://host.example/.well-known/tendriller.json') {
-      return new Response(JSON.stringify({
-        firstApp: { release: { archive: `https://releases.example/${archiveName}`, checksums: 'https://releases.example/SHA256SUMS' } },
-      }), { status: 200 });
-    }
-    if (u === 'https://releases.example/SHA256SUMS') return new Response(sumsContent, { status: 200 });
-    if (u === `https://releases.example/${archiveName}`) return new Response(archiveBytes, { status: 200 });
-    return new Response('not found', { status: 404 });
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture();
+  const url = `https://mirror.example/${archiveName}`;
+  const requests = [];
+  const fetcher = async (input, init) => {
+    if (String(input).startsWith(log.source.logUrl)) return log.fetch(input, init);
+    requests.push(String(input));
+    if (String(input) !== url) throw Error('unexpected network request');
+    return new Response(archiveBytes);
   };
-
-  await assert.rejects(
-    upgradeWorkspace(work, { fetcher: makeFetcher(`${'0'.repeat(64)}  ${archiveName}\n`), noInstall: true }),
-    { code: 'upgrade_kit_checksum_mismatch' },
-  );
-
-  const res = await upgradeWorkspace(work, { fetcher: makeFetcher(`${archiveSha}  ${archiveName}\n`) });
+  await assert.rejects(upgradeWorkspace(work, { fetcher }), { code: 'release_channel_unconfigured' });
+  assert.deepEqual(requests, []);
+  const config = JSON.parse(await readFile(join(work, 'tendriller.json'), 'utf8'));
+  const save = releaseChannel => writeFile(join(work, 'tendriller.json'), JSON.stringify({ ...config, releaseChannel }));
+  await save({ ...log.source, authPolicy: 'observation' });
+  await assert.rejects(upgradeWorkspace(work, { fetcher }), { code: 'upgrade_kit_quorum_required' });
+  await save(log.source);
+  let seq = 0;
+  const publish = overrides => log.publish({ 'shell/tendriller-kit/universal': {
+    seq: ++seq, version: '0.3.0-rc.17', commitSha: '8'.repeat(40), urls: [url], sha256: archiveSha,
+    publishedAtMs: Date.now(), security: 'normal', revoked: false, ...overrides,
+  } });
+  await publish({ revoked: true });
+  await assert.rejects(upgradeWorkspace(work, { fetcher }), { code: 'upgrade_kit_revoked' });
+  assert.deepEqual(requests, []);
+  await publish({ sha256: '0'.repeat(64) });
+  await assert.rejects(upgradeWorkspace(work, { fetcher }), { code: 'upgrade_kit_checksum_mismatch' });
+  await publish({ commitSha: '7'.repeat(40) });
+  await assert.rejects(upgradeWorkspace(work, { fetcher }), { code: 'upgrade_kit_source_mismatch' });
+  await assert.rejects(readFile(join(work, 'composition.json')), { code: 'ENOENT' });
+  await publish({});
+  const res = await upgradeWorkspace(work, { fetcher });
+  assert.equal(res.downloadedKit.verification, 'release-channel');
+  assert.equal(res.downloadedKit.logId, log.source.logId);
   assert.equal(res.upgraded, true);
   assert.equal(res.compositionId, comp.id);
   assert.equal(res.downloadedKit?.sha256, archiveSha);

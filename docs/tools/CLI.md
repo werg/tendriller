@@ -28,7 +28,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://tendriller.dev/install.ps1 | 
 Use your own service's origin in place of `https://tendriller.dev` (its `/.well-known/tendriller.json` lists the same
 commands under `cli.binary.install`). Then `tendril --version`.
 
-Run `tendril upgrade --check` to see which release and verification method the standalone binary would use.
+After [pinning the channel](#upgrade-export-or-re-enroll-a-workspace), run `tendril upgrade --check` to verify the signed binary release.
 Apply it with `tendril upgrade`, then restart any running `tendril agent run` process.
 
 **Offline or by hand:** every release carries `tendriller-sea-<os>-<arch>-<version>.tgz` per platform (`linux-x64`,
@@ -98,7 +98,13 @@ Every channel requires a pin. Without one, the command stops before making a net
 The binary is replaced in one rename. A binary workspace carries
 templates and helpers in that executable. Pass `--no-binary` to skip this step during a workspace upgrade.
 
-A workspace installed from the npm kit (it has `composition.json`) also has its kit upgraded: when `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
+For an npm kit workspace, `workspace upgrade` reads `shell/tendriller-kit/universal` from the pinned
+release log, checks the archive against the signed digest and requires its composition to name
+the signed source commit. An explicit `--kit` selects a trusted local input. Use `--plan` to preview
+an online update. `workspace upgrade --check` verifies the installed composition locally.
+See [Release administration](../RELEASE_ADMINISTRATION.md) for channel setup and the deployment checks.
+
+When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
 
 `workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 

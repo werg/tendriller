@@ -9,6 +9,10 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- Online workspace kit upgrades require a signed channel entry. Staging and production
+  deployments require separate quorum cuts for the qualified release. Operators must
+  provision the release authority before enabling these jobs. See [release administration](docs/RELEASE_ADMINISTRATION.md).
+
 - Standalone binary upgrades require a pinned release log for every channel, including production. A host checksum alone can no longer authorize an update.
 - **Fix: a role given by another member's device takes effect at once.** A page's owner who signed
   in while its agent ran stayed read-only: the agent gave the owner's account its role, the fact

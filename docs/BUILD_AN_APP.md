@@ -86,8 +86,10 @@ powershell -ExecutionPolicy Bypass -c "irm $env:TENDRILLER_ORIGIN/install.ps1 | 
 tendril --version
 ```
 
-`tendril upgrade` (or `tendril workspace upgrade` inside a workspace) later replaces it with the service's current release
-binary, verified the same way. Installing by hand, offline, and the binary's details: [CLI install](tools/CLI.md#install).
+Before an online upgrade, [pin the trusted release log](tools/CLI.md#upgrade-export-or-re-enroll-a-workspace).
+Run `tendril upgrade --check` to verify the signed entry for this platform. An initial
+installation alone does not establish a release pin. See [CLI install](tools/CLI.md#install)
+for offline installation.
 
 ## 2. Verify the selected service before creating anything
 
@@ -177,8 +179,10 @@ shortcuts). The pure-Node verifier `node scripts/tendriller-bootstrap.mjs --orig
 `tendril page build` reports which one ran (`build.engine`). Retain composition, manifest, archive hashes and lockfile.
 The [source-only archive](/downloads/tendriller-first-app.tgz) is useful for inspection, not proof of a complete release.
 
-**Upgrading an npm-kit workspace** to a newer release composition: `npx tendril workspace upgrade` fetches the host's
-verified kit (or pass `--kit artifacts/"$KIT_FILE"`), then reinstalls the packages with npm. Never copy newer archives
+**Upgrading an npm-kit workspace** requires a trusted input. Use `npx tendril workspace upgrade`
+with a [pinned channel](tools/CLI.md#upgrade-export-or-re-enroll-a-workspace) or pass
+`--kit artifacts/"$KIT_FILE"` for a verified local kit. The command reinstalls the packages with npm.
+Never copy newer archives
 over `packages/` and run `npm install --package-lock-only` in place: when two releases share the same semver filename,
 npm retains the old lockfile's integrity hashes and silently installs stale packages. An installed CLI that predates
 `workspace upgrade` (it exits 64) runs the new kit's own tools archive instead:
