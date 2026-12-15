@@ -1,7 +1,7 @@
 // The OS image once per host (docs/design/SHARED_OS_IMAGE.md): admission, upload, cross-host
 // serving with a per-requester limit, and retention.
 import { env } from 'cloudflare:workers';
-import { encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
+import { encodeCasBody, encodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import runtimeRelease from '../src/runtime-release.json';
@@ -124,6 +124,26 @@ describe('shared OS image store', () => {
     const put = await putSharedNodes(env, second.root.hash, second.all.filter(n => n !== second.common));
     expect(put).toEqual({ stored: second.all.length - 1, refused: [] });
     expect(await advanceSharedRoot(env, second.root.hash, T0)).toEqual({ state: 'complete', missing: [] });
+  });
+
+  it('admits a large Python package node up to 2 MiB and refuses a compressed node one byte over', async () => {
+    const limit = 2 * 1024 * 1024;
+    const overhead = node(new Uint8Array(limit)).bytes.length - limit;
+    const at = node(new Uint8Array(limit - overhead));
+    const over = node(new Uint8Array(limit - overhead + 1));
+    expect(at.bytes.length).toBe(limit);
+    expect(over.bytes.length).toBe(limit + 1);
+    for (const n of [at, over]) {
+      await admitSharedRoot(env, n.hash, T0);
+      const bytes = encodeCasBody(n.bytes);
+      expect(bytes.length).toBeLessThan(limit);
+      const put = await putSharedNodes(env, n.hash, [{ hash: n.hash, bytes }], T0);
+      expect(put).toEqual(n === at ? { stored: 1, refused: [] } : { stored: 0, refused: [n.hash] });
+      expect((await advanceSharedRoot(env, n.hash, T0)).state).toBe(n === at ? 'complete' : 'filling');
+      clearSharedContentCaches();
+      const stored = await readSharedNode(env, n.hash, T0);
+      expect(stored === null ? null : stored.length).toBe(n === at ? bytes.length : null);
+    }
   });
 
   it('refuses a root the release does not list, a node no admitted root waits for, and a node that does not hash to its name', async () => {

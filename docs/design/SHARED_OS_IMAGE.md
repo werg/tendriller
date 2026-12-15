@@ -259,7 +259,7 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
     the hash of their canonical bytes.
   - A node is taken only if the root waits for it (it is the root, or a node the root holds, or
     one taken earlier in the call, links it), and only if its body inflates (one node at a time,
-    at most 1 MiB, nothing kept but its links) to canonical bytes that hash to its name.
+    at most 2 MiB, nothing kept but its links) to canonical bytes that hash to its name.
   - A node another complete image holds is recorded pointing into that image's pack: neither
     sent nor stored again.
   - A call that takes every node it sent, in order, stores its body as the pack, without a

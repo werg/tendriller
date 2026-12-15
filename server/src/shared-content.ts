@@ -54,8 +54,8 @@ export const SHARED_MISSING_NODES = 4096;
  * still complete just before has written its references to them by then.
  */
 export const SHARED_COLLECT_DELAY_MS = 60 * 60 * 1000;
-/** Most canonical bytes of one node. */
-const MAX_NODE_BYTES = 1024 * 1024;
+/** One node must fit one content answer. The dynamic Python image has a 1.4 MiB package node. */
+const MAX_NODE_BYTES = LOG_SERVICE_CONTENT_BATCH_BYTES;
 /**
  * Most canonical bytes one upload call's nodes inflate to, what it may cost to inflate and hash
  * (a call's body is at most 32 MiB; it inflates one node at a time, keeping none).
