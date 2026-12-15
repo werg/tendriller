@@ -255,11 +255,14 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const selected = ran.states.procs.procs.scratch;
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
-  await writable.methods['sandbox.shareDesktopProcess']({ ...share, control: 'room-writers' });
+  await writable.methods['sandbox.shareDesktopProcess']({ ...share, control: 'room' });
   // The shared copy opens on the session's own fold; nothing waited for settlement
   assert.equal((await (await owner.operations.get('proc.share.shared-copy')).inspect()).materialized?.outcome, 'accepted');
   const copy = await owner.query('procs', procQuery('shared-copy'));
-  assert.deepEqual(copy.permissions, { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' });
+  // A shared copy follows the room's rules for every shared window: on this page guests write
+  // processes, so they type into it and fork it, and only its owner ends it (596751b6)
+  assert.deepEqual(copy.permissions, { compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone' },
+    'a shared copy follows the room');
   assert.equal(copy.checkpointRoot, selected.checkpointRoot);
   assert.match(copy.stdout, /Oslo/);
   assert.equal(copy.step, 0, 'publication spawns from roots and executes no replay');
@@ -270,14 +273,21 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await owner.query('procs', procQuery('owner-copy'))).permissions.deliver, 'owner');
   await owner.sync();
   await reader.sync();
-  const fork = [
-    update('procs', 'fork', { pid: 'shared-copy', childPid: 'writer-child' }),
-    update('wm', 'openWindow', { id: 'win-writer-child', pid: 'writer-child', kind: 'tui', title: 'Child' }),
+  const forkAs = child => [
+    update('procs', 'fork', { pid: 'shared-copy', childPid: child }),
+    update('wm', 'openWindow', { id: `win-${child}`, pid: child, kind: 'tui', title: 'Child' }),
   ];
-  assert.equal((await result(reader, ...fork)).rejectionCode, 'proc:fork_denied');
-  assert.equal((await result(reader, send('shared-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
-  assert.equal(await reader.query('procs', procQuery('writer-child')), null);
-  assert.equal((await reader.query('wm', null)).windows['win-writer-child'], undefined);
+  const fork = forkAs('writer-child');
+  assert.equal(reader.can('write'), false);
+  const guestFork = await result(reader, ...forkAs('guest-child'));
+  assert.equal(guestFork.outcome, 'accepted', `a guest forks a shared copy: ${guestFork.rejectionCode}`);
+  assert.equal((await reader.query('procs', procQuery('guest-child'))).checkpointRoot, selected.checkpointRoot);
+  assert.equal((await reader.query('wm', null)).windows['win-guest-child'].pid, 'guest-child');
+  // Nearest refusals: a guest ends no process it did not start, and a copy shared with its
+  // source's rules (`source`) stays its owner's
+  const end = update('procs', 'signal', { pid: 'shared-copy', signal: 'SIGKILL' });
+  assert.equal((await result(reader, end)).rejectionCode, 'proc:signal_denied', 'a guest cannot end a shared copy');
+  assert.equal((await result(reader, send('owner-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
   const secondIdentity = createLogIdentity();
   await owner.admitMember({ principalHex: secondIdentity.publicKeyHex, role: 'writer' });
   const second = await open(secondIdentity);
@@ -286,6 +296,9 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal((await second.query('wm', null)).windows['win-writer-child'].pid, 'writer-child');
   assert.equal((await result(second, send('owner-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
   assert.equal((await result(second, send('shared-copy', '/model'))).outcome, 'accepted');
+  await reader.sync();
+  const guestTyped = await result(reader, send('shared-copy', '/model'));
+  assert.equal(guestTyped.outcome, 'accepted', `a guest types into a shared copy: ${guestTyped.rejectionCode}`);
   await owner.sync();
   const old = (await owner.query('procs', procQuery('shared-copy'))).stepHistory[0];
   assert.equal(old.checkpointRoot, selected.checkpointRoot);

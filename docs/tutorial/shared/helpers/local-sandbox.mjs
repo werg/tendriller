@@ -7,7 +7,7 @@ function guestsOf(app) {
   const targets = below.filter(g => g.subject === (who === 'anyone' ? '@anyone' : '@signed-in')).map(g => g.target);
   return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
 }
-import { submitProcessWindow } from './proc-operation.mjs';
+import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mjs';
 
 const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
 
@@ -234,7 +234,7 @@ export function localSandboxExtensions({ app, names }) {
       }
       if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('procs') !== domain)
         throw Error('Sharing a process and its window requires both topics in the same domain.');
-      if (!['source', 'room-writers'].includes(control) ||
+      if (!['source', 'room'].includes(control) ||
           !/^[A-Za-z0-9._-]{1,60}$/u.test(window?.pid ?? '') || !['canvas', 'view', 'tui'].includes(window?.kind)) {
         throw new Error('Invalid shared app window.');
       }
@@ -251,7 +251,10 @@ export function localSandboxExtensions({ app, names }) {
       const spawnCmd = command('procs', 'spawn', {
         pid: window.pid, descriptorRef: proc.descriptorRef, lifecycle: 'resident', halt: proc.halt,
         tty: proc.tty, args: proc.args, argv: proc.argv, env: proc.env, entry: proc.entry, wasi: proc.wasi,
-        permissions: control === 'room-writers' ? processPermissions(proc.permissions, 'owner', 'writers') : proc.permissions,
+        // `room`: what the scratchpad kept for its signer goes to the room, by the rules of every
+        // shared window (guests who may write processes type into it and fork it, 596751b6)
+        permissions: control === 'room'
+          ? roomProcessPermissions(guests, processPermissions(proc.permissions, 'owner', 'writers')) : proc.permissions,
         runFirstQuantum: false,
         initialCheckpointRoot: proc.checkpointRoot, initialRamRoot: proc.ramRoot, initialFrame: proc.frame,
         initialStdout: String(proc.stdout ?? '').slice(-8192),

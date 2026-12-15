@@ -428,7 +428,7 @@ const boot = async () => {
     await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
     const pid = `${win.pid.slice(0, 40)}-s${crypto.randomUUID().slice(0, 5)}`;
     localFocusedId = `win-${pid}`;
-    await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, control: 'room-writers', window: {
+    await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, control: 'room', window: {
       pid, appName: win.appName, kind: win.kind, title: `${win.appName || win.kind} · shared copy`,
     } }]);
     await live.refresh();
