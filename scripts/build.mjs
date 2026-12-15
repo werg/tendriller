@@ -1,5 +1,6 @@
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import { releaseOsImages } from "./lib/os-images.mjs";
+import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
 import './compile-program-sources.mjs';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { createBuildCache, buildCacheEnabled } from "./lib/build-cache.mjs";
@@ -225,6 +226,12 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/desktop', file), destination);
   }
+  // Its standalone modules too (build.mjs `modules: ['sim']`: the simulation worker), which a
+  // user's deploy bundles beside the page
+  for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop/sim')).filter(f => /\.mjs$/u.test(f)).sort()) {
+    mkdirSync(join(kit, 'templates/desktop/sim'), { recursive: true });
+    copyFileSync(join(root, 'docs/tutorial/templates/desktop/sim', file), join(kit, 'templates/desktop/sim', file));
+  }
   for (const artifact of [
     'chronolog-shell.wasm',
     'tendril-build.wasm',
@@ -245,7 +252,7 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(src, destination);
   }
-  cpSync(join(wasmOsSource, 'src'), join(kit, 'wasm-os/src'), { recursive: true });
+  installKitWasmOs(kit, wasmOsSource);
   // Inside @tendriller/kit (and standalone SEA binaries without separate @chronolog/wasm-os-tools),
   // bundled artifacts live under ../artifacts/ alongside wasm-os/src/.
   const kitOptionalArtifacts = join(kit, 'wasm-os/src/optional-artifacts.mjs');
