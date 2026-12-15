@@ -25,6 +25,7 @@
 // Changing anything below that affects output requires a new PAGE_BUILD_PROTOCOL.
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
 import { isCompilerImport, noContinuationCompiler } from './no-compiler.mjs';
@@ -337,6 +338,36 @@ export function createPageBuildRunner({ esbuild, readSource } = {}) {
 // ---------------------------------------------------------------------------------------------
 // The publisher's side: record what the bundler reads (phase one, host file system).
 
+const WASM_OS = /^@chronolog\/wasm-os(?:\/|$)/u;
+
+/** Where a workspace without @chronolog/wasm-os has Chronolog OS: the kit's copy, in the workspace or the SEA runtime. */
+function bundledWasmOsDirs(workspaceRoot, sharedDir) {
+  const dirs = [...(sharedDir ? [join(sharedDir, 'wasm-os')] : []), join(workspaceRoot, 'node_modules/@tendriller/kit/wasm-os')];
+  try { dirs.push(join(dirname(createRequire(join(workspaceRoot, 'package.json')).resolve('@tendriller/kit/package.json')), 'wasm-os')); } catch { /* no kit installed */ }
+  if (process.env.TENDRIL_SEA_RUNTIME_DIR) dirs.push(join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules/@tendriller/kit/wasm-os'));
+  return [...new Set(dirs)];
+}
+
+/**
+ * `@chronolog/wasm-os[/<subpath>]` for a workspace that does not install the package: from the
+ * Chronolog OS the kit ships (`@tendriller/kit/wasm-os`, with the package's own `package.json` and
+ * exports; scripts/build.mjs), of the same release as the kit's templates. A user's workspace
+ * installs the SDK, the kit and the tools, never `@chronolog/wasm-os`, so the Desktop template's
+ * page builds from the kit's copy. Only the workspace's own packages count, as for every other
+ * input of the page's build. Returns the file, or null when no copy exports the subpath.
+ */
+export async function bundledWasmOsModule(specifier, workspaceRoot, sharedDir) {
+  const subpath = `.${specifier.slice('@chronolog/wasm-os'.length)}`;
+  for (const dir of bundledWasmOsDirs(workspaceRoot, sharedDir)) {
+    const manifest = await readFile(join(dir, 'package.json'), 'utf8').then(JSON.parse, () => null);
+    if (manifest?.name !== '@chronolog/wasm-os') continue;
+    const target = manifest.exports?.[subpath];
+    const file = typeof target === 'string' ? target : target?.browser ?? target?.import ?? target?.default;
+    if (typeof file === 'string' && file.startsWith('./') && existsSync(join(dir, file))) return join(dir, file);
+  }
+  return null;
+}
+
 /**
  * Collect the virtual inputs of a bundle build of `rootDir` (the page folder, or an instance's
  * template folder) in `workspaceRoot`: `{ files, lock }`. Files of `pageDir` map to `page/`,
@@ -413,9 +444,12 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
           if (!abs) return { errors: [{ text: `Cannot resolve ${args.path} in ${sharedDir}` }] };
         } else {
           const found = await resolveOnce(build, args.path, args.kind, dirname(hostOf.get(args.importer)));
-          if (found.errors.length) return { errors: found.errors };
-          if (found.external) { resolutions[key] = null; return { path: args.path, external: true }; }
-          abs = found.path;
+          if (found.errors.length) {
+            // A workspace without @chronolog/wasm-os takes it from the kit's copy
+            abs = WASM_OS.test(args.path) ? await bundledWasmOsModule(args.path, root, sharedDir) : null;
+            if (!abs) return { errors: found.errors };
+          } else if (found.external) { resolutions[key] = null; return { path: args.path, external: true }; }
+          else abs = found.path;
         }
         // Only linked packages outside both the workspace and node_modules need a
         // package.json walk. Ordinary SDK imports already have a canonical virtual path.
