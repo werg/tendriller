@@ -44,6 +44,11 @@ export const FILL_ATTEMPTS = 8;
 
 /** Fill calls in flight at once, each on its own nodes. Each call's storage work is a few operations. */
 export const FILL_CONCURRENCY = 4;
+/**
+ * Builds an OS image pins (roots of their own, outside its closure) filled at once, each whole with
+ * the per-root caps above. Builds are many small roots, so a fill of them waits on calls, not bytes.
+ */
+export const BUILD_FILL_CONCURRENCY = 8;
 /** A fill says how far it got at least this often. */
 export const FILL_PROGRESS_MS = 5_000;
 
@@ -55,7 +60,7 @@ export const FILL_PROGRESS_MS = 5_000;
  * then asks again: one round per level of the image. A host that holds the root whole answers the
  * first ask.
  */
-export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {}, concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS } = {}) {
+export async function fillSharedImage(service, cas, root, { fetch: fetcher = globalThis.fetch, log = () => {}, concurrency = FILL_CONCURRENCY, progressMs = FILL_PROGRESS_MS, tally = null, quiet = false } = {}) {
   const url = `${service.replace(/\/+$/u, '')}/_tendril/shared/roots/${root}`;
   // A busy host (429), a restarting one (5xx) or a dropped connection is retried with backoff: what
   // a call stored stays stored, and the next answer asks only for what is still missing
@@ -110,7 +115,8 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
           stored += (await send(nodes, false)).stored;
           sent += nodes.length;
           bytes += size;
-          if (Date.now() - shown >= progressMs) {
+          if (tally !== null) { tally.nodes += nodes.length; tally.bytes += size; }
+          if (!quiet && Date.now() - shown >= progressMs) {
             shown = Date.now();
             log(`${root}: ${sent} nodes, ${Math.round(bytes / 1048576)} MiB sent (${Math.round(bytes / 1048576 / ((shown - started) / 1000))} MiB a second)`);
           }
@@ -122,15 +128,17 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
     if (stored > 0) idle = 0;
     else if (++idle >= 3) throw new Error(`SHARED_IMAGE_STALLED:${root}`);
   }
-  log(`${root}: complete, ${sent} nodes (${Math.round(bytes / 1048576)} MiB) sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+  if (!quiet) log(`${root}: complete, ${sent} nodes (${Math.round(bytes / 1048576)} MiB) sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
   return sent;
 }
 
 /**
  * Fill every root `service` admits and lacks from this checkout's image, tools and apps, and the
  * builds each OS image's packages pin (`osImage` `builds`: roots of their own, outside the image's
- * closure; none from an older wasm-os). Returns the roots filled (with the nodes sent), those
- * already whole, and those this checkout cannot provide. `osImage` computes a profile's image.
+ * closure; none from an older wasm-os), BUILD_FILL_CONCURRENCY at once. A build whose calls fail
+ * past their attempts is logged by root and listed in `failed` (and `missing`); the others go on.
+ * Returns the roots filled (with the nodes sent; `build` for a build), those already whole, those
+ * this checkout cannot provide, and the builds that failed. `osImage` computes a profile's image.
  */
 export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, osImage: imageOf = osImage } = {}) {
   const base = service.replace(/\/+$/u, '');
@@ -138,7 +146,7 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
   if (!listed.ok) {
     await listed.body?.cancel();
     log(`The host lists no shared images (HTTP ${listed.status}): nothing to fill`);
-    return { filled: [], complete: [], missing: [] };
+    return { filled: [], complete: [], missing: [], failed: [] };
   }
   const { images = [] } = await listed.json();
   const complete = [], lacking = [];
@@ -146,7 +154,7 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
     const status = await (await fetcher(`${base}/_tendril/shared/roots/${root}`)).json();
     (status.state === 'complete' ? complete : lacking).push(root);
   }
-  const filled = [];
+  const filled = [], failed = [];
   // The kit's content first (the tools and apps a setup installs): it hashes in seconds
   const kit = lacking.length > 0 ? await kitContent() : null;
   const kitRoot = kit?.ref.slice('cas:sha256-'.length);
@@ -162,19 +170,33 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
     if (image !== null) log(`Hashed the ${exceptions ?? 'base'} OS image in ${Math.round((Date.now() - hashing) / 1000)} s`);
     if (image === null) { log('No OS image (@chronolog/wasm-os-nixpkgs) is installed here'); break; }
     const root = image.ref.slice('cas:sha256-'.length);
-    const unfilled = hash => lacking.includes(hash) && !filled.some(f => f.root === hash);
+    const unfilled = hash => lacking.includes(hash) && !filled.some(f => f.root === hash) && !failed.some(f => f.root === hash);
     if (unfilled(root)) {
       log(`${root} (${exceptions ?? 'base'}): filling`);
       filled.push({ root, sent: await fillSharedImage(base, image.cas, root, { fetch: fetcher, log }) });
     }
-    // The builds its packages pin, which its closure does not carry
-    for (const build of image.builds ?? []) {
-      if (!unfilled(build)) continue;
-      log(`${build} (a build the ${exceptions ?? 'base'} OS image pins): filling`);
-      filled.push({ root: build, sent: await fillSharedImage(base, image.cas, build, { fetch: fetcher, log }) });
-    }
+    // The builds its packages pin, which its closure does not carry: several at once
+    const pending = (image.builds ?? []).filter(unfilled);
+    if (pending.length === 0) continue;
+    const started = Date.now(), tally = { nodes: 0, bytes: 0 };
+    let next = 0, done = 0;
+    await Promise.all(Array.from({ length: Math.min(BUILD_FILL_CONCURRENCY, pending.length) }, async () => {
+      while (next < pending.length) {
+        const build = pending[next++];
+        // Each call is retried (FILL_ATTEMPTS, logged with the root); one that still fails fails its root alone
+        try {
+          filled.push({ root: build, build: true, sent: await fillSharedImage(base, image.cas, build, { fetch: fetcher, log, tally, quiet: true }) });
+          done++;
+        } catch (error) {
+          log(`${build}: a build the ${exceptions ?? 'base'} OS image pins failed: ${error.message}`);
+          failed.push({ root: build, error: error.message });
+        }
+      }
+    }));
+    log(`Builds the ${exceptions ?? 'base'} OS image pins: ${done} filled${done < pending.length ? `, ${pending.length - done} failed` : ''}, ` +
+      `${tally.nodes} nodes (${(tally.bytes / 1048576).toFixed(1)} MiB) sent in ${((Date.now() - started) / 1000).toFixed(1)} s`);
   }
-  return { filled, complete, missing: lacking.filter(root => !filled.some(f => f.root === root)) };
+  return { filled, complete, missing: lacking.filter(root => !filled.some(f => f.root === root)), failed };
 }
 
 /** How long `--wait` polls by default: a cold fill of a live host has taken about 14 minutes. */
@@ -246,12 +268,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await reportDuration(`Shared OS images: ${service} held ${images.length} image roots whole after waiting ${seconds()} s`);
   } else {
     const result = await fillHostImages(service, { log: console.log });
-    for (const { root, sent } of result.filled) console.log(`${root}: complete, ${sent} nodes sent`);
+    for (const { root, sent, build } of result.filled) if (!build) console.log(`${root}: complete, ${sent} nodes sent`);
     for (const root of result.complete) console.log(`${root}: already complete`);
     const sent = result.filled.reduce((n, f) => n + f.sent, 0);
     await reportDuration(`Shared OS images: filled ${result.filled.length} image roots of ${service} (${sent} nodes), ${result.complete.length} already whole, in ${seconds()} s`);
+    const unprovided = result.missing.filter(root => !result.failed.some(f => f.root === root));
+    for (const { root, error } of result.failed) console.error(`${root}: a pinned build failed to fill: ${error}`);
+    if (unprovided.length > 0) console.error(`This checkout cannot provide the host's image roots ${unprovided.join(', ')} (another release's image?)`);
     if (result.missing.length > 0) {
-      console.error(`This checkout cannot provide the host's image roots ${result.missing.join(', ')} (another release's image?)`);
       if (!flags.includes('--best-effort')) process.exitCode = 1;
     }
   }
