@@ -22,8 +22,13 @@ const recordingTest = 'scripts/test/sim-recording.test.mjs';
 const net = 'docs/tutorial/shared/helpers/network-status.mjs', netTest = 'scripts/test/network-status.test.mjs';
 const domain = 'docs/tutorial/templates/desktop/domain.mjs', journalTest = 'scripts/test/desktop-journal.test.mjs';
 
+const scheduler = 'docs/tutorial/shared/helpers/process-scheduler.mjs', schedulerTest = 'scripts/test/provider-runtime.test.mjs';
+
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
+  [schedulerTest, 'a refused wake is tried again on the next tick, and a closed scheduler tries nothing', scheduler, [
+    ['            last = undefined;\n            retry();', '            retry();', 'a failed key is forgotten'],
+  ]],
   [timelineTest, 'viewing a moment puts the whole Desktop in the past, where every shared write is refused, until Back to now', timeline, [
     ["      if (state.mode !== 'present') return Promise.reject(viewingPastError());", '      if (false) return Promise.reject(viewingPastError());',
       'a write while viewing the past never reaches the present'],
@@ -151,7 +156,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 42;
+const EXPECTED = 43;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
