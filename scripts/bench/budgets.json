@@ -415,12 +415,13 @@
     }
   },
   "checkpoints": {
-    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): 1-2 publications, 5 requests and 10,509,264 bytes for the full one (plus a 255,712-byte one early in the seeding).",
+    "//": "Checkpoint publication cost per seeded page (bench `checkpoints`, gate.mjs): publications [floor, ceiling], putContent + publishCheckpoint requests and request bytes per publication. Measured 2026-12-14 (local, 2 runs): small (10 notes) 0 publications (below publishEvery); large (200 notes of 5-16 KB) 1 publication, 2 requests, 1,390,482 bytes (the whole state: a bundle is the domain's state and every content node it references, not a delta). bulk (the large-page scenarios' 2,000 ops, 2 MiB of notes): 1-2 publications, 5 requests and 10,509,264 bytes for the full one (plus a 255,712-byte one early in the seeding). ownWritesRefused: the owner's own writes of the page its signers refused for good (Chronolog `session.ownWrite.refused:<code>`), always 0; a write refused as late is written again (`session.ownWrite.rewritten:late`, reported, not budgeted).",
     "small": {
       "publications": [
         0,
         0
-      ]
+      ],
+      "ownWritesRefused": 0
     },
     "large": {
       "publications": [
@@ -428,7 +429,8 @@
         3
       ],
       "requestsPerPublication": 4,
-      "bytesPerPublication": 1900000
+      "bytesPerPublication": 1900000,
+      "ownWritesRefused": 0
     },
     "bulk": {
       "publications": [
@@ -436,7 +438,8 @@
         8
       ],
       "requestsPerPublication": 8,
-      "bytesPerPublication": 14200000
+      "bytesPerPublication": 14200000,
+      "ownWritesRefused": 0
     }
   },
   "finalityWaits": {

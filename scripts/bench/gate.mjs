@@ -48,6 +48,8 @@ export const SCENARIOS = ['cold', 'warm', 'fresh-large', 'cold-agent'];
 export const LARGE_SCENARIOS = ['large', 'large-warm', 'large-phone', 'large-phone-warm'];
 export const TIME_METRICS = ['tendrilReady', 'dataRendered', 'usable'];
 export const MEMORY_METRICS = ['jsHeapUsedMiB', 'hostRssMiB'];
+/** Chronolog's count of a device's own writes refused for good, by code: always budget 0 (`check`, `budgets.checkpoints`). */
+export const OWN_WRITE_REFUSED = 'session.ownWrite.refused:';
 /** Time metrics of a scenario: a large page's cold visit also budgets history and its background replay. */
 export const timeMetricsOf = name => ['large', 'large-phone'].includes(name) ? [...TIME_METRICS, 'historyCurrent'] : TIME_METRICS;
 const TIME_FACTOR = 2.0, COUNTER_FACTOR = 1.35, COUNTER_SLACK = 15, NEW_COUNTER_ALLOWANCE = 50;
@@ -139,6 +141,8 @@ export function check(result, budgets, { enforceTimes = false } = {}) {
     const pinned = budgets.pinnedCounters?.[name] ?? {};
     for (const [metric, value] of Object.entries(seen)) {
       if (!isCount(metric) || metric in pinned) continue;
+      // A write of the device's own that its signers refused for good: none, whatever a baseline saw
+      if (metric.startsWith(OWN_WRITE_REFUSED)) { rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: 0, ok: value.max === 0, enforced: true, pinned: true }); continue; }
       const limit = budget.counters[metric] ?? budgets.newCounterAllowance;
       rows.push({ scenario: name, kind: 'counter', metric, value: value.max, budget: limit, ok: value.max <= limit, enforced: true });
     }

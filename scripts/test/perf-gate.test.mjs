@@ -171,3 +171,16 @@ test('checkpoint publication cost: missing, absent or too eager publications fai
   const noFresh = result(); delete noFresh.scenarios['fresh-large'];
   assert.deepEqual(checkCheckpointCost(noFresh, budgets), []);
 });
+
+test('a write of the device\'s own refused for good fails at once: on the seeding owner and on any visitor', () => {
+  // The owner's seeded writes (the page's checkpoint entry): none refused, and unreadable counters fail
+  const budgets = { checkpoints: { large: { ownWritesRefused: 0 } } };
+  const measured = (large) => ({ ...result(), checkpoints: { large } });
+  assert.deepEqual(checkCheckpointCost(measured({ ownWritesRefused: 0, ownWritesRewritten: 3 }), budgets).filter(row => !row.ok), []);
+  assert.ok(checkCheckpointCost(measured({ ownWritesRefused: 1 }), budgets).some(row => row.metric === 'ownWritesRefused' && !row.ok));
+  assert.ok(checkCheckpointCost(measured({}), budgets).some(row => row.metric === 'ownWritesRefused' && !row.ok));
+  // A visitor's own write refused (Chronolog's `session.ownWrite.refused:<code>`): budget 0, whatever a baseline saw
+  const baseline = budgetsFrom(result({ 'vm.native.call': 18, 'session.ownWrite.refused:late': 2 }));
+  const failed = check(result({ 'vm.native.call': 18, 'session.ownWrite.refused:late': 1 }), baseline).filter(row => !row.ok && row.enforced);
+  assert.deepEqual(failed.map(row => `${row.scenario} ${row.metric} ${row.budget}`), ['cold session.ownWrite.refused:late 0', 'warm session.ownWrite.refused:late 0', 'fresh-large session.ownWrite.refused:late 0', 'cold-agent session.ownWrite.refused:late 0']);
+});

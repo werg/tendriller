@@ -29,6 +29,7 @@ import { DeadlineAlarm } from './alarm';
 import { endSfuSession, loadSfuSessions, nextSfuDeadline, sweepSfuSessions } from './realtime';
 import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
+import { perfCounters } from '@chronolog/peer-session/log-service';
 import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, fileKey, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
@@ -225,12 +226,21 @@ export class Tendril extends DurableObject<Env> {
     const principal = readPrincipal(req), finish = this.meterEvent(metered ? principal : null, handBack);
     let res: Response;
     let charged: ChargedUsage | null = null;
+    // The log service's queue (one run at a time, every request behind it): how long runs held it
+    // while this request was served, and the object's worst wait and hold so far (docs/PERFORMANCE.md)
+    const queueBefore = kind === "log" ? perfCounters() : null;
     try { res = await this.handle(req, principal); }
     finally {
       await this.syncSummaryChange();
       const meter = finish();
       charged = meter.charged;
       timing.describe('do-ops', `r=${meter.rowsRead},w=${meter.rowsWritten}`);
+      if (queueBefore !== null) {
+        const queue = perfCounters(), delta = (name: string) => (queue[name] ?? 0) - (queueBefore[name] ?? 0);
+        timing.add("svc-hold", Math.round(delta("service.queue.hold.ms")), `runs=${delta("service.queue.runs")}`);
+        timing.add("svc-hold-max", Math.round(queue["service.queue.hold.maxMs"] ?? 0));
+        timing.add("svc-wait-max", Math.round(queue["service.queue.wait.maxMs"] ?? 0));
+      }
     }
     if (handBack) {
       // An internal JSON answer: its headers are this object's own

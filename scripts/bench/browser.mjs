@@ -183,7 +183,11 @@ export async function measureLoad({ profile, page, url, reload = false, until = 
       await cdpMem.detach().catch(() => {});
     }
   } catch { /* CDP unavailable on non-Chromium engines */ }
-  metrics.hostRssMiB = round(process.memoryUsage().rss / (1024 * 1024));
+  // The bench process (Miniflare's Node side, Playwright, the bench's records): its RSS is budgeted;
+  // the parts say what grew (V8 heap, off-heap buffers)
+  const memory = process.memoryUsage(), mib = value => round(value / (1024 * 1024));
+  metrics.hostRssMiB = mib(memory.rss);
+  Object.assign(metrics, { hostHeapUsedMiB: mib(memory.heapUsed), hostExternalMiB: mib(memory.external), hostArrayBuffersMiB: mib(memory.arrayBuffers) });
   return { metrics, marks, timedOut, notes: snapshot.notes, perf: snapshot.perf, waterfall, hostItems, timeOrigin,
     ...(profiles ? { cpuProfiles: profiles } : {}) };
 }

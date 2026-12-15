@@ -93,9 +93,25 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 const BENCH_PAGE_SETTLEMENT = Object.freeze({ slackMs: 10_000, intervalMs: 5_000 });
 
 /**
+ * Where a device's checkpoint start stands (held, taken, or why not), Chronolog's work counters on
+ * it and what its page shows: what a slow or stuck visit waited on. Measurement only.
+ */
+function deviceDiagnostics(page) {
+  return page.evaluate(async () => {
+    const extensions = window.__benchSession?.extensions;
+    if (typeof extensions?.call !== 'function') return null;
+    const call = name => extensions.call(name, []).catch(error => ({ error: String(error?.message ?? error) }));
+    const text = selector => document.querySelector(selector)?.textContent?.trim().slice(0, 300) ?? null;
+    return { checkpoints: await call('log.checkpointStatus'), counters: await call('log.perfCounters'),
+      page: { notes: document.querySelectorAll('#notes li').length, viewError: document.querySelector('#view-error')?.hidden === false ? text('#view-error') : null,
+        count: { ...document.querySelector('#count')?.dataset }, connection: text('#connection') } };
+  }).catch(error => ({ error: String(error?.message ?? error) }));
+}
+
+/**
  * Catch the page session the notes page registers with `tendril.transport.install` (window.tendril
  * is frozen, so a copy with a wrapped `transport` is defined in its place, as mesh.mjs does), so
- * the owner tab can read `log.checkpointStatus`. Measurement only; the owner's profile only.
+ * the owner tab can read `log.checkpointStatus` (and a new device its own diagnostics). Measurement only.
  */
 function captureSession() {
   const define = Object.defineProperty;
@@ -175,9 +191,10 @@ try {
     // `--shape email` (small page): like a mail dashboard's cached threads, every other note is a
     // 5-16 KB body; raw submits bypass the 2,000-character putNote command bound (the reducer has none).
     const large = shape === 'email' && slug === 'small';
-    await tab.evaluate(async ({ count, large }) => {
+    const refused = await tab.evaluate(async ({ count, large }) => {
       // Bounded batches: the session worker limits concurrent pending requests.
       const backend = window.tendril.application.backend;
+      const refused = [];
       const body = offset => {
         if (!large || offset % 2) return `seed note ${offset}`;
         const size = 5_120 + ((offset * 2_654_435_761) >>> 0) % (11 * 1_024);
@@ -191,10 +208,15 @@ try {
         for (let offset = index; offset < Math.min(count, index + 16); offset++)
           pending.push(await backend.submit({ operationId: crypto.randomUUID(),
             updates: [{ topic: 'notes', input: { command: 'putNote', arguments: { noteId: crypto.randomUUID(), text: body(offset)  } } }] }));
-        await Promise.all(pending.map(operation => operation.materialized()));
+        for (const done of await Promise.all(pending.map(operation => operation.materialized())))
+          if (done?.outcome !== 'accepted') refused.push(JSON.stringify(done).slice(0, 300));
       }
+      return refused;
     }, { count, large });
-    await tab.waitForFunction(count => document.querySelectorAll('#notes li').length >= count, count, { timeout: 120_000 });
+    // A seeded write the page refused never shows: say why, before waiting for it
+    if (refused.length) log(`bench: ${slug} page: ${refused.length} of ${count} seeded notes not accepted, first ${refused[0]}`);
+    await tab.waitForFunction(count => document.querySelectorAll('#notes li').length >= count, count, { timeout: 120_000 })
+      .catch(async error => { log(`bench: ${slug} page short of ${count} notes; diagnostics ${JSON.stringify(await deviceDiagnostics(tab))}`); throw error; });
     result.setup[slug] = { items: count, shape: large ? 'email' : 'plain', firstBrowserCreateMs: created, seedMs: Date.now() - seedStarted, seedMsPerOp: Math.round((Date.now() - seedStarted) / count * 10) / 10 };
     log(`bench: ${slug} page has ${count} notes (create ${created} ms, seed ${result.setup[slug].seedMs} ms)`);
   }
@@ -265,12 +287,18 @@ setInterval(() => {
   const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil } = {}) => {
     const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
     if (initScript) await fresh.context.addInitScript(initScript);
+    // The new device's session too, for its diagnostics below
+    await fresh.context.addInitScript(captureSession);
     const page = await fresh.context.newPage();
     await throttlePage(page, { cpu });
     const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog, ...(timeoutMs ? { timeoutMs } : {}),
       ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`), ...(profileUntil ? { profileUntil } : {}) } : {}) });
     profiled.add(slug);
     load.errors = fresh.errors;
+    // Where the new device's checkpoint start stands (held, taken, or why not) and Chronolog's work
+    // counters on it: what a slow or stuck first visit waited on
+    load.diagnostics = await deviceDiagnostics(page);
+    if (load.timedOut) log(`bench: ${label} timed out; diagnostics ${JSON.stringify(load.diagnostics)}`);
     // The admitting owner tab's timeline during this load, rebased onto the new device's clock
     // (same machine), so admission shows both sides: attest -> owner admit -> keys arrive.
     load.ownerEntries = await ownerTabs[slug].evaluate(() => {
@@ -293,6 +321,19 @@ setInterval(() => {
     return typeof extensions?.call === 'function' ? await extensions.call('log.checkpointStatus', []).catch(() => null) : null;
   });
   /**
+   * The owner's own writes of a page its signers refused for good (`session.ownWrite.refused:<code>`,
+   * budget 0: a write the user made never vanishes) and those written again after a late refusal,
+   * from the owner tab's work counters. Null when the counters cannot be read (the gate fails it).
+   */
+  const ownWrites = slug => ownerTabs[slug].evaluate(async () => {
+    const extensions = window.__benchSession?.extensions;
+    const counters = typeof extensions?.call === 'function' ? await extensions.call('log.perfCounters', []).catch(() => null) : null;
+    if (counters === null || typeof counters !== 'object') return null;
+    const sum = prefix => Object.entries(counters).reduce((total, [key, value]) => total + (key.startsWith(prefix) && typeof value === 'number' ? value : 0), 0);
+    return { ownWritesRefused: sum('session.ownWrite.refused:'), ownWritesRewritten: sum('session.ownWrite.rewritten:'),
+      refusedCodes: Object.fromEntries(Object.entries(counters).filter(([key]) => key.startsWith('session.ownWrite.refused:'))) };
+  }).catch(() => null);
+  /**
    * Wait (bounded) until all `count` seeded notes of a page are final and, when there are at least
    * `publishEvery` of them, the owner published a checkpoint within one cadence step of them.
    */
@@ -304,10 +345,10 @@ setInterval(() => {
       const domains = (status ?? []).filter(domain => (domain.tip ?? 0) > 0);
       const tip = domains.reduce((sum, domain) => sum + domain.tip, 0);
       if (tip >= count && domains.every(domain => count < PAGE_CHECKPOINTS.publishEvery || domain.tip - domain.checkpointed < PAGE_CHECKPOINTS.publishEvery))
-        return { covered: true, waitMs: Date.now() - started, status };
+        return { covered: true, waitMs: Date.now() - started, status, ...await ownWrites(slug) };
       await sleep(1_000);
     }
-    return { covered: false, waitMs: Date.now() - started, status };
+    return { covered: false, waitMs: Date.now() - started, status, ...await ownWrites(slug) };
   };
   // Every scenario opens settled pages, as a page's readers usually meet it: the seeded notes are
   // final and the owner published the checkpoint its cadence owes (a new device starts from it).
@@ -487,6 +528,8 @@ setInterval(() => {
         log(`bench: ${name} warm reopen ${index + 1}/${largeRuns}`);
         const warmLoad = await measureLoad({ profile: fresh, page: reopen, url, hostLog, timeoutMs,
           ...(profileDir && index === 0 ? { cpuProfile: join(profileDir, `${name}-warm`), profileUntil: 'historyCurrent' } : {}) });
+        warmLoad.diagnostics = await deviceDiagnostics(reopen);
+        if (warmLoad.timedOut) log(`bench: ${name} warm reopen timed out; diagnostics ${JSON.stringify(warmLoad.diagnostics)}`);
         reopens.push(await settle(reopen, warmLoad, fresh));
         await reopen.close();
         // Catch-up after a gap: the owner writes while this device is away, then it reopens.
