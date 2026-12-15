@@ -277,7 +277,7 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
   agent of the page) and names the root; a device without the image package names a root the host
   holds whole; otherwise the OS pins its image in the page as before.
 - **Release and deploy.** `scripts/build.mjs` writes the roots of the installed image (base and
-  `wasm-eh-v1` profiles, cached in `.cache/os-images.json` by package integrity) as `osImages`.
+  `wasm-eh-v1` profiles, cached in `.cache/os-images.json` under a digest of the installed packages' files and the builder's code, so a package swapped in place is hashed again) as `osImages`.
   After each deploy, `scripts/fill-shared-images.mjs <service>` fills the host. It asks first
   and hashes the checkout's image only when a root is lacking, so a filled host costs a few
   requests. Local hosts fill themselves the same way, in the background once they are ready
