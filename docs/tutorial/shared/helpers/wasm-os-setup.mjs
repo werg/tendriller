@@ -255,6 +255,31 @@ export async function ensureWasmOsTopic(app, options) {
   return result;
 }
 
+// Prepare public package nodes independently of the OS binding. The caller
+// checks the installed names again after binding, including a concurrent create.
+async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, tools }, packages = {}) {
+  const builder = installBuilder && !packages['tendril-build'];
+  const sdk = installBuilder && installSdk && !packages['tendriller-sdk'];
+  const missing = [];
+  if (builder) missing.push({ pkgName: 'tendril-build', builder: true, wasmPath: wasmOsArtifact(wasmOsDir, 'tendril-build.wasm') });
+  const seen = new Set(missing.map(t => t.pkgName));
+  if (sdk) seen.add('tendriller-sdk');
+  for (const tool of tools) {
+    const pkgName = typeof tool === 'string' ? tool : tool.name;
+    if (packages[pkgName] || seen.has(pkgName)) continue;
+    seen.add(pkgName);
+    missing.push({ pkgName, description: tool.description,
+      wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
+  }
+  const [refs, sdkPackage] = await Promise.all([
+    putToolPackages(app, missing),
+    sdk ? prepareTendrillerSdkPackage(app.cas) : null,
+  ]);
+  const inputs = missing.map(({ pkgName, description }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}) }));
+  if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
+  return inputs;
+}
+
 async function prepareWasmOsTopic(app, {
   name,
   domain = 'os',
@@ -270,12 +295,12 @@ async function prepareWasmOsTopic(app, {
   // Topics to bind with a new OS, in its fact, given its binding's config (`createOs`)
   alsoBind = null,
   policy = {},
-}) {
+}, { preparedPackages, preparedImage } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const { createOs, osTopic } = os;
   const topic = osTopic(name);
-  const image = await sharedOsImage(app, os, host, { exceptions });
+  const image = preparedImage === undefined ? await sharedOsImage(app, os, host, { exceptions }) : preparedImage;
 
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc),
@@ -293,26 +318,8 @@ async function prepareWasmOsTopic(app, {
   const updates = [];
   if (installBuilder || tools.length) {
     const { packages = {} } = await app.query(topic, null);
-    const builder = installBuilder && !packages['tendril-build'];
-    const sdk = installBuilder && installSdk && !packages['tendriller-sdk'];
-    const missing = [];
-    if (builder) missing.push({ pkgName: 'tendril-build', builder: true, wasmPath: wasmOsArtifact(wasmOsDir, 'tendril-build.wasm') });
-    const seen = new Set(missing.map(t => t.pkgName));
-    if (sdk) seen.add('tendriller-sdk');
-    for (const tool of tools) {
-      const pkgName = typeof tool === 'string' ? tool : tool.name;
-      if (packages[pkgName] || seen.has(pkgName)) continue;
-      seen.add(pkgName);
-      missing.push({ pkgName, description: tool.description,
-        wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
-    }
-    const [refs, sdkPackage] = await Promise.all([
-      putToolPackages(app, missing),
-      sdk ? prepareTendrillerSdkPackage(app.cas) : null,
-    ]);
-    const inputs = missing.map(({ pkgName, description }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}) }));
-    if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
-    for (const input of inputs) updates.push({ topic, command: 'installPackage', input });
+    const inputs = preparedPackages ?? await preparePackages(app, wasmOsDir, { installBuilder, installSdk, tools }, packages);
+    for (const input of inputs) if (!packages[input.name]) updates.push({ topic, command: 'installPackage', input });
   }
   const installing = updates.length > 0;
   if (Object.keys(policy).length > 0) {
@@ -488,7 +495,8 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     }
   }
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { jobDescriptors, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const { jobDescriptors, osTopic } = os;
   // If page open already bound the drive, no seed operation needs
   // the remaining repositories or databases before the OS is created.
   const pending = () => binds.filter(b => !bindings()?.has(b.params.topic));
@@ -546,9 +554,19 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   };
   const wantsProcs = jobs => apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs');
   const procDomain = app.session.domainOfTopic?.(procOptions.topic);
-  const prepared = !bindings()?.has(osTopic(name)) && !bindings()?.has(procOptions.topic) &&
-    (procDomain === domain || (procDomain === undefined && wantsProcs([])))
-    ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
+  const packageOptions = {
+    installBuilder: spec.installBuilder !== false,
+    installSdk: spec.installSdk !== false,
+    tools: Array.isArray(spec.tools) ? spec.tools : [],
+  };
+  const creating = !bindings()?.has(osTopic(name));
+  const [prepared, preparedImage, preparedPackages] = await Promise.all([
+    creating && !bindings()?.has(procOptions.topic) && (procDomain === domain || (procDomain === undefined && wantsProcs([])))
+      ? traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null,
+    sharedOsImage(app, os, host, { exceptions: spec.exceptions }),
+    creating && (packageOptions.installBuilder || packageOptions.tools.length)
+      ? traceSpan('sandbox:packages', () => preparePackages(app, wasmOsDir, packageOptions)) : undefined,
+  ]);
   const procBindings = config => {
     const jobs = jobDescriptors(config);
     return prepared && wantsProcs(jobs)
@@ -567,14 +585,12 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     policy,
     claimedAccounts: Boolean(spec.claimedAccounts),
     anonymousNames: spec.anonymousNames === 'allow' ? 'allow' : 'generated',
-    installBuilder: spec.installBuilder !== false,
-    installSdk: spec.installSdk !== false,
-    tools: Array.isArray(spec.tools) ? spec.tools : [],
+    ...packageOptions,
     ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     callerDir,
     host,
     ...(alsoBind ? { alsoBind } : {}),
-  }));
+  }, { preparedImage, preparedPackages }));
 
   // Another device may have created the OS during image preparation.
   if (defer) await bindRemaining();

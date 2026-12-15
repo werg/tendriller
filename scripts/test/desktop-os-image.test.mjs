@@ -243,7 +243,12 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   try {
     if (encrypted) app.session.setGroupKey(group, 1, key);
     await app.sync();
-    const groups = [];
+    const groups = [], kitProbes = [];
+    const holds = service.holdsContent.bind(service);
+    service.holdsContent = (logId, hashes) => {
+      if (hashes.filter(hash => kitNodes.has(hash)).length > 1) kitProbes.push(groups.length);
+      return holds(logId, hashes);
+    };
     if (encrypted) {
       // The page open already bound the drive and database.
       const std = await seedStandardModules(app.cas);
@@ -256,6 +261,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
     }
     const host = { async request() { return { images: [{ root: image, admitted: true, state: 'complete' }] }; } };
     const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR, host }));
+    if (encrypted) assert.equal(kitProbes[0], 0, 'start preparing the shared tools before waiting for OS binding');
     if (encrypted) assert.ok(groups.some(group => group.includes('os/desktop') && group.includes('source/desktop')),
       'a new Desktop binds its repository with the OS');
     assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
