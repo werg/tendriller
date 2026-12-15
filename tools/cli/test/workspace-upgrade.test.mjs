@@ -422,3 +422,18 @@ test('upgradeWorkspace auto-fetches and SHA-256-verifies the host kit when --kit
   assert.equal(res.compositionId, comp.id);
   assert.equal(res.downloadedKit?.sha256, archiveSha);
 });
+
+test('kit upgrades move the legacy Node 22 floor to Node 24 and preserve stricter app requirements', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ws-node-floor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const kit = join(dir, 'kit');
+  await buildFakeKit(kit, { sourceCommit: 'e'.repeat(40), runtimeId: '4'.repeat(64), marker: 'node24',
+    files: { 'package.json': JSON.stringify({ engines: { node: '>=24' } }) }, manifest: true });
+  for (const [before, after] of [['>=22.15.0', '>=24'], ['>=26', '>=26']]) {
+    const work = await mkdtemp(join(dir, 'app-'));
+    await writeFile(join(work, 'package.json'), JSON.stringify({ private: true, engines: { node: before, npm: '>=10' } }));
+    await upgradeWorkspace(work, { kit, noInstall: true });
+    const pkg = JSON.parse(await readFile(join(work, 'package.json'), 'utf8'));
+    assert.deepEqual(pkg.engines, { node: after, npm: '>=10' });
+  }
+});

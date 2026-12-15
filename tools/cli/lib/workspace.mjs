@@ -1514,7 +1514,7 @@ export async function upgradeWorkspace(root, {
     const selectedRoles = Array.isArray(profile?.packages) ? profile.packages : ['sdk', 'tools', 'session'];
     const pkgPath = join(dir, 'package.json');
     const pkgJson = await readJson(pkgPath, true) ?? { name: 'tendriller-pages', private: true, type: 'module', dependencies: {} };
-    if (kitPkg?.engines?.node && (!pkgJson.engines?.node || pkgJson.engines.node === '>=24')) {
+    if (kitPkg?.engines?.node && (!pkgJson.engines?.node || (pkgJson.engines.node === '>=22.15.0' && kitPkg.engines.node === '>=24'))) {
       pkgJson.engines = { ...(pkgJson.engines ?? {}), node: kitPkg.engines.node };
     }
     pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}) };
