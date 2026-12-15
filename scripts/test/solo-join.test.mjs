@@ -6,7 +6,8 @@
 // (`SOLO_JOIN_LOG_REQUESTS`). Chronolog's side: packages/peer-session/src/log-solo-join.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { admissionExtensions } from '../../session/log-admission.mjs';
+import { MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { admissionExtensions, admissionState } from '../../session/log-admission.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
 
 const imports = { 'app/book': `export default {
@@ -82,5 +83,45 @@ test('with the owner offline, a signed-in person joins with the host\'s attestat
     const later = await host.open({ account: null, imports, topics, privateLog: false });
     await later.app.sync();
     assert.deepEqual((await later.app.query('book', null)).map(e => [e.text, e.by]), [['hi from sam', 'member']]);
+  } finally { await host.close(); }
+});
+
+test('on a private page no key reaches without a member: a joiner\'s writes are saved, said so, kept across a reload and sent once the owner is back', { timeout: 120_000 }, async () => {
+  // The page-log fixture runs no host courier (central access): only a member online seals keys
+  const host = pageLogHost();
+  const ownerStore = new MemoryBytesStore(), samStore = new MemoryBytesStore();
+  try {
+    let owner = await host.open({ imports, topics, store: ownerStore });
+    await (await owner.app.write('book', 'sign', { text: 'welcome' })).materialized();
+    await owner.app.sync();
+    await owner.app.close();
+
+    let sam = await host.open({ account: 'acct:sam', imports, topics, store: samStore });
+    assert.equal(sam.app.isWriter(), true, 'joined alone');
+    assert.equal((await (await sam.app.write('book', 'sign', { text: 'from sam' })).materialized()).outcome, 'accepted');
+    await sam.app.sync();
+    let state = await admissionState(sam.app);
+    assert.deepEqual([state.waitingForKeys, state.keysNeedMember, state.savedWrites], [true, true, 1]);
+    await sam.app.close();
+
+    // Reloaded: still saved here, still said so
+    sam = await host.open({ account: 'acct:sam', imports, topics, store: samStore });
+    await sam.app.sync();
+    state = await admissionState(sam.app);
+    assert.deepEqual([state.keysNeedMember, state.savedWrites], [true, 1]);
+    assert.deepEqual((await sam.app.query('book', null)).map(e => e.text), ['from sam']);
+
+    // The owner's device comes back and seals sam the keys: the write goes out, and sam reads the page
+    owner = await host.open({ imports, topics, store: ownerStore });
+    for (let i = 0; i < 40 && (sam.app.status.pendingOperations > 0 || sam.app.status.awaitingKeys); i++) {
+      await owner.app.sync();
+      await sam.app.sync();
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await owner.app.sync();
+    assert.deepEqual((await owner.app.query('book', null)).map(e => e.text), ['welcome', 'from sam']);
+    assert.deepEqual((await sam.app.query('book', null)).map(e => e.text), ['welcome', 'from sam']);
+    state = await admissionState(sam.app);
+    assert.deepEqual([state.waitingForKeys, state.keysNeedMember, state.savedWrites], [false, false, 0]);
   } finally { await host.close(); }
 });

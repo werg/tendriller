@@ -350,6 +350,13 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     canConnectHome: privateLog && administrator && !paranoid,
     /** This member holds no key for some of the page yet: a passkey this page knows opens it now. */
     waitingForKeys,
+    /**
+     * This member waits for keys only a member can share: the host keeps no key for the page (central
+     * access off), and no passkey or Home of this device's opens it. Its own writes are saved on this
+     * device (`savedWrites`, kept across reloads) and go out once a member online shares the keys.
+     */
+    keysNeedMember: waitingForKeys && !keyrings.some(k => k.scope !== 'recovery' && k.scope !== 'invite'),
+    savedWrites: waitingForKeys ? (app.status.pendingOperations ?? 0) : 0,
     /** Where reading stopped for want of a key: each domain and the group epoch it waits for. */
     awaitingKeys: [...(app.session.awaitingKeys ?? new Map())].map(([domain, k]) => ({ domain, group: k.group.slice(0, 12), epoch: k.epoch })),
     /** Each key group's current epoch and the epochs this device holds a key for. */

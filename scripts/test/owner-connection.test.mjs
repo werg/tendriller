@@ -124,3 +124,15 @@ test('admission copy names an online approver and uses local progress without le
   const rotating = describeAdmissionStatus({ phase: 'awaiting-keys', canAuthor: true }, { phase: 'admitted' });
   assert.equal(rotating.admissionPhase, 'waiting-keys', 'control-log access cannot substitute for the current page key');
 });
+
+test('a member whose keys only a member can share is told plainly that its changes are saved here and sent later', () => {
+  const alone = (savedWrites, extra = {}) => describeAdmissionStatus({ canAuthor: true, keyState: 'missing-keys' }, { phase: 'admitted', waitingForKeys: true, keysNeedMember: true, savedWrites, ...extra });
+  assert.equal(alone(0).title, 'Waiting for someone with access');
+  assert.equal(alone(0).detail, 'What you add is saved on this device. It is sent when someone with access to this page opens it, and you see the rest of the page then.');
+  assert.match(alone(1).detail, /^Your change is saved on this device\. It is sent /u);
+  assert.match(alone(3).detail, /^Your 3 changes are saved on this device\. They are sent /u);
+  assert.equal(alone(3).savedWrites, 3);
+  // Keys that come without a member (the host's courier, a passkey, Home) keep the usual copy
+  assert.equal(describeAdmissionStatus({ canAuthor: true, keyState: 'missing-keys' }, { phase: 'admitted', waitingForKeys: true, keysNeedMember: false }).title, 'Waiting for page keys');
+  assert.equal(alone(2, { homeUnlock: true }).title, 'Open this page with your Home');
+});
