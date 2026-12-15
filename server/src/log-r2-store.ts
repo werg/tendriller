@@ -9,6 +9,7 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 type Value = { data: string } | { object: string; size: number };
 type Leaf = [string, Value][];
 type Garbage = { name: string; key?: string };
+const STAGE_WRITE_PARALLEL = 4;
 const READER_GRACE_MS = 10 * 60_000;
 type Boundary = [string, string];
 type Manifest = { leaves: Boundary[]; bytes: number };
@@ -131,6 +132,7 @@ async function snapshot(env: Env, tid: string) {
       const garbage: Garbage[] = [];
       const replacement = new Map<number, Boundary[]>(),
         staged: string[] = [];
+      const pending: { name: string; value: Uint8Array | string }[] = [];
       const changed = new Map<number, Map<string, Value>>();
       const cleanup = async () => {
         for (let i = 0; i < staged.length; i += 1000) await files.delete(staged.slice(i, i + 1000));
@@ -147,8 +149,7 @@ async function snapshot(env: Env, tid: string) {
           else if (v.length <= 384) rows.set(k, { data: btoa(String.fromCharCode(...v)) });
           else {
             const name = (k.startsWith('c:') ? `t/${tid}/log-cas/` : base) + crypto.randomUUID();
-            staged.push(name);
-            await files.put(name, v);
+            pending.push({ name, value: v });
             rows.set(k, { object: name, size: v.length });
           }
         }
@@ -160,16 +161,23 @@ async function snapshot(env: Env, tid: string) {
           const ranges: Boundary[] = [];
           for (let j = 0; j < sorted.length; j += 96) {
             const id = 'index/' + crypto.randomUUID();
-            staged.push(base + id);
-            await files.put(base + id, JSON.stringify(sorted.slice(j, j + 96)));
+            pending.push({ name: base + id, value: JSON.stringify(sorted.slice(j, j + 96)) });
             ranges.push([sorted[j]![0], id]);
           }
           replacement.set(i, ranges);
         }
         if (garbage.length) {
           const name = base + 'gc/' + crypto.randomUUID();
-          staged.push(name);
-          await files.put(name, JSON.stringify(garbage));
+          pending.push({ name, value: JSON.stringify(garbage) });
+        }
+        // These names are fresh and invisible to readers until the manifest commit. Wait for
+        // every put in an attempted batch before cleaning up, including a sibling of a failed put.
+        for (let i = 0; i < pending.length; i += STAGE_WRITE_PARALLEL) {
+          const batch = pending.slice(i, i + STAGE_WRITE_PARALLEL);
+          staged.push(...batch.map(({ name }) => name));
+          const results = await Promise.allSettled(batch.map(async ({ name, value }) => files.put(name, value)));
+          const failed = results.find((result) => result.status === 'rejected');
+          if (failed) throw failed.reason;
         }
       } catch (e) {
         await cleanup();
