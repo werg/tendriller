@@ -295,7 +295,7 @@ function resolveEntryDocsUrl(issuer: string, docsPath: string): string {
  * any ID already present in `system_broadcasts`.
  */
 export async function syncReleaseBroadcasts(env: Env, options: { now?: number; force?: boolean } = {}): Promise<{ synced: number }> {
-  if (!env.ACCOUNTS) return { synced: 0 };
+  if (!env.ACCOUNTS || env.OFFICIAL_RELEASE_CHANNEL_LOG_ID || env.OFFICIAL_RELEASE_CHANNEL_LOG_URL) return { synced: 0 };
   if (!options.force && syncedDbs.has(env.ACCOUNTS)) return { synced: 0 };
   const now = options.now ?? Date.now();
   const candidates = BUNDLED_ENTRIES.filter(
@@ -459,7 +459,10 @@ export async function listActiveBroadcasts(env: Env, options: {
     : options.audience
       ? [options.audience]
       : null;
-  const wanted = (item: SignedBroadcast) => !wantedAudiences || wantedAudiences.some(a => item.payload.audiences.includes(a));
+  const bundled = env.OFFICIAL_RELEASE_CHANNEL_LOG_ID || env.OFFICIAL_RELEASE_CHANNEL_LOG_URL
+    ? new Set(BUNDLED_ENTRIES.map(entry => entry.broadcast?.id)) : null;
+  const wanted = (item: SignedBroadcast) => !bundled?.has(item.payload.id) &&
+    (!wantedAudiences || wantedAudiences.some(a => item.payload.audiences.includes(a)));
   const activeAfter = (after: number, order: 'ASC' | 'DESC') => env.ACCOUNTS!.prepare(`SELECT * FROM system_broadcasts
       WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND seq > ? AND signature_b64 != ''
       ORDER BY seq ${order} LIMIT ?`).bind(now, after, limit * 2).all<BroadcastRow>();

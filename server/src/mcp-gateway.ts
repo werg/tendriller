@@ -1,3 +1,4 @@
+import { channelNotices } from "./channel-notices";
 /**
  * Hosted `/mcp` JSON-RPC gateway, `/v1/apps/:appId/*` HTTPS polling gateway, and `/connections` UI.
  *
@@ -752,6 +753,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       if (notices.length) {
         parts.push(`Active platform notices (${notices.length}): ${notices.slice(0, 3).map(b => `[${b.payload.kind}] ${b.payload.title}`).join('; ')}. Call get_broadcasts or tendril_guide(topic: "changelog") for details.`);
       }
+      const channel = await channelNotices(env, ['mcp', 'agents']).catch(() => null);
+      if (channel?.active.length) parts.push(`Verified release notices (${channel.active.length}${channel.stale ? ', cached and stale' : ''}). Call get_broadcasts for details.`);
       const advisoryNote = parts.length ? ' ' + parts.join(' ') : '';
       return result(id, {
         protocolVersion: supported.includes(String(params.protocolVersion)) ? params.protocolVersion : PROTOCOL,
@@ -820,7 +823,9 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const since = args.since === undefined ? 0 : Number(args.since);
       if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, 'invalid_arguments', 'since must be a non-negative integer');
       const feed = await listActiveBroadcasts(env, audience ? { audience: audience as 'agents' | 'mcp' | 'page_owners' | 'page_all' | 'dashboard', since } : { audiences: ['mcp', 'agents'], since });
-      return complete(toolResult({ issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq, broadcasts: feed.broadcasts }));
+      const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
+      return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
+        broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
     }
     if (!principal) return challenge();
 

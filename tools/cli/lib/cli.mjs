@@ -4,13 +4,14 @@ import { parseArgs, intFlag } from './args.mjs';
 import { jsonInput, runSessionCommand, watchPages, watchSession, watchSignals, withSession } from './session.mjs';
 import { onboardingGuide, publicServiceOrigin, serverBase } from './guide.mjs';
 import { diagnosticFinding } from '@tendriller/core/diagnostics';
-import { describeReadiness, describeService, fetchBroadcasts, fetchChangelog } from '@tendriller/core';
+import { describeReadiness, describeService, fetchChangelog } from '@tendriller/core';
 import { probeCapabilities } from '@tendriller/core/probe';
 import { serveStdioMcp } from './mcp-stdio.mjs';
 import { workspaceRuntime } from './sandbox-build.mjs';
 import { createWasmPageExecutor } from './wasm-page-build.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
-import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, syncWorkspaceBroadcasts, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
+import { workspaceBroadcastFeed } from './system-broadcasts.mjs';
+import { adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { exportPageData, exportWorkspaceData } from './page-export.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
@@ -31,7 +32,8 @@ Start with a service origin (no workspace required):
   probe [--server URL] [--check-network] [--project DIR]  Inspect local runtime, storage, IPC and network capabilities
   service --server URL                  Read the public host contract and limits
   readiness --server URL                Check current creation availability before setup
-  broadcasts [--server URL] [--audience A] [--all] [--ack ID] [--ack-all]  Read & verify signed system broadcasts (dependency upgrades, security advisories)
+  broadcasts [--server URL] [--audience A] [--all] [--ack ID] [--ack-all] [--ack-advisory ID]
+                                        List verified host broadcasts and release advisories
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
   upgrade [--server URL] [--channel dev|staging|production] [--check]
@@ -246,7 +248,7 @@ const flagsByCommand = {
   admission: [], blueprint: ['title', 'no-schema'], forks: [], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
-  readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
+  readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
   workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
@@ -325,17 +327,15 @@ async function publicCommand(command, args, flags, signal, emit) {
   }
   if (command === 'broadcasts') {
     const wsRoot = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || (!flags.server ? findWorkspace() : null));
-    if (wsRoot && !flags.server) {
-      const workspace = await openWorkspace({ root: wsRoot });
-      if (Boolean(flags['ack-all'])) return acknowledgeAllWorkspaceBroadcasts(workspace, { signal });
-      if (typeof flags.ack === 'string') return acknowledgeWorkspaceBroadcast(workspace, flags.ack.trim());
-      return syncWorkspaceBroadcasts(workspace, { signal, all: Boolean(flags.all) });
-    }
-    if (!flags.server && !process.env.TENDRIL_SERVER) throw invalid('broadcasts requires a workspace or --server / TENDRIL_SERVER');
-    const server = publicServiceOrigin(serverBase(process.env, flags));
-    return fetchBroadcasts(server, {
-      ...(typeof flags.audience === 'string' ? { audience: flags.audience } : {}),
-      verifyKeys: 'discover',
+    const workspace = wsRoot && !flags.server ? await openWorkspace({ root: wsRoot }) : null;
+    if (!workspace && !flags.server && !process.env.TENDRIL_SERVER) throw invalid('broadcasts requires a workspace or --server / TENDRIL_SERVER');
+    return workspaceBroadcastFeed(workspace, {
+      ...(workspace ? {} : { server: publicServiceOrigin(serverBase(process.env, flags)) }),
+      audience: typeof flags.audience === 'string' ? flags.audience : undefined,
+      acknowledgeId: typeof flags.ack === 'string' ? flags.ack.trim() : undefined,
+      acknowledgeAdvisoryId: typeof flags['ack-advisory'] === 'string' ? flags['ack-advisory'].trim() : undefined,
+      acknowledgeAll: Boolean(flags['ack-all']),
+      all: Boolean(flags.all),
       signal,
     });
   }
@@ -1070,10 +1070,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       self: () => workspace.config.agent,
       search: (filters = {}, requestSignal) => listPages(workspace, filters, { signal: requestSignal ?? signal }),
       lifecycle: (action, ref, requestSignal) => changePageLifecycle(workspace, action, ref, { signal: requestSignal ?? signal }),
-      broadcasts: async ({ acknowledgeId, signal: requestSignal } = {}) => {
-        if (acknowledgeId) return acknowledgeWorkspaceBroadcast(workspace, acknowledgeId);
-        return syncWorkspaceBroadcasts(workspace, { signal: requestSignal ?? signal });
-      },
+      broadcasts: options => workspaceBroadcastFeed(workspace, { ...options, signal: options?.signal ?? signal }),
       changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
         fetchChangelog(workspace.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
       // sandbox tools share `tendril ssh`'s state directory for this workspace

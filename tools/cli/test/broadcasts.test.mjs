@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { generateBroadcastKeyPair, signBroadcastPayload } from '@tendriller/core/broadcasts';
 import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.mjs';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
@@ -236,4 +241,96 @@ test('fresh workspace baselineSeq mutes unconditional historical notices while s
   const synced = await syncWorkspaceBroadcasts(workspace);
   assert.deepEqual(synced.active.map(b => b.seq), [2, 3]);
   assert.equal(synced.all.length, 3, 'historical notice remains inspectable in all');
+});
+
+test('workspace MCP notices keep the release cut and host signature in separate feeds and acknowledgement stores', async t => {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture();
+  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-channels-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
+  const server = createServer(async (request, response) => {
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const rpc = await fetcher(service + request.url, {
+        method: request.method, headers: request.headers,
+        ...(request.method === 'POST' ? { body: Buffer.concat(chunks) } : {}),
+      });
+      response.writeHead(rpc.status, Object.fromEntries(rpc.headers));
+      response.end(Buffer.from(await rpc.arrayBuffer()));
+    } catch { response.writeHead(503).end(); }
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const service = 'http://127.0.0.1:' + server.address().port;
+  const releaseChannel = { ...log.source, logUrl: service + '/_tendril/log' };
+  const agent = { id: 'ag_' + 'a'.repeat(26), handle: 'atlas' };
+  const id = 'bc_' + 'a'.repeat(26);
+  writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service, agent, pages: {}, releaseChannel }));
+  writeFileSync(join(dir, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service, agent, token: 'ta_' + 'b'.repeat(32) }));
+  const { publicKey, privateKey } = await generateBroadcastKeyPair();
+  const notice = await signBroadcastPayload({
+    schema_version: 1, id, seq: 1, issuer: service, kind: 'announcement', severity: 'info', audiences: ['agents'],
+    title: 'Host maintenance', summary: '', body: 'Local maintenance details', docs_url: null, action: null, match: null,
+    dismissible: true, created_at: Date.now() - 1000, expires_at: null, superseded_by: null,
+  }, privateKey);
+  const cut = await log.publish({ ['advisory/' + id]: {
+    id, kind: 'security', severity: 'critical', title: 'Channel security release', body: 'Release notes', audiences: ['mcp'],
+  } });
+  let offline = false;
+  let requests = 0;
+  const fetcher = async (input, init) => {
+    requests++;
+    if (offline) throw Error('offline');
+    const url = new URL(input);
+    if (url.href.startsWith(releaseChannel.logUrl)) return log.fetch(input, init);
+    if (url.pathname === '/.well-known/tendriller-broadcast-keys.json') return Response.json({ issuer: service, keys: [publicKey] });
+    if (url.pathname === '/api/broadcasts') return Response.json({ issuer: service, latest_seq: 1,
+      broadcasts: Number(url.searchParams.get('since') ?? 0) === 0 ? [notice] : [] });
+    return new Response('missing', { status: 404 });
+  };
+  const workspace = await openWorkspace({ root: dir, fetch: fetcher });
+  const { workspaceBroadcastFeed } = await import('../lib/system-broadcasts.mjs');
+  const pages = { list: async () => [], broadcasts: options => workspaceBroadcastFeed(workspace, { ...options, fetcher }) };
+  const call = (args = {}) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'system_broadcasts', arguments: args } });
+  const cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
+  const run = promisify(execFile);
+  const command = (...args) => run(process.execPath, [cli, 'broadcasts', '--workspace', dir, ...args], {
+    cwd: dir, env: { ...process.env, TENDRIL_RELEASE_CHANNEL_LOG_ID: '', TENDRIL_RELEASE_CHANNEL_URL: '' },
+  }).then(({ stdout }) => JSON.parse(stdout));
+  const first = await command();
+  assert.equal(first.active[0].title, 'Host maintenance');
+  assert.equal(first.releaseChannel.active[0].title, 'Channel security release');
+  const feed = (await call()).result.structuredContent;
+  assert.equal(feed.scope, 'host-local');
+  assert.equal(feed.active[0].title, 'Host maintenance');
+  assert.equal(feed.active[0].provenance, 'host-local');
+  assert.ok(feed.active[0].signature);
+  assert.equal(feed.releaseChannel.scope, 'release-channel');
+  assert.equal(feed.releaseChannel.cut.authKind, 'quorum');
+  assert.equal(feed.releaseChannel.cut.viewRoot, cut.viewRoot);
+  assert.equal(feed.releaseChannel.active[0].body, 'Release notes');
+  assert.equal(feed.releaseChannel.active[0].provenance, 'channel-quorum');
+  assert.equal(feed.releaseChannel.active[0].signature, undefined);
+
+  offline = true;
+  const requestsBeforeInitialize = requests;
+  const init = await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 2, method: 'initialize' });
+  assert.match(init.result.instructions, /Host-local.*Host maintenance/);
+  assert.match(init.result.instructions, /Release channel.*Channel security release/);
+  assert.equal(requests, requestsBeforeInitialize);
+
+  await call({ acknowledgeId: id });
+  const afterHostAck = (await call()).result.structuredContent;
+  assert.equal(afterHostAck.active.length, 0);
+  assert.equal(afterHostAck.releaseChannel.active[0].id, id);
+
+  const afterChannelAck = (await call({ acknowledgeAdvisoryId: id })).result.structuredContent;
+  assert.equal(afterChannelAck.scope, 'release-channel');
+  assert.equal(afterChannelAck.acknowledged, true);
+  assert.equal((await call()).result.structuredContent.releaseChannel.active.length, 0);
+  assert.equal((await command('--ack-advisory', id)).scope, 'release-channel');
 });
