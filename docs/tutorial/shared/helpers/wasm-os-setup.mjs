@@ -487,12 +487,21 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
       binds.push({ code: 'SQL_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/sql'], imports: std } });
     }
   }
-  if (binds.length > 0) {
-    const results = await traceSpan('sandbox:bind-topics', () => bindTopicsOf(app.session, binds.map(b => b.params)));
+  const wasmOsDir = resolveWasmOsDir({ callerDir });
+  const { jobDescriptors, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  // If page open already bound the drive, no seed operation needs
+  // the remaining repositories or databases before the OS is created.
+  const pending = () => binds.filter(b => !bindings()?.has(b.params.topic));
+  const bindRemaining = async () => {
+    const missing = pending();
+    if (!missing.length) return;
+    const results = await traceSpan('sandbox:bind-topics', () => bindTopicsOf(app.session, missing.map(b => b.params)));
     for (const [i, bound] of results.entries()) {
-      if (!bound.ok) throw new Error(`${binds[i].code}:${binds[i].params.topic}:${bound.code ?? 'refused'}`);
+      if (!bound.ok) throw new Error(`${missing[i].code}:${missing[i].params.topic}:${bound.code ?? 'refused'}`);
     }
-  }
+  };
+  const defer = binds.length > 0 && bindings()?.has(drive) && !bindings()?.has(osTopic(name));
+  if (!defer) await bindRemaining();
 
   // 3. Seed starter directories and files on the VFS drive.
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
@@ -526,8 +535,6 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   //    descriptors are stored first, so a new OS binds it in its own fact (`alsoBind`), given the
   //    OS's config; step 6 binds or updates it otherwise.
   const apps = Array.isArray(spec.apps) ? spec.apps : [];
-  const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { jobDescriptors, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const procOptions = {
     topic: 'procs',
     domain,
@@ -548,8 +555,11 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
       ? [procTreeBinding({ ...procOptions, ...prepared, descriptors: [...jobs, ...prepared.registeredApps.map(item => item.descriptorRef)] })]
       : [];
   };
-  const alsoBind = alsoBindOnCreate ? async config => [...procBindings(config), ...await alsoBindOnCreate(config)]
-    : prepared ? procBindings : null;
+  const alsoBind = defer || prepared || alsoBindOnCreate ? async config => [
+    ...(defer ? pending().map(b => b.params) : []),
+    ...procBindings(config),
+    ...(alsoBindOnCreate ? await alsoBindOnCreate(config) : []),
+  ] : null;
   const { topic, commit } = await traceSpan('sandbox:os-topic', () => prepareWasmOsTopic(app, {
     name,
     domain,
@@ -565,6 +575,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     host,
     ...(alsoBind ? { alsoBind } : {}),
   }));
+
+  // Another device may have created the OS during image preparation.
+  if (defer) await bindRemaining();
 
   // 6. Bind `procs` (`chronolog/proc-tree`) if requested via `topics` or `apps`: nothing to submit
   //    when the OS bound it (an OS package without `alsoBind` did not)
