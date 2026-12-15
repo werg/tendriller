@@ -397,6 +397,18 @@ export async function ensureProcTreeTopic(app, {
   return registeredApps;
 }
 
+/**
+ * Bind `binds` (`bindTopic`'s parameters each): the new bindings in one authority fact and what
+ * they name published in one round (`LogSession.bindTopics`). A Chronolog without `bindTopics`
+ * binds them one by one. Results in order.
+ */
+async function bindTopicsOf(session, binds) {
+  if (binds.length > 1 && typeof session.bindTopics === 'function') return session.bindTopics(binds);
+  const results = [];
+  for (const params of binds) results.push(await session.bindTopic(params));
+  return results;
+}
+
 /** Bind a CAS-native `chronolog/source` Git repository topic (idempotent). */
 export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPublicPush = true }) {
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
@@ -428,26 +440,23 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const bindings = () => app.session.authority?.latest().registers.bindings;
   const std = await traceSpan('sandbox:std-modules', () => seedStandardModules(app.cas));
 
-  // 1. Bind `vfs` drive topic if not already bound.
-  if (!bindings()?.has(drive)) {
-    const bound = await traceSpan('sandbox:bind-drive', () => app.session.bindTopic({
-      domain,
-      topic: drive,
-      module: std['chronolog/vfs'],
-      imports: std,
-    }));
-    if (!bound.ok) throw new Error(`VFS_BIND_FAILED:${drive}:${bound.code ?? 'refused'}`);
-  }
-
-  // 2. Bind any extra declared topics (`source/*`, `db`/`db/*`, `procs`).
+  // 1. Bind the `vfs` drive topic and the extra declared topics (`source/*`, `db`/`db/*`) not
+  // bound yet, together: one authority fact for all of them
+  const binds = [];
+  if (!bindings()?.has(drive)) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std } });
   const declaredTopics = Array.isArray(spec.topics) ? spec.topics : [];
   for (const t of declaredTopics) {
-    if (typeof t !== 'string' || !t || bindings()?.has(t)) continue;
+    if (typeof t !== 'string' || !t || t === drive || bindings()?.has(t) || binds.some(b => b.params.topic === t)) continue;
     if (t === 'source' || t.startsWith('source/')) {
-      await traceSpan('sandbox:bind-source', () => ensureSourceRepoTopic(app, { topic: t, domain, allowPublicPush: true }));
+      binds.push({ code: 'SOURCE_REPO_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: { allowPublicPush: true } } });
     } else if (t === 'db' || t.startsWith('db/')) {
-      const bound = await traceSpan('sandbox:bind-db', () => app.session.bindTopic({ domain, topic: t, module: std['chronolog/sql'], imports: std }));
-      if (!bound.ok) throw new Error(`SQL_BIND_FAILED:${t}:${bound.code ?? 'refused'}`);
+      binds.push({ code: 'SQL_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/sql'], imports: std } });
+    }
+  }
+  if (binds.length > 0) {
+    const results = await traceSpan('sandbox:bind-topics', () => bindTopicsOf(app.session, binds.map(b => b.params)));
+    for (const [i, bound] of results.entries()) {
+      if (!bound.ok) throw new Error(`${binds[i].code}:${binds[i].params.topic}:${bound.code ?? 'refused'}`);
     }
   }
 

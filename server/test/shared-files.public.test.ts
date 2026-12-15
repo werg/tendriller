@@ -12,7 +12,7 @@ import {
 import { createAuthorityFact } from '@chronolog/peer-session';
 import { preparePublication } from '../../session/publication.mjs';
 import { deleteUnreferencedContent, servedVersion, storeContent } from '../src/files';
-import { releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeSharedFile } from '../src/shared-files';
+import { releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFile } from '../src/shared-files';
 import { api, create, createPage, inDO, req, type Handle } from './helpers';
 
 type Prepared = Awaited<ReturnType<typeof preparePublication>>;
@@ -134,6 +134,38 @@ describe('shared publication files', () => {
     await sweepSharedFiles(env, { now: Date.now() + 2 * 60 * 60_000 });
     expect(await sharedState(hash)).toBeNull();
     expect(await env.FILES.head(sharedFileKey(hash))).toBeNull();
+  });
+
+  it('a probe takes every held file together: each referenced and ready, its bytes reserved once; one being deleted is sent', async () => {
+    const [first, second, third] = [await create(), await create(), await create()];
+    const stored = await Promise.all(['a', 'b', 'c', 'gone'].map(label => inDO(first.id, t => storeContent(t, bytesOf(unique(`held ${label}`)), 'text/plain'))));
+    const hashes = stored.map(file => file.hash);
+    await env.ACCOUNTS.prepare(`UPDATE shared_files SET public = 1 WHERE hash IN (?, ?, ?, ?)`).bind(...hashes).run();
+    // The last is being deleted: between the probe's lookup and its reference, or before both
+    await env.ACCOUNTS.prepare('DELETE FROM shared_file_refs WHERE hash = ?').bind(hashes[3]).run();
+    await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'deleting' WHERE hash = ?`).bind(hashes[3]).run();
+    const reserved = async (id: string) => (await env.ACCOUNTS.prepare('SELECT reserved FROM tendrils WHERE id = ?').bind(id).first<{ reserved: number }>())!.reserved;
+    const before = await reserved(second.id);
+
+    expect((await assets(second, { have: hashes })).missing).toEqual([hashes[3]]);
+    for (const hash of hashes.slice(0, 3)) expect(await refs(hash)).toEqual([first.id, second.id].sort());
+    expect(await refs(hashes[3]!)).toEqual([]);
+    const rows = await inDO(second.id, t => t.db.all<{ hash: string; size: number; status: string }>('SELECT hash, size, status FROM stored_files ORDER BY hash'));
+    expect(rows).toEqual(stored.slice(0, 3).map(file => ({ hash: file.hash, size: file.size, status: 'ready' })).sort((a, b) => a.hash.localeCompare(b.hash)));
+    expect(await reserved(second.id) - before).toBe(stored.slice(0, 3).reduce((sum, file) => sum + file.size, 0));
+    // Asked again: held, so nothing is taken twice or reserved again
+    expect((await assets(second, { have: hashes.slice(0, 3) })).missing).toEqual([]);
+    expect(await reserved(second.id) - before).toBe(stored.slice(0, 3).reduce((sum, file) => sum + file.size, 0));
+
+    // In one batch: a copy of another size is let go of, one being deleted is absent
+    const taken = await takeHeldSharedFiles(env, third.id, [
+      { hash: hashes[0]!, size: stored[0]!.size, riskScore: 0 },
+      { hash: hashes[1]!, size: stored[1]!.size + 1, riskScore: 0 },
+      { hash: hashes[3]!, size: stored[3]!.size, riskScore: 0 },
+    ], null);
+    expect(taken).toEqual({ states: new Map([[hashes[0], 'ready'], [hashes[3], 'absent']]), mismatched: [hashes[1]] });
+    expect(await refs(hashes[0]!)).toEqual([first.id, second.id, third.id].sort());
+    expect(await refs(hashes[1]!)).toEqual([first.id, second.id].sort());
   });
 
   it('reads a file a page stored under its own key before files were shared', async () => {
