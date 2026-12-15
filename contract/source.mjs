@@ -932,12 +932,16 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         name: typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim() : 'upstream',
         url: redactGitRemoteUrl(url),
         ...(typeof raw?.logId === 'string' && /^[0-9a-f]{64}$/u.test(raw.logId) ? { logId: raw.logId } : {}),
+        ...(raw?.kind === 'home-bundle' ? { kind: 'home-bundle' } : {}),
+        ...(typeof raw?.releaseKey === 'string' ? { releaseKey: raw.releaseKey } : {}),
+        ...(raw?.releaseChannel && typeof raw.releaseChannel === 'object' && !Array.isArray(raw.releaseChannel)
+          ? { releaseChannel: raw.releaseChannel } : {}),
         ...(typeof raw?.manifestHash === 'string' && /^[0-9a-f]{64}$/u.test(raw.manifestHash) ? { manifestHash: raw.manifestHash } : {}),
         branch,
         baseCommitSha: trackedRefSha || (typeof raw?.baseCommitSha === 'string' && /^[0-9a-f]{40}$/u.test(raw.baseCommitSha) ? raw.baseCommitSha : null),
         baseReleaseRev: Number.isInteger(raw?.baseReleaseRev) ? raw.baseReleaseRev : null,
         baseTreeRoot: typeof raw?.baseTreeRoot === 'string' ? raw.baseTreeRoot : null,
-        policy: raw?.policy === 'auto-ff' || raw?.policy === 'manual' ? raw.policy : 'prompt',
+        policy: ['auto', 'auto-ff', 'manual'].includes(raw?.policy) ? raw.policy : 'prompt',
         ...(Array.isArray(raw?.trustedSigners) ? { trustedSigners: raw.trustedSigners.filter(s => typeof s === 'string') } : {}),
       };
     },

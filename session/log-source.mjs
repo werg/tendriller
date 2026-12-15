@@ -21,6 +21,7 @@ export function sourceState(app) {
   const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
   return {
     log: true,
+    logId: app.genesis.logId,
     available,
     bound,
     privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),

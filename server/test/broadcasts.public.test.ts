@@ -131,6 +131,7 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
     }
     expect(paged).toEqual(active);
     const snapshot = await listActiveBroadcasts(env as unknown as Env, { audience: "agents", limit: 3 });
+    expect(snapshot.scope).toBe("host-local");
     expect(snapshot.broadcasts.map(b => b.payload.seq)).toEqual(active.slice(-3));
 
     const notMod = await req("/api/broadcasts?audience=agents", { anonymous: true, headers: { "If-None-Match": etag! } });

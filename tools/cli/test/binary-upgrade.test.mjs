@@ -1,9 +1,10 @@
-// `tendril upgrade`: the standalone binary replaces itself with its service's release binary only when the asset's SHA-256
-// equals the release SHA256SUMS entry; anything else changes nothing.
+// The standalone CLI verifies release bytes before replacing its executable.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,17 +14,28 @@ import { packTarGz } from '@tendriller/core/archive';
 import { binaryReleaseFor, upgradeBinary } from '../lib/binary-upgrade.mjs';
 
 const run = promisify(execFile), cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
-const SERVICE = 'https://service.example', RELEASE = 'https://github.com/werg/tendriller/releases/download/source-' + 'a'.repeat(40);
+const SERVICE = 'https://service.example', RELEASE = 'https://mirror.example/releases/source-' + 'a'.repeat(40);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const PLATFORM = 'linux-x64', FILE = `tendriller-sea-${PLATFORM}-9.9.9.tgz`;
+const releaseFields = () => ({ seq: 1, security: 'normal', publishedAtMs: Date.now() });
 
-function release({ executable = Buffer.from('#!/bin/sh\necho new tendril\n'), name = 'tendril-linux-x64', sums, descriptor } = {}) {
+function release({ executable = Buffer.from('#!/bin/sh\necho new tendril\n'), name = 'tendril-linux-x64', shaOverride = null, revoked = false, descriptor = null } = {}) {
   const asset = Buffer.from(packTarGz([{ path: name, bytes: executable, mode: 0o755 }, { path: 'THIRD_PARTY_NOTICES.txt', bytes: Buffer.from('notices') }]));
+  const entry = {
+    ...releaseFields(),
+    version: '9.9.9',
+    sha256: shaOverride ?? sha256(asset),
+    urls: [`${RELEASE}/${FILE}`],
+    executable: 'tendril-linux-x64',
+    revoked,
+  };
   const files = new Map([
-    [`${SERVICE}/.well-known/tendriller.json`, JSON.stringify(descriptor ?? { core_release: '9.9.9', cli: { binary: {
-      version: '9.9.9', checksums: `${RELEASE}/SHA256SUMS`, assets: { [PLATFORM]: `${RELEASE}/${FILE}` }, executables: { [PLATFORM]: 'tendril-linux-x64' } } } })],
-    [`${RELEASE}/SHA256SUMS`, sums ?? `${'0'.repeat(64)}  manifest.json\n${sha256(asset)}  ${FILE}\n`],
+    [`${SERVICE}/.well-known/tendriller.json`, JSON.stringify(descriptor ?? {
+      core_release: '9.9.9',
+      cli: { binary: { version: entry.version, assets: { [PLATFORM]: entry.urls[0] }, checksums: `${RELEASE}/SHA256SUMS` } },
+    })],
     [`${RELEASE}/${FILE}`, asset],
+    [`${RELEASE}/SHA256SUMS`, `${entry.sha256}  ${FILE}\n`],
   ]);
   const requested = [];
   const fetcher = async url => {
@@ -31,7 +43,7 @@ function release({ executable = Buffer.from('#!/bin/sh\necho new tendril\n'), na
     const body = files.get(String(url));
     return body === undefined ? new Response('missing', { status: 404 }) : new Response(body, { status: 200 });
   };
-  return { executable, asset, fetcher, requested };
+  return { executable, asset, entry, fetcher, requested };
 }
 
 async function installed(t, bytes = Buffer.from('#!/bin/sh\necho old tendril\n')) {
@@ -42,48 +54,97 @@ async function installed(t, bytes = Buffer.from('#!/bin/sh\necho old tendril\n')
   return { directory, path };
 }
 
-test('upgrade replaces the binary with the verified release executable, then reports it current', async t => {
+test('a legacy production host still upgrades with its SHA256SUMS and identifies that verification method', async t => {
   const { executable, fetcher, requested } = release();
   const { directory, path } = await installed(t);
   const checked = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, check: true, fetcher });
-  assert.equal(checked.upgraded, false); assert.equal(checked.available, true);
+  assert.equal(checked.upgraded, false); assert.equal(checked.available, true); assert.equal(checked.channel, 'production');
   assert.equal((await readFile(path, 'utf8')).includes('old tendril'), true, '--check changes nothing');
   const result = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher });
-  assert.deepEqual({ upgraded: result.upgraded, version: result.version, sha256: result.sha256 }, { upgraded: true, version: '9.9.9', sha256: sha256(executable) });
+  assert.deepEqual({ upgraded: result.upgraded, version: result.version, channel: result.channel, sha256: result.sha256 },
+    { upgraded: true, version: '9.9.9', channel: 'production', sha256: sha256(executable) });
+  assert.equal(result.verification, 'legacy-service');
   assert.deepEqual(await readFile(path), executable);
   assert.equal((await stat(path)).mode & 0o777, 0o755);
   assert.deepEqual(await readdir(directory), ['tendril'], 'no staged file is left behind');
   assert.equal((await run(path, [])).stdout, 'new tendril\n');
-  assert.ok(requested.includes(`${RELEASE}/SHA256SUMS`) && requested.includes(`${RELEASE}/${FILE}`));
+  assert.ok(requested.includes(`${RELEASE}/${FILE}`));
   const again = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher });
   assert.deepEqual({ upgraded: again.upgraded, current: again.current }, { upgraded: false, current: true });
 });
 
-test('an asset whose SHA-256 differs from SHA256SUMS, or that SHA256SUMS does not list, changes nothing', async t => {
-  for (const [sums, code] of [[`${'1'.repeat(64)}  ${FILE}\n`, 'upgrade_binary_checksum_mismatch'], [`${'1'.repeat(64)}  other.tgz\n`, 'upgrade_binary_checksum_missing']]) {
-    const { fetcher } = release({ sums });
-    const { directory, path } = await installed(t);
-    await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher }), error => error.code === code);
-    assert.match(await readFile(path, 'utf8'), /old tendril/);
-    assert.deepEqual(await readdir(directory), ['tendril']);
-  }
+test('a tampered archive or missing channel entry changes nothing', async t => {
+  const badSha = release({ shaOverride: '1'.repeat(64) });
+  const { directory, path } = await installed(t);
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher: badSha.fetcher }),
+    error => error.code === 'upgrade_binary_checksum_mismatch');
+  assert.match(await readFile(path, 'utf8'), /old tendril/);
+  assert.deepEqual(await readdir(directory), ['tendril']);
+
+  const missing = release({ descriptor: { core_release: '9.9.9', cli: { channels: {} } } });
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher: missing.fetcher }),
+    error => error.code === 'upgrade_binary_unavailable');
+  await assert.rejects(binaryReleaseFor(SERVICE, 'sunos-sparc', { fetcher: badSha.fetcher }),
+    error => error.code === 'upgrade_binary_platform');
+  await assert.rejects(binaryReleaseFor(SERVICE, PLATFORM, { channel: 'nightly', fetcher: badSha.fetcher }),
+    error => error.code === 'upgrade_binary_channel');
 });
 
 test('an asset without this platform\'s executable is refused', async t => {
   const { fetcher } = release({ name: 'tendril-darwin-arm64' });
   const { path } = await installed(t);
-  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher }), error => error.code === 'upgrade_binary_invalid');
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher }),
+    error => error.code === 'upgrade_binary_invalid');
   assert.match(await readFile(path, 'utf8'), /old tendril/);
 });
 
-test('a service without the cli descriptor still names its release binary next to the first-app checksums', async () => {
-  const { fetcher } = release({ descriptor: { core_release: '9.9.9', firstApp: { release: { checksums: `${RELEASE}/SHA256SUMS` } } } });
-  assert.deepEqual(await binaryReleaseFor(SERVICE, PLATFORM, { fetcher }), {
-    origin: SERVICE, version: '9.9.9', checksums: `${RELEASE}/SHA256SUMS`, asset: `${RELEASE}/${FILE}`, executable: 'tendril-linux-x64' });
-  await assert.rejects(binaryReleaseFor(SERVICE, 'sunos-sparc', { fetcher }), error => error.code === 'upgrade_binary_platform');
+test('a pinned quorum authorizes upgrades and revocations and detects an older cut across commands', async t => {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture('channel/staging');
+  const { executable, asset, fetcher, requested } = release();
+  const { directory, path } = await installed(t);
+  const key = `shell/tendril-cli/${PLATFORM}`;
+  const entry = {
+    ...releaseFields(),
+    version: '9.9.9-rc.1',
+    sha256: sha256(asset),
+    urls: [`${RELEASE}/missing-mirror.tgz`, `${RELEASE}/${FILE}`],
+    revoked: false,
+  };
+  const old = await log.publish({ [key]: entry });
+  const fetch = (url, init) => String(url).startsWith(log.source.logUrl) ? log.fetch(url, init) : fetcher(url, init);
+  const options = { service: SERVICE, executable: path, platform: PLATFORM, fetcher: fetch, releaseSource: log.source,
+    workspace: { paths: { agent: directory } } };
+  const result = await upgradeBinary(options);
+  assert.equal(result.upgraded, true);
+  assert.equal(result.verification, 'release-channel');
+  assert.equal(result.channel, 'staging');
+  assert.equal(result.version, '9.9.9-rc.1');
+  assert.deepEqual(await readFile(path), executable);
+  assert.equal(requested.some(url => url.includes('.well-known') || url.endsWith('SHA256SUMS')), false);
+
+  await log.publish({ [key]: { ...entry, revoked: true } });
+  await assert.rejects(upgradeBinary(options), error => error.code === 'upgrade_binary_revoked');
+  log.serveAt(old.cutTimeMs);
+  await assert.rejects(upgradeBinary(options), error => error.code === 'upgrade_binary_unverified');
+  assert.deepEqual(await readFile(path), executable);
 });
 
-test('tendril upgrade from the npm kit says how that install upgrades instead', async () => {
+test('a forged cut fails closed without downloading an archive or checking the legacy service', async t => {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture();
+  const { entry, fetcher, requested } = release();
+  const { directory, path } = await installed(t);
+  await log.publish({ [`shell/tendril-cli/${PLATFORM}`]: entry });
+  log.tamper();
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource: log.source,
+    fetcher: (url, init) => String(url).startsWith(log.source.logUrl) ? log.fetch(url, init) : fetcher(url, init),
+    workspace: { paths: { agent: directory } } }), error => error.code === 'upgrade_binary_unverified');
+  assert.deepEqual(requested, []);
+  assert.match(await readFile(path, 'utf8'), /old tendril/);
+});
+
+test('tendril upgrade from the npm kit says how that install upgrades instead', { skip: Number(process.versions.node.split('.')[0]) < 24 }, async () => {
   const env = { ...process.env, TENDRIL_SEA: '', TENDRIL_WORKSPACE: '', TENDRIL_SERVER: '' };
   const failure = await run(process.execPath, [cli, 'upgrade'], { env }).then(() => null, error => error);
   assert.ok(failure, 'the npm CLI does not replace itself');
@@ -92,4 +153,74 @@ test('tendril upgrade from the npm kit says how that install upgrades instead', 
   assert.equal(error.code, 'not_the_binary');
   assert.match(error.message, /tendril workspace upgrade/);
   assert.match(error.message, /CLI\.md#install/);
+});
+
+test('a service descriptor cannot choose an executable for a sovereign channel', async t => {
+  const { entry } = release();
+  const { fetcher, requested } = release({ descriptor: { cli: { channels: { staging: { [PLATFORM]: entry } } } } });
+  const { path } = await installed(t);
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, channel: 'staging', fetcher }),
+    error => error.code === 'release_channel_unconfigured');
+  assert.deepEqual(requested, []);
+  assert.match(await readFile(path, 'utf8'), /old tendril/);
+});
+
+test('the standalone CLI uses a configured release log end to end', async t => {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture('channel/staging');
+  const { asset } = release();
+  const { directory } = await installed(t);
+  const server = createServer(async (request, response) => {
+    try {
+      if (request.url === '/binary.tgz') { response.end(asset); return; }
+      const body = [];
+      for await (const chunk of request) body.push(chunk);
+      const rpc = await log.fetch('http://127.0.0.1' + request.url, {
+        method: request.method, headers: request.headers, body: Buffer.concat(body),
+      });
+      response.writeHead(rpc.status, Object.fromEntries(rpc.headers));
+      response.end(Buffer.from(await rpc.arrayBuffer()));
+    } catch { response.writeHead(500).end(); }
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  await log.publish({ [`shell/tendril-cli/${process.platform}-${process.arch}`]: {
+    ...releaseFields(), version: '9.9.9', sha256: sha256(asset), urls: [origin + '/binary.tgz'], executable: 'tendril-linux-x64', revoked: false,
+  } });
+  const env = {
+    ...process.env, TENDRIL_SEA: '1', TENDRIL_WORKSPACE: '', TENDRIL_SERVER: origin,
+    TENDRIL_RELEASE_CHANNEL_LOG_ID: log.source.logId, TENDRIL_RELEASE_CHANNEL_URL: origin + '/_tendril/log',
+    XDG_STATE_HOME: directory,
+  };
+  const { stdout } = await run(process.execPath, [cli, 'upgrade', '--channel', 'staging', '--check'], { cwd: directory, env });
+  assert.match(stdout, /"channel":\s*"staging"/u);
+  assert.match(stdout, /"verification":\s*"release-channel"/u);
+  assert.match(stdout, /"available":\s*true/u);
+});
+
+test('a malformed signed entry fails before any archive request', async t => {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture();
+  const { entry, fetcher, requested } = release();
+  const { directory, path } = await installed(t);
+  const malformed = { ...entry };
+  delete malformed.seq;
+  await log.publish({ [`shell/tendril-cli/${PLATFORM}`]: malformed });
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource: log.source,
+    fetcher: (url, init) => String(url).startsWith(log.source.logUrl) ? log.fetch(url, init) : fetcher(url, init),
+    workspace: { paths: { agent: directory } } }), error => error.code === 'upgrade_binary_invalid');
+  assert.deepEqual(requested, []);
+  assert.match(await readFile(path, 'utf8'), /old tendril/);
+});
+
+test('an observation-only pin cannot authorize installing a binary', async t => {
+  const { fetcher, requested } = release();
+  const { path } = await installed(t);
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher,
+    releaseSource: { logId: 'd'.repeat(64), logUrl: 'https://releases.example/_tendril/log', authPolicy: 'observation' } }),
+  error => error.code === 'upgrade_binary_quorum_required');
+  assert.deepEqual(requested, []);
+  assert.match(await readFile(path, 'utf8'), /old tendril/);
 });

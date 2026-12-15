@@ -62,6 +62,8 @@ export interface StoredBroadcastRecord extends SignedBroadcast {
 
 export interface BroadcastListResponse {
   issuer: string;
+  /** This feed covers host notices and bundled changelog entries. Release channel advisories are verified separately. */
+  scope?: 'host-local';
   keys: BroadcastPublicKey[];
   latest_seq: number;
   etag: string;
@@ -446,7 +448,7 @@ export async function listActiveBroadcasts(env: Env, options: {
   await syncReleaseBroadcasts(env);
   const { issuer, keys } = await publicBroadcastKeys(env);
   if (!env.ACCOUNTS) {
-    return { issuer, keys, latest_seq: 0, etag: '"bc-empty"', broadcasts: [] };
+    return { issuer, scope: 'host-local', keys, latest_seq: 0, etag: '"bc-empty"', broadcasts: [] };
   }
   const now = Date.now();
   const cursor = options.since !== undefined;
@@ -495,6 +497,7 @@ export async function listActiveBroadcasts(env: Env, options: {
   }));
   return {
     issuer,
+    scope: 'host-local',
     keys,
     latest_seq: latestSeq,
     etag: `"bc-${fingerprint.slice(0, 20)}"`,

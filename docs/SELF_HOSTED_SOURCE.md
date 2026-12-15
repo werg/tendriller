@@ -100,6 +100,51 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 - **Commit-based publishing:** `tendril source publish <slug>` builds directly from the verified Git commit in `source` (and refuses dirty checkouts unless `--from-dir` is explicitly passed), ensuring the published `treeRoot` matches a committed SHA.
 - **Conflict recovery:** If another device's push to the same branch is ordered first, your commits stay under `refs/conflicts/<branch>/<opId>`. Clones and checkouts automatically configure `+refs/conflicts/*:refs/remotes/origin/conflicts/*`, so `git fetch` brings conflict refs right into `origin/conflicts/<branch>/<opId>` for `git merge` or `git cherry-pick`.
 
+### Release proposals and staging
+
+Use `tendril::chronolog://<logId>` with Git to select an attached source log by identity.
+For public reads use `tendril::chronolog+https://<host>/<logId>`. The helper checks
+the log ID before using the repository.
+
+- `git push -o propose origin main` updates the source branch and writes `refs/proposals/main` for review. The published page stays unchanged.
+- On a release log with co-located source, registry and releases, commit
+  `.chronolog/release.json` with `format` set to `chronolog-release-manifest/v1`
+  and an `entries` array of 1–128 artifacts. Give each a unique key, a version and
+  the content references its consumer requires. Run `git push -o stage=staging origin main`.
+  Staging uses the file from the pushed commit. Put all referenced content on the
+  release log first. The source push and staging are separate transactions. A failed
+  stage can leave the source branch advanced. Production requires approval of that exact candidate.
+- Use `-o publish` separately to publish a page. This helper rejects `-o ci` because
+  it has no configured build runner.
+
+### Consuming a signed release
+
+Obtain the release log ID independently from its administrator. Set
+`TENDRIL_RELEASE_CHANNEL_LOG_ID` to that 64-character lowercase hex ID and
+`TENDRIL_RELEASE_CHANNEL_URL` to the full HTTPS RPC endpoint ending in `/_tendril/log`.
+The corresponding workspace setting is `releaseChannel: { logId, logUrl }`.
+Use `tendril upgrade --check` in the standalone binary to inspect production, or
+`tendril upgrade --channel staging --check` to inspect staging. Check the reported
+verification method before applying the upgrade without `--check`. The client checks
+the download against the signed `shell/tendril-cli/<platform>` digest. With no pin,
+production uses the service release. A failed configured pin stops the upgrade.
+Workspace kit upgrades still check the kit composition and package archives separately.
+Online status refreshes advisory entries. Offline status uses the cached entries.
+
+A page creator can pass `track: { sourceLogId, keys: ['std/notes'] }` to
+`openLogPage`. The page records the rule as `main` at creation. Reopening with
+different options cannot change that rule. A device running the follower calls
+`await pool.connectTrack(page.app, 'main', { host })` on a Chronolog
+`ChannelFollowerPool` with the source log service. Call `connection.release()` on
+the returned connection before closing the page. A private target also needs
+the corresponding private epoch. Omit the rule to keep updates manual.
+
+For Home bundles configure `OFFICIAL_RELEASE_CHANNEL_LOG_ID` and
+`OFFICIAL_RELEASE_CHANNEL_LOG_URL` on the host. The default stream is
+`channel/production` and the entry is `template/home`. A sandbox can use
+`prepareTendrillerSdkPackage(cas, { releaseChannel: { logId, logUrl } })`
+to fetch the pinned `pkg/tendriller-sdk` package.
+
 ### Portable builds
 
 For a declarative page with a conventional `page.mjs`, `page.ts`, `page.tsx` or `page.jsx` entry, a `worker.mjs` or `domain.mjs`, and no custom build or publish script, `tendril page build` defaults to Oxc Wasm on an isolated computer. Public `source publish` and local MCP `page_build` use the same compiler. Both the page and its Worker import the host SDK from `/_tendril/sdk/`. The output pins the import map. The host supplies the referenced modules.

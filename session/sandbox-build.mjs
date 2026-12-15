@@ -12,6 +12,7 @@
  */
 
 import { preparePublication, publishPageRelease } from './publication.mjs';
+import { connectReleaseChannel, normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.mjs';
 import {
   DEFAULT_SDK_IMPORTMAP_PATH,
   inspectPageAstOnSandbox,
@@ -28,9 +29,9 @@ const encoder = new TextEncoder();
  * Default shared runtime importmap pointing bare Tendriller/Chronolog specifiers at Tendriller's
  * pre-bundled `/_tendril/sdk/*` runtime chunks so page builds only compile user code (~1–50 KB).
  */
-export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImports = {} } = {}) {
+export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImports = {}, integrity = null, sdkTreeRoot = null } = {}) {
   const b = String(baseUrl).replace(/\/+$/u, '');
-  return {
+  const map = {
     imports: {
       '@tendriller/core': `${b}/core.mjs`,
       '@tendriller/core/browser-owner': `${b}/core-browser-owner.mjs`,
@@ -73,6 +74,13 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
       ...extraImports,
     },
   };
+  if (integrity && typeof integrity === 'object' && Object.keys(integrity).length > 0) {
+    map.integrity = { ...integrity };
+  }
+  if (typeof sdkTreeRoot === 'string' && sdkTreeRoot.startsWith('cas:sha256-')) {
+    map.sdkTreeRoot = sdkTreeRoot;
+  }
+  return map;
 }
 
 // Prepare content separately so provisioning can install all missing packages in one fact.
@@ -140,35 +148,172 @@ export async function installSandboxBuilder(session, {
   return { installed: true, alreadyPresent: false, topic, pkgName, ref: pkgRef };
 }
 
+async function sriSha256(bytes) {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+  let binary = '';
+  for (let i = 0; i < digest.length; i++) binary += String.fromCharCode(digest[i]);
+  return `sha256-${globalThis.btoa(binary)}`;
+}
+
+const sdkFailure = (code, message) => Object.assign(new Error(message), { code });
+const SDK_FILE = /^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*$/u;
+
+async function sdkIntegrity(files, baseUrl) {
+  const values = {};
+  for (const [path, bytes] of Object.entries(files).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    if (!SDK_FILE.test(path)) throw sdkFailure('SDK_FILE_INVALID', `Invalid SDK file path ${path}.`);
+    values[`${baseUrl}/${path}`] = await sriSha256(bytes);
+  }
+  return values;
+}
+
+function sdkBaseUrl(value) {
+  const base = String(value).replace(/\/+$/u, '');
+  if (!/^\/(?!\/)[A-Za-z0-9_.\/-]+$/u.test(base) || base.split('/').some(part => part === '..' || part === '.')) {
+    throw sdkFailure('SDK_ORIGIN_INVALID', 'The SDK base URL must be a root-relative asset path.');
+  }
+  return base;
+}
+
+function checkSdkIntegrity(imports, given, hashes) {
+  if (!imports || typeof imports !== 'object' || Array.isArray(imports) || !Object.keys(imports).length ||
+      (given && Object.entries(given).some(([url, sri]) => sri !== hashes[url])) ||
+      Object.values(imports).some(url => typeof url !== 'string' || typeof hashes[url] !== 'string')) {
+    throw sdkFailure('SDK_INTEGRITY_MISMATCH', 'The SDK import map or integrity values do not match the pinned files.');
+  }
+}
+
 export async function prepareTendrillerSdkPackage(cas, {
   pkgName = 'tendriller-sdk',
   version = '0.3.0',
   baseUrl = '/_tendril/sdk',
   imports = null,
+  integrity = null,
+  sdkTreeRoot = null,
   extraImports = {},
   extraFiles = {},
+  releaseChannel = null,
+  releaseKey = 'pkg/tendriller-sdk',
+  fetcher = globalThis.fetch,
+  signal,
+  store,
 } = {}) {
+  if (releaseChannel) return prepareTrackedSdkPackage(cas, { releaseChannel, releaseKey, fetcher, signal, store });
   const { putPackageDag, putTreeDag } = await import('@chronolog/peer-session/kernel');
-  const importmap = imports ? { imports } : defaultRuntimeImportmap({ baseUrl, extraImports });
-  const rawFiles = {
-    'importmap.json': encoder.encode(JSON.stringify(importmap, null, 2)),
-  };
-  for (const [rel, val] of Object.entries(extraFiles)) {
-    rawFiles[rel] = val instanceof Uint8Array ? val : encoder.encode(String(val));
+  const rawFiles = {};
+  const files = Object.fromEntries(Object.entries(extraFiles).map(([path, value]) => [
+    path, value instanceof Uint8Array ? value : encoder.encode(String(value)),
+  ]));
+  const map = imports ? { imports } : defaultRuntimeImportmap({ baseUrl, extraImports });
+  let verifiedTreeRoot = null;
+  if (Object.keys(files).length) {
+    const base = sdkBaseUrl(baseUrl);
+    const hashes = await sdkIntegrity(files, base);
+    checkSdkIntegrity(map.imports, integrity, hashes);
+    verifiedTreeRoot = (await putTreeDag(cas, files, 'public')).ref;
+    if (sdkTreeRoot !== null && sdkTreeRoot !== verifiedTreeRoot) {
+      throw sdkFailure('SDK_TREE_MISMATCH', 'The SDK files differ from the pinned tree.');
+    }
+    Object.assign(map, { integrity: hashes, sdkTreeRoot: verifiedTreeRoot });
+    rawFiles['manifest.json'] = encoder.encode(JSON.stringify({
+      format: 'chronolog-sdk-tree/v1', treeRoot: verifiedTreeRoot, baseUrl: base, importMap: map.imports, integrity: hashes,
+    }));
+    for (const [path, bytes] of Object.entries(files)) rawFiles['sdk/' + path] = bytes;
+  } else if (sdkTreeRoot !== null || integrity !== null) {
+    throw sdkFailure('SDK_FILES_REQUIRED', 'Provide SDK files to verify a tree or integrity pin.');
   }
+  const mapText = JSON.stringify(map, null, 2);
+  rawFiles['importmap.json'] = encoder.encode(mapText);
   const libTree = await putTreeDag(cas, rawFiles, 'public');
+  const manifestRef = libTree.tree.entries['manifest.json'] ?? null;
   const pkg = await putPackageDag(cas, {
     name: `@tendriller/${pkgName}`,
     version,
     runtime: 'wasi-proc-v3',
     exports: { '.': 'importmap.json' },
-    files: { 'importmap.json': JSON.stringify(importmap, null, 2) },
+    files: { 'importmap.json': mapText },
     tool: {
       libRoot: libTree.ref,
-      description: 'Pre-bundled Tendriller runtime importmap and SDK metadata in CAS',
+      description: verifiedTreeRoot ? 'Tendriller runtime modules, import map and integrity pins' : 'Tendriller served runtime import map',
     },
   }, 'public');
-  return { ref: pkg.ref, libRoot: libTree.ref, importmap };
+  return { ref: pkg.ref, libRoot: libTree.ref, sdkTreeRoot: verifiedTreeRoot, manifestRef, importmap: map };
+}
+
+async function prepareTrackedSdkPackage(cas, { releaseChannel, releaseKey, fetcher, signal, store }) {
+  const source = normalizeReleaseChannelSource(releaseChannel);
+  const { entry } = await readVerifiedReleaseEntry(source, { key: releaseKey, fetcher, signal, store });
+  if (entry.revoked || !entry.pkgRef) throw sdkFailure('SDK_RELEASE_UNAVAILABLE', 'The signed release entry has no active SDK package.');
+  const host = await connectReleaseChannel(source, { fetcher, signal });
+  const { ContentAddressedStore, MemoryBytesStore, parseCasRef, decodePackageNode, decodeTreeNode, readBlobDag, putTreeDag } =
+    await import('@chronolog/peer-session/kernel');
+  const staged = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const pkgHash = parseCasRef(entry.pkgRef);
+  // Accept only hash-verified public nodes reached from the signed package. Keep partial downloads
+  // outside the destination's CAS so a rejected SDK never becomes an installed dependency.
+  const queue = new Set([pkgHash]);
+  const seen = new Set();
+  let total = 0;
+  while (queue.size) {
+    signal?.throwIfAborted();
+    if (queue.size + seen.size > 32768) throw sdkFailure('SDK_SIZE_LIMIT', 'The SDK package contains too many CAS nodes.');
+    const hashes = [...queue].slice(0, 64);
+    const wanted = new Set(hashes);
+    const { nodes } = await host.getContent(source.logId, hashes);
+    const accepted = [];
+    for (const node of nodes) {
+      if (node.partition !== 'public' || !wanted.delete(node.hash)) continue;
+      total += node.encoded.length;
+      accepted.push({ hash: node.hash, bytes: node.encoded, partition: 'public' });
+    }
+    if (total > 64 * 1024 * 1024) throw sdkFailure('SDK_SIZE_LIMIT', 'The SDK package exceeds the download limit.');
+    if (!accepted.length) throw sdkFailure('SDK_CONTENT_MISSING', 'The release log did not provide the pinned SDK content.');
+    await staged.putManyVerified(accepted);
+    for (const { hash } of accepted) {
+      queue.delete(hash);
+      seen.add(hash);
+      const content = await staged.get(hash, 'public');
+      for (const link of content.links) if (!seen.has(link)) queue.add(link);
+    }
+  }
+  const pkg = decodePackageNode((await staged.get(pkgHash, 'public')).bytes);
+  const libRoot = pkg.tool?.libRoot;
+  if (pkg.name !== '@tendriller/tendriller-sdk' || pkg.runtime !== 'wasi-proc-v3' || !libRoot || (entry.libRoot && entry.libRoot !== libRoot)) {
+    throw sdkFailure('SDK_PACKAGE_INVALID', 'The verified release does not name a Tendriller SDK package.');
+  }
+  const lib = decodeTreeNode((await staged.get(parseCasRef(libRoot), 'public')).bytes);
+  const manifestRef = lib.entries['manifest.json'];
+  const mapRef = lib.entries['importmap.json'];
+  if (!manifestRef || !mapRef || pkg.files['importmap.json'] !== mapRef) {
+    throw sdkFailure('SDK_PACKAGE_INVALID', 'The SDK must package both its runtime manifest and import map.');
+  }
+  const readFile = ref => readBlobDag(staged, parseCasRef(ref), 'public', { maxBytes: 32 * 1024 * 1024 });
+  const decode = new TextDecoder('utf-8', { fatal: true });
+  const manifest = JSON.parse(decode.decode(await readFile(manifestRef)));
+  const importmap = JSON.parse(decode.decode(await readFile(mapRef)));
+  if (manifest.format !== 'chronolog-sdk-tree/v1' || importmap.sdkTreeRoot !== manifest.treeRoot ||
+      JSON.stringify(importmap.imports) !== JSON.stringify(manifest.importMap)) {
+    throw sdkFailure('SDK_PACKAGE_INVALID', 'The SDK import map does not match the packaged manifest.');
+  }
+  const files = Object.fromEntries(await Promise.all(Object.entries(lib.entries)
+    .filter(([path]) => path.startsWith('sdk/'))
+    .map(async ([path, ref]) => [path.slice(4), await readFile(ref)])));
+  const hashes = await sdkIntegrity(files, sdkBaseUrl(manifest.baseUrl));
+  checkSdkIntegrity(importmap.imports, importmap.integrity, hashes);
+  if (!importmap.integrity || Object.keys(importmap.integrity).length !== Object.keys(hashes).length ||
+      !manifest.integrity || Object.keys(manifest.integrity).length !== Object.keys(hashes).length) {
+    throw sdkFailure('SDK_INTEGRITY_MISMATCH', 'The SDK import map must cover every immutable module.');
+  }
+  checkSdkIntegrity(manifest.importMap, manifest.integrity, hashes);
+  const { ref: sdkTreeRoot } = await putTreeDag(staged, files, 'public');
+  if (sdkTreeRoot !== manifest.treeRoot) throw sdkFailure('SDK_TREE_MISMATCH', 'The package files do not match its SDK tree.');
+  const nodes = await staged.collectSubgraph([pkgHash, parseCasRef(sdkTreeRoot)], {
+    allowedPartition: 'public', maxBytes: 64 * 1024 * 1024, maxNodes: 32768,
+  });
+  seen.add(parseCasRef(sdkTreeRoot));
+  if (nodes.length !== seen.size) throw sdkFailure('SDK_SIZE_LIMIT', 'The verified SDK exceeds the stored closure limit.');
+  await cas.putManyVerified(nodes);
+  return { ref: entry.pkgRef, libRoot, sdkTreeRoot, manifestRef, importmap };
 }
 
 /**

@@ -53,11 +53,14 @@ export interface PageManifest {
     readonly url: string;
     readonly logId?: string;
     readonly manifestHash?: string;
+    readonly kind?: 'home-bundle' | 'tendril';
+    readonly releaseKey?: string;
+    readonly releaseChannel?: Record<string, unknown>;
     readonly branch?: string;
     readonly baseCommitSha?: string | null;
     readonly baseReleaseRev?: number | null;
     readonly baseTreeRoot?: string | null;
-    readonly policy?: 'prompt' | 'auto-ff' | 'manual';
+    readonly policy?: 'auto' | 'prompt' | 'auto-ff' | 'manual';
     readonly trustedSigners?: readonly string[];
   };
 }
@@ -211,11 +214,14 @@ export interface SourceRepo {
     readonly url: string;
     readonly logId?: string;
     readonly manifestHash?: string;
+    readonly kind?: 'home-bundle' | 'tendril';
+    readonly releaseKey?: string;
+    readonly releaseChannel?: Record<string, unknown>;
     readonly branch: string;
     readonly baseCommitSha: string | null;
     readonly baseReleaseRev: number | null;
     readonly baseTreeRoot: string | null;
-    readonly policy: 'prompt' | 'auto-ff' | 'manual';
+    readonly policy: 'auto' | 'prompt' | 'auto-ff' | 'manual';
     readonly trustedSigners?: readonly string[];
   } | null>;
   isAncestor(ancestorSha: string, descendantSha: string, options?: { readonly maxDepth?: number }): Promise<boolean>;

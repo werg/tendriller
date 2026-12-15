@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-15-release-channels"></a>
+
+### 2026-12-15 · [Feature] Pinned release channels for upgrades, advisories and templates
+
+Core `0.3.0-rc.17` · Slug `2026-12-15-release-channels` · Changelog only
+
+A workspace can pin a Chronolog release log to verify CLI downloads and receive signed upgrade advisories. Page creators can pin a release source when creating a page.
+
+Set TENDRIL_RELEASE_CHANNEL_LOG_ID and TENDRIL_RELEASE_CHANNEL_URL together and run `tendril upgrade --check` in the standalone CLI. Production is the default stream. A configured channel must verify before the binary can change. Git users can push a proposal with `-o propose` or stage a committed release manifest with `-o stage=staging`.
+
+Reference: [/docs/SELF_HOSTED_SOURCE.md](https://tendriller.dev/docs/SELF_HOSTED_SOURCE.md)
+
 <a id="2026-12-14-tendril-binary-first"></a>
 
 ### 2026-12-14 · [Breaking] The tendril CLI is one binary with a verified one-command install; Node 22 is no longer supported

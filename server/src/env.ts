@@ -101,6 +101,12 @@ export interface Env {
   OFFICIAL_HOME_TEMPLATE_URL?: string;
   /** Optional 64-hex pinned logId of the canonical public Home Template Tendril. */
   OFFICIAL_HOME_TEMPLATE_LOG_ID?: string;
+  /** Optional explicit pin for the log that signs official Home bundle upgrades. */
+  OFFICIAL_RELEASE_CHANNEL_LOG_ID?: string;
+  /** Public RPC endpoint of the pinned release log. */
+  OFFICIAL_RELEASE_CHANNEL_LOG_URL?: string;
+  /** Optional exported stream, default channel/production. */
+  OFFICIAL_RELEASE_CHANNEL_VIEW?: string;
   /** Optional Polar API base URL override for testing/proxies. */
   POLAR_API_BASE?: string;
   /** JSON map of Polar product IDs: `{ pro_month, pro_year, team_month, team_year }`. */

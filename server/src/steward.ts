@@ -1,3 +1,4 @@
+import { normalizeReleaseChannelSource } from '../../contract/release-channel.mjs';
 import { HOME_SETUP_FORMAT, HOME_SETUP_KEY, type HomeSetup } from '../../contract/home-setup.mjs';
 /**
  * Home provisioning: reserve Personal or Organization Home setup shells with zero local CLI
@@ -79,6 +80,18 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const hostKey = hostAttestationKey(t.env);
   if (!hostKey) throw new HttpError(503, 'attestation_unconfigured');
 
+  const channelId = t.env.OFFICIAL_RELEASE_CHANNEL_LOG_ID?.trim();
+  const channelUrl = t.env.OFFICIAL_RELEASE_CHANNEL_LOG_URL?.trim();
+  const channelView = t.env.OFFICIAL_RELEASE_CHANNEL_VIEW?.trim();
+  let releaseChannel = null;
+  if (channelId || channelUrl || channelView) {
+    try {
+      releaseChannel = normalizeReleaseChannelSource({ logId: channelId, logUrl: channelUrl, viewName: channelView });
+    } catch {
+      throw new HttpError(503, 'release_channel_unconfigured', 'Official release channels require a valid pinned log ID and RPC URL.');
+    }
+  }
+
   // 1. Read compiled Home bundle directly from t.env.ASSETS inside the DO (raw binary, zero base64).
   const baseOrigin = publicBase(t.env);
   const manifestBytes = await readAssetBytes(t.env, baseOrigin, '/_tendril/home-bundle/manifest.json');
@@ -128,6 +141,7 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
         name: 'official-home',
         kind: 'home-bundle',
         url: `${baseOrigin}/_tendril/home-bundle/manifest.json`,
+        ...(releaseChannel ? { releaseChannel, releaseKey: 'template/home' } : {}),
         ...(manifest.version ? { version: manifest.version } : {}),
         ...(manifest.sourceCommit ? { sourceCommit: manifest.sourceCommit } : {}),
         ...(manifest.bundleHash ? { bundleHash: manifest.bundleHash } : {}),

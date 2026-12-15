@@ -8,6 +8,8 @@ export interface PublicSourceSession {
 
 /** A public page's Git source, read without signing in: the read-only session `createSourceRepo` reads through. */
 export declare function openPublicSource(pageUrl: string, options?: {
+  /** Skip page discovery and open this exact log ID through the supplied page's log route. */
+  readonly logId?: string;
   readonly fetch?: typeof fetch;
   readonly store?: unknown;
   readonly sandbox?: unknown;
