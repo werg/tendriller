@@ -177,6 +177,64 @@ async function kitContentParts(cas, root) {
   return JSON.parse(new TextDecoder().decode(node.bytes)).parts;
 }
 
+test('the fill sends the builds an OS image pins as roots of their own and the wait requires them; an image without builds fills as before', async () => {
+  const { fillHostImages, waitForHostImages } = await import('../fill-shared-images.mjs');
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const { root, nodes } = await image(cas);
+  // Two builds the image's packages pin: blobs over a chunk each, linked by no node of the image
+  const builds = [], buildNodes = [];
+  for (const i of [0, 1]) {
+    const chunk = await cas.put(utf8(`build ${i} chunk`), [], 'public');
+    buildNodes.push(chunk);
+    builds.push(await cas.put(utf8(`build ${i}`), [chunk], 'public'));
+  }
+  for (const build of [...builds, ...buildNodes]) assert.ok(!nodes.has(build));
+  /** The host's routes over `fakeHost`. */
+  const routes = (host, admitted) => async (url, { method = 'GET', body } = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/_tendril/shared/roots') return Response.json({ images: admitted });
+    if (method === 'GET') {
+      const listed = (await host.request('/shared-images')).images.find(entry => path.endsWith(entry.root));
+      return Response.json({ state: listed?.state ?? 'filling' });
+    }
+    const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const frames = [];
+    for (let at = 0; at < body.byteLength;) {
+      const length = view.getUint32(at + 32);
+      frames.push({ hash: Buffer.from(body.subarray(at, at + 32)).toString('hex'), bytes: Buffer.from(body.subarray(at + 36, at + 36 + length)).toString('base64') });
+      at += 36 + length;
+    }
+    return Response.json(await host.request(path.replace('/_tendril/shared/roots/', '/shared-images/'), { method: 'POST', body: { nodes: frames } }));
+  };
+  const profile = extra => async ({ exceptions }) => exceptions === undefined ? { cas, ref: `cas:sha256-${root}`, ...extra } : null;
+  const admitted = [root, ...builds];
+  const timing = { now: () => 0, sleep: async () => {}, boundMs: 0 };
+
+  // A release that admits the image and its builds: each build is filled, whole, as its own root
+  const host = fakeHost({ admitted, answerNodes: 1024 });
+  const result = await fillHostImages('https://host.test', { fetch: routes(host, admitted), osImage: profile({ builds }) });
+  assert.deepEqual(result.filled.map(f => f.root), admitted, 'each build is filled as its own root');
+  assert.deepEqual(result.missing, []);
+  for (const hash of [...builds, ...buildNodes]) assert.ok(host.held.get(hash) instanceof Uint8Array, `the host holds ${hash}`);
+  assert.deepEqual((await waitForHostImages('https://host.test', { fetch: routes(host, admitted), ...timing })).images, admitted);
+
+  // An older wasm-os names no builds: the image is filled as before, nothing else is sent, and the
+  // wait, which requires every admitted root, names the builds the host still lacks
+  const older = fakeHost({ admitted, answerNodes: 1024 });
+  const before = await fillHostImages('https://host.test', { fetch: routes(older, admitted), osImage: profile({}) });
+  assert.deepEqual(before.filled.map(f => f.root), [root]);
+  assert.deepEqual(before.missing, builds);
+  for (const hash of builds) assert.ok(!(older.held.get(hash) instanceof Uint8Array));
+  await assert.rejects(waitForHostImages('https://host.test', { fetch: routes(older, admitted), ...timing }),
+    error => error.code === 'SHARED_IMAGES_INCOMPLETE' && builds.every(build => build in error.last));
+
+  // A release that admits no builds: an image naming builds fills only what the host admits
+  const plain = fakeHost({ admitted: [root], answerNodes: 1024 });
+  const only = await fillHostImages('https://host.test', { fetch: routes(plain, [root]), osImage: profile({ builds }) });
+  assert.deepEqual(only.filled.map(f => f.root), [root]);
+  assert.deepEqual(plain.requests.filter(r => r.method === 'POST' && !r.path.endsWith(root)), []);
+});
+
 test('a fill call the host answers busy or restarting is sent again after the host\'s Retry-After; a refusal fails at once', async () => {
   const { fillSharedImage } = await import('../fill-shared-images.mjs');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });

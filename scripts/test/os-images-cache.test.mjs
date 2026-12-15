@@ -62,8 +62,10 @@ test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, 
 
     let computed = 0;
     const compute = roots => async () => { computed++; return roots; };
-    const first = { osImages: ['a1'.repeat(32), 'b1'.repeat(32)], kitContent: ['c1'.repeat(32)] };
+    // The builds the images pin are roots of the release too; a wasm-os that names none gives none
+    const first = { osImages: ['a1'.repeat(32), 'b1'.repeat(32)], kitContent: ['c1'.repeat(32)], osImageBuilds: ['d1'.repeat(32)] };
     const second = { osImages: ['a2'.repeat(32), 'b2'.repeat(32)], kitContent: ['c1'.repeat(32)] };
+    const secondRoots = { ...second, osImageBuilds: [] };
 
     install('version one');
     assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(first) }), first);
@@ -74,9 +76,9 @@ test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, 
     const size = statSync(tarball).size;
     install('version two');
     assert.ok(Math.abs(statSync(tarball).size - size) < 64);
-    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(second) }), second, 'new image contents compute new roots');
+    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(second) }), secondRoots, 'new image contents compute new roots');
     assert.equal(computed, 2);
-    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(first) }), second);
+    assert.deepEqual(await releaseSharedRoots(directory, { compute: compute(first) }), secondRoots);
     assert.equal(computed, 2);
   } finally {
     if (saved === undefined) delete process.env.TENDRIL_SANDBOX_ROOT; else process.env.TENDRIL_SANDBOX_ROOT = saved;

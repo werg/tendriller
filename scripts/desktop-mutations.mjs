@@ -31,6 +31,11 @@ const refusals = 'docs/tutorial/templates/desktop/refused-writes.mjs', refusalsT
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
+  // The builds an OS image pins are outside its closure: the fill sends each as a root of its own
+  ['scripts/test/shared-os-image.test.mjs', 'the fill sends the builds an OS image pins as roots of their own and the wait requires them; an image without builds fills as before',
+    'scripts/fill-shared-images.mjs', [
+      ['    for (const build of image.builds ?? []) {', '    for (const build of []) {', 'each build is filled as its own root'],
+    ]],
   [windowCloseTest, 'a process another window still shows, or one that no longer runs, does not end with the window', windowClose, [
     ['  const ends = Boolean(win.pid) && running(procOf(win)) &&', '  const ends = Boolean(win.pid) &&', 'a process that ended is not signalled'],
     ['w.pid === win.pid && w.isLocal === win.isLocal);', 'w.pid === win.pid);', 'a private window never keeps a shared process alive'],
@@ -205,8 +210,9 @@ export const sites = [
       'a journal line keeps the fact id of its run'],
   ]],
 ];
-export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs'];
-const EXPECTED = 60;
+export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
+  'scripts/fill-shared-images.mjs', 'scripts/lib'];
+const EXPECTED = 61;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
