@@ -29,6 +29,7 @@ import { showInvite } from './invite.mjs';
 import { offerSeat } from './seat-invites.mjs';
 import './games-tour.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from './observed-window.mjs';
+import { followRefusals, mountRefusals, refusalLog, refusalWords } from './refused-writes.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
@@ -629,6 +630,8 @@ const boot = async () => {
   // Shared app windows this visitor chose to open here (a tab, Open, a link), kept across reloads.
   // Others show their latest signed step without loading the app (observed-window.mjs).
   const openedHere = rememberedOpens({ storage: () => processStorage?.storage ?? null, viewer: () => session?.publicKeyHex ?? null });
+  const refusals = refusalLog();
+  mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
   const partHere = win => partOfWindow(win, { opened: openedHere,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
@@ -1417,10 +1420,10 @@ const boot = async () => {
             try {
               await run();
             } catch (error) {
-              const reason = error?.message ?? String(error);
-              forkNotice.textContent = reason.includes('proc:fork_denied')
-                ? 'Ask the page owner for writer access to fork this app.'
-                : reason;
+              // A refusal in plain words (the OS's, or the page service's: refused-writes.mjs)
+              const plain = friendlyError(error);
+              const service = /^[A-Za-z_:]+$/u.test(error?.message ?? '') ? refusalWords(error.message) : null;
+              forkNotice.textContent = plain ? `${plain.title} ${plain.next}` : service ? `${service.title} ${service.next}` : error?.message ?? String(error);
               forkNotice.hidden = false;
             } finally {
               delete forkBtn.dataset.busy;
@@ -2158,7 +2161,8 @@ const boot = async () => {
       onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
     });
     await untilLocalOpen();
-    session = timeTravel.guard(attachment.session);
+    // A write the log refuses, at once or after this device showed it, is told and kept in the tray
+    session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
     ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
