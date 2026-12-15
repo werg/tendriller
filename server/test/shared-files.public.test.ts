@@ -259,3 +259,42 @@ describe('shared publication files', () => {
     } finally { await env.FILES.put(sharedFileKey(hash), copy); }
   });
 });
+
+it('releases publication files in one bounded batch and preserves other pages on retry', async () => {
+  const page = await create(), other = await sibling(page);
+  const hashes = await Promise.all(Array.from({ length: 12 }, async (_, i) => sha(unique('release ' + i))));
+  await env.ACCOUNTS.batch(hashes.flatMap(hash => [
+    env.ACCOUNTS.prepare("INSERT INTO shared_files(hash, size, state, created_at) VALUES (?, 1, 'ready', ?)").bind(hash, Date.now()),
+    env.ACCOUNTS.prepare('INSERT INTO shared_file_refs(hash, page_id) VALUES (?, ?)').bind(hash, page.id),
+  ]));
+  const held = hashes[0]!;
+  await env.ACCOUNTS.prepare('INSERT INTO shared_file_refs(hash, page_id) VALUES (?, ?)').bind(held, other.id).run();
+  const deletes: (string | string[])[] = [];
+  let queries = 0;
+  const measured = { ...env,
+    ACCOUNTS: { prepare(sql: string) { queries++; return env.ACCOUNTS.prepare(sql); } },
+    FILES: { async delete(keys: string | string[]) { deletes.push(keys); } },
+  } as unknown as typeof env;
+  await releasePageFiles(measured, page.id);
+  expect(queries).toBeLessThanOrEqual(4);
+  expect(deletes).toEqual([expect.arrayContaining(hashes.slice(1).map(sharedFileKey))]);
+  expect(deletes[0]).toHaveLength(11);
+  expect(await refs(held)).toEqual([other.id]);
+  expect(await sharedState(held)).toBe('ready');
+  await releasePageFiles(measured, page.id);
+  expect(deletes).toHaveLength(1);
+  for (const hash of hashes.slice(1)) expect(await sharedState(hash)).toBeNull();
+});
+
+it('a failed batch of removed page files stays marked for the sweep', async () => {
+  const page = await create();
+  const file = await inDO(page.id, t => storeContent(t, bytesOf(unique('interruption')), 'text/plain'));
+  const interrupted = { ACCOUNTS: env.ACCOUNTS, FILES: { async delete() { throw Error('interrupted'); } } } as unknown as typeof env;
+  await expect(releasePageFiles(interrupted, page.id)).rejects.toThrow('interrupted');
+  expect(await refs(file.hash)).toEqual([]);
+  expect(await sharedState(file.hash)).toBe('deleting');
+  expect(await takeSharedFile(env, page.id, { hash: file.hash, size: file.size, riskScore: 0 })).toBe('busy');
+  await sweepSharedFiles(env, { now: Date.now() + 86_400_000 });
+  expect(await sharedState(file.hash)).toBeNull();
+  expect(await env.FILES.head(sharedFileKey(file.hash))).toBeNull();
+});

@@ -108,3 +108,18 @@ test('every enumerated fixture source imports only copied sources or public pack
     assert(REVIEW_FIXTURE_FILES.some(([, source]) => source === 'docs/tutorial/shared/helpers/' + helper), helper);
   assert(!REVIEW_FIXTURE_FILES.some(([, source]) => /provisioning/.test(source)), 'no copy-paste provisioning helper ships');
 });
+
+test('after a timed-out page deletion the same page is checked again before agent revocation', async t => {
+  for (const status of [204, 404, 403]) {
+    const calls = [];
+    const errors = await cleanupFixturePage({ project: project(t), origin, creationAttempted: true,
+      fetch: async (url, options) => {
+        assert.equal(options.method, 'DELETE');
+        calls.push(url);
+        if (calls.length === 1) throw new DOMException('lost reply', 'TimeoutError');
+        return new Response(null, { status: calls.length === 2 ? status : 204 });
+      } });
+    assert.deepEqual(calls, [handle.api, handle.api, ...(status === 403 ? [] : [origin + '/api/agent'])]);
+    assert.equal(errors.length, status === 403 ? 1 : 0);
+  }
+});
