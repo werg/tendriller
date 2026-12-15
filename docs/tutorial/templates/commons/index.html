@@ -101,7 +101,7 @@
         </div>
         <form id="build-form">
           <input id="build-dir" placeholder="/mnt/home/you/app" autocomplete="off" spellcheck="false" />
-          <input id="build-branch" value="preview" pattern="[a-z0-9][a-z0-9_-]{0,47}" maxlength="48" style="flex:0 1 9rem" placeholder="preview" />
+          <input id="build-branch" value="preview" pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" style="flex:0 1 9rem" placeholder="preview" />
           <button type="button" id="scaffold-app">Scaffold starter</button>
           <button type="submit" class="primary" id="build-app">Build (Oxc Wasm)</button>
           <button type="button" id="load-shell-preview" hidden>Review shell preview</button>
