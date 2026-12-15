@@ -13,6 +13,7 @@ const words = value => value.toLowerCase().replaceAll('_', ' ');
 export const EXACT = Object.freeze({
   // Newer Chronolog runtime codes (page observations, outbox, ML-DSA, genesis and submit)
   BEFORE_GENESIS: "The write is dated before the page log was created, so the service will not store it. Check this device's clock, then author the write again; it is dated now.",
+  AUTHOR_TIME_BEFORE_BINDING: "The write was given an author time before its topic's program was bound, so it was refused before signing. Leave the time out so the write is dated now, or give a time after the topic's binding, then submit it again.",
   MLDSA65_CONTEXT_LENGTH: 'A signature context was longer than ML-DSA allows (255 bytes). This is a programming error in the caller: pass a shorter context string and sign again.',
   MLDSA65_RANDOMNESS_LENGTH: 'ML-DSA signing was given randomness that is not 32 bytes. This is a programming error in the caller: pass exactly 32 random bytes, or let the library draw them.',
   MLDSA65_SEED_LENGTH: 'An ML-DSA key seed was the wrong length, so no key was made. Restore the key from its original 32-byte seed; a truncated or re-encoded seed cannot be used.',
