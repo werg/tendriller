@@ -114,6 +114,15 @@ export const sites = [
       "const options = { operationId: 'kernel.' + crypto.randomUUID(), authorTimeMs: Date.now(), assumes: Object.entries((await read(mode, expected?.pid ?? args.pid)).reads ?? {}).map(([name, lastOpId]) => ({ topic: name, lastOpId })) };",
       'the run lands though another process got input'],
   ]],
+  // A browser e2e runs only on a dist built clean from the revision it tests (the Desktop e2e's wm17 and wm18 did not)
+  ['scripts/test/dist-provenance.test.mjs', 'a dist built dirty, from an unknown commit, or from a commit whose built files differ, fails naming why', 'scripts/test/browser/dist-provenance.mjs', [
+    ['if (provenance?.dirty !== false) return', 'if (provenance?.dirty === undefined) return', 'a dist built dirty is refused'],
+    ["git('diff', '--name-only', source, '--')", "git('diff', '--name-only', 'HEAD', '--')", 'a built file committed after the build is refused'],
+    ["{ libs.add(path); visit(read(path), posix.dirname(path)); }", "libs.add(path);", 'a change to scripts/lib/files.mjs is refused'],
+  ]],
+  ['scripts/test/dist-provenance.test.mjs', 'the packed host must serve the runtime dist names from server/public, as built or as a link to the build', 'scripts/test/browser/dist-provenance.mjs', [
+    ["if (typeof runtime === 'string' && !existsSync(", "if (typeof runtime === 'string' && !runtime.length && !existsSync(", "a server/public without dist's runtime is refused"],
+  ]],
   // A refusal after the tab showed the input stays on the pill until dismissed
   ['scripts/test/provisional-process.test.mjs', 'input the log refuses after this tab showed it stays on the pill until dismissed, never only a notice that times out',
     'docs/tutorial/shared/helpers/provisional-proc.mjs', [
@@ -259,8 +268,8 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
-  'scripts/fill-shared-images.mjs', 'scripts/lib'];
-const EXPECTED = 74;
+  'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
+const EXPECTED = 78;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
