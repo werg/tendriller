@@ -84,14 +84,29 @@ export function instrument({ expected }) {
  */
 export async function launchBrowser({ certificatePin, port, frontPort, headless = true, launchOptions = fixtureBrowserOptions({ certificatePin, port, frontPort }) }) {
   const child = spawn(process.execPath, [fileURLToPath(new URL('./browser-server.mjs', import.meta.url)), JSON.stringify({ ...launchOptions, headless })],
-    { stdio: ['pipe', 'pipe', 'inherit'] });
+    { stdio: ['pipe', 'pipe', 'pipe'] });
+  // Its stderr is passed on, and its start and end kept for a launch failure's message (Playwright
+  // names the cause first, a crash often last)
+  let stderr = '';
+  child.stderr.on('data', chunk => {
+    process.stderr.write(chunk);
+    stderr += chunk;
+    if (stderr.length > 4000) stderr = stderr.slice(0, 1500) + '\n…\n' + stderr.slice(-1500);
+  });
+  const failure = message => Error(`${message}${stderr.trim() ? `:\n${stderr.trim()}` : ''}`);
   const stop = () => { try { child.stdin.end(); } catch {} };
   let started;
   try {
     started = await new Promise((resolve, reject) => {
       let buffered = '';
-      const timer = setTimeout(() => reject(Error('The browser server did not start within 60 s')), 60_000);
-      child.once('exit', code => { clearTimeout(timer); reject(Error(`The browser server exited (${code}) before it listened`)); });
+      const timer = setTimeout(() => reject(failure('The browser server did not start within 60 s')), 60_000);
+      // Its stderr may still be arriving: read it to the end first
+      child.once('exit', code => {
+        clearTimeout(timer);
+        const exited = () => reject(failure(`The browser server exited (${code}) before it listened`));
+        if (child.stderr.readableEnded) exited();
+        else { child.stderr.once('end', exited); setTimeout(exited, 1_000).unref?.(); }
+      });
       child.stdout.on('data', chunk => {
         buffered += chunk;
         const end = buffered.indexOf('\n');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
-import { collectHostGarbage, launchBrowser, newProfile, throttlePage } from '../bench/browser.mjs';
+import { collectHostGarbage, launchBrowser, newProfile, throttlePage } from '../../bench/browser.mjs';
 
 // The bench measures its own process as the host's memory (hostArrayBuffersAfterGcMiB): the
 // browsers' request bodies must not be kept there. Playwright's server runs in its own process,
@@ -59,4 +59,9 @@ test('the bench keeps no browser request body in its own process; a recording pr
   const pid = browser.serverPid;
   await browser.close();
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('a browser server that cannot launch says why: its own error is in the message', { timeout: 60_000 }, async () => {
+  await assert.rejects(launchBrowser({ launchOptions: { executablePath: '/nonexistent/chrome-for-bench-test' } }),
+    error => /The browser server exited \(1\) before it listened/u.test(error.message) && /nonexistent\/chrome-for-bench-test/u.test(error.message));
 });
