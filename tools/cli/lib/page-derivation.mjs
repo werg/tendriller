@@ -370,16 +370,22 @@ export async function bundledWasmOsModule(specifier, workspaceRoot, sharedDir) {
 
 /**
  * Collect the virtual inputs of a bundle build of `rootDir` (the page folder, or an instance's
- * template folder) in `workspaceRoot`: `{ files, lock }`. Files of `pageDir` map to `page/`,
- * other workspace files to their workspace path, npm files to `node_modules/…`.
+ * template folder) in `workspaceRoot`: `{ files, lock, root, pageSource }`. The page's source
+ * (`rootDir`, wherever it is: the page folder, a workspace or repository template, the kit's
+ * built-in copy) mounts at `page/`, so a template builds to the same bytes under the same names
+ * whether a page copies it (`setup.mjs`, `page eject`) or follows it as an instance (`page new
+ * --template`): esbuild's chunk names hash the virtual paths. Other workspace files map to their
+ * workspace path (an instance's own folder among them), npm files to `node_modules/…`.
+ * `pageSource`: the `page/` files are the page folder's own (committed), not a template's.
  */
 export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDir, entry = 'page.mjs', workerEntry, modules = [], copy = [], sharedDir }) {
-  const root = resolve(workspaceRoot), page = resolve(pageDir);
+  const root = resolve(workspaceRoot), source = resolve(rootDir ?? pageDir);
   const toVirtual = abs => {
+    const fromSource = relative(source, abs);
+    if (!fromSource.startsWith('..') && !isAbsolute(fromSource) && !fromSource.split(sep).includes('node_modules'))
+      return posix.join('page', fromSource.split(sep).join('/'));
     const posixAbs = abs.split(sep).join('/'), npm = posixAbs.lastIndexOf('/node_modules/');
     if (npm >= 0) return posixAbs.slice(npm + 1);
-    const fromPage = relative(page, abs);
-    if (!fromPage.startsWith('..') && !isAbsolute(fromPage)) return posix.join('page', fromPage.split(sep).join('/'));
     const rel = relative(root, abs);
     if (!rel.startsWith('..') && !isAbsolute(rel)) {
       const vpath = rel.split(sep).join('/');
@@ -477,7 +483,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
   for (const module of modules) await esbuild.build({ ...options, splitting: false, entryPoints: { [module.replace(/\.(?:m?js)$/u, '')]: posix.join(vroot, module) } });
   for (const file of ['index.html', ...copy]) files.set(posix.join(vroot, file), new Uint8Array(await readFile(join(resolve(rootDir), file))));
   const sorted = Object.fromEntries(Object.entries(resolutions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-  return { files, root: vroot, lock: { format: PAGE_LOCK_FORMAT, resolutions: sorted } };
+  return { files, root: vroot, pageSource: source === resolve(pageDir), lock: { format: PAGE_LOCK_FORMAT, resolutions: sorted } };
 }
 
 /** A keyed page link's `/s/<key>/` segment: the link is the owner's or a guest's, never public. */
@@ -574,7 +580,9 @@ export async function preparePageBuild({ pageFiles, mode, collect, params }) {
   const collected = await collectPageBuild({ esbuild: await localEsbuild(resolve(collect.workspaceRoot)), ...collect, modules: params.modules ?? [], copy: params.copy ?? [] });
   full.root = collected.root;
   for (const [path, bytes] of collected.files) {
-    if (path.startsWith('page/')) {
+    // The page folder's own files must be committed as read; an instance's template files are
+    // inputs like any other workspace file, recorded in `deps`
+    if (path.startsWith('page/') && collected.pageSource) {
       const committed = files.get(path);
       if (!committed || Buffer.compare(committed, bytes) !== 0) {
         throw failure('page_build_uncommitted', `The build reads ${path.slice(5)}, which is not committed as it is on disk.`);

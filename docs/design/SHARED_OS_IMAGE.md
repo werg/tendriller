@@ -350,6 +350,11 @@ games and media, its bundles and the kit's runtime. The host keeps one copy of e
   fill. The bench does the same in the same order (fill, the template page, then Desktops of
   `--accounts` accounts, private by default) and fails when a Desktop after the template page sends
   more than `--max-page-bytes`.
+- **The same template builds the same files** however a page is made: a page build mounts its
+  source at `page/` (the page folder, or an instance's template folder), so the official page (an
+  instance, `page new --template`) and a `setup.mjs` page (a copy) produce the same chunk names
+  and bytes, since esbuild's chunk names hash the virtual paths. Before this, an instance mounted
+  its template at `templates/<id>/`, and 1.2 MB of identical chunks differed by name only.
 - **The OS image and kit store** answers only for the roots a release admits and the nodes under
   them, all public by construction; a page log's content probes (`putContent`, `holdsContent`)
   answer from that log's own store and that public store, never another page's.
