@@ -172,6 +172,39 @@ it('publishes one atomic snapshot across concurrent R2 writers', async () => {
   expect(await a.keys!('value/')).toEqual([`value/${won.indexOf(true)}`]);
 });
 
+it('stages immutable R2 writes concurrently and drains them before publishing or cleaning up', async () => {
+  const tid = 'parallel-r2-stage-test';
+  const manifest = `t/${tid}/log-store/manifest`;
+  let active = 0, peak = 0, fail = true, stagedWrites = 0;
+  const files = new Proxy(env.FILES, { get(target, name) {
+    const fn = Reflect.get(target, name, target) as unknown;
+    if (typeof fn !== 'function') return fn;
+    return async (...args: unknown[]) => {
+      const call = () => (fn as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+      if (name === 'delete' || (name === 'put' && args[0] === manifest)) expect(active).toBe(0);
+      if (name !== 'put' || args[0] === manifest) return call();
+      active++;
+      peak = Math.max(peak, active);
+      const first = stagedWrites++ === 0;
+      try {
+        await new Promise(resolve => setTimeout(resolve, first ? 0 : 20));
+        if (fail && first) throw Error('injected immutable write failure');
+        return await call();
+      } finally { active--; }
+    };
+  } });
+  const write = createPureR2LogStore({ ...env, FILES: files } as Env, tid);
+  const entries = Array.from({ length: 10 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(512).fill(n) }));
+  await expect(write.putMany!(entries)).rejects.toThrow('injected immutable write failure');
+  expect(peak).toBe(4);
+  expect((await env.FILES.list({ prefix: `t/${tid}/` })).objects).toEqual([]);
+
+  fail = false;
+  await write.putMany!(entries);
+  const cold = createPureR2LogStore(env, tid);
+  expect(await cold.getMany!(entries.map(entry => entry.key))).toEqual(entries.map(entry => entry.value));
+});
+
 it('pushes one post-commit notice only to the live room, with no SQLite log writes', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! });
