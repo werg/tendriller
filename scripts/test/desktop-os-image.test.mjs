@@ -67,7 +67,17 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       if (exceptions === undefined) delete spec.exceptions;
       else spec.exceptions = exceptions;
       // The Desktop's own options: its tools, its process tree and its apps (pi)
+      const installs = [];
+      const submit = app.submit.bind(app);
+      app.submit = async request => {
+        const names = request.updates?.filter(u => u.command === 'installPackage').map(u => u.input.name);
+        if (names?.length) installs.push(names);
+        return submit(request);
+      };
       const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host }));
+      assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name)]]);
+      await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
+      assert.equal(installs.length, 1, 'a repeated setup installs nothing');
       const config = app.session.authority.latest().registers.bindings.get('os/desktop').config;
       assert.equal(config.osImage, image.ref, 'the OS names the root');
       assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');

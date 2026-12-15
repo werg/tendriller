@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { installSandboxBuilder, installTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
+import { prepareSandboxBuilder, prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 import { setGuestDeciders } from '@tendriller/core/log-admission';
 import {
   casRef,
@@ -157,16 +157,17 @@ async function putToolPackage(app, tool) {
  * trees in one request (`putAllUnlessHostHolds`). Returns the package refs, in order.
  */
 async function putToolPackages(app, tools) {
-  const read = tools.map(({ pkgName, wasmPath, libZipPath = null, description = '' }) => {
+  const read = tools.map(({ pkgName, wasmPath, libZipPath = null, description = '', builder = false }) => {
     const libZip = libZipPath && existsSync(libZipPath) ? new Uint8Array(readFileSync(libZipPath)) : null;
-    return { pkgName, description, bytes: new Uint8Array(readFileSync(wasmPath)),
+    return { pkgName, description, builder, bytes: new Uint8Array(readFileSync(wasmPath)),
       libZip: libZip && Object.keys(extractLibZip(libZip)).length > 0 ? libZip : null };
   });
   const hashes = await putAllUnlessHostHolds(app, read.flatMap(({ bytes, libZip }) =>
     [cas => putToolWasm(cas, bytes), ...(libZip ? [cas => putToolLib(cas, libZip)] : [])]));
   let at = 0;
   const parts = read.map(tool => ({ ...tool, hash: hashes[at++], libRoot: tool.libZip ? casRef(hashes[at++]) : null }));
-  return Promise.all(parts.map(async ({ pkgName, description, hash, libRoot }) => {
+  return Promise.all(parts.map(async ({ pkgName, description, hash, libRoot, builder }) => {
+    if (builder) return prepareSandboxBuilder(app.cas, { pkgName, wasmHash: hash });
     const entry = `${pkgName}.wasm`;
     return (await putPackageDag(app.cas, {
       name: `@chronolog/${pkgName}`,
@@ -280,42 +281,36 @@ export async function ensureWasmOsTopic(app, {
   }
   // The tools' and the builder's modules are the kit's content (kit-content.mjs): a host that
   // shares them holds them for the page, and this device sends only their package nodes
-  if (installBuilder) {
-    const osState = await app.query(topic, null).catch(() => null);
-    if (!osState?.packages?.['tendril-build']) {
-      const wasmBytes = new Uint8Array(readFileSync(wasmOsArtifact(wasmOsDir, 'tendril-build.wasm')));
-      await installSandboxBuilder(app, { topic, domain, wasmHash: await putUnlessHostHolds(app, cas => putToolWasm(cas, wasmBytes)) });
+  if (installBuilder || tools.length) {
+    const { packages = {} } = await app.query(topic, null);
+    const builder = installBuilder && !packages['tendril-build'];
+    const sdk = installBuilder && installSdk && !packages['tendriller-sdk'];
+    const missing = [];
+    if (builder) missing.push({ pkgName: 'tendril-build', builder: true, wasmPath: wasmOsArtifact(wasmOsDir, 'tendril-build.wasm') });
+    const seen = new Set(missing.map(t => t.pkgName));
+    if (sdk) seen.add('tendriller-sdk');
+    for (const tool of tools) {
+      const pkgName = typeof tool === 'string' ? tool : tool.name;
+      if (packages[pkgName] || seen.has(pkgName)) continue;
+      seen.add(pkgName);
+      missing.push({ pkgName, description: tool.description,
+        wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
     }
-    if (installSdk) {
-      const osState = await app.query(topic, null).catch(() => null);
-      if (!osState?.packages?.['tendriller-sdk']) {
-        await installTendrillerSdkPackage(app, { topic, domain, baseUrl: '/_tendril/sdk' });
-      }
-    }
-  }
-  if (tools.length > 0) {
-    const osState = await app.query(topic, null).catch(() => null);
-    const missingTools = tools
-      .map(tool => ({
-        pkgName: typeof tool === 'string' ? tool : tool.name,
-        description: typeof tool === 'string' ? '' : (tool.description ?? ''),
-      }))
-      .filter(({ pkgName }) => !osState?.packages?.[pkgName]);
-    if (missingTools.length > 0) {
-      const refs = await putToolPackages(app, missingTools.map(({ pkgName, description }) => ({ pkgName,
-        wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`), description })));
-      const prepared = missingTools.map(({ pkgName, description }, i) => ({ pkgName, ref: refs[i], description }));
+    const [refs, sdkPackage] = await Promise.all([
+      putToolPackages(app, missing),
+      sdk ? prepareTendrillerSdkPackage(app.cas) : null,
+    ]);
+    const inputs = missing.map(({ pkgName, description }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}) }));
+    if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
+    if (inputs.length) {
       const op = await app.submit({
         domain,
         operationId: `pkg.batch.${globalThis.crypto.randomUUID()}`,
         attest: true,
-        updates: prepared.map(({ pkgName, ref, description }) => ({
-          topic,
-          command: 'installPackage',
-          input: { name: pkgName, ref, ...(description ? { description } : {}) },
-        })),
+        updates: inputs.map(input => ({ topic, command: 'installPackage', input })),
       });
-      await op.materialized();
+      const done = await op.materialized();
+      if (done.outcome !== 'accepted') throw new Error(`SANDBOX_PACKAGES_FAILED:${done.rejectionCode ?? 'refused'}`);
     }
   }
   return { topic, wasmOsDir, artifactsDir: join(wasmOsDir, 'artifacts') };
