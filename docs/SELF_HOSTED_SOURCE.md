@@ -126,9 +126,11 @@ The corresponding workspace setting is `releaseChannel: { logId, logUrl }`.
 Use `tendril upgrade --check` in the standalone binary to inspect production, or
 `tendril upgrade --channel staging --check` to inspect staging. Check the reported
 verification method before applying the upgrade without `--check`. The client checks
-the download against the signed `shell/tendril-cli/<platform>` digest. With no pin,
-production uses the service release. A failed configured pin stops the upgrade.
-Workspace kit upgrades still check the kit composition and package archives separately.
+the download against the signed `shell/tendril-cli/<platform>` digest. Every online
+upgrade requires a pin, including production. A workspace upgrade reads
+`shell/tendriller-kit/universal` from the signed channel and checks the archive
+digest, source commit, composition and installed packages. A missing or invalid pin
+stops the upgrade. An explicit `--kit` selects a locally trusted input.
 Online status refreshes advisory entries. Offline status uses the cached entries.
 
 A page creator can pass `track: { sourceLogId, keys: ['std/notes'] }` to

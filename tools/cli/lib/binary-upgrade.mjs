@@ -83,16 +83,16 @@ export async function binaryReleaseFor(service, platform, { channel, releaseSour
   return resolveChannelEntry(entry, { service, platform, channel: normalizedChannel });
 }
 
-async function download(fetcher, url, signal, what) {
+export async function downloadReleaseAsset(fetcher, url, signal, what, kind = 'binary') {
   const response = await fetcher(url, { redirect: 'follow', signal });
-  if (!response.ok) throw failure('upgrade_binary_download_failed', `Could not download ${what} from ${url} (HTTP ${response.status}).`);
+  if (!response.ok) throw failure(`upgrade_${kind}_download_failed`, `Could not download ${what} from ${url} (HTTP ${response.status}).`);
   const length = Number(response.headers?.get?.('content-length') ?? 0);
-  if (length > MAX_ASSET_BYTES) throw failure('upgrade_binary_too_large', `${url} is larger than a tendril binary can be.`);
+  if (length > MAX_ASSET_BYTES) throw failure(`upgrade_${kind}_too_large`, `${url} exceeds the release asset size limit.`);
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body ?? []) {
     size += chunk.length;
-    if (size > MAX_ASSET_BYTES) throw failure('upgrade_binary_too_large', `${url} is larger than a tendril binary can be.`);
+    if (size > MAX_ASSET_BYTES) throw failure(`upgrade_${kind}_too_large`, `${url} exceeds the release asset size limit.`);
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, size);
@@ -111,7 +111,7 @@ export async function upgradeBinary({ service, executable = process.execPath, pl
   let lastError = null;
   for (const url of release.urls) {
     try {
-      const bytes = await download(fetcher, url, signal, file);
+      const bytes = await downloadReleaseAsset(fetcher, url, signal, file);
       const actual = sha256(bytes);
       if (actual !== release.expectedSha256) {
         throw failure('upgrade_binary_checksum_mismatch', `${url} has SHA-256 ${actual}, but this release expects ${release.expectedSha256}.`);

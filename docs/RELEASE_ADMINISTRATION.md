@@ -1,0 +1,116 @@
+# Release administration
+
+## What the current code does
+
+The service workflow builds a candidate from the exact sealed deployment manifest.
+GitHub Releases distributes the bytes. A separate Chronolog log authorizes their
+use. Before either host runs migrations or uploads runtime assets, the workflow
+checks the target channel. A missing pin or missing approval stops deployment.
+A GitHub upload therefore does not imply a deployed release.
+
+This is a rollout procedure. A checkout, an npm publication, a GitHub tag, or a
+passing fixture does not establish a production authority. The operators must
+enroll devices and publish the channel first. The disposable setup in
+[the integration test](../scripts/test/release-authority.test.mjs) exercises
+both streams and the real verification client. Never reuse test identities.
+
+| Surface | What authorizes a change |
+| --- | --- |
+| Host deployment | A fresh quorum cut for the exact manifest, kit, pinned Chronolog session archive and each CLI binary |
+| Online binary or workspace upgrade | A locally pinned channel, the signed entry and the downloaded digest. The kit also checks its composition and source commit. |
+| First install or explicit local kit | The operator selects a trusted bootstrap artifact. Provision an independently verified pin before online upgrades. |
+| Chronolog npm packages | The Chronolog repository's npm publishing workflow. A package version alone cannot authorize a host deployment. |
+| Page UI | A publish operation on that page log. Its encrypted branches retain their own membership rules. |
+| Reducers | A rule authorized by the page owner and a running follower for the applicable package keys, or explicit local administration. |
+
+This first channel covers distribution artifacts only. It does not publish
+`std/*`, `pkg/*`, or application templates. Do not promise automatic page updates
+until those entries, compatible migrations and a follower are running. A
+workspace pin alone never changes a page log.
+
+## Establish the trust root
+
+1. Use a dedicated, durable Chronolog service with the signed export and range
+   proof APIs. Keep publication available independently of a Tendriller upgrade.
+   The reader URL must support the log RPC routes without cookies. Restrict
+   administrative writes to authorized identities. Back up the log and verify
+   recovery before relying on it.
+2. Enroll at least three maintainer device public keys, two builder public keys
+   and one staging reviewer public key. Collect only public keys in a roster
+   with arrays named `maintainers`, `builders` and `reviewers`. Verify each key
+   with its owner on a separate authenticated path. The current policy uses a
+   strict majority of maintainers, at least two matching builders and all
+   designated staging reviewers. A maintainer can also be the creator.
+   Assign the builders to independent build environments. Six keys generated
+   by one CI job do not establish separation of control.
+3. On the creator device, call `bootstrapAuthority(host, creator, policy, store)`
+   from [release-authority.mjs](../scripts/release-authority.mjs) once. Use a
+   durable device store. The creator must be a maintainer. Record the genesis,
+   roster, log ID and RPC URL. If interrupted, inspect the partially initialized
+   log before making a second root. Each signer opens its own
+   `LogApplicationSession` with that genesis and its own identity and store,
+   then constructs `new ReleaseChannelClient(session)` from `@chronolog/pack`.
+   No signing seed belongs in repository variables, the host or the collector.
+4. Verify the genesis signer set and threshold independently on every signer.
+   Protect changes to the deployment workflow and pins. Set
+   `TENDRIL_RELEASE_CHANNEL_LOG_ID` and `TENDRIL_RELEASE_CHANNEL_URL` in the
+   staging and production environments. Use the same ID and an HTTPS URL
+   ending in `/_tendril/log`. The workflow chooses the view by environment
+   and checks the sealed manifest before the first deployment write. Distribute
+   the pin independently to clients as described in [the CLI guide](tools/CLI.md).
+   Keep the Worker's `OFFICIAL_RELEASE_CHANNEL_*` settings separate. Those
+   settings select a feed for Home templates and advisories, including a
+   required `template/home` tree and manifest hash. A distribution-only
+   channel cannot serve that feed.
+   Never acquire the initial pin from the same untrusted download it will verify.
+
+## Approve one source commit
+
+1. Push the exact source commit to the release log's source topic. The service
+   workflow produces a `channel-candidate` review artifact. Recompute it with
+   `node scripts/release-channel.mjs plan dist/manifest.json`. This step only
+   prepares entries. A generated manifest contains the commit it describes,
+   so committing that generated file back into the same commit is circular.
+2. Stage `releaseEntries(bytes)` with `client.stage('channel/staging', entries)`,
+   where `bytes` is the exact manifest file. Read `candidateId` with
+   `client.candidateStatus(commitSha)`. Each builder independently reproduces
+   the artifacts, hashes its own bytes and calls `client.recordBuild` with
+   `commitSha`, `candidateId`, `key` and `artifactHash` for every entry.
+   Copying manifest hashes is only appropriate in a fixture.
+3. Each maintainer uses a locally reviewed object containing `policy`, `logId`,
+   `candidateId` and `bytes`. Call `prepareCut(client, review, 'staging', Date.now())`.
+   Send that same draft to the other maintainers. Each calls
+   `signReviewedCut(client, review, draft, signer)` locally. Exchange the detached
+   signatures, retaining the exact signature bytes. The publisher calls
+   `publishReviewedCut(host, client, review, draft, signatures, publisher)`.
+   A signer reconstructs the complete ordered view locally. Mixed candidates,
+   unexpected entries, changed policies, altered drafts and stale signing times
+   stop signing. Collect a new draft after five minutes.
+4. Verify with `node scripts/release-channel.mjs staging`. Resume the staging
+   deployment of those exact bytes. After the staging checks, each reviewer
+   records `client.recordAudit({ commitSha, candidateId, verdict, traceRef })`
+   against the actual result. A failed review blocks promotion. Each approving
+   maintainer submits `client.approve({ commitSha, candidateId })`.
+5. Repeat the detached signing procedure with `production`, verify with
+   `node scripts/release-channel.mjs production`, then resume the production
+   job for the same graph. Preserve the verified source, cut time and view
+   root with the deployment record. A changed candidate needs fresh evidence.
+
+## Operational limits and recovery
+
+The operator console currently administers service operations. It does not
+enroll release signers. Organization Home can provide the approval UI once
+its device enrollment is bound to the reviewed roster. Keep billing, system
+administration and release signatures separate. Environment review adds a
+deployment check and cannot substitute for the log quorum.
+
+The signer library is for the initial authority sequence. Treat any roster
+change or lost key as a stop condition until a reviewed quorum rotation,
+recovery drill and client continuity check have completed. A log administrator
+can change the reducer configuration today. The signer checks the local
+roster and refuses drift. Requiring quorum for policy edits in the reducer
+itself and supporting a reviewed rotation chain in this publisher remain
+necessary before unattended administration. The deployment check uses a fresh
+reader per job. Persist a monotonic verified cut across runners before relying
+on it for cross-run rollback detection. Keep the existing deployment ancestry
+and manifest checks enabled.

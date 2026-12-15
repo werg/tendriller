@@ -1330,43 +1330,42 @@ async function writeAtomically(source, target) {
  */
 const MANAGED_ARCHIVE_RE = /^(?:chronolog-(?:peer-session|pack)-|tendriller-(?:sdk|kit|tools)-).+\.tgz$/u;
 
-async function fetchVerifiedKitFromService(serviceOrigin, { fetcher = globalThis.fetch, signal } = {}) {
-  const origin = new URL(serviceOrigin).origin;
-  const wellKnownUrl = `${origin}/.well-known/tendriller.json`;
-  const wkRes = await fetcher(wellKnownUrl, { headers: { accept: 'application/json' }, signal });
-  if (!wkRes.ok) {
-    throw failure('upgrade_kit_fetch_failed', `Could not read ${wellKnownUrl} (HTTP ${wkRes.status}). Pass --kit <archive-or-dir> to upgrade offline.`, 1);
+async function fetchVerifiedKit(workspace, { fetcher = globalThis.fetch, signal } = {}) {
+  const { workspaceReleaseChannel, readWorkspaceReleaseChannel } = await import('./release-channels.mjs');
+  const source = workspaceReleaseChannel(workspace);
+  if (!source) throw failure('release_channel_unconfigured', 'Pin releaseChannel.logId and releaseChannel.logUrl before an online upgrade. Use --kit for a trusted local archive.', 64);
+  if (source.authPolicy !== undefined && source.authPolicy !== 'quorum')
+    throw failure('upgrade_kit_quorum_required', 'A workspace upgrade requires a quorum-authenticated channel.');
+  const key = 'shell/tendriller-kit/universal';
+  const snapshot = await readWorkspaceReleaseChannel({ ...source, authPolicy: 'quorum' }, { workspace, keys: [key], fetcher, signal });
+  if (snapshot.lastError || snapshot.staleChannel || snapshot.cut?.auth?.kind !== 'quorum')
+    throw failure('upgrade_kit_unverified', 'A current quorum-signed kit release is required.');
+  const value = snapshot.entries.get(key);
+  const { parseReleaseChannelEntry } = await import('@chronolog/peer-session');
+  const entry = value && parseReleaseChannelEntry(value);
+  if (entry?.revoked) throw failure('upgrade_kit_revoked', 'The selected kit release has been revoked.');
+  const archiveUrl = entry?.urls?.find(url => {
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+    } catch { return false; }
+  });
+  if (!archiveUrl || !/^[a-f0-9]{64}$/u.test(entry.sha256) || !/^[a-f0-9]{40}$/u.test(entry.commitSha))
+    throw failure('upgrade_kit_unavailable', `The signed ${key} entry must contain an HTTPS location, source commit and SHA-256 digest.`);
+  const { downloadReleaseAsset } = await import('./binary-upgrade.mjs');
+  const bytes = await downloadReleaseAsset(fetcher, archiveUrl, signal, 'the workspace kit', 'kit');
+  if (sha256Hex(bytes) !== entry.sha256)
+    throw failure('upgrade_kit_checksum_mismatch', 'The downloaded kit differs from the signed release digest.');
+  const cleanupDir = await mkdtemp(join(tmpdir(), 'tendril-upgrade-download-'));
+  const archivePath = join(cleanupDir, 'kit.tgz');
+  try {
+    await writeFile(archivePath, bytes, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    await rm(cleanupDir, { recursive: true, force: true });
+    throw error;
   }
-  const wk = await wkRes.json();
-  const rel = wk?.firstApp?.release;
-  if (!rel || typeof rel.archive !== 'string' || typeof rel.checksums !== 'string') {
-    throw failure('upgrade_kit_unavailable', `${wellKnownUrl} did not advertise firstApp.release archive and checksums URLs. Pass --kit <archive-or-dir>.`, 1);
-  }
-  const [sumsRes, arcRes] = await Promise.all([
-    fetcher(rel.checksums, { signal }),
-    fetcher(rel.archive, { signal }),
-  ]);
-  if (!sumsRes.ok) throw failure('upgrade_kit_fetch_failed', `Could not download release checksums from ${rel.checksums} (HTTP ${sumsRes.status}).`, 1);
-  if (!arcRes.ok) throw failure('upgrade_kit_fetch_failed', `Could not download release kit from ${rel.archive} (HTTP ${arcRes.status}).`, 1);
-  const sumsText = await sumsRes.text();
-  const archiveBytes = Buffer.from(await arcRes.arrayBuffer());
-  const archiveName = basename(new URL(rel.archive).pathname);
-  let expectedSha = null;
-  for (const line of sumsText.split(/\r?\n/u)) {
-    const m = /^([a-f0-9]{64})\s+\*?(.+)$/iu.exec(line.trim());
-    if (m && basename(m[2].trim()) === archiveName) { expectedSha = m[1].toLowerCase(); break; }
-  }
-  if (!expectedSha) {
-    throw failure('upgrade_kit_checksum_missing', `Release SHA256SUMS does not contain a checksum for ${archiveName}.`, 1);
-  }
-  const actualSha = sha256Hex(archiveBytes);
-  if (actualSha !== expectedSha) {
-    throw failure('upgrade_kit_checksum_mismatch', `Downloaded ${archiveName} SHA-256 (${actualSha}) does not match SHA256SUMS (${expectedSha}).`, 1);
-  }
-  const tempDir = await mkdtemp(join(tmpdir(), 'tendril-upgrade-download-'));
-  const archivePath = join(tempDir, archiveName);
-  await writeFile(archivePath, archiveBytes);
-  return { archivePath, cleanupDir: tempDir, archiveUrl: rel.archive, sha256: actualSha };
+  return { archivePath, cleanupDir, commitSha: entry.commitSha, evidence: { url: archiveUrl, sha256: entry.sha256,
+    verification: 'release-channel', logId: source.logId, viewName: snapshot.cut.viewName, cutTimeMs: snapshot.cut.cutTimeMs } };
 }
 
 async function detectInstalledPackageBuild(dir) {
@@ -1409,7 +1408,7 @@ export async function upgradeWorkspace(root, {
     if (!effectiveKit && !noFetch) {
       const wsConfig = await readJson(join(dir, 'tendriller.json'), true);
       if (wsConfig?.service) {
-        downloadedKit = await fetchVerifiedKitFromService(wsConfig.service, { fetcher, signal });
+        downloadedKit = await fetchVerifiedKit({ config: wsConfig, paths: workspacePaths(dir) }, { fetcher, signal });
         effectiveKit = downloadedKit.archivePath;
       }
     }
@@ -1418,6 +1417,8 @@ export async function upgradeWorkspace(root, {
       const nextStage = await stageKit(dir, effectiveKit, 'Upgrade kit'); staged.push(nextStage);
       kitPkg = await readJson(join(nextStage.dir, 'package.json'), true);
       const next = await verifiedKit(nextStage.dir, 'Upgrade kit');
+      if (downloadedKit && next.composition.core?.source !== downloadedKit.commitSha)
+        throw failure('upgrade_kit_source_mismatch', 'The kit composition does not match the signed source commit.');
       const installed = await readJson(join(dir, 'composition.json'), true);
       let baseline = null, baselineSource = null;
       // Kept on purpose: workspaces installed from a release before 2026-11-28 have no kit-files.json,
@@ -1575,7 +1576,7 @@ export async function upgradeWorkspace(root, {
       version: postCheck.version,
       verified: true,
       ...(endpointActive ? { restartNotice: 'A standing tendril agent run process is active for this workspace; restart it (e.g. systemctl --user restart tendriller-agent.service) so it picks up the upgraded kit.' } : {}),
-      ...(downloadedKit ? { downloadedKit: { url: downloadedKit.archiveUrl, sha256: downloadedKit.sha256 } } : {}),
+      ...(downloadedKit ? { downloadedKit: downloadedKit.evidence } : {}),
       ...(plan ? { files: plan } : {}),
       ...(backup ? { backup } : {}),
     };
