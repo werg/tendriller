@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { CHECKPOINT_TAIL_BOUND } from '@chronolog/peer-session';
 import { openPublicLog } from '../../session/log-public-reader.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
 import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
@@ -28,13 +29,21 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   await owner.app.sync();
   await owner.app.sync();
   assert.deepEqual([...owner.app.checkpointNotes], [], 'The owner device published its checkpoint');
+  // At the page cadence (PAGE_CHECKPOINTS) the first checkpoint lands once 32 writes are final, and
+  // the interval holds the next one back until a tail of CHECKPOINT_TAIL_BOUND x 32 writes, so where
+  // the newest checkpoint sits depends on when finality reached the owner
+  const extensions = pageOwnerExtensions(owner.app);
+  const [status] = await extensions.methods['log.checkpointStatus']();
+  extensions.close();
 
   const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   assert.deepEqual([...reader.app.checkpointNotes], []);
   const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
   assert.ok(base, 'The reader started from a checkpoint');
   assert.equal(reader.app.topic('notes').length, N, 'With the whole state');
-  assert.ok(reader.app.familyFacts({}, 1000).facts.length < N - 200, 'Holding only the facts after the checkpoint');
+  assert.equal(base.entryCount, status.checkpointed, `From the newest checkpoint the owner published (${JSON.stringify(status)})`);
+  assert.ok(base.entryCount >= PAGE_CHECKPOINTS.publishEvery && N - base.entryCount < CHECKPOINT_TAIL_BOUND * PAGE_CHECKPOINTS.publishEvery, `A checkpoint within the tail bound (${base.entryCount} of ${N})`);
+  assert.equal(reader.app.familyFacts({}, 1000).facts.length, N - base.entryCount, 'Holding only the facts after the checkpoint');
   // Following and merging still reach the facts before it, fetched on demand
   assert.equal((await reader.familyFacts({}, 1000)).facts.length, N);
   await reader.close();
