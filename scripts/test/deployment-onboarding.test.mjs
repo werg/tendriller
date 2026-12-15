@@ -180,3 +180,28 @@ test('deployment smoke rejects stale, incomplete or misleading capability discov
     });
   });
 });
+
+test('assistant smoke requires the matching stop notice while creation is paused', () => {
+  const value = fixture();
+  const creation = { available: false, code: 'creation_paused', message: 'New tendrils are temporarily paused.',
+    nextAction: `Stop new-app setup before downloading or installing packages. Ask the operator to enable page creation at ${base}.` };
+  Object.assign(value.readiness, { mode: 'creation_paused', creation });
+  const blocked = `New application setup is blocked: ${creation.message}\n${creation.nextAction}\n`;
+  const install = value.guide.text;
+  value.guide.text = blocked;
+  assert.match(runSmoke(value, { assistant: true, attested: true }).stdout, /Assistant discovery/);
+  for (const text of [install, blocked + install, blocked.replace(base, 'https://other.example')]) {
+    value.guide.text = text;
+    assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+      assert.match(String(failure.stderr), /app-building guidance/); return true;
+    });
+  }
+});
+
+test('assistant smoke rejects a stale stop notice after opening creation', () => {
+  const value = fixture();
+  value.guide.text = 'New application setup is blocked: paused\n' + value.guide.text;
+  assert.throws(() => runSmoke(value, { assistant: true, attested: true }), failure => {
+    assert.match(String(failure.stderr), /app-building guidance/); return true;
+  });
+});
