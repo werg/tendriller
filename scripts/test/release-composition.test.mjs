@@ -27,7 +27,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const directory of ['dist', '.build', 'server/public/downloads', 'docs/tutorial']) mkdirSync(join(root, directory), { recursive: true });
   const version = '1.2.3', contract = 3;
-  writeFileSync(join(root, '.gitignore'), 'dist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
+  writeFileSync(join(root, '.gitignore'), 'node_modules/@tendriller/kit\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
   writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz' } });
   for (const file of TUTORIAL_FILES) {
     mkdirSync(dirname(tutorialSource(root, file)), { recursive: true });
@@ -292,7 +292,7 @@ test('source-qualified graph carries the current plugin guidance and detects ZIP
       'review/review-local.mjs', 'review/review-agent.mjs', 'review/review-setup.mjs', 'review/review-page.mjs',
       'review/review-worker.mjs', 'review/review-index.html',
       'review/support/participant-lifecycle.mjs', 'review/support/native-page.mjs', 'review/support/helpers/native-jets.mjs', 'review/native-page.mjs', 'review/helpers/native-jets.mjs',
-      'review/support/page-worker.mjs', 'review/support/lazy-counters.mjs', 'review/support/demand-worker.mjs', 'review/support/demand.mjs', 'review/support/demand-session.mjs', 'review/support/local-sandbox.mjs', 'review/support/proc-operation.mjs', 'review/support/operation.mjs', 'review/support/boot-fetch.mjs', 'review/support/prepare-host.mjs',
+      'review/support/page-worker.mjs', 'review/support/lazy-counters.mjs', 'review/support/demand-worker.mjs', 'review/support/demand.mjs', 'review/support/demand-session.mjs', 'review/support/local-sandbox.mjs', 'review/support/proc-operation.mjs', 'review/support/operation.mjs', 'review/support/no-compiler.mjs', 'review/support/boot-fetch.mjs', 'review/support/prepare-host.mjs',
       'review/support/publish.mjs', 'review/support/helpers/public-links.mjs', 'review/support/page-data.mjs', 'review/support/page-api.mjs',
       'review/support/browser-profile.mjs', 'review/connection.mjs', 'review/support/devices-view.mjs', 'review/support/name-line.mjs', 'review/support/member-names.mjs', 'review/helpers/member-names.mjs', 'review/support/access-feedback.mjs', 'review/ui/design.mjs', 'review/ui/foundation.mjs', 'review/helpers/presence.mjs', 'review/helpers/router.mjs',
       'review/support/passkey.mjs', 'review/support/hosted-mcp.mjs',

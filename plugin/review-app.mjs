@@ -15,6 +15,7 @@ import * as local from './review-local.mjs';
 import { initializePageData } from './support/page-data.mjs';
 import { prepareHost } from './support/prepare-host.mjs';
 import { publishPage } from './support/publish.mjs';
+import { noContinuationCompiler } from './support/no-compiler.mjs';
 
 const mode = process.argv[2], root = fileURLToPath(new URL('.', import.meta.url));
 const modes = ['setup', 'init', 'build', 'publish'];
@@ -69,6 +70,7 @@ if (mode === 'build') {
       splitting: true,
       format: 'esm',
       platform: 'browser',
+      plugins: [noContinuationCompiler],
       target: 'es2022',
       outExtension: { '.js': '.mjs' },
       chunkNames: 'chunks/[name]-[hash]',
