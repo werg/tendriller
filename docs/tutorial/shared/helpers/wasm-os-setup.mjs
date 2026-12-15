@@ -15,6 +15,7 @@ import { prepareSandboxBuilder, prepareTendrillerSdkPackage } from '@tendriller/
 import { setGuestDeciders } from '@tendriller/core/log-admission';
 import {
   casRef,
+  parseCasRef,
   putPackageDag,
   putWasiProcV3Descriptor,
   seedStandardModules,
@@ -188,6 +189,7 @@ export async function installWasiToolPackage(app, { topic, domain = 'os', pkgNam
   const ref = await putToolPackage(app, { pkgName, wasmPath, libZipPath, description });
   const op = await app.submit({
     domain,
+    content: [parseCasRef(ref)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     attest: true,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref, ...(description ? { description } : {}) } }],
@@ -314,7 +316,10 @@ export async function ensureWasmOsTopic(app, {
     }
   }
   if (updates.length) {
-    const op = await app.submit({ domain, operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates });
+    // Private commands hide their arguments. Declare only the public kit packages
+    // so replicas can resolve them without exposing policy or private file inputs.
+    const content = updates.filter(u => u.command === 'installPackage').map(u => parseCasRef(u.input.ref));
+    const op = await app.submit({ domain, ...(content.length ? { content } : {}), operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates });
     const done = await traceSpan('sandbox:setup-materialized', () => op.materialized());
     if (done.outcome !== 'accepted') {
       const code = installing ? 'SANDBOX_PACKAGES_FAILED' : 'SANDBOX_POLICY_FAILED';
