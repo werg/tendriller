@@ -55,20 +55,28 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
     eyebrow.textContent = text || '';
     eyebrow.hidden = !text;
   }
+  function progress(step, message) {
+    status.textContent = message;
+    for (const [index, item] of body.querySelectorAll('.home-setup-steps li').entries()) {
+      item.classList.toggle('done', index < step);
+      item.classList.toggle('current', index === step);
+    }
+  }
   async function save(method, operation) {
     if (busy || !active) return;
     busy = true;
     body.inert = true;
-    status.textContent = session ? 'Saving your choice…' : 'Connecting this device…';
+    progress(0, session ? 'Saving your choice…' : 'Connecting this device…');
     try {
       await readyDevice();
       if (!active) return;
       close.disabled = true;
-      status.textContent = method === 'hosted' ? 'Setting up automatic unlock…' : 'Saving your choice…';
+      progress(1, method === 'hosted' ? 'Setting up automatic unlock…' : 'Saving your choice…');
       if (!savedMethod) {
         await operation();
         savedMethod = method;
       }
+      if (onComplete) progress(2, 'Confirming your choice…');
       await onComplete?.(savedMethod);
       success = true;
       if (!inline) toast('Your Home recovery method is ready.');
@@ -96,7 +104,8 @@ async function setupHomeRecovery({enabled, configuration, session, logId, onComp
   let canPasskey;
   function autoHosted() {
     screen(destination ? `Opening ${destination}` : 'Setting up automatic unlock',
-      el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')));
+      el('ol.home-setup-steps', {ariaHidden:'true'},
+        ...['Connect', 'Unlock', 'Confirm'].map(label => el('li', el('span'), label))));
     void enable('hosted', {hosted:true});
   }
   function showCode() {

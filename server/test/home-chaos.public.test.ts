@@ -85,6 +85,11 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const homeAgent = await createClaimedAgent(owner.accountId, 'home-agent');
     await setAgentGrant(env, owner.accountId, homeAgent.agent.id, home.id, true);
 
+    const recent = await req(`${pageOrigin}/_tendril/account/access/recent`, {headers:{Cookie:pageCookie}});
+    expect(recent.status).toBe(200);
+    expect((await recent.json() as {pages:unknown[]}).pages).toEqual([{id:secretPage.id, name:'Tax Returns'}]);
+    expect((await agentReq(homeAgent.token, 'GET', `/api/agent/pages/${home.id}/account/access/recent`)).status).toBe(403);
+
     // Sanity: homeAgent CAN read overview and billing via Home's agent account bridge
     const ovRes = await agentReq(homeAgent.token, 'GET', `/api/agent/pages/${home.id}/account/overview`);
     expect(ovRes.status).toBe(200);
@@ -199,6 +204,13 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     );
     const uniquePersonalIds = new Set(personalBurst.map(r => r.id));
     expect(uniquePersonalIds.size).toBe(1);
+
+    const copies = await env.ACCOUNTS.prepare(
+      'SELECT principal, COUNT(*) AS n FROM shared_file_refs WHERE page_id = ? GROUP BY principal'
+    ).bind(personalBurst[0].id).all<{principal:string|null; n:number}>();
+    expect(copies.results.find(row => row.principal === 'service:home')?.n).toBeGreaterThan(1);
+    // Only the rendered HTML and configuration vary per Home.
+    expect(copies.results.find(row => row.principal === null)?.n).toBe(2);
 
     // Calling provision AGAIN sequentially with replaceExisting: false (Personal) returns the same ID
     const secondPersonal = await provisionHomeWithSteward(env, { accountId: owner.accountId, replaceExisting: false });

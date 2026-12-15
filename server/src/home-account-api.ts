@@ -1,3 +1,4 @@
+import { recentAccountPages, starterAgentPrompt } from './accounts/home-start';
 import { listAttention } from './attention';
 import { ownedPageSummaries } from './page-summary-cache';
 /**
@@ -44,10 +45,6 @@ import { HOME_PROXY_MAX_BODY_BYTES } from './log-service';
 
 const HEADERS = { 'Cache-Control': 'private, no-store' };
 const TENDRIL_ID_RE = /^[a-z2-7]{12}$/u;
-
-function starterAgentPrompt(origin: string): string {
-  return `Read ${origin}/agent.md and build me an app on Tendriller (service: ${origin}). Ask me what I want to build, verify readiness, set up the workspace if needed, and deliver the ready page URL.`;
-}
 
 export async function handleHomeAccountRequest(
   t: Tendril,
@@ -126,6 +123,13 @@ export async function handleHomeAccountRequest(
       targetUrl = requested.origin + '/';
     }
     return json({id, title:data.name, url:targetUrl, logId:data.log_id}, 200, HEADERS);
+  }
+  // Keep the first useful screen independent of the encrypted directory, per-page
+  // summaries, billing, and other dashboard panels. Page links still check access.
+  if (sub === 'account/access/recent' && m === 'GET') {
+    requireOwnerBrowser();
+    const pages = await recentAccountPages(t.env, accountId, t.tid);
+    return json({pages, starterPrompt:starterAgentPrompt(origin)}, 200, HEADERS);
   }
   if (sub === 'account/access/setup' && m === 'GET') {
     requireOwnerBrowser();

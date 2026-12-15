@@ -1,4 +1,4 @@
-import {adoptDesign, el, icon} from '@tendriller/kit/ui/design';
+import {adoptDesign, copyButton, el, icon} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {accountGet, accountPost} from './account-api.mjs';
 
@@ -30,6 +30,29 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   const stage = el('div.home-first-run-stage', el('div.home-setup-panel', brand, card));
   document.getElementById('boot')?.replaceWith(stage);
 
+  // The account index works even while this browser is waiting for its keys.
+  // Never treat it as the private directory or block setup on its availability.
+  if (flow === 'home' && initialMethod === 'hosted') {
+    void accountGet('./_tendril/account/access/recent').then(({pages, starterPrompt}) => {
+      if (left || !stage.isConnected) return;
+      const links = pages.map(page => {
+        const url = new URL('/auth/page', finish.origin);
+        url.searchParams.set('tendril', page.id);
+        url.searchParams.set('bare', '1');
+        return el('a.home-recent-link', {href:url.href, target:'_blank', rel:'noopener'},
+          icon('link'), el('span', page.name), icon('external'));
+      });
+      const recent = el('section.ds-card.home-recent', {ariaLabel:'Account pages'},
+        el('h2', links.length ? 'Recent pages' : 'Build your first page'),
+        ...links,
+        ...(links.length ? [] : [
+          el('p.ds-muted', 'Give this prompt to your coding agent to start building an app.'),
+          copyButton(starterPrompt, {label:'Copy starter prompt'}),
+        ]));
+      card.after(recent);
+    }).catch(() => {}); // The dashboard independently loads the complete list.
+  }
+
   async function leave() {
     if (left) return;
     left = true;
@@ -54,6 +77,12 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
     const options = accountGet('./_tendril/account/access/setup');
     const recovery = import('@tendriller/kit/helpers/home-recovery');
     const owner = import('./home-session.mjs').then(({openHome}) => openHome());
+    // The signed Home build has a stable dashboard entry. Fetch it while the
+    // device opens, without running it before the choice is saved.
+    const dashboard = document.querySelector('meta[name="home-dashboard-module"]');
+    if (flow === 'home' && dashboard) {
+      document.head.append(el('link', {rel:'modulepreload', href:dashboard.content, fetchpriority:'low'}));
+    }
     // Start the local owner while a new account finishes its recovery choice.
     // Key operations and passkey ceremonies still await the admitted Home device.
     const device = owner.then(({session, configuration}) => new Promise((resolve, reject) => {
@@ -95,7 +124,11 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
       if (left || setupFailed) return;
       // The Home dashboard publishes its own inbox key after reading the
       // directory. Skipping setup must not block on a device still opening.
-      if (!completed || flow === 'home') return await leave();
+      if (!completed) return await leave();
+      if (flow === 'home') {
+        card.replaceChildren(heading, el('p.ds-muted', {role:'status'}, 'Opening your directory…'), progress);
+        return await leave();
+      }
       // Publish Home's inbox key before leaving, so the page the visitor came for links to Home on
       // its own. Best effort and bounded: the destination never waits long on it.
       card.replaceChildren(
