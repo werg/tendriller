@@ -753,11 +753,34 @@ test('fresh private creator installs its keys before the first sync even with sl
       methods.push(new URL(url).pathname.split('/').at(-1));
       return localFetch(url, init);
     },
-    pageInfo: async () => ({ ...await routes.pageInfo(), creatorProfile: true }),
+    pageInfo: async () => ({ ...await routes.pageInfo(), creatorProfile: true, nowMs: Date.now() }),
   });
   t.after(() => app.close());
   await background;
   assert.ok(!methods.includes('fetchLockbox'), methods.join(', '));
+  assert.ok(!methods.includes('info'), methods.join(', '));
   assert.equal(methods.filter(m => m === 'boot').length, 1, methods.join(', '));
   assert.equal(methods.filter(m => m === 'pullAfter').length, 0, methods.join(', '));
+});
+
+test('only the creator can defer page bindings into the OS batch and a retry finishes an interrupted setup', async t => {
+  const host = pageHost(), store = new MemoryBytesStore(), identity = createLogIdentity();
+  host.agents.add('agent:maker');
+  const options = {
+    base: BASE, store, imports, topics, privateLog: true, syncIntervalMs: 0,
+    builtins: createBuiltinRuntime(), identity, ...host.agentRoutes('maker'),
+    fetch: host.fetchAs(null), deferInitialBindings: true,
+  };
+  const page = await openLogPage(options);
+  try {
+    await page.background;
+    assert.deepEqual(page.initialBindings?.map(b => b.topic), ['notes']);
+    assert.equal(registersOf(page.app).bindings.has('notes'), false);
+  } finally { await page.app.close(); }
+  const retry = await openLogPage(options);
+  t.after(() => retry.app.close());
+  await retry.background;
+  assert.equal(retry.created, false);
+  assert.equal(retry.initialBindings, undefined);
+  assert.ok(registersOf(retry.app).bindings.has('notes'));
 });

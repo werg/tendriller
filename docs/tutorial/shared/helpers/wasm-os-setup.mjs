@@ -473,7 +473,7 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
  * custom write topics, interactive Asyncify apps (`procs`), starter VFS dirs/files, and
  * CAS-native Git repos (`source/<name>`) directly in `tendril.json` without a custom `setup.mjs`.
  */
-export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true, alsoBindOnCreate = null, setupUpdates = null } = {}) {
+export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true, initialBindings = [], alsoBindOnCreate = null, setupUpdates = null } = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
   const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
@@ -483,8 +483,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
 
   // 1. Bind the `vfs` drive topic and the extra declared topics (`source/*`, `db`/`db/*`) not
   // bound yet, together: one authority fact for all of them
-  const binds = [];
-  if (!bindings()?.has(drive)) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std } });
+  const binds = initialBindings.map(params => ({ code: 'PAGE_BIND_FAILED', params }));
+  const pageDrive = initialBindings.some(binding => binding.topic === drive);
+  if (!pageDrive && !bindings()?.has(drive)) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std } });
   const declaredTopics = Array.isArray(spec.topics) ? spec.topics : [];
   for (const t of declaredTopics) {
     if (typeof t !== 'string' || !t || t === drive || bindings()?.has(t) || binds.some(b => b.params.topic === t)) continue;
@@ -497,8 +498,11 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const { jobDescriptors, osTopic } = os;
-  // If page open already bound the drive, no seed operation needs
-  // the remaining repositories or databases before the OS is created.
+  const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
+  const files = Array.isArray(spec.seed) ? spec.seed : [];
+  const batchSeed = dirs.length && files.length && typeof app.submit === 'function';
+  // A page-supplied drive can join the OS fact when no seed operation
+  // reads it before binding. Preserve its configured policy and imports.
   const pending = () => binds.filter(b => !bindings()?.has(b.params.topic));
   const bindRemaining = async () => {
     const missing = pending();
@@ -508,13 +512,10 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
       if (!bound.ok) throw new Error(`${missing[i].code}:${missing[i].params.topic}:${bound.code ?? 'refused'}`);
     }
   };
-  const defer = binds.length > 0 && bindings()?.has(drive) && !bindings()?.has(osTopic(name));
+  const defer = binds.length > 0 && (bindings()?.has(drive) || (pageDrive && batchSeed)) && !bindings()?.has(osTopic(name));
   if (!defer) await bindRemaining();
 
   // 3. Seed starter directories and files on the VFS drive.
-  const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
-  const files = Array.isArray(spec.seed) ? spec.seed : [];
-  const batchSeed = dirs.length && files.length && typeof app.submit === 'function';
   const seedUpdates = () => traceSpan('sandbox:seed-files', async () => {
     // Preserve user files on retries. A failed stat cannot establish that a path is missing.
     const entries = [

@@ -306,7 +306,16 @@ export function standardUpgrades(bindings, std, declared = () => false, domainOf
  * module, export, imports, builtins and config is left alone, so opening the page again writes
  * nothing. A topic's `config` is signed into its binding and is its program's `ctx.config`.
  */
-export async function bindPageTopics(app, { cas, imports, topics, superseded = knownSuperseded }) {
+export async function bindPageTopics(app, options) {
+  const binds = await pageTopicBindings(app, options);
+  const results = await bindTopicsOf(app.session, binds);
+  for (const [i, res] of results.entries()) {
+    if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
+  }
+  return binds.length;
+}
+
+async function pageTopicBindings(app, { cas, imports, topics, superseded = knownSuperseded }) {
   const map = await contentImports(cas, imports);
   const current = app.session.authority?.latest().registers.bindings ?? new Map();
   // New topics follow the declared domain. Preserve existing placements on upgrades.
@@ -331,11 +340,7 @@ export async function bindPageTopics(app, { cas, imports, topics, superseded = k
   // build's standard programs, keeping their own program and config: a rebind each, which names the
   // program it replaces, so two owner devices doing this at once leave one effective rebind
   binds.push(...standardUpgrades(current, map, topic => topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), superseded));
-  const results = await bindTopicsOf(app.session, binds);
-  for (const [i, res] of results.entries()) {
-    if (!res.ok) throw Object.assign(Error(`Binding ${binds[i].topic} was refused: ${res.code}`), { code: res.code });
-  }
-  return binds.length;
+  return binds;
 }
 
 /**
@@ -546,7 +551,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  peers = {}, fetchIce, presenceTtlMs, now, runLane, processProofs,
+  deferInitialBindings = false, peers = {}, fetchIce, presenceTtlMs, now, runLane, processProofs,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -654,7 +659,12 @@ export async function openLogPage({
       ...policies.map(p => ({ group: p.group, key: generateEpochKey() })),
     ];
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
-    const opener = openLog ? { info: () => host.info(), openLog } : host;
+    // The agent's fresh page response already supplies the service clock
+    // and issuer needed to date the genesis. Older hosts expose them via info.
+    const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
+      ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
+      : host.info();
+    const opener = openLog ? { info, openLog } : host;
     const initialAuthority = policies.flatMap(p => groupPolicyAssertions(p.group, p.policy));
     // A private page already signs its first key epoch. Include the same
     // device profile that boot and background name sync would otherwise send.
@@ -834,7 +844,11 @@ export async function openLogPage({
     // Seed a copy (or finish seeding one) before the app's own programs are bound. Binding stays
     // before the open returns: the device's next write folds under the app's current programs
     const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports, bindLayout: Object.keys(topics ?? {}).length === 0 }) : null;
-    await bindTopics();
+    // A fresh template can submit these bindings with its OS. Copies need
+    // their seed layout first. A retry opens an existing log and binds normally.
+    const initialBindings = deferInitialBindings && created && !seed && !builders && app.can('bind')
+      ? await pageTopicBindings(app, { cas: app.cas, imports, topics }) : undefined;
+    if (!initialBindings) await bindTopics();
     await seeding?.finish?.();
     // Link a private page to the owner's Home, so a new device of the account opens it through Home.
     // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`): when the
@@ -938,7 +952,7 @@ export async function openLogPage({
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, page, ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

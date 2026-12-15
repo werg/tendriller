@@ -237,33 +237,36 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   const owner = createLogIdentity({ accountId: 'owner' });
   const group = 'a'.repeat(64), key = generateEpochKey();
   const genesis = await createLog(service, { creator: owner, ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
-    domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: [] }] });
+    domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: encrypted ? ['vfs', 'db'] : [] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
   try {
     if (encrypted) app.session.setGroupKey(group, 1, key);
     await app.sync();
-    const groups = [], kitProbes = [];
+    const groups = [], kitProbes = [], initialBindings = [];
     const holds = service.holdsContent.bind(service);
     service.holdsContent = (logId, hashes) => {
       if (hashes.filter(hash => kitNodes.has(hash)).length > 1) kitProbes.push(groups.length);
       return holds(logId, hashes);
     };
     if (encrypted) {
-      // The page open already bound the drive and database.
+      // The creator supplies the drive and database for the first binding batch.
       const std = await seedStandardModules(app.cas);
-      const initial = await app.session.bindTopics(['vfs', 'db'].map(topic => ({
+      initialBindings.push(...['vfs', 'db'].map(topic => ({
         topic, domain: 'os', imports: std, module: std[topic === 'db' ? 'chronolog/sql' : 'chronolog/vfs'],
       })));
-      assert.ok(initial.every(result => result.ok));
       const bind = app.session.bindTopics.bind(app.session);
       app.session.bindTopics = params => { groups.push(params.map(p => p.topic)); return bind(params); };
     }
     const host = { async request() { return { images: [{ root: image, admitted: true, state: 'complete' }] }; } };
-    const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR, host }));
+    const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR, host, initialBindings }));
     if (encrypted) assert.equal(kitProbes[0], 0, 'start preparing the shared tools before waiting for OS binding');
-    if (encrypted) assert.ok(groups.some(group => group.includes('os/desktop') && group.includes('source/desktop')),
-      'a new Desktop binds its repository with the OS');
+    if (encrypted) {
+      assert.equal(groups.length, 1, 'one binding batch for the whole Desktop');
+      for (const topic of ['os/desktop', 'source/desktop', 'vfs', 'db', 'procs']) {
+        assert.equal(groups[0].filter(t => t === topic).length, 1, topic);
+      }
+    }
     assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
     const kitSent = sent.filter(node => kitNodes.has(node.hash));
     assert.deepEqual(kitSent.map(node => node.hash), [], 'no node of the kit\'s content is sent');
