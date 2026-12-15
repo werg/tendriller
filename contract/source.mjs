@@ -292,7 +292,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   const ownerCall = (name, args = []) => session.extensions.call(name, args);
   let metaRead = null, meta = null;
   const sourceMeta = async () => {
-    metaRead ??= ownerCall('source.meta').then(value => {
+    metaRead ??= ownerCall('source.meta', [topic]).then(value => {
       if (value?.log !== true || typeof value.privateLog !== 'boolean') throw failure('source_session_invalid', 'This session\'s owner does not serve a page log\'s source (source.meta).');
       return (meta = value);
     }, error => { metaRead = null; throw error; });
@@ -305,7 +305,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   };
   let bound = false;
   const isBound = async () => {
-    if (!bound) bound = (await ownerCall('source.meta'))?.bound === true;
+    if (!bound) bound = (await ownerCall('source.meta', [topic]))?.bound === true;
     return bound;
   };
   const EMPTY = { summary: { format: SOURCE_FORMAT, defaultBranch: 'main', head: null, refCount: 0, commitCount: 0, mirror: null },
@@ -317,7 +317,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   /** Bind the `source` topic (the page owner's `source.init`; a device that may `bind`). */
   async function init() {
     if (await isBound()) return { topic, bound: true, created: false };
-    const done = await ownerCall('source.init');
+    const done = await ownerCall('source.init', [topic]);
     bound = true;
     return done;
   }
@@ -631,6 +631,23 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     buildCas: async () => null,
     init,
     isInitialized: isBound,
+    repositories: async () => (await sourceMeta()).repositories,
+    repositoryInfo: () => ownerCall('source.meta', [topic]),
+    sealProgram: server => ownerCall('source.seal', [topic, server]),
+    mainApproval: () => query({ kind: 'mainApproval' }),
+    async protectMain({ mode, server }) {
+      return submit(undefined, { action: 'protectMain', mode, server });
+    },
+    async mergeReview(branch) {
+      const from = branch.startsWith('refs/heads/') ? branch : 'refs/heads/' + branch;
+      const review = await query({ kind: 'mergeReview', from, topic, author: session.identity.publicKey });
+      if (!review) throw failure('source_review_unavailable', 'Check the enrolled device, proposal branch and fast-forward history.');
+      return review;
+    },
+    async mergeMain(review, { issued, signature }) {
+      if (review?.body?.topic !== topic || review.body.log !== (await sourceMeta()).logId) throw failure('source_review_invalid');
+      return submit(undefined, { action: 'mergeMain', ref: 'refs/heads/main', from: review.from, message: review.message, issued, signature });
+    },
     summary: async () => ({ ...await query({ kind: 'summary' }), initialized: await isBound() }),
 
     /** `{ defaultBranch, refs: [{ name, sha, opId? }], cursor }`, 256 per page. */

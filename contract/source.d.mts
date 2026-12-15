@@ -135,7 +135,19 @@ export interface SourcePushResult {
 /** Every regular file of a public source tree read from CAS alone, verified against Git SHAs. */
 export declare function readPublicSourceTree(cas: Pick<ContentAddressedStore, 'get'>, treeHash: string): Promise<Map<string, { readonly mode: string; readonly bytes: Uint8Array }>>;
 
+export interface MergeReview {
+  readonly from: string; readonly base: string | null; readonly head: string; readonly treeHash: string;
+  readonly mode: 'dual' | 'server'; readonly server: string; readonly message: string;
+  readonly body: { readonly log: string; readonly topic: string; readonly [key: string]: unknown };
+}
 export interface SourceRepo {
+  repositories(): Promise<readonly string[]>;
+  repositoryInfo(): Promise<{ readonly logId: string; readonly topic: string; readonly sealed: boolean }>;
+  sealProgram(server: string): Promise<boolean>;
+  mainApproval(): Promise<{ mode: 'dual' | 'server'; owner: string; server: string; topic: string; revision: string } | null>;
+  protectMain(options: { mode: 'dual' | 'server'; server: string }): Promise<unknown>;
+  mergeReview(branch: string): Promise<MergeReview>;
+  mergeMain(review: MergeReview, receipt: { issued: number; signature: string }): Promise<unknown>;
   readonly privateLog: boolean;
   isPrivateLog(): Promise<boolean>;
   /** The CAS a build is recorded in: always null, a release on the page log names no derivation. */

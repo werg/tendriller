@@ -55,6 +55,8 @@ export function parseTendrilRemoteUrl(rawUrl) {
     }
   }
   if (CHRONOLOG_SCHEME.test(text)) throw fail('chronolog_git_url_invalid', 'A Chronolog remote requires a 64-hex log ID and an optional branch.');
+  const named = /^tendril:\/\/(?:page\/)?([a-z0-9-]+)\/(repo\.[a-z][a-z0-9-]{0,47})(?:\.git)?$/u.exec(text);
+  if (named) return { kind: 'workspace-page', slug: named[1], topic: named[2] };
   if (text.startsWith('tendril://page/')) return { kind: 'workspace-page', slug: stripGitSuffix(text.slice('tendril://page/'.length)) };
   if (text.startsWith('tendril://https/')) return { kind: 'url', url: `https://${text.slice('tendril://https/'.length)}` };
   if (text.startsWith('tendril://http/')) return { kind: 'url', url: `http://${text.slice('tendril://http/'.length)}` };
@@ -493,7 +495,7 @@ export async function runGitRemoteHelper({
 
   const target = parseTendrilRemoteUrl(remoteUrl);
   return withTargetSession(target, async (session, meta = {}) => {
-    const repo = createSourceRepo(session);
+    const repo = createSourceRepo(session, { topic: target.topic });
     let objects;
     const local = async () => (objects ??= await openGitObjects(cwd));
     const remoteRefs = new Map(); // name -> { sha, opId }
@@ -560,6 +562,7 @@ export async function runGitRemoteHelper({
             try {
               if (optionError) throw fail('git_remote_push_option_invalid', optionError);
               const { ci, propose, publish, stageStream } = parseReleasePushOptions(state.pushOptions);
+              if (target.topic && (publish || stageStream)) throw fail('repository_scope', 'Named repositories do not publish the page or stage its release channel.');
               if (ci) throw fail('release_ci_unavailable', 'This Git helper has no on-log CI runner. Submit the build through the release log before staging.');
               if ((propose || publish || stageStream) && (!src || !dst.startsWith('refs/heads/'))) {
                 throw fail('release_push_requires_branch', 'Proposal, publication and staging options require a branch update.');

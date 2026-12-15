@@ -852,6 +852,7 @@ const pagesTabCount = el('span.home-tab-count', { hidden: true }, '0');
 for (const [id, label, ic] of [
   ['pages', 'Pages', 'home'],
   ['templates', 'Templates', 'layers'],
+  ['repositories', 'Repositories', 'branch'],
   ['unlock', 'Device access', 'devices'],
   ['team', 'Team & members', 'users'],
   ['account', 'Account & billing', 'sliders'],
@@ -886,13 +887,14 @@ const noticesBannerSlot = el('div.home-card-stack');
 const heroSlot = el('div');
 const pagesWrap = el('div.home-card-stack');
 const extraPagesSlot = el('div.home-card-stack');
+const repositoriesWrap = el('div.home-card-stack', { hidden: true });
 const templatesWrap = el('div.home-card-stack', { hidden: true });
 const unlockWrap = el('div.home-card-stack', { hidden: true });
 const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -1074,6 +1076,10 @@ function switchTab(next) {
   activeTab = next;
   for (const [id, btn] of Object.entries(tabButtons)) btn.setAttribute('aria-selected', String(id === next));
   pagesWrap.hidden = next !== 'pages';
+  repositoriesWrap.hidden = next !== 'repositories';
+  if (next === 'repositories' && session) void import('./repositories.mjs')
+    .then(({ renderRepositories }) => renderRepositories(repositoriesWrap, session))
+    .catch(error => { repositoriesWrap.textContent = error.message; });
   templatesWrap.hidden = next !== 'templates';
   unlockWrap.hidden = next !== 'unlock';
   teamWrap.hidden = next !== 'team';

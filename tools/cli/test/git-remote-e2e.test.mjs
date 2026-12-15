@@ -119,6 +119,7 @@ async function sourcePage() {
 }
 
 test('URL parser and formatter support clean tendril://, tendril::, .git suffix, and legacy forms', () => {
+  assert.deepEqual(parseTendrilRemoteUrl('tendril://notes/repo.admin.git'), { kind: 'workspace-page', slug: 'notes', topic: 'repo.admin' });
   assert.deepEqual(parseTendrilRemoteUrl('tendril://notes'), { kind: 'workspace-page', slug: 'notes' });
   assert.deepEqual(parseTendrilRemoteUrl('tendril://notes.git'), { kind: 'workspace-page', slug: 'notes' });
   assert.deepEqual(parseTendrilRemoteUrl('tendril://page/notes'), { kind: 'workspace-page', slug: 'notes' });
@@ -157,6 +158,12 @@ test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->
     // Clone persisted `tendril.workspace` and the conflicts fetch refspec.
     assert.equal(git(cloneA, ['config', '--get', 'tendril.workspace'], gitEnv), stateDir);
     assert.match(git(cloneA, ['config', '--get-all', 'remote.origin.fetch'], gitEnv), /refs\/conflicts\/\*/u);
+
+    // A named repository shares the page without touching its primary refs.
+    const named = 'tendril://notes/repo.admin';
+    git(cloneA, ['push', '-q', named, 'HEAD:refs/heads/review'], gitEnv);
+    assert.equal(git(cloneA, ['ls-remote', named, 'refs/heads/review'], gitEnv).split(/\s+/)[0], initial.commitSha);
+    assert.equal(git(cloneA, ['ls-remote', 'origin', 'refs/heads/review'], gitEnv), '');
 
     // 2. Real `git push --dry-run` validates without mutating remote ref.
     writeFileSync(join(cloneA, 'page.mjs'), 'export const n = 2;\n');

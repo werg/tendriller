@@ -314,7 +314,9 @@ export async function bindPageTopics(app, options) {
 
 async function pageTopicBindings(app, { cas, imports, topics, superseded = knownSuperseded }) {
   const map = await contentImports(cas, imports);
-  const current = app.session.authority?.latest().registers.bindings ?? new Map();
+  const registers = app.session.authority?.latest().registers;
+  const current = registers?.bindings ?? new Map();
+  const sealed = topic => registers?.isSealed?.('bind', topic) === true;
   // New topics follow the declared domain. Preserve existing placements on upgrades.
   const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
   const domainOf = topic => app.session.domainOfTopic(topic) ?? topics[topic]?.domain ?? fallback;
@@ -336,7 +338,7 @@ async function pageTopicBindings(app, { cas, imports, topics, superseded = known
   // Topics this app does not declare (a process tree, an OS, a repository a setup bound) move to this
   // build's standard programs, keeping their own program and config: a rebind each, which names the
   // program it replaces, so two owner devices doing this at once leave one effective rebind
-  binds.push(...standardUpgrades(current, map, topic => topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), superseded));
+  binds.push(...standardUpgrades(current, map, topic => sealed(topic) || topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), superseded));
   return binds;
 }
 

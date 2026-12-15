@@ -8,7 +8,7 @@ import {
 } from '@chronolog/peer-session';
 import { releaseEntries } from './release-channel.mjs';
 
-export function releasePolicy({ maintainers, builders, reviewers }) {
+export function releasePolicy({ maintainers, builders, reviewers, mergeServer }) {
   const keys = new Set();
   for (const [role, list, min] of [['maintainer', maintainers, 3], ['builder', builders, 2], ['reviewer', reviewers, 1]]) {
     if (!Array.isArray(list) || list.length < min) throw Error(`Need at least ${min} ${role} keys`);
@@ -17,6 +17,8 @@ export function releasePolicy({ maintainers, builders, reviewers }) {
       keys.add(key);
     }
   }
+  if (typeof mergeServer !== 'string' || !/^[0-9a-f]{3904}$/u.test(mergeServer) || keys.has(mergeServer))
+    throw Error('A distinct approval server key is required');
   return { maintainers: [...maintainers].sort(), quorumThreshold: Math.floor(maintainers.length / 2) + 1,
     builders: [...builders].sort(), minBuilders: 2, requiredStagingVerifiers: [...reviewers].sort() };
 }
@@ -35,6 +37,12 @@ export async function bootstrapAuthority(host, creator, policy, store) {
   const session = await LogApplicationSession.open({ genesis, host, identity: creator, store, syncIntervalMs: 0 });
   try {
     const client = await ReleaseChannelClient.bind(session);
+    const protect = await session.submit({ updates: [{ topic: 'source', input: {
+      action: 'protectMain', mode: 'dual', server: policy.mergeServer,
+    } }] });
+    if ((await protect.materialized()).outcome !== 'accepted') throw Error('Cannot protect release source');
+    const seal = await session.session.submitAuthority([{ relation: 'seal', action: 'bind', resource: 'source' }]);
+    if (!seal.ok) throw Error('Cannot seal release source binding');
     await client.configure(config);
   } finally { await session.close(); }
   return genesis;
@@ -52,6 +60,14 @@ async function inspect(client, { policy, logId, candidateId, bytes }, stream, cu
     if (!isDeepStrictEqual(config[field], expected[field])) throw Error('Unreviewed release policy change');
   }
   const items = releaseEntries(bytes);
+  const protection = await client.session.query('source', { kind: 'mainApproval' });
+  if (protection?.mode !== 'dual' || protection.server !== policy.mergeServer ||
+      !expected.maintainers.includes(protection.owner) ||
+      !client.session.session.authority.latest().registers.isSealed('bind', 'source')) {
+    throw Error('Unreviewed source approval policy');
+  }
+  const main = await client.session.query('source', { kind: 'resolve', ref: 'refs/heads/main' });
+  if (!main?.sha || main.sha !== items[0].commitSha) throw Error('Release must match approved main');
   const status = await client.candidateStatus(items[0].commitSha);
   if (status.candidateId !== candidateId) throw Error('Release candidate changed');
   if (status.failedAuditors.length || !status.buildersMet || (stream === 'production' && !status.promotionEligible))

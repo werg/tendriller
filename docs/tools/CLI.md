@@ -564,6 +564,13 @@ Provisional claims/receipts are revisable until they are final. Optional externa
 
 ## Publish signed page code
 
+A page can hold several Git repositories. Use `tendril source init SLUG --repo repo.admin`
+and `git remote add review tendril://SLUG/repo.admin`. Run
+`git push review HEAD:refs/heads/review` to propose a change, then review it in
+**Home → Repositories**. See [protected merges](../PROTECTED_MERGES.md) for
+enrollment and server configuration. The default `source` repository has
+its own branches and policy.
+
 A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once it reaches the log. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. The release is on the log before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
 
 ```sh

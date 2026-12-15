@@ -2,6 +2,15 @@
 
 Any Tendril — private or public — can keep its own Git source repository (`chronolog/source:sourceRepo`), making it **self-hosted, inspectable, and editable from any agent or browser** without the original workspace folder. Every new page log has a `source` topic in its default domain (public on a public page, under the page key on a private one). It is bound to `chronolog/source` on the log by the first push (or `tendril source init`) from a device that may `bind`, so pages without source never load SQLite; once bound, every replica of the page loads `sqlite-cas.wasm`. A log created before this has no `source` topic and answers `source_unavailable`.
 
+## Independent repositories and protected merges
+
+Use `source` for the page's own Git repository and `repo.NAME` for additional
+repositories in the same log. A named remote such as `tendril://work/repo.admin`
+selects one repository for Git reads and writes. With main protected, use
+`git push review HEAD:refs/heads/proposal` and confirm the exact fast-forward
+in Home → Repositories. See [protected merges](PROTECTED_MERGES.md) for
+enrollment and the difference between merge and deployment authority.
+
 ## 1. The minimal self-hosted Tendril (`tendril.json` + `@tendriller/kit`)
 
 Promote shared UI, worker, media, and build helpers into bare imports from `@tendriller/kit` instead of relative `../../shared/*` paths, and use declarative `tendril.json` (`format: "tendriller-page/v1"`) so per-page `build.mjs`, `publish.mjs`, `setup.mjs`, and `agent.mjs` shims are optional:
