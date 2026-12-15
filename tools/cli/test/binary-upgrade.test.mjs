@@ -54,35 +54,44 @@ async function installed(t, bytes = Buffer.from('#!/bin/sh\necho old tendril\n')
   return { directory, path };
 }
 
-test('a legacy production host still upgrades with its SHA256SUMS and identifies that verification method', async t => {
-  const { executable, fetcher, requested } = release();
+async function signedRelease(options, present = true) {
+  const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
+  const log = await releaseChannelFixture();
+  const result = release(options);
+  await log.publish({ [`shell/tendril-cli/${present ? PLATFORM : 'darwin-arm64'}`]: result.entry });
+  return { ...result, releaseSource: log.source,
+    fetcher: (url, init) => String(url).startsWith(log.source.logUrl) ? log.fetch(url, init) : result.fetcher(url, init) };
+}
+
+test('production only installs a quorum-approved executable', async t => {
+  const { executable, fetcher, requested, releaseSource } = await signedRelease();
   const { directory, path } = await installed(t);
-  const checked = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, check: true, fetcher });
+  const checked = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource, check: true, fetcher });
   assert.equal(checked.upgraded, false); assert.equal(checked.available, true); assert.equal(checked.channel, 'production');
   assert.equal((await readFile(path, 'utf8')).includes('old tendril'), true, '--check changes nothing');
-  const result = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher });
+  const result = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource, fetcher });
   assert.deepEqual({ upgraded: result.upgraded, version: result.version, channel: result.channel, sha256: result.sha256 },
     { upgraded: true, version: '9.9.9', channel: 'production', sha256: sha256(executable) });
-  assert.equal(result.verification, 'legacy-service');
+  assert.equal(result.verification, 'release-channel');
   assert.deepEqual(await readFile(path), executable);
   assert.equal((await stat(path)).mode & 0o777, 0o755);
   assert.deepEqual(await readdir(directory), ['tendril'], 'no staged file is left behind');
   assert.equal((await run(path, [])).stdout, 'new tendril\n');
   assert.ok(requested.includes(`${RELEASE}/${FILE}`));
-  const again = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher });
+  const again = await upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource, fetcher });
   assert.deepEqual({ upgraded: again.upgraded, current: again.current }, { upgraded: false, current: true });
 });
 
 test('a tampered archive or missing channel entry changes nothing', async t => {
-  const badSha = release({ shaOverride: '1'.repeat(64) });
+  const badSha = await signedRelease({ shaOverride: '1'.repeat(64) });
   const { directory, path } = await installed(t);
-  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher: badSha.fetcher }),
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource: badSha.releaseSource, fetcher: badSha.fetcher }),
     error => error.code === 'upgrade_binary_checksum_mismatch');
   assert.match(await readFile(path, 'utf8'), /old tendril/);
   assert.deepEqual(await readdir(directory), ['tendril']);
 
-  const missing = release({ descriptor: { core_release: '9.9.9', cli: { channels: {} } } });
-  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher: missing.fetcher }),
+  const missing = await signedRelease({}, false);
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource: missing.releaseSource, fetcher: missing.fetcher }),
     error => error.code === 'upgrade_binary_unavailable');
   await assert.rejects(binaryReleaseFor(SERVICE, 'sunos-sparc', { fetcher: badSha.fetcher }),
     error => error.code === 'upgrade_binary_platform');
@@ -91,9 +100,9 @@ test('a tampered archive or missing channel entry changes nothing', async t => {
 });
 
 test('an asset without this platform\'s executable is refused', async t => {
-  const { fetcher } = release({ name: 'tendril-darwin-arm64' });
+  const { fetcher, releaseSource } = await signedRelease({ name: 'tendril-darwin-arm64' });
   const { path } = await installed(t);
-  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, fetcher }),
+  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, releaseSource, fetcher }),
     error => error.code === 'upgrade_binary_invalid');
   assert.match(await readFile(path, 'utf8'), /old tendril/);
 });
@@ -159,7 +168,7 @@ test('a service descriptor cannot choose an executable for a sovereign channel',
   const { entry } = release();
   const { fetcher, requested } = release({ descriptor: { cli: { channels: { staging: { [PLATFORM]: entry } } } } });
   const { path } = await installed(t);
-  await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, channel: 'staging', fetcher }),
+  for (const channel of [undefined, 'production', 'staging', 'dev']) await assert.rejects(upgradeBinary({ service: SERVICE, executable: path, platform: PLATFORM, channel, fetcher }),
     error => error.code === 'release_channel_unconfigured');
   assert.deepEqual(requested, []);
   assert.match(await readFile(path, 'utf8'), /old tendril/);

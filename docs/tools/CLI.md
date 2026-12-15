@@ -94,8 +94,8 @@ signed `shell/tendril-cli/<platform>` digest. A failed verification stops the up
 stream with `tendril upgrade --channel staging --check` or `--channel dev`. Online status and the agent
 refresh signed advisories. Offline status can display cached advisories from the same source.
 
-Without a pin, production reports `verification: "legacy-service"` and checks the download against the
-service release’s `SHA256SUMS`. Both paths replace the binary in one rename. A binary workspace carries
+Every channel requires a pin. Without one, the command stops before making a network request.
+The binary is replaced in one rename. A binary workspace carries
 templates and helpers in that executable. Pass `--no-binary` to skip this step during a workspace upgrade.
 
 A workspace installed from the npm kit (it has `composition.json`) also has its kit upgraded: when `--kit` is omitted, `workspace upgrade` fetches the host's latest verified release kit from `<service>/.well-known/tendriller.json` and verifies its SHA-256 digest before applying it. When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.

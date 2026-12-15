@@ -1,11 +1,11 @@
 // `tendril upgrade` (and the first step of `tendril workspace upgrade` in the standalone binary):
 // replace this executable with the platform binary. A configured release channel pins
-// the archive digest in an authenticated cut. Older production hosts still publish SHA256SUMS.
+// the archive digest in an authenticated cut.
 import { createHash, randomBytes } from 'node:crypto';
 import { chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { unpackTarGz } from '@tendriller/core/archive';
-import { CLI_PLATFORMS, cliAssetFile } from '@tendriller/core/onboarding';
+import { CLI_PLATFORMS } from '@tendriller/core/onboarding';
 import { readWorkspaceReleaseChannel } from './release-channels.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -56,56 +56,31 @@ function resolveChannelEntry(entry, { service, platform, channel }) {
   };
 }
 
-/** Resolve a platform release from a configured log, or the older production host contract. */
+/** Resolve a platform release from a pinned release log. */
 export async function binaryReleaseFor(service, platform, { channel, releaseSource = null, workspace, store, fetcher = globalThis.fetch, signal } = {}) {
   if (!Object.hasOwn(CLI_PLATFORMS, platform)) throw failure('upgrade_binary_platform', `There is no tendril binary for ${platform}.`);
   const normalizedChannel = normalizeReleaseChannel(channel ?? releaseSource?.viewName);
-  if (releaseSource) {
-    if (releaseSource.authPolicy !== undefined && releaseSource.authPolicy !== 'quorum') {
-      throw failure('upgrade_binary_quorum_required', 'A binary upgrade requires a quorum-authenticated release channel.');
-    }
-    const key = `shell/tendril-cli/${platform}`;
-    const viewName = `channel/${normalizedChannel}`;
-    const snapshot = await readWorkspaceReleaseChannel({ ...releaseSource, viewName, authPolicy: 'quorum' },
-      { workspace, keys: [key], fetcher, signal, store }).catch(error => {
-      throw failure('upgrade_binary_unverified', `Could not verify ${viewName} from the configured release log (${error.message}).`);
-    });
-    if (snapshot.lastError || snapshot.staleChannel) throw failure('upgrade_binary_unverified', `Could not verify a current cut for ${viewName}.`);
-    if (snapshot.cut.auth.kind !== 'quorum') {
-      throw failure('upgrade_binary_quorum_required', 'A binary upgrade requires a quorum-authenticated release channel.');
-    }
-    const value = snapshot.entries.get(key);
-    const { parseReleaseChannelEntry } = await import('@chronolog/peer-session');
-    const entry = value ? parseReleaseChannelEntry(value) : null;
-    if (value && !entry) throw failure('upgrade_binary_invalid', `Malformed release entry for ${key}.`);
-    return resolveChannelEntry(entry, { service, platform, channel: normalizedChannel });
-  }
-
-  if (normalizedChannel !== 'production') {
+  if (!releaseSource) {
     throw failure('release_channel_unconfigured', `Pin a release log to use channel/${normalizedChannel}.`, 64);
   }
-  const origin = new URL(service).origin;
-  const wellKnown = `${origin}/.well-known/tendriller.json`;
-  const response = await fetcher(wellKnown, { headers: { accept: 'application/json' }, redirect: 'error', signal });
-  if (!response.ok) throw failure('upgrade_binary_unavailable', `Could not read ${wellKnown} (HTTP ${response.status}).`);
-  const data = await response.json();
-  const version = data?.cli?.binary?.version ?? data?.core_release;
-  const checksums = data?.cli?.binary?.checksums ?? data?.firstApp?.release?.checksums;
-  const asset = data?.cli?.binary?.assets?.[platform] ??
-    (typeof checksums === 'string' && version ? new URL(cliAssetFile(version, platform), checksums).href : null);
-  if (typeof version !== 'string' || typeof checksums !== 'string' || typeof asset !== 'string') {
-    throw failure('upgrade_binary_unavailable', `${wellKnown} names no release binary for ${platform}.`);
+  if (releaseSource.authPolicy !== undefined && releaseSource.authPolicy !== 'quorum') {
+    throw failure('upgrade_binary_quorum_required', 'A binary upgrade requires a quorum-authenticated release channel.');
   }
-  const file = basename(new URL(asset).pathname);
-  const sums = (await download(fetcher, checksums, signal, 'the release checksums')).toString('utf8');
-  for (const line of sums.split(/\r?\n/u)) {
-    const match = /^([a-f0-9]{64})\s+\*?(\S+)$/iu.exec(line.trim());
-    if (match && basename(match[2]) === file) {
-      return { origin, version, channel: normalizedChannel, asset, urls: [asset], verification: 'legacy-service',
-        expectedSha256: match[1].toLowerCase(), executable: data?.cli?.binary?.executables?.[platform] ?? CLI_PLATFORMS[platform] };
-    }
+  const key = `shell/tendril-cli/${platform}`;
+  const viewName = `channel/${normalizedChannel}`;
+  const snapshot = await readWorkspaceReleaseChannel({ ...releaseSource, viewName, authPolicy: 'quorum' },
+    { workspace, keys: [key], fetcher, signal, store }).catch(error => {
+    throw failure('upgrade_binary_unverified', `Could not verify ${viewName} from the configured release log (${error.message}).`);
+  });
+  if (snapshot.lastError || snapshot.staleChannel) throw failure('upgrade_binary_unverified', `Could not verify a current cut for ${viewName}.`);
+  if (snapshot.cut.auth.kind !== 'quorum') {
+    throw failure('upgrade_binary_quorum_required', 'A binary upgrade requires a quorum-authenticated release channel.');
   }
-  throw failure('upgrade_binary_checksum_missing', `The release SHA256SUMS (${checksums}) lists no ${file}.`);
+  const value = snapshot.entries.get(key);
+  const { parseReleaseChannelEntry } = await import('@chronolog/peer-session');
+  const entry = value ? parseReleaseChannelEntry(value) : null;
+  if (value && !entry) throw failure('upgrade_binary_invalid', `Malformed release entry for ${key}.`);
+  return resolveChannelEntry(entry, { service, platform, channel: normalizedChannel });
 }
 
 async function download(fetcher, url, signal, what) {

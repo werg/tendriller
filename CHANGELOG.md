@@ -9,6 +9,7 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- Standalone binary upgrades require a pinned release log for every channel, including production. A host checksum alone can no longer authorize an update.
 - **Fix: a role given by another member's device takes effect at once.** A page's owner who signed
   in while its agent ran stayed read-only: the agent gave the owner's account its role, the fact
   arrived over their direct link, and Chronolog takes link-carried facts without a sync, while a

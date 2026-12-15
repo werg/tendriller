@@ -37,7 +37,7 @@ Start with a service origin (no workspace required):
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
   upgrade [--server URL] [--channel dev|staging|production] [--check]
-                                        Standalone binary: upgrade from the pinned release log when configured
+                                        Standalone binary: upgrade from a required pinned release log
                                         (--check only reports, default channel: production)
 
 Workspace (one agent credential and signing key for many pages):
