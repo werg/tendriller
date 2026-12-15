@@ -9,8 +9,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 256,
-        "hostHeapUsedAfterGcMiB": 180,
-        "hostArrayBuffersAfterGcMiB": 66
+        "hostHeapUsedAfterGcMiB": 173,
+        "hostArrayBuffersAfterGcMiB": 53
       },
       "hostRoutes": {
         "GET page /s/:id/_tendril/forks": 0
@@ -57,8 +57,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 256,
-        "hostHeapUsedAfterGcMiB": 193,
-        "hostArrayBuffersAfterGcMiB": 67
+        "hostHeapUsedAfterGcMiB": 168,
+        "hostArrayBuffersAfterGcMiB": 54
       },
       "hostRoutes": {
         "GET page /s/:id/_tendril/forks": 0
@@ -94,8 +94,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 256,
-        "hostHeapUsedAfterGcMiB": 200,
-        "hostArrayBuffersAfterGcMiB": 69
+        "hostHeapUsedAfterGcMiB": 163,
+        "hostArrayBuffersAfterGcMiB": 53
       },
       "hostRoutes": {
         "GET page /s/:id/_tendril/forks": 0
@@ -122,8 +122,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 256,
-        "hostHeapUsedAfterGcMiB": 189,
-        "hostArrayBuffersAfterGcMiB": 56
+        "hostHeapUsedAfterGcMiB": 168,
+        "hostArrayBuffersAfterGcMiB": 53
       },
       "hostRoutes": {
         "GET page /s/:id/_tendril/forks": 0
@@ -164,7 +164,7 @@
       }
     },
     "large": {
-      "//": "memory (every scenario): hostHeapUsedAfterGcMiB and hostArrayBuffersAfterGcMiB are what the bench process retains after a full collection, from CI 49460500056 (a485e922) by the gate's rule, max(1.5x, +32 MiB) of the worst run. hostRssMiB is reported, not budgeted: it is the allocator's high-water mark and followed the bytes the HTTP/2 front carried (806-816 MiB there, failing the earlier RSS budgets of 803/810). The large page's ArrayBuffers (186 MiB there) were mostly Playwright's: a local heap snapshot found two thirds of them were the browsers' request bodies, kept by Playwright's server (then in the bench process) and by the owner profile's request records, freed when the pages closed (cold-agent, 23 MiB). The bench now runs Playwright's server in its own process and records no owner request, so these budgets are upper bounds until they are re-derived from a run with that change.",
+      "//": "memory (every scenario): hostHeapUsedAfterGcMiB and hostArrayBuffersAfterGcMiB are what the bench process retains after a full collection, from CI 49474294044 (7ebce3cf) by the gate's rule, max(1.5x, +32 MiB) of the worst run. hostRssMiB is reported, not budgeted: it is the allocator's high-water mark and follows the bytes the HTTP/2 front carried. The bench runs Playwright's server in its own process and records no owner request: before that (CI 49460500056) the large page's ArrayBuffers were 186 MiB, two thirds of them the browsers' request bodies kept by Playwright; now every scenario retains about 21 MiB.",
       "optional": true,
       "fixture": {
         "ops": 2000,
@@ -194,8 +194,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 43,
-        "hostHeapUsedAfterGcMiB": 348,
-        "hostArrayBuffersAfterGcMiB": 280
+        "hostHeapUsedAfterGcMiB": 169,
+        "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
         "cbor.decode": 3172,
@@ -251,8 +251,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 44,
-        "hostHeapUsedAfterGcMiB": 344,
-        "hostArrayBuffersAfterGcMiB": 280
+        "hostHeapUsedAfterGcMiB": 166,
+        "hostArrayBuffersAfterGcMiB": 53
       },
       "counters": {
         "cbor.decode": 406,
@@ -299,8 +299,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 44,
-        "hostHeapUsedAfterGcMiB": 348,
-        "hostArrayBuffersAfterGcMiB": 281
+        "hostHeapUsedAfterGcMiB": 169,
+        "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
         "cbor.decode": 3179,
@@ -353,8 +353,8 @@
       },
       "memory": {
         "jsHeapUsedMiB": 45,
-        "hostHeapUsedAfterGcMiB": 345,
-        "hostArrayBuffersAfterGcMiB": 280
+        "hostHeapUsedAfterGcMiB": 167,
+        "hostArrayBuffersAfterGcMiB": 53
       },
       "counters": {
         "cbor.decode": 591,
