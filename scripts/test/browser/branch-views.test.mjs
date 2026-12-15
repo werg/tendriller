@@ -24,7 +24,7 @@ import {
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
-const PORT = Number(process.env.BRANCH_VIEWS_TEST_PORT ?? 8799);
+const PORT = Number(process.env.BRANCH_VIEWS_TEST_PORT ?? 8781);
 const jsonFile = async path => JSON.parse(await readFile(path, 'utf8'));
 setGlobalDispatcher(createLocalDispatcher());
 

@@ -1,23 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { runComputerTool } from '../../lib/computer-tools.mjs';
-import { bindingExtensions } from '../../../../session/log-bindings.mjs';
+import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { connectLogApplication, serveLogApplication } from '@chronolog/peer-session/log-service';
+import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { createOs, runOnOs } from '@chronolog/wasm-os';
+import { bindProcTree } from '@chronolog/wasm-os/proc-tree';
+import { runComputerTool } from '../lib/computer-tools.mjs';
+import { bindingExtensions } from '../../../session/log-bindings.mjs';
 
-// Run against a built Chronolog OS checkout, including its pinned peer-session and reducers.
-// TENDRIL_SANDBOX_ROOT=../chronolog-os node --experimental-import-meta-resolve --test tools/cli/test/integration/chronolog-os.test.mjs
-const root = pathToFileURL(resolve(process.env.TENDRIL_SANDBOX_ROOT, 'package.json'));
-const load = spec => import(import.meta.resolve(spec, root.href));
-const [
-  { createLog, createLogIdentity, LogApplicationSession, LogService },
-  { serveLogApplication, connectLogApplication }, { MemoryBytesStore }, { seedStandardModules },
-  { createOs, runOnOs }, { bindProcTree }, { default: binaryen },
-] = await Promise.all([
-  '@chronolog/peer-session', '@chronolog/peer-session/log-service', '@chronolog/records', '@chronolog/materializer',
-  './packages/wasm-os/src/os.mjs', './packages/wasm-os/src/proc-tree.mjs', 'binaryen',
-].map(load));
-
+// The page tools against a real owner session and the Chronolog OS this checkout installs
+// (@chronolog/wasm-os, the one the CLI resolves without TENDRIL_SANDBOX_ROOT).
 test('local computer operations on real owner', async t => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity({ accountId: 'alice' });
@@ -37,9 +30,11 @@ test('local computer operations on real owner', async t => {
   }
   await app.sync();
   await createOs(app, { name: 'dev' });
-  const mod = binaryen.parseText('(module (memory (export "memory") 1 4) (func (export "_start") (nop)))');
-  const { descriptorRef } = await bindProcTree(app, { wasmBytes: mod.emitBinary(), maxMemoryBytes: 262144 });
-  mod.dispose();
+  // (module (memory (export "memory") 1 4) (func (export "_start")))
+  const wasmBytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 5, 4, 1, 1, 1, 4,
+    7, 0x13, 2, 6, ...new TextEncoder().encode('memory'), 2, 0, 6, ...new TextEncoder().encode('_start'), 0, 0, 0x0a, 4, 1, 2, 0, 0x0b]);
+  assert.equal(WebAssembly.validate(wasmBytes), true);
+  const { descriptorRef } = await bindProcTree(app, { wasmBytes, maxMemoryBytes: 262144 });
   const { port1, port2 } = new MessageChannel();
   const stop = serveLogApplication(app, port1, { extensions: bindingExtensions(app) });
   t.after(() => { stop(); port1.close(); port2.close(); });
@@ -85,7 +80,7 @@ test('local computer operations on real owner', async t => {
 
 test('Oxc builds a fresh TypeScript page and generated Worker per fork with the same SDK', async t => {
   const [{ createWasmPageExecutor }, { runBuildTool }, source, publication] = await Promise.all([
-    import('../../lib/wasm-page-build.mjs'), import('../../lib/sandbox-build.mjs'),
+    import('../lib/wasm-page-build.mjs'), import('../lib/sandbox-build.mjs'),
     import('@tendriller/core/source'), import('@tendriller/core/publication'),
   ]);
   const wasm = createWasmPageExecutor();
@@ -131,7 +126,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   assert.match(Buffer.from(output.get('sub/greet.mjs')).toString(), /\.\.\/runtime\/kit\.mjs/);
   const [{ createRuntimePageRunner }, { evaluateDerivation }, { ContentAddressedStore, NativeBytesStore },
     { mkdtemp, rm }, { tmpdir }] = await Promise.all([
-    import('../../lib/runtime-bundle.mjs'), import('@chronolog/peer-session/kernel'),
+    import('../lib/runtime-bundle.mjs'), import('@chronolog/peer-session/kernel'),
     import('@chronolog/peer-session/native'), import('node:fs/promises'), import('node:os'),
   ]);
   const directory = await mkdtemp(resolve(tmpdir(), 'tendril-drv-'));
@@ -164,7 +159,7 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
 test('pin verification survives a CAS round-trip and rejects changed SDK mirror bytes', async t => {
   const [{ buildRuntimeBundle, readRuntimeBundle, exportRuntimeBundle, loadRuntimeDirectory },
     { mkdtemp, rm, writeFile }, { tmpdir }, { ContentAddressedStore }] = await Promise.all([
-      import('../../lib/runtime-bundle.mjs'), import('node:fs/promises'), import('node:os'), load('@chronolog/records'),
+      import('../lib/runtime-bundle.mjs'), import('node:fs/promises'), import('node:os'), import('@chronolog/peer-session/kernel'),
     ]);
   const directory = await mkdtemp(resolve(tmpdir(), 'tendril-runtime-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

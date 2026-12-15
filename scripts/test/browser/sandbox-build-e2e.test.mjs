@@ -50,7 +50,7 @@ import {
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
-const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8797);
+const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8783);
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
 setGlobalDispatcher(createLocalDispatcher());
