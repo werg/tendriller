@@ -90,6 +90,13 @@ test('every enumerated fixture source imports only copied sources or public pack
   const root = resolve(import.meta.dirname, '../..'), target = mkdtempSync(join(tmpdir(), 'review-imports-'));
   t.after(() => rmSync(target, { recursive: true, force: true }));
   installReviewFixtureSources(root, target);
+  // The reviewer installs session, tools and SDK archives only. No OS checkout
+  // or compiler is available in this isolated browser project.
+  const operations = await import(join(target, 'support/operation.mjs'));
+  assert.equal(typeof operations.planOperations, 'function');
+  const { noContinuationCompiler } = await import(join(target, 'support/no-compiler.mjs'));
+  assert.equal(noContinuationCompiler.name, 'no-continuation-compiler');
+  assert.match(readFileSync(join(target, 'review-app.mjs'), 'utf8'), /plugins: \[noContinuationCompiler\]/);
   for (const [file] of REVIEW_FIXTURE_FILES.filter(([name]) => name.endsWith('.mjs'))) {
     const source = readFileSync(join(target, file), 'utf8');
     for (const match of source.matchAll(/^(?:import|export)\b[^'"\n]*from\s*['"](\.{1,2}\/[^'"]+)['"]|^\s*(?:await\s+)?import\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]/gm))
