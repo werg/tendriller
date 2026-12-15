@@ -317,13 +317,16 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
   t.after(() => browser.close());
   const baseUrl = `http://127.0.0.1:${server.address().port}/`;
 
-  await t.test('automatic unlock shows one status, reuses the device and opens Home while inbox publication is pending', async () => {
+  await t.test('account links precede log admission and automatic unlock reuses the device without waiting for inbox publication', async () => {
     const page = await browser.newPage({ viewport: {width: 390, height: 844}, colorScheme:'dark' });
     try {
       await page.addInitScript(() => {
         window.ownerGate = new Promise(resolve => { window.admit = resolve; });
         window.inboxGate = new Promise(() => {});
       });
+      await page.route('**/_tendril/account/access/recent', route => route.fulfill({ json:{
+        pages:[{id:'note00000001', name:'Project Roadmap'}],
+      }}));
       const methods = [];
       await page.route('**/_tendril/account/access/setup', route => route.fulfill({ json: {
         initializing: true, accessMode: 'setting-up', accountStorage: true, passkeyStorage: false,
@@ -336,10 +339,16 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       await page.getByText('Connecting this device…').waitFor({timeout:5000});
       assert.equal(await page.locator('.home-first-run [role=status]').count(), 1);
       const card = page.locator('.home-first-run');
+      const recent = page.getByRole('link',{name:'Project Roadmap'});
+      await recent.waitFor({timeout:3000});
+      assert.equal(await recent.getAttribute('href'), iconServiceOrigin + '/auth/page?tendril=note00000001&bare=1');
+      assert.equal(await recent.getAttribute('target'), '_blank');
+      assert.equal(await card.locator('.current').innerText(), 'Connect');
       const box = await card.boundingBox();
       assert.ok(Math.abs(box.x + box.width / 2 - 195) < 2);
       if (process.env.UX_SCREENSHOT_DIR) await page.screenshot({path:join(process.env.UX_SCREENSHOT_DIR,'opening-home.png')});
       await page.evaluate(() => window.admit());
+      await page.locator('.home-recent').waitFor({state:'detached', timeout:5000});
       await page.getByText('Project Roadmap', {exact:true}).first().waitFor({timeout:5000});
       await page.waitForFunction(() => window.__TEST_HOME__.inbox > 0, null, {timeout:3000});
       assert.deepEqual(methods, ['hosted']);

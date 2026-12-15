@@ -1,3 +1,4 @@
+import { recentAccountPages, starterAgentPrompt } from './home-start';
 import { authFormAction, usesPlainHttpLoopback } from './local-auth';
 import { isAllowedPageHost } from '../hostnames';
 import { pageOriginForHost, publicBase } from '../urls';
@@ -75,6 +76,10 @@ const ACCESS_CSS = `
 .access-head h1{font-size:clamp(1.45rem,3.6vw,1.85rem);line-height:1.15;letter-spacing:-.02em;margin:0;text-wrap:balance}
 .access-lead{margin:0;color:var(--muted);font-size:.96rem;line-height:1.5}
 .access-alert{margin:0;padding:.75rem .95rem;border-radius:.8rem;background:var(--danger-soft);border:1px solid var(--danger-border);color:var(--danger);font-size:.92rem}
+.access-start{padding:1.2rem;border:1px solid var(--line);border-radius:1rem;background:var(--surface-2);overflow-wrap:anywhere}
+.access-start h2{margin:0;font-size:1.1rem}
+.access-start p{color:var(--muted);font-size:.92rem}
+.access-stage [hidden]{display:none}
 .access-list{display:grid;gap:.75rem}
 .access-form{margin:0}
 .access-stage button.access-opt{display:grid;grid-template-columns:2.4rem minmax(0,1fr) auto;align-items:center;gap:.9rem;width:100%;padding:1rem 1.05rem;text-align:left;font:inherit;font-weight:400;white-space:normal;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:1rem;cursor:pointer;box-shadow:none;transition:border-color .16s ease,background .16s ease,transform .14s ease,box-shadow .16s ease}
@@ -92,6 +97,10 @@ button.access-opt.primary .access-ico{background:var(--green-soft);border-color:
 .access-title{display:flex;align-items:center;flex-wrap:wrap;gap:.45rem;font-weight:660;font-size:.99rem;line-height:1.25;color:var(--ink)}
 .access-badge{padding:.12rem .54rem;border-radius:999px;font-size:.71rem;font-weight:680;color:var(--on-accent,#fff);background:var(--green);letter-spacing:.01em}
 .access-desc{color:var(--muted);font-size:.87rem;line-height:1.45;white-space:normal;overflow-wrap:anywhere}
+@keyframes access-spin{to{transform:rotate(360deg)}}
+.access-opt[aria-busy=true] .access-arrow{width:1.05rem;height:1.05rem;border-radius:50%;border:2px solid var(--line);border-top-color:var(--green);animation:access-spin .8s linear infinite}
+.access-opt[aria-busy=true] .access-arrow svg{display:none}
+@media(prefers-reduced-motion:reduce){.access-opt[aria-busy=true] .access-arrow{animation:none}}
 .access-arrow{color:var(--faint);transition:transform .16s ease,color .16s ease;display:grid;place-items:center;flex-shrink:0}
 .access-arrow .icon{width:1.05rem;height:1.05rem;transform:rotate(-90deg)}
 button.access-opt:hover .access-arrow{color:var(--green);transform:translateX(2px)}
@@ -110,7 +119,51 @@ button.access-opt:hover .access-arrow{color:var(--green);transform:translateX(2p
 .access-skip:hover{color:var(--ink);text-decoration:underline}
 `;
 
-const ACCESS_SCRIPT = `<script>(()=>{document.querySelectorAll('.access-form').forEach(f=>{f.addEventListener('submit',()=>{const btn=f.querySelector('.access-opt');const desc=btn?.querySelector('.access-desc');if(desc)desc.textContent=btn.dataset.busy||'Opening…';document.querySelectorAll('.access-opt').forEach(b=>{if(b!==btn)b.disabled=true;});});});})();</script>`;
+const ACCESS_SCRIPT = `<script>(()=>{
+  const start=document.querySelector('.access-start');
+  const heading=document.querySelector('.access-head h1'), lead=document.querySelector('.access-lead');
+  const originalHeading=heading.textContent;
+  const copy=start?.querySelector('button');
+  copy?.addEventListener('click',async ()=>{
+    try { await navigator.clipboard.writeText(copy.dataset.prompt); copy.textContent='Copied'; }
+    catch { copy.replaceWith(document.createTextNode(copy.dataset.prompt)); }
+  });
+  const buttons=document.querySelectorAll('.access-opt');
+  let pending=false;
+  document.querySelectorAll('.access-form').forEach(form=>form.addEventListener('submit',event=>{
+    if(pending){event.preventDefault();return;}
+    pending=true;
+    const btn=form.querySelector('.access-opt'), desc=btn.querySelector('.access-desc');
+    desc.dataset.original=desc.textContent;
+    btn.setAttribute('aria-busy','true');
+    if(start && form.querySelector('[name=method]')?.value==='hosted'){
+      heading.textContent='Opening Personal Home';
+      lead.hidden=true;
+      start.hidden=false;
+      document.querySelector('.access-more').hidden=true;
+      buttons.forEach(other=>{if(other!==btn)other.form.hidden=true;});
+    }
+    desc.textContent=btn.dataset.busy;
+    buttons.forEach(other=>{if(other!==btn)other.disabled=true;});
+  }));
+  window.addEventListener('pageshow',()=>{
+    if(!pending)return;
+    pending=false;
+    if(start){
+      heading.textContent=originalHeading;
+      lead.hidden=false;
+      start.hidden=true;
+      document.querySelector('.access-more').hidden=false;
+      buttons.forEach(btn=>{btn.form.hidden=false;});
+    }
+    buttons.forEach(btn=>{
+      btn.disabled=false;
+      btn.removeAttribute('aria-busy');
+      const desc=btn.querySelector('.access-desc');
+      if(desc.dataset.original)desc.textContent=desc.dataset.original;
+    });
+  });
+})();</script>`;
 
 async function choices(env: Env, account: string, next: string, pending: boolean, problem = '') {
   const target = new URL(next, publicBase(env));
@@ -133,10 +186,22 @@ async function choices(env: Env, account: string, next: string, pending: boolean
       <span class="access-ico" aria-hidden="true">${icon(opts.ico)}</span>
       <span class="access-copy">
         <span class="access-title">${escapeHtml(opts.title)}${opts.badge ? `<span class="access-badge">${escapeHtml(opts.badge)}</span>` : ''}</span>
-        <span class="access-desc" id="${opts.id}">${escapeHtml(opts.desc)}</span>
+        <span class="access-desc" aria-live="polite" id="${opts.id}">${escapeHtml(opts.desc)}</span>
       </span>
       <span class="access-arrow" aria-hidden="true">${icon('chevron')}</span>
     </button></form>`;
+  // Have useful actions in the document before the first provisioning POST.
+  // Never wait on a page's log or a cross-page summary for these links.
+  let start = '';
+  if (!pending && ['/', '/home', '/dashboard'].includes(next)) {
+    const pages = await recentAccountPages(env, account, null).catch(() => null);
+    if (pages) start = pages.length
+      ? `<section class="access-start" hidden><h2>Recent pages</h2><ul class="list">${pages.map(p =>
+          `<li class="list-item"><a target="_blank" rel="noopener" href="/auth/page?tendril=${encodeURIComponent(p.id)}&amp;bare=1">${escapeHtml(p.name)}</a></li>`).join('')}</ul></section>`
+      : `<section class="access-start" hidden><h2>Build your first page</h2>
+          <p>Give this prompt to your coding agent to start building an app.</p>
+          <button type="button" class="secondary" data-prompt="${escapeHtml(starterAgentPrompt(publicBase(env)))}">Copy starter prompt</button></section>`;
+  }
   const skipTarget = next === '/dashboard' || next === '/home' ? '/dashboard/pages' : next;
   return servicePage('Set up access', `<section class="access-stage">
     <div class="access-head">
@@ -149,7 +214,7 @@ async function choices(env: Env, account: string, next: string, pending: boolean
         id: 'opt-hosted', choice: 'home', method: 'hosted', ico: 'sparkles',
         title: 'Automatic', badge: 'Recommended', primary: true,
         desc: 'Your pages unlock whenever you sign in on a device.',
-        busy: 'Setting up automatic unlock…',
+        busy: 'Preparing your Personal Home…',
       })}
       ${optionCard({
         id: 'opt-private', choice: 'home', method: 'private', ico: 'shield',
@@ -158,6 +223,7 @@ async function choices(env: Env, account: string, next: string, pending: boolean
         busy: 'Setting up your private key…',
       })}
     </div>
+    ${start}
     <details class="access-more">
       <summary><span>More options &amp; how this works</span>${icon('chevron')}</summary>
       <div class="access-more-body">

@@ -143,17 +143,36 @@ test('automatic signup reaches a usable Personal Home without a second open', as
   await page.getByLabel('Local dev email (no password)').fill('website-home-auto@example.test');
   await page.getByRole('button', {name:'Continue locally'}).click();
   const assets: string[] = [];
+  await page.evaluate(() => {
+    document.addEventListener('submit', () => {
+      requestAnimationFrame(() => {
+        if (document.querySelector<HTMLElement>('.access-start button')?.offsetWidth) console.info('account-actions-visible');
+      });
+    }, {once:true});
+  });
+  const firstAction = page.waitForEvent('console', {
+    predicate: message => message.text() === 'account-actions-visible', timeout:10_000,
+  });
+  const calls: string[] = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
     if (path.includes('/_publications/')) assets.push(path);
+    if (path.includes('/_tendril/log/')) calls.push(path.split('/').at(-1)!);
   });
   const start = Date.now();
-  await page.getByRole('button', {name:'Automatic'}).click();
+  await Promise.all([firstAction.then(() => console.info('Automatic choice to account action (ms)', Date.now() - start)),
+    page.getByRole('button', {name:'Automatic'}).click()]);
+  await expect(page.locator('.home-recent').getByRole('button', {name:'Copy starter prompt', exact:true})).toBeVisible({timeout:30_000});
+  console.info('Automatic choice to Home-origin action (ms)', Date.now() - start);
   await expect(page.getByRole('tab', {name:/Pages/})).toBeVisible({timeout:45_000});
   await expect(page.getByText(/Loading pages/i)).toHaveCount(0, {timeout:15_000});
   await expect(page.getByText('Could not start your Home')).toHaveCount(0);
   await expect(page.getByRole('button', {name:'Build or link', exact:true})).toBeEnabled();
   console.info('Automatic choice to Home directory (ms)', Date.now() - start);
+  expect(calls.filter(method => method === 'info')).toHaveLength(0);
+  expect(calls.filter(method => method === 'openLog')).toHaveLength(1);
+  expect(calls.filter(method => method === 'boot')).toHaveLength(1);
+  expect(assets.findIndex(path => path.endsWith('/worker.mjs'))).toBeLessThan(assets.findIndex(path => path.endsWith('/dashboard.mjs')));
   const configs = assets.filter(path => path.endsWith('/configuration.json'));
   expect(configs).toHaveLength(1);
   expect(configs[0]).toMatch(/\/_publications\/[^/]+\/configuration\.json$/);
