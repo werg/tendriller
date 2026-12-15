@@ -46,6 +46,7 @@ import {
   startPackedHost,
   writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
+import { staleDist } from './dist-provenance.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
@@ -139,6 +140,9 @@ async function seedGuestAccount(accounts, user) {
 }
 
 async function world(directory) {
+  // The engine and kit come from dist, the page templates from this checkout: both must be one revision
+  const stale = staleDist(root);
+  if (stale) assert.fail(`Stale dist, so this run would test nothing: ${stale}`);
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const app = join(directory, 'application');
@@ -187,7 +191,12 @@ async function world(directory) {
         window.fixtureProgress = async () => ({canWrite:canWrite(),...await session.extensions.call('fixture.progress',[])});
         window.fixtureOperations = [];
         window.fixtureNotices = [];
+        // Shared windows as they come and go (pid, ms since load), for a failure's diagnostics
+        window.fixtureWinLog = [];
         new MutationObserver(list=>{
+          for(const {addedNodes,removedNodes} of list) for(const [nodes,change] of [[addedNodes,'+'],[removedNodes,'-']])
+            for(const node of nodes) if(node.matches?.('.wm-window.shared'))
+              window.fixtureWinLog.push(change+(node.dataset.pid??node.dataset.winId??'?')+'@'+Math.round(performance.now()));
           for(const {target} of list) {
             if (target.matches?.('.wm-sync-pill') && target.textContent && window.fixtureNotices.at(-1)!==target.textContent) {
               window.fixtureNotices.push(target.textContent);
@@ -220,6 +229,14 @@ async function world(directory) {
             }
           }
           return forks;
+        };
+        // The wm windows this tab's view holds, and the procs and wm writes its history lists with each part's outcome
+        window.fixtureWm = async () => {
+          const windows = (snapshot.wm?.list ?? []).map(w => w.id+':'+(w.pid ?? ''));
+          const page = await session.history({ topics: ['procs', 'wm'], limit: 40 }).catch(e => ({ error: e.message }));
+          const writes = (page.commands ?? []).slice(-24).map(c => [String(c.factId).slice(0, 8), c.final, c.withdrawn ?? false,
+            (c.parts ?? []).map(p => { const a = p.input?.arguments ?? p.input ?? {}; return [p.topic, p.command, p.outcome ?? null, p.rejectionCode ?? null, a.childPid ?? a.pid ?? a.id ?? null].join(' '); })]);
+          return { windows, writes, error: page.error ?? null, winLog: window.fixtureWinLog.slice(-30) };
         };
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
         window.fixtureProcRoots = () => Object.values(snapshot.procs ?? {}).map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
@@ -380,6 +397,9 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         p.on('crash', () => logs.push('[browser:pageerror] renderer crashed'));
         p.on('pageerror', e => logs.push(`[${name}:pageerror] ${e.message}`));
         p.on('console', m => { if (m.type() === 'error') logs.push(`[${name}:console] ${m.text()}`); });
+        // A failed response names its URL (a console 404 does not): a page module that fails starts the boot retry
+        p.on('response', r => { if (r.status() >= 400 && r.status() !== 429) logs.push(`[${name}:http] ${r.status()} ${r.request().resourceType()} ${r.url().slice(0, 200)}`); });
+        p.on('requestfailed', r => logs.push(`[${name}:requestfailed] ${r.resourceType()} ${r.url().slice(0, 200)} ${r.failure()?.errorText ?? ''}`));
       });
       await ctx.addCookies([{ name: '__Host-tendriller', value: token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
       if (directTest) await ctx.addInitScript(()=>{
@@ -471,6 +491,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         p.on('crash', () => logs.push('[browser:pageerror] renderer crashed'));
         p.on('pageerror', e => logs.push(`[anon:pageerror] ${e.message}`));
         p.on('console', m => { if (m.type() === 'error') logs.push(`[anon:console] ${m.text()}`); });
+        p.on('response', r => { if (r.status() >= 400 && r.status() !== 429) logs.push(`[anon:http] ${r.status()} ${r.request().resourceType()} ${r.url().slice(0, 200)}`); });
+        p.on('requestfailed', r => logs.push(`[anon:requestfailed] ${r.resourceType()} ${r.url().slice(0, 200)} ${r.failure()?.errorText ?? ''}`));
       });
       const anon = await anonCtx.newPage();
       const writes = [];
@@ -913,6 +935,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
           return results;
         }).catch(e=>e.message), 5_000, 'replica progress');
         logs.push('[replica] '+JSON.stringify(progress));
+        logs.push('[wm] '+JSON.stringify(await within(p.evaluate(() => window.fixtureWm?.()).catch(e => e.message), 8_000, 'wm state')));
         if (diag) logs.push(`[diag] ${JSON.stringify(diag)}`);
       }
     }
