@@ -1,0 +1,54 @@
+// Agent-first page data (docs/tutorial/shared/helpers/page-data.mjs) opens the page's session once:
+// a template's own setup runs in it (`withOwner`) under the options it adds (`open`), before it
+// closes, instead of in a second open of its own. The page's session is a stub here
+// (native-page.mjs resolved to one), so this checks the order and options alone.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+
+const events = [];
+globalThis.__pageDataSessionEvents = events;
+const STUB = `export async function openNativePage(context, options) {
+  const events = globalThis.__pageDataSessionEvents;
+  events.push(['open', options]);
+  return { created: true, app: { genesis: { domains: [] }, session: { authority: null } }, close: async () => { events.push(['close']); } };
+}`;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '../native-page.mjs' && context.parentURL?.endsWith('/helpers/page-data.mjs')) {
+      return { url: `data:text/javascript,${encodeURIComponent(STUB)}`, shortCircuit: true };
+    }
+    // As a page's application imports them: this checkout's session modules
+    const core = /^@tendriller\/core\/(.+)$/u.exec(specifier);
+    if (core) return { url: new URL(`../../session/${core[1]}.mjs`, import.meta.url).href, shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+const { initializePageData } = await import('../../docs/tutorial/shared/helpers/page-data.mjs');
+
+function context() {
+  const saved = {};
+  return {
+    page: { applicationId: 'app' }, signer: { publicKey: 'key' },
+    readPrivate: async name => saved[name] ?? null, savePrivate: async (name, value) => { saved[name] = value; },
+    host: { request: async () => ({ logId: 'log' }) },
+  };
+}
+
+test('a template\'s setup runs in the page data\'s one session, opened with its options, before it closes', async () => {
+  events.length = 0;
+  const imports = { 'app/x': 'x' }, topics = { x: { module: 'app/x' } };
+  const result = await initializePageData(context(), { imports, topics, open: { derive: 'submitters', definition: { id: 'd' } },
+    withOwner: async owner => { events.push(['setup', owner.created]); } });
+  assert.deepEqual(events, [['open', { derive: 'submitters', definition: { id: 'd' }, imports, topics }], ['setup', true], ['close']]);
+  assert.equal(result.dataInitialized, true);
+});
+
+test('a setup that fails still closes the session, and without one the session opens and closes as before', async () => {
+  events.length = 0;
+  await assert.rejects(initializePageData(context(), { imports: {}, topics: {}, withOwner: async () => { throw new Error('setup failed'); } }), /setup failed/);
+  assert.deepEqual(events.map(([kind]) => kind), ['open', 'close']);
+  events.length = 0;
+  await initializePageData(context(), { imports: {}, topics: {} });
+  assert.deepEqual(events, [['open', { imports: {}, topics: {} }], ['close']]);
+});

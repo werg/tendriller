@@ -98,12 +98,27 @@ export async function kitContentRoot(cas, { wasmOsDir }) {
  * serves it to every device, so storing it here would only send it again. Returns the hash.
  */
 export async function putUnlessHostHolds(app, put) {
+  return (await putAllUnlessHostHolds(app, [put]))[0];
+}
+
+/** The most hashes one `holdsContent` request asks about (the log service's limit). */
+const HOLDS_CONTENT_HASHES = 256;
+
+/**
+ * `putUnlessHostHolds` for several parts: their hashes found apart from the page's store, the host
+ * asked about all of them in one `holdsContent` request (one per 256), and those it does not hold
+ * stored in `app`'s store. Returns the hashes, in order.
+ */
+export async function putAllUnlessHostHolds(app, puts) {
   const host = app.session?.host, logId = app.session?.logId;
-  if (host && typeof host.holdsContent === 'function' && typeof logId === 'string') {
-    const hash = await put(new ContentAddressedStore({ store: new MemoryBytesStore() }));
-    // A host that cannot say holds nothing: the page stores the part as before
-    const held = await host.holdsContent(logId, [hash]).then(answer => answer?.held ?? [], () => []);
-    if (held.includes(hash)) return hash;
+  if (!host || typeof host.holdsContent !== 'function' || typeof logId !== 'string') return Promise.all(puts.map(put => put(app.cas)));
+  const hashes = await Promise.all(puts.map(put => put(new ContentAddressedStore({ store: new MemoryBytesStore() }))));
+  const unique = [...new Set(hashes)];
+  const held = new Set();
+  for (let i = 0; i < unique.length; i += HOLDS_CONTENT_HASHES) {
+    // A host that cannot say holds nothing: the page stores the parts as before
+    const answer = await host.holdsContent(logId, unique.slice(i, i + HOLDS_CONTENT_HASHES)).then(a => a?.held ?? [], () => []);
+    for (const hash of answer) held.add(hash);
   }
-  return put(app.cas);
+  return Promise.all(puts.map((put, i) => held.has(hashes[i]) ? hashes[i] : put(app.cas)));
 }

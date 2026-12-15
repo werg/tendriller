@@ -16,7 +16,10 @@ const traceSpan = (name, run) => {
 // Log roles for the owner grant (the devices view's words: admin, writer, reader)
 const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owner', writer: 'writer', reader: 'reader' };
 
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null } = {}) {
+// `open`: more of `openNativePage`'s options for the page's session (`definition`, `derive`), and
+// `withOwner(owner)`: work a template does in the same session once the page's data is set up,
+// before it closes (one open and close instead of two).
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, withOwner = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
@@ -48,7 +51,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
   let created = false;
   let dataInitialized = typeof page?.logId === 'string';
   if (!browserFirst || dataInitialized) {
-    const owner = await openNativePage(context, { imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
+    const owner = await openNativePage(context, { ...open, imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
     try {
       created = owner.created;
       // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it
@@ -64,6 +67,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
         if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access);
       });
       dataInitialized = true;
+      await withOwner?.(owner);
     } finally {
       await owner.close();
     }

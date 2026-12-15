@@ -22,7 +22,7 @@ import {
   WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
 import { sharedOsImage } from './shared-os-image.mjs';
-import { extractLibZip, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds } from './kit-content.mjs';
+import { extractLibZip, putAllUnlessHostHolds, putAppProgram, putToolLib, putToolWasm, putUnlessHostHolds } from './kit-content.mjs';
 
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
@@ -148,21 +148,36 @@ export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = 'os'
  * content, stored in the page only when its host does not share them (kit-content.mjs); the
  * package node always is. Returns the package ref.
  */
-async function putToolPackage(app, { pkgName, wasmPath, libZipPath = null, description = '' }) {
-  const bytes = new Uint8Array(readFileSync(wasmPath));
-  const entry = `${pkgName}.wasm`;
-  const hash = await putUnlessHostHolds(app, cas => putToolWasm(cas, bytes));
-  const libZip = libZipPath && existsSync(libZipPath) ? new Uint8Array(readFileSync(libZipPath)) : null;
-  const libRoot = libZip && Object.keys(extractLibZip(libZip)).length > 0 ? casRef(await putUnlessHostHolds(app, cas => putToolLib(cas, libZip))) : null;
-  return (await putPackageDag(app.cas, {
-    name: `@chronolog/${pkgName}`,
-    version: '0.3.0',
-    runtime: 'wasi-proc-v3',
-    exports: { '.': entry },
-    fileRefs: { [entry]: casRef(hash) },
-    wasm: { entry, abi: 'wasi-proc-v3' },
-    tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
-  }, 'public')).ref;
+async function putToolPackage(app, tool) {
+  return (await putToolPackages(app, [tool]))[0];
+}
+
+/**
+ * `putToolPackage` for several tools: the host is asked about all their modules and `.lib.zip`
+ * trees in one request (`putAllUnlessHostHolds`). Returns the package refs, in order.
+ */
+async function putToolPackages(app, tools) {
+  const read = tools.map(({ pkgName, wasmPath, libZipPath = null, description = '' }) => {
+    const libZip = libZipPath && existsSync(libZipPath) ? new Uint8Array(readFileSync(libZipPath)) : null;
+    return { pkgName, description, bytes: new Uint8Array(readFileSync(wasmPath)),
+      libZip: libZip && Object.keys(extractLibZip(libZip)).length > 0 ? libZip : null };
+  });
+  const hashes = await putAllUnlessHostHolds(app, read.flatMap(({ bytes, libZip }) =>
+    [cas => putToolWasm(cas, bytes), ...(libZip ? [cas => putToolLib(cas, libZip)] : [])]));
+  let at = 0;
+  const parts = read.map(tool => ({ ...tool, hash: hashes[at++], libRoot: tool.libZip ? casRef(hashes[at++]) : null }));
+  return Promise.all(parts.map(async ({ pkgName, description, hash, libRoot }) => {
+    const entry = `${pkgName}.wasm`;
+    return (await putPackageDag(app.cas, {
+      name: `@chronolog/${pkgName}`,
+      version: '0.3.0',
+      runtime: 'wasi-proc-v3',
+      exports: { '.': entry },
+      fileRefs: { [entry]: casRef(hash) },
+      wasm: { entry, abi: 'wasi-proc-v3' },
+      tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
+    }, 'public')).ref;
+  }));
 }
 
 /** Install a single WASI tool binary (`.wasm`) and optional `.lib.zip` as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
@@ -243,6 +258,8 @@ export async function ensureWasmOsTopic(app, {
   exceptions,
   callerDir = null,
   host = null,
+  // Topics to bind with a new OS, in its fact, given its binding's config (`createOs`)
+  alsoBind = null,
 }) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
@@ -253,7 +270,8 @@ export async function ensureWasmOsTopic(app, {
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc),
     // by one root the host shares when it does.
-    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}) });
+    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
+      ...(alsoBind ? { alsoBind } : {}) });
   } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
     await os.upgradeOs(app, { name, domain, image, ...(exceptions ? { exceptions } : {}) });
@@ -284,11 +302,9 @@ export async function ensureWasmOsTopic(app, {
       }))
       .filter(({ pkgName }) => !osState?.packages?.[pkgName]);
     if (missingTools.length > 0) {
-      const prepared = await Promise.all(missingTools.map(async ({ pkgName, description }) => {
-        const ref = await putToolPackage(app, { pkgName, wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`),
-          libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`), description });
-        return { pkgName, ref, description };
-      }));
+      const refs = await putToolPackages(app, missingTools.map(({ pkgName, description }) => ({ pkgName,
+        wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`), description })));
+      const prepared = missingTools.map(({ pkgName, description }, i) => ({ pkgName, ref: refs[i], description }));
       const op = await app.submit({
         domain,
         operationId: `pkg.batch.${globalThis.crypto.randomUUID()}`,
@@ -317,22 +333,10 @@ export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = nu
 }
 
 /**
- * Bind a `chronolog/proc-tree` topic with optional pre-compiled interactive Wasm app descriptors.
- * Returns the list of registered `{ name, kind, descriptorRef }` descriptors.
+ * Store a process tree's program and its interactive apps' programs and descriptors (the parts of
+ * `ensureProcTreeTopic` that need no binding). Returns `{ std, module, registeredApps }`.
  */
-export async function ensureProcTreeTopic(app, {
-  topic = 'procs',
-  domain = 'os',
-  apps = [],
-  artifactsDir = null,
-  wasmOsDir = null,
-  allowPublicWrite = true,
-  // An app's descriptor's memory when its program declares less (or none)
-  maxMemoryBytes = 4 * 1024 * 1024,
-  maxFuel = 5_000_000,
-  // Descriptors already stored that processes may run, such as an OS's job builds.
-  extraDescriptors = [],
-} = {}) {
+export async function prepareProcTree(app, { apps = [], artifactsDir = null, wasmOsDir = null, maxMemoryBytes = 4 * 1024 * 1024, maxFuel = 5_000_000 } = {}) {
   const [std, putApps] = await Promise.all([
     seedStandardModules(app.cas),
     (wasmOsDir || artifactsDir)
@@ -353,27 +357,39 @@ export async function ensureProcTreeTopic(app, {
         }))
       : [],
   ]);
-  const descriptors = [...extraDescriptors];
-  const registeredApps = [];
-  for (const item of putApps) {
-    if (!item) continue;
-    descriptors.push(item.descriptorRef);
-    registeredApps.push(item);
-  }
   const { putProcTreeProgram } = await import(pathToFileURL(join(wasmOsDir ?? resolveWasmOsDir(), 'src', 'proc-tree.mjs')).href);
-  const module = await putProcTreeProgram(app.cas);
+  return { std, module: await putProcTreeProgram(app.cas), registeredApps: putApps.filter(Boolean) };
+}
+
+/** A process tree's `bindTopic` parameters: it may run `descriptors`. */
+function procTreeBinding({ topic, domain, module, std, descriptors, allowPublicWrite }) {
+  return { domain, topic, module, imports: std, ...(descriptors.length > 0 ? { config: { allowPublicWrite, derive: { descriptors } } } : {}) };
+}
+
+/**
+ * Bind a `chronolog/proc-tree` topic with optional pre-compiled interactive Wasm app descriptors.
+ * Returns the list of registered `{ name, kind, descriptorRef }` descriptors.
+ */
+export async function ensureProcTreeTopic(app, {
+  topic = 'procs',
+  domain = 'os',
+  apps = [],
+  artifactsDir = null,
+  wasmOsDir = null,
+  allowPublicWrite = true,
+  // An app's descriptor's memory when its program declares less (or none)
+  maxMemoryBytes = 4 * 1024 * 1024,
+  maxFuel = 5_000_000,
+  // Descriptors already stored that processes may run, such as an OS's job builds.
+  extraDescriptors = [],
+  // What `prepareProcTree` stored for these apps already
+  prepared = null,
+} = {}) {
+  const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, maxMemoryBytes, maxFuel });
+  const descriptors = [...extraDescriptors, ...registeredApps.map(item => item.descriptorRef)];
   const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
   if (!existing) {
-    const config = descriptors.length > 0
-      ? { allowPublicWrite, derive: { descriptors } }
-      : undefined;
-    const bound = await app.session.bindTopic({
-      domain,
-      topic,
-      module,
-      imports: std,
-      ...(config ? { config } : {}),
-    });
+    const bound = await app.session.bindTopic(procTreeBinding({ topic, domain, module, std, descriptors, allowPublicWrite }));
     if (!bound.ok) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
   } else {
     const currentDescs = Array.isArray(existing.config?.derive?.descriptors) ? existing.config.derive.descriptors : [];
@@ -468,7 +484,30 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   }
 
   // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.
-  const { topic, wasmOsDir } = await traceSpan('sandbox:os-topic', () => ensureWasmOsTopic(app, {
+  //    The process tree (`procs`, `chronolog/proc-tree`, when requested via `topics` or `apps` or
+  //    the OS has job builds) may run the OS's job builds and the apps' programs. Its programs and
+  //    descriptors are stored first, so a new OS binds it in its own fact (`alsoBind`), given the
+  //    OS's config; step 6 binds or updates it otherwise.
+  const apps = Array.isArray(spec.apps) ? spec.apps : [];
+  const wasmOsDir = resolveWasmOsDir({ callerDir });
+  const { jobDescriptors, osTopic } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+  const procOptions = {
+    topic: 'procs',
+    domain,
+    apps,
+    wasmOsDir,
+    allowPublicWrite: spec.allowPublicWrite !== false,
+    ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
+    ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),
+  };
+  const wantsProcs = jobs => apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs');
+  const prepared = !bindings()?.has(osTopic(name)) && !bindings()?.has(procOptions.topic) && app.session.domainOfTopic?.(procOptions.topic) === domain
+    ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
+  const alsoBind = prepared && (config => {
+    const jobs = jobDescriptors(config);
+    return wantsProcs(jobs) ? [procTreeBinding({ ...procOptions, ...prepared, descriptors: [...jobs, ...prepared.registeredApps.map(item => item.descriptorRef)] })] : [];
+  });
+  const { topic } = await traceSpan('sandbox:os-topic', () => ensureWasmOsTopic(app, {
     name,
     domain,
     drive,
@@ -480,6 +519,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     callerDir,
     host,
+    ...(alsoBind ? { alsoBind } : {}),
   }));
 
   // 5. Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
@@ -508,22 +548,12 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     }
   }
 
-  // 6. Bind `procs` (`chronolog/proc-tree`) if requested via `topics` or `apps`.
-  const apps = Array.isArray(spec.apps) ? spec.apps : [];
+  // 6. Bind `procs` (`chronolog/proc-tree`) if requested via `topics` or `apps`: nothing to submit
+  //    when the OS bound it (an OS package without `alsoBind` did not)
   let registeredApps = [];
-  const { jobDescriptors } = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const jobs = jobDescriptors(app.session.authority?.latest().registers.bindings?.get(topic)?.config);
-  if (apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs')) {
-    registeredApps = await traceSpan('sandbox:proc-tree', () => ensureProcTreeTopic(app, {
-      topic: 'procs',
-      domain,
-      apps,
-      extraDescriptors: jobs,
-      wasmOsDir,
-      allowPublicWrite: spec.allowPublicWrite !== false,
-      ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
-      ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),
-    }));
+  if (wantsProcs(jobs)) {
+    registeredApps = await traceSpan('sandbox:proc-tree', () => ensureProcTreeTopic(app, { ...procOptions, extraDescriptors: jobs, ...(prepared ? { prepared } : {}) }));
   }
 
   // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):
