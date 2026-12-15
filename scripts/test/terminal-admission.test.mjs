@@ -31,7 +31,8 @@ async function room(t) {
     const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
     t.after(() => app.close().catch(() => {}));
-    await app.sync();
+    // A new or reopened device reads the page right after: wait for its checkpoint's data (Chronolog f233630c).
+    await app.caughtUp();
     return app;
   };
   const adaStore = new MemoryBytesStore();
