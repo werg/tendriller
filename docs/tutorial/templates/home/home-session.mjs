@@ -11,12 +11,14 @@ export function openHome(onRetry) {
 }
 
 async function attach(onRetry) {
-  const configuration = await loadPublicConfiguration({url:new URL('./configuration.json', import.meta.url)});
+  // The host pins the document base to this publication. A shared module can
+  // live in chunks/, while configuration and the Worker stay beside index.html.
+  const configuration = await loadPublicConfiguration();
   requireHomeSetup(configuration);
   const profileId = browserProfileId(configuration.applicationId);
   const pageStorage = openPageStorage({profileId});
   const {session} = await openBrowserOwner({
-    workerUrl:new URL('./worker.mjs', import.meta.url), profileId, configuration,
+    workerUrl:new URL('./worker.mjs', document.baseURI), profileId, configuration,
     applicationId:configuration.applicationId, context:{viewId:pageStorage.viewId},
     timeoutMs:30_000, onRetry,
   });

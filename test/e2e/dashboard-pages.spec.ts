@@ -137,6 +137,34 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
   });
 }
 
+test('automatic signup reaches a usable Personal Home without a second open', async ({page}) => {
+  test.setTimeout(90_000);
+  await page.goto(`${SERVICE}/home`);
+  await page.getByLabel('Local dev email (no password)').fill('website-home-auto@example.test');
+  await page.getByRole('button', {name:'Continue locally'}).click();
+  const assets: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes('/_publications/')) assets.push(path);
+  });
+  const start = Date.now();
+  await page.getByRole('button', {name:'Automatic'}).click();
+  await expect(page.getByRole('tab', {name:/Pages/})).toBeVisible({timeout:45_000});
+  await expect(page.getByText(/Loading pages/i)).toHaveCount(0, {timeout:15_000});
+  await expect(page.getByText('Could not start your Home')).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Build or link', exact:true})).toBeEnabled();
+  console.info('Automatic choice to Home directory (ms)', Date.now() - start);
+  const configs = assets.filter(path => path.endsWith('/configuration.json'));
+  expect(configs).toHaveLength(1);
+  expect(configs[0]).toMatch(/\/_publications\/[^/]+\/configuration\.json$/);
+  expect(assets.filter(path => path.endsWith('/worker.mjs'))).toEqual([configs[0].replace('configuration.json', 'worker.mjs')]);
+  // One shared lazy verifier serves both the window and Worker bundles.
+  expect(assets.some(path => path.includes('/finality-verifiers-wasm.generated-'))).toBe(true);
+  expect(assets.some(path => /\/(?:page-replay|attest-quorum)-wasm-/.test(path))).toBe(false);
+  const backup = await page.request.get(new URL('_tendril/account/recovery-backup', page.url()).href);
+  expect((await backup.json()).hosted).toBe(true);
+});
+
 test('website signup opens Home after private recovery setup and remembers the choice', async ({page}) => {
   test.setTimeout(90_000);
   await page.goto(`${SERVICE}/home`);

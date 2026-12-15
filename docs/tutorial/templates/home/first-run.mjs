@@ -1,4 +1,4 @@
-import {adoptDesign, el} from '@tendriller/kit/ui/design';
+import {adoptDesign, el, icon} from '@tendriller/kit/ui/design';
 import {observeAdmission} from '@tendriller/kit/connection';
 import {accountGet, accountPost} from './account-api.mjs';
 
@@ -26,7 +26,8 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   const progress = el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot'));
   const controls = el('div.home-bounce-actions');
   const card = el('main.ds-card.home-first-run', progress, heading, status, controls, leaveLink);
-  const stage = el('div.home-first-run-stage', card);
+  const brand = el('div.home-setup-brand', icon('home'), el('span', 'Tendriller'));
+  const stage = el('div.home-first-run-stage', el('div.home-setup-panel', brand, card));
   document.getElementById('boot')?.replaceWith(stage);
 
   async function leave() {
@@ -79,22 +80,31 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
     if (methods.accessMode === 'setting-up') {
       const current = methods.initializing ? {} : await device;
       if (left || setupFailed) return;
-      await openHomeRecoveryDialog({
+      let inbox;
+      const completed = await openHomeRecoveryDialog({
         mode:'setup', container:card, initialMethod, destination, methods, continueLabel, ...current,
         getDevice:() => device,
         configuration:current.configuration || {serviceOrigin:finish.origin},
-        onComplete:method => accountPost('./_tendril/account/access/complete', {method}),
+        onComplete(method) {
+          // Prepare linking while the service records the chosen method.
+          if (flow !== 'home') inbox ??= device.then(admitted =>
+            admitted?.session.extensions.call('homeInbox.ensure', [])).catch(() => {});
+          return accountPost('./_tendril/account/access/complete', {method});
+        },
       });
       if (left || setupFailed) return;
+      // The Home dashboard publishes its own inbox key after reading the
+      // directory. Skipping setup must not block on a device still opening.
+      if (!completed || flow === 'home') return await leave();
       // Publish Home's inbox key before leaving, so the page the visitor came for links to Home on
       // its own. Best effort and bounded: the destination never waits long on it.
       card.replaceChildren(
         el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot')),
-        el('h1', flow === 'home' ? 'Almost ready' : `Opening ${destination}`),
+        el('h1', `Opening ${destination}`),
         el('p.ds-muted', {role:'status'}, 'Finishing setup…'),
       );
       await Promise.race([
-        device.then(admitted => admitted?.session.extensions.call('homeInbox.ensure', [])).catch(() => {}),
+        inbox,
         new Promise(resolve => setTimeout(resolve, 8000)),
       ]);
     }
