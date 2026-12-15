@@ -75,6 +75,9 @@ test('build modes matrix: declarative tendril.json public bundle is verifiable',
   const res = await buildWorkspacePage(workspace, 'std-public');
   assert.equal(res.build.mode, 'bundle');
   assert.equal(res.build.engine, 'tendril-build.wasm');
+  assert.equal(res.build.startup.hintedFiles, 4);
+  assert.equal(res.build.startup.hintedBytes, ['index.html','configuration.json','page.mjs','worker.mjs']
+    .reduce((n, file) => n + readFileSync(join(pageDir,'dist',file)).byteLength, 0));
   assert.equal(res.build.protocol, 'tendriller-page-build/v3-wasm');
   assert.match(res.build.compilerRef, /^cas:sha256-[a-f0-9]{64}$/);
   assert.match(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /\/_tendril\/sdk\/kit-page-worker.mjs/u);
@@ -108,6 +111,8 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
     html.indexOf('<script type="importmap">') >= 0 && html.indexOf('<script type="importmap">') < html.indexOf('rel="modulepreload"'),
     'importmap must precede modulepreload so Firefox never drops the import map',
   );
+  assert.ok(res.build.startup.hintedFiles >= 4);
+  assert.doesNotMatch(JSON.stringify(res.build.startup), /Secret Clinic Board|Top Secret UI/);
   const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
   assert.match(shellJs, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
   assert.doesNotMatch(shellJs, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');

@@ -574,7 +574,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     if (action === 'build' && args.length === 2) {
       const { built, build } = await buildWorkspacePage(workspace, slug, { sandbox: flags.sandbox, signal });
-      return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : {}), next: `tendril page publish ${slug}` };
+      return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : build.startup ? {startup:build.startup} : {}), next: `tendril page publish ${slug}` };
     }
     if (action === 'checkpoint' && args.length === 2) {
       return checkpointWorkspacePage(workspace, slug, {
