@@ -490,6 +490,10 @@
       "docs/tutorial/shared/helpers/proc-operation.mjs: void Promise.resolve().then(() => ref.finalized()).then(() => recheck(task.id), () => {});": {
         "kind": "opt-in",
         "why": "background (void): follows a reported provisional process input until final and re-reports it if the log revised its outcome (revised: true); nothing waits on it"
+      },
+      "docs/tutorial/templates/desktop/refused-writes.mjs: if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));": {
+        "kind": "opt-in",
+        "why": "listener only, no await; replaced by session refusal records (DX12) — remove then"
       }
     }
   },
