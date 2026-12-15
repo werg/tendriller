@@ -1,7 +1,6 @@
 // Tendriller Worker entry: routes requests; the Tendril Durable Object owns all per-tendril logic.
 // First: install ML-DSA-65 before any module can sign.
 import "./mldsa65";
-import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { route } from "./router";
 import { reconcileSubdomainMirrors } from "./subdomains";
@@ -20,20 +19,6 @@ import { sweepSharedFiles } from './shared-files';
 // Every Worker (staging, production, local development, the public test fixture and freshly provisioned ones from `scripts/provision.mjs`) binds these storage-revision classes.
 export { Tendril as TendrilS23 } from "./tendril";
 export { AgentHub as AgentHubS23 } from "./agent-hub";
-
-// Staging and production still hold revision 21's namespaces. Cloudflare deletes a class only once
-// the live version no longer binds it (error 10061), and refuses a version that keeps a migrated
-// class alive without exporting it. So the cutover takes two deploys: this one moves the bindings
-// to the S23 classes and exports each S21 class as this unbound, inert class (its objects never run
-// current code against old storage); the next adds the `storage-23-drop-old` migration that
-// deletes them and drops these exports.
-class RetiredStorage extends DurableObject {
-  override async fetch(): Promise<Response> { return new Response(null, { status: 410 }); }
-  override async alarm(): Promise<void> {}
-}
-export { RetiredStorage as TendrilS21 };
-export { RetiredStorage as AdmissionS21 };
-export { RetiredStorage as AgentHubS21 };
 
 export default {
   fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
