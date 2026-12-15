@@ -39,11 +39,7 @@ test('every Worker config binds exactly the live, exported Durable Object classe
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
   const current = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
     names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
-  // An earlier revision's classes the deployed Workers still hold, exported as the unbound
-  // RetiredStorage until the migration that deletes them is deployed (Cloudflare deletes no class
-  // the live version binds)
-  const retired = new Set([...entry.matchAll(/^export \{ RetiredStorage as (\w+) \};/gm)].map(match => match[1]));
-  const exported = new Set([...current, ...retired]);
+  assert.doesNotMatch(entry, /RetiredStorage|AdmissionS21|TendrilS21|AgentHubS21/);
   // The Worker exports the classes named for its storage revision, and the engine package declares them
   // (the local dev host and branch previews bind the same names)
   assert.deepEqual([...current].sort(), Object.values(durableObjectClasses(await requiredStorageSchema())).sort());
@@ -64,19 +60,18 @@ test('every Worker config binds exactly the live, exported Durable Object classe
       assert.ok(live.has(binding.class_name), `${file} binds ${binding.class_name}, which no migration keeps alive`);
       assert.ok(current.has(binding.class_name), `${file} binds ${binding.class_name}, which server/src/index.ts does not export as a current class`);
     }
-    // Cloudflare rejects a deploy that keeps a class alive without exporting it, or deletes one still
-    // exported. Every class it keeps alive is exported; beyond them, only retired classes a deployed
-    // Worker still holds.
-    for (const name of live) assert.ok(exported.has(name), `${file} keeps ${name} alive, which server/src/index.ts does not export`);
-    for (const name of current) assert.ok(live.has(name), `${file} does not keep ${name} alive, which server/src/index.ts exports`);
+    assert.deepEqual([...live].sort(), [...current].sort(), `${file} must keep only the current classes`);
+    if (file === 'wrangler.staging.jsonc' || file === 'wrangler.production.jsonc') {
+      assert.deepEqual(config.migrations.at(-1), {
+        tag: 'storage-23-drop-old', deleted_classes: ['TendrilS21', 'AdmissionS21', 'AgentHubS21'],
+      });
+    }
   }
 });
 
-test('the creation gate has no Durable Object: revision 23 never creates one, and AdmissionS21 retires with revision 21', async () => {
+test('the creation gate has no Durable Object: revision 23 uses D1', async () => {
   const read = file => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
-  // Deployed Workers still hold AdmissionS21: retired with the other revision 21 classes until storage-23-drop-old
-  assert.match(entry, /^export \{ RetiredStorage as AdmissionS21 \};$/m);
   assert.doesNotMatch(entry, /creation-gate/);
   const configs = [read('wrangler.jsonc'), read('wrangler.public-test.jsonc'), read('wrangler.staging.jsonc'), read('wrangler.production.jsonc'),
     deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account')];
