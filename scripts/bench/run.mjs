@@ -13,7 +13,7 @@ import { chooseSeparateAccess, createLocalDispatcher, localCertificatePin, start
 import { hostLog as createHostLog } from './host.mjs';
 import { measureDetailNavigation } from '../harness/detail-navigation.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
-import { launchBrowser, measureLoad, MILESTONES, newProfile, throttlePage } from './browser.mjs';
+import { launchBrowser, measureLoad, meterHostFront, MILESTONES, newProfile, throttlePage } from './browser.mjs';
 import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
 import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
@@ -47,6 +47,8 @@ const USAGE = `Usage: npm run bench -- [options]
   --h1                browsers talk to the host over Miniflare's HTTP/1.1 directly (default: through an
                       HTTP/2 front, as to Cloudflare; HTTP/1.1's six connections per host distort load)
   --frames            proxy WebSockets and record host-to-client frames (cold-agent runs keep them)
+  --heap-snapshot     write a V8 heap snapshot of this process (after a full collection) at the first large
+                      cold visit, next to the result JSON (<out>-host.heapsnapshot)
   --cpu-profile       save DevTools CPU profiles (page + workers) of the first cold, warm reload and fresh-large run
                       next to the result JSON, and print their top self-time functions
   --large-runs N      cold loads per large-page variant (desktop, phone; default --runs)
@@ -62,7 +64,7 @@ const USAGE = `Usage: npm run bench -- [options]
 const { values } = parseArgs({ options: {
   runs: { type: 'string', default: '5' }, ops: { type: 'string', default: '10' }, scenarios: { type: 'string', default: DEFAULT_SCENARIOS.join(',') },
   ...Object.fromEntries(LARGE_FLAGS.map(name => [name, { type: 'string' }])),
-  'large-runs': { type: 'string' }, 'large-gap': { type: 'string', default: '0' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' },
+  'large-runs': { type: 'string' }, 'large-gap': { type: 'string', default: '0' }, 'large-phone-cpu': { type: 'string', default: '4' }, 'skip-cold-object': { type: 'boolean' }, 'heap-snapshot': { type: 'boolean' },
   items: { type: 'string', default: '200' }, 'small-items': { type: 'string', default: '10' }, shape: { type: 'string', default: 'plain' },
   throttle: { type: 'boolean' }, cpu: { type: 'string' }, latency: { type: 'string' },
   port: { type: 'string', default: '8795' }, root: { type: 'string' }, out: { type: 'string' }, headed: { type: 'boolean' }, keep: { type: 'boolean' }, 'cpu-profile': { type: 'boolean' }, h1: { type: 'boolean' }, frames: { type: 'boolean' }, 'rate-limit': { type: 'string', default: '100000' },
@@ -166,6 +168,7 @@ try {
   if (!values.h1) {
     const { startH2Front } = await import('../harness/h2-front.mjs');
     front = await startH2Front({ upstreamPort: port });
+    meterHostFront(front);
     log(`bench: browsers reach the host through an HTTP/2 front on port ${front.port}`);
   }
   result.environment.protocol = front ? 'h2' : 'http/1.1';
@@ -284,14 +287,14 @@ setInterval(() => {
     if (timedOut.length) throw Error(`${name}: ${timedOut.length} load(s) timed out: ${timedOut[0].timedOut}`);
     log(`bench: ${name}: dataRendered median ${summary.dataRendered?.median} ms p90 ${summary.dataRendered?.p90} ms`);
   };
-  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil } = {}) => {
+  const coldLoad = async (slug, expected, label, { viewport, cpu = throttle.cpu, initScript, timeoutMs, profileUntil, heapSnapshot } = {}) => {
     const fresh = await profile({ label, expected, ...(viewport ? { viewport } : {}) });
     if (initScript) await fresh.context.addInitScript(initScript);
     // The new device's session too, for its diagnostics below
     await fresh.context.addInitScript(captureSession);
     const page = await fresh.context.newPage();
     await throttlePage(page, { cpu });
-    const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog, ...(timeoutMs ? { timeoutMs } : {}),
+    const load = await measureLoad({ profile: fresh, page, url: world.pages[slug].page_url, hostLog, ...(timeoutMs ? { timeoutMs } : {}), ...(heapSnapshot ? { heapSnapshot } : {}),
       ...(profileDir && !profiled.has(slug) ? { cpuProfile: join(profileDir, `${label}`), ...(profileUntil ? { profileUntil } : {}) } : {}) });
     profiled.add(slug);
     load.errors = fresh.errors;
@@ -516,7 +519,8 @@ setInterval(() => {
       const loads = [], reopens = [], catchups = [];
       for (let index = 0; index < largeRuns; index++) {
         log(`bench: ${name} cold first visit ${index + 1}/${largeRuns} (cpu ${cpu}x)`);
-        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs, profileUntil: 'historyCurrent' });
+        const { fresh, page, load } = await coldLoad('bulk', plan.expectedNotes, `${name}-${index}`, { viewport, cpu, initScript: watchHistory, timeoutMs, profileUntil: 'historyCurrent',
+          ...(values['heap-snapshot'] && name === 'large' && index === 0 ? { heapSnapshot: outPath.replace(/\.json$/, '') + '-host.heapsnapshot' } : {}) });
         load.errors = fresh.errors;
         loads.push(await settle(page, load, fresh));
         const saved = await releaseSaved(page);
