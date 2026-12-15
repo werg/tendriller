@@ -2250,11 +2250,10 @@ const boot = async () => {
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
       },
       async read(mode, pid) {
-        if (mode === 'private') return { proc: localProcs[pid] ?? null, reads: {} };
+        if (mode === 'private') return { proc: localProcs[pid] ?? null };
         const view = await session.readView();
         try {
-          return { proc: await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid } }),
-            reads: { [PROCS_TOPIC]: view.topicLastOpId(PROCS_TOPIC), vfs: view.topicLastOpId('vfs') } };
+          return { proc: await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid } }) };
         } finally { await view.release(); }
       },
     });

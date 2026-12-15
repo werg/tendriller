@@ -59,7 +59,7 @@ export function kernelRequest(request) {
 /**
  * kernelFor(win, mode) returns the window's kernel callback.
  *   programs()                     the machine's registered programs (wm.apps)
- *   read(mode, pid)                { proc, reads: { topic: lastOpId } } from one view
+ *   read(mode, pid)                { proc }: the process as this tab's view holds it
  *   simulate(mode, submission)     the sandbox preview of an operation
  *   submit(mode, updates, options) sign and submit the operation
  *   permissions()                  process permissions for a new shared kernel
@@ -83,16 +83,19 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       async get(pid) { return (await read(mode, pid)).proc ?? null; },
       async apply(updates, { check, expected = null, signal = null }) {
         const args = updates[0].input.arguments;
-        const { proc, reads = {} } = await read(mode, expected?.pid ?? args.pid);
+        const { proc } = await read(mode, expected?.pid ?? args.pid);
         if (expected && !sameKernelState(kernelBasis(proc, expected.pid), expected))
           throw refusal('kernel:stale', 'Another run was accepted first.', { head: kernelBasis(proc, expected.pid) });
         // The preview and the signed operation share their id and time, so
         // the kernel draws the same random numbers and reads the same clock.
-        const options = {
-          operationId: 'kernel.' + crypto.randomUUID(), authorTimeMs: Date.now(),
-          assumes: Object.entries(reads).map(([name, lastOpId]) => ({ topic: name, lastOpId })),
-        };
-        let all = updates;
+        const options = { operationId: 'kernel.' + crypto.randomUUID(), authorTimeMs: Date.now() };
+        // A run's meaning depends on the kernel it runs on: its request lands only right after the
+        // input that kernel had here (inputAfter, Chronolog bc14fd9c), so another run delivered first
+        // refuses it (proc:input_moved, then kernel:stale below). Nothing else does: another
+        // process's input, a step of this kernel, a resize or a drive write (no topic-wide assumption).
+        let all = expected ? updates.map(update => update.command === 'deliver' && update.input.arguments.pid === expected.pid
+          ? { ...update, input: { ...update.input, arguments: { ...update.input.arguments, inputAfter: proc?.lastInput ?? null } } } : update) : updates;
+        const positioned = all;
         // Interrupt aborts the run this device prepares: on a run lane a one-shot run stops at once,
         // and an aborted preview or write leaves nothing behind.
         const abortable = signal ? { signal } : {};
@@ -101,7 +104,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         if (refused(preview)) throw refusal('kernel:refused', String(refused(preview)?.reason ?? 'The kernel operation was refused.'));
         // A cell that wrote files under /mnt publishes them in the same operation.
         if (preview.states?.[topic]?.driveOutput?.commands?.length) {
-          all = [...updates, { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }];
+          all = [...positioned, { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }];
           preview = await simulate(mode, { updates: all, ...options, ...abortable });
           if (refused(preview)) throw refusal('kernel:refused', String(refused(preview)?.reason ?? 'The kernel operation was refused.'));
         }
@@ -116,7 +119,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           signedHere.add(options.operationId);
         } catch (error) {
           if (signal?.aborted) throw interrupted();
-          // The log refused the read assumptions: a run was accepted in between.
+          // The log refused the run's position: another run was accepted in between.
           const now = expected ? kernelBasis((await read(mode, expected.pid)).proc, expected.pid) : null;
           if (expected && !sameKernelState(now, expected)) throw refusal('kernel:stale', 'Another run was accepted first.', { head: now });
           throw error;

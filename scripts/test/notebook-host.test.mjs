@@ -12,11 +12,10 @@ const root = (pid, step) => 'cas:sha256-' + createHash('sha256').update(pid + '/
 function fakeDesktop({ drive = false } = {}) {
   const procs = {};
   const clock = { now: 1_000_000 };
-  let lastOpId = 'op-0';
   const log = { simulated: [], submitted: [] };
   const frame = body => '\x1echronolog-kernel/1 ' + JSON.stringify(body) + '\n';
   const kept = proc => proc.stepHistory.push({ step: proc.step, stepId: proc.step, checkpointRoot: proc.checkpointRoot, timeMs: clock.now, stdout: proc.stdout });
-  function apply(state, updates) {
+  function apply(state, updates, opId = 'preview') {
     const next = structuredClone(state);
     for (const { command, input: { arguments: args } } of updates) {
       if (command === 'spawn') {
@@ -34,6 +33,9 @@ function fakeDesktop({ drive = false } = {}) {
         if (args.signal === 'SIGKILL') Object.assign(next[args.pid], { status: 'killed', waitReason: null, exitCode: 137 });
       } else if (command === 'deliver') {
         const proc = next[args.pid];
+        // The process tree's input position (Chronolog bc14fd9c): a deliver naming the input it follows lands only right after it
+        if (args.inputAfter !== undefined && args.inputAfter !== (proc.lastInput ?? null)) throw Object.assign(Error('proc:input_moved'), { code: 'proc:input_moved' });
+        proc.lastInput = opId;
         const request = JSON.parse(args.data);
         proc.count = (proc.count ?? 0) + 1;
         proc.step += 1;
@@ -50,13 +52,14 @@ function fakeDesktop({ drive = false } = {}) {
     return next;
   }
   const desk = {
-    log, procs, clock, refuse: null, author: 'device-a',
+    log, procs, clock, refuse: null, author: 'device-a', procsLast: null,
     deps: {
       now: () => clock.now,
       list: async () => structuredClone(procs),
       deviceKey: () => desk.author,
       programs: () => ({ [KERNEL_PROGRAM]: { descriptorRef: 'cas:sha256-' + 'a'.repeat(64), kind: 'program' } }),
-      async read(mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: lastOpId, vfs: null } }; },
+      // `reads`: the topic's last write, which a run must not assume (it did until the kernel named its last input)
+      async read(mode, pid) { return { proc: structuredClone(procs[pid] ?? null), reads: { procs: desk.procsLast } }; },
       async simulate(mode, submission) {
         log.simulated.push(submission);
         if (desk.refuse?.(submission)) return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:signal_denied' })) };
@@ -64,9 +67,15 @@ function fakeDesktop({ drive = false } = {}) {
           states: { procs: { procs: apply(procs, submission.updates), ...(drive && { driveOutput: { commands: [{}] } }) } } };
       },
       async submit(mode, updates, options) {
+        // Another tab's write the log orders first, unseen here
+        await desk.before?.();
+        // A refused write (the process tree threw, or a topic moved under an assumption) is not in the log
+        for (const { topic, lastOpId } of options.assumes ?? [])
+          if (topic === 'procs' && lastOpId !== desk.procsLast) throw Object.assign(Error('ASSUMPTION_FAILED:procs'), { code: 'ASSUMPTION_FAILED' });
+        const next = apply(procs, updates, 'op-' + (log.submitted.length + 1));
         log.submitted.push({ mode, updates, options });
-        Object.assign(procs, apply(procs, updates));
-        lastOpId = 'op-' + log.submitted.length;
+        Object.assign(procs, next);
+        desk.procsLast = 'op-' + log.submitted.length;
       },
     },
   };
@@ -81,7 +90,7 @@ test('kernel requests from the sandbox are checked field by field', () => {
     assert.throws(() => kernelRequest(bad), error => error.code?.startsWith('kernel:'));
 });
 
-test('a run previews and signs one operation with the same id, time and read assumptions', async () => {
+test('a run previews and signs one operation with the same id and time, placed right after its kernel\'s last input', async () => {
   const desk = fakeDesktop();
   const kernelFor = notebookKernels(desk.deps);
   const run = kernelFor({ id: 'w1' }, 'shared');
@@ -97,8 +106,9 @@ test('a run previews and signs one operation with the same id, time and read ass
   assert.equal(last.options.operationId, preview.operationId, 'the signed run is the previewed run');
   assert.equal(last.options.authorTimeMs, preview.authorTimeMs);
   assert.equal(last.options.attest, true);
-  assert.deepEqual(last.options.assumes, [{ topic: 'procs', lastOpId: 'op-' + (desk.log.submitted.length - 1) }, { topic: 'vfs', lastOpId: null }]);
+  assert.equal(last.options.assumes, undefined, 'no topic-wide assumption');
   assert.equal(last.updates[0].command, 'deliver');
+  assert.equal(last.updates[0].input.arguments.inputAfter, 'op-' + (desk.log.submitted.length - 1), 'right after the first run');
 });
 
 test('a run on a state another run replaced is refused; Run anyway takes the current kernel', async () => {
@@ -112,6 +122,32 @@ test('a run on a state another run replaced is refused; Run anyway takes the cur
   assert.equal(desk.log.submitted.length, signed, 'nothing is signed for a stale run');
   const anyway = await run({ op: 'execute', cell: 'c', source: 'x', named: first.kernel, intent: 'run-anyway' });
   assert.equal(anyway.requeued, true);
+});
+
+// A kernel run assumed the procs and vfs topics' last writes, so any other tab's terminal input,
+// resize or file write between this tab's view and its write refused the run. It names its kernel's
+// last input instead (Chronolog bc14fd9c, as typed input does since c06d21ca).
+test('a run lands though another process got input or the drive changed meanwhile; another run on its kernel first makes it stale', async () => {
+  const desk = fakeDesktop();
+  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: 'x = 1' });
+  desk.procs.shell = { pid: 'shell', status: 'waiting', step: 1, stdout: '' };
+  // Someone types into another terminal after this tab looked, and the log orders it first
+  desk.before = async () => { desk.before = null; desk.procs.shell.lastInput = desk.procsLast = 'op-other'; desk.procs.shell.step += 1; };
+  const second = await run({ op: 'execute', cell: 'b', source: 'x', named: first.kernel }).catch(error => error);
+  assert.equal(second.decision, 'run', `the run lands though another process got input: ${second.message}`);
+  assert.equal(second.kernel.count, 2, 'the run lands on its kernel');
+  // Another tab's run on this kernel is ordered first: this one is refused, never run on a moved kernel
+  const signed = desk.log.submitted.length;
+  desk.before = async () => {
+    desk.before = null;
+    const k = desk.procs[second.kernel.pid];
+    desk.procsLast = 'op-other-run';
+    Object.assign(k, { lastInput: 'op-other-run', step: k.step + 1, checkpointRoot: root(k.pid, k.step + 1), count: k.count + 1 });
+  };
+  const moved = await run({ op: 'execute', cell: 'c', source: 'x', named: second.kernel }).then(() => null, error => error);
+  assert.equal(moved?.code, 'kernel:stale', 'a run after another run on its kernel is stale');
+  assert.equal(desk.log.submitted.length, signed, 'nothing of the stale run lands');
 });
 
 test('an interrupted run is not signed, and files a cell writes publish with it', async () => {
