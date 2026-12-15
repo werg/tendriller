@@ -98,8 +98,8 @@ export async function buildPublicArtifacts() {
   mkdirSync(immutable, { recursive: true }); cpSync(assets, immutable, { recursive: true });
   const chronologSession = sha256(readFileSync(join(root, "node_modules/@chronolog/peer-session/provenance.json")));
   // The OS image and kit content roots this release admits: hosts keep one shared copy of each (shared-content.ts)
-  const { osImages, kitContent } = await releaseSharedRoots(root);
-  writeJson(join(root, "server/src/runtime-release.json"), { id, version: CORE_RELEASE, features: RUNTIME_FEATURES, chronologSession, osImages, kitContent });
+  const { osImages, kitContent, osImageBuilds } = await releaseSharedRoots(root);
+  writeJson(join(root, "server/src/runtime-release.json"), { id, version: CORE_RELEASE, features: RUNTIME_FEATURES, chronologSession, osImages, kitContent, osImageBuilds });
   // Wrangler configs stay ID-free; scripts/deploy-config.mjs adds the built runtime's static routing at deploy.
   mkdirSync(join(out, "_tendril"), { recursive: true });
   copyFileSync(join(assets, "sw.js"), join(out, "_tendril/sw.js"));

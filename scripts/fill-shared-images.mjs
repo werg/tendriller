@@ -127,10 +127,12 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
 }
 
 /**
- * Fill every root `service` admits and lacks from this checkout's image, tools and apps. Returns
- * the roots filled (with the nodes sent), those already whole, and those this checkout cannot provide.
+ * Fill every root `service` admits and lacks from this checkout's image, tools and apps, and the
+ * builds each OS image's packages pin (`osImage` `builds`: roots of their own, outside the image's
+ * closure; none from an older wasm-os). Returns the roots filled (with the nodes sent), those
+ * already whole, and those this checkout cannot provide. `osImage` computes a profile's image.
  */
-export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {} } = {}) {
+export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, osImage: imageOf = osImage } = {}) {
   const base = service.replace(/\/+$/u, '');
   const listed = await fetcher(`${base}/_tendril/shared/roots`);
   if (!listed.ok) {
@@ -156,13 +158,21 @@ export async function fillHostImages(service, { fetch: fetcher = globalThis.fetc
     if (filled.length === lacking.length) break;
     const hashing = Date.now();
     log(`Hashing this checkout's ${exceptions ?? 'base'} OS image…`);
-    const image = await osImage({ exceptions });
+    const image = await imageOf({ exceptions });
     if (image !== null) log(`Hashed the ${exceptions ?? 'base'} OS image in ${Math.round((Date.now() - hashing) / 1000)} s`);
     if (image === null) { log('No OS image (@chronolog/wasm-os-nixpkgs) is installed here'); break; }
     const root = image.ref.slice('cas:sha256-'.length);
-    if (!lacking.includes(root)) continue;
-    log(`${root} (${exceptions ?? 'base'}): filling`);
-    filled.push({ root, sent: await fillSharedImage(base, image.cas, root, { fetch: fetcher, log }) });
+    const unfilled = hash => lacking.includes(hash) && !filled.some(f => f.root === hash);
+    if (unfilled(root)) {
+      log(`${root} (${exceptions ?? 'base'}): filling`);
+      filled.push({ root, sent: await fillSharedImage(base, image.cas, root, { fetch: fetcher, log }) });
+    }
+    // The builds its packages pin, which its closure does not carry
+    for (const build of image.builds ?? []) {
+      if (!unfilled(build)) continue;
+      log(`${build} (a build the ${exceptions ?? 'base'} OS image pins): filling`);
+      filled.push({ root: build, sent: await fillSharedImage(base, image.cas, build, { fetch: fetcher, log }) });
+    }
   }
   return { filled, complete, missing: lacking.filter(root => !filled.some(f => f.root === root)) };
 }

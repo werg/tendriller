@@ -225,8 +225,13 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 `server/src/shared-content-http.ts` serves them.
 
 - **Admission.** `runtime-release.json` lists the release's image roots as `osImages` and its
-  kit content root as `kitContent` ([Kit content](#kit-content)). A root it lists is admitted the
-  first time it is asked about or uploaded to.
+  kit content root as `kitContent` ([Kit content](#kit-content)). It also lists, as
+  `osImageBuilds`, the roots of the builds the images' packages pin (`tool.builds`: the Python
+  image's one-shot builds of the interpreter and every extension module, `osImageRoot` `builds`).
+  They are lazy references outside every image's closure, so each is a root of its own: the fill
+  sends them after their image, `--wait` waits for them like any admitted root, and a device fetches
+  a build only when a run takes it. A wasm-os that names no builds adds none. A root it lists is
+  admitted the first time it is asked about or uploaded to.
 - **Records,** all under `shared/` in `FILES`:
   - `roots/v2/<root>`: the root's state (`filling`, `complete` or `collecting`), the day it was
     admitted and the day it was last served;

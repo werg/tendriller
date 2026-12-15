@@ -4,7 +4,7 @@
 // The store holds public CAS nodes in the page logs' own encoding, in packs: one object per
 // upload call holding that call's nodes as `put_shared_content` frames. A node enters only as part
 // of the graph of an admitted root, one the release manifest lists (`runtime-release.json`
-// `osImages` and `kitContent`), and only once a node of that graph already taken links it. Pages never write here,
+// `osImages`, `kitContent` and `osImageBuilds`), and only once a node of that graph already taken links it. Pages never write here,
 // so it is no way around their quotas, and a page's sweeper never sees it (it is outside
 // `t/<tid>/`). Nothing here is trusted: a reader checks every node against its hash.
 //
@@ -69,16 +69,21 @@ export interface SharedRootRecord {
 /** A node of a root: its hash, the pack holding it, where, and its links. */
 type Entry = readonly [hash: string, pack: string, offset: number, length: number, links: readonly string[]];
 
-const listedRoots = (key: 'osImages' | 'kitContent'): ReadonlySet<string> => {
-  const listed = (runtimeRelease as { osImages?: unknown; kitContent?: unknown })[key];
+const listedRoots = (key: 'osImages' | 'kitContent' | 'osImageBuilds'): ReadonlySet<string> => {
+  const listed = (runtimeRelease as { osImages?: unknown; kitContent?: unknown; osImageBuilds?: unknown })[key];
   return new Set(Array.isArray(listed) ? listed.filter((r): r is string => typeof r === 'string' && HEX.test(r)) : []);
 };
 /** The OS image roots this release admits (what a setup names as its OS's image). */
 export function releaseImageRoots(): ReadonlySet<string> { return listedRoots('osImages'); }
 /** The kit content roots this release admits (the tools and apps a setup installs). */
 export function releaseKitRoots(): ReadonlySet<string> { return listedRoots('kitContent'); }
+/**
+ * The roots of the builds the release's OS images pin (`osImageBuilds`): outside every image's
+ * closure, so each is a root of its own, which a device fetches only when a run takes it.
+ */
+export function releaseImageBuildRoots(): ReadonlySet<string> { return listedRoots('osImageBuilds'); }
 /** Every root this release admits: their graphs may be uploaded, and they are never collected. */
-export function releaseSharedRoots(): ReadonlySet<string> { return new Set([...releaseImageRoots(), ...releaseKitRoots()]); }
+export function releaseSharedRoots(): ReadonlySet<string> { return new Set([...releaseImageRoots(), ...releaseKitRoots(), ...releaseImageBuildRoots()]); }
 
 export const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const daysBetween = (from: string, to: string): number => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);

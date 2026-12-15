@@ -2,7 +2,9 @@
 // (runtime-release.json `osImages`), the roots `@chronolog/wasm-os` computes from the installed
 // `@chronolog/wasm-os-nixpkgs` for the base profile and the exceptions profile Desktops use, and
 // its kit content (`kitContent`), the root over the installed `@chronolog/wasm-os-tools` and
-// `@chronolog/wasm-os-apps` (docs/tutorial/shared/helpers/kit-content.mjs). Computing them takes
+// `@chronolog/wasm-os-apps` (docs/tutorial/shared/helpers/kit-content.mjs), and the builds the OS
+// images' packages pin (`osImageBuilds`: the Python image's one-shot builds, which no image's
+// closure carries, so the host holds each as a root of its own). Computing them takes
 // half a minute, so the answer is kept in .cache/ under a digest of what they are computed from: the
 // installed files of every package that goes into them (wasm-os, the image, the tools and apps,
 // peer-session's CAS encoding) and this builder's own code. A package swapped in place under an
@@ -17,17 +19,22 @@ import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 
 export const OS_IMAGE_PROFILES = Object.freeze([undefined, 'wasm-eh-v1']);
 /** Bumped when what the cache holds, or how its digest is taken, changes. */
-const CACHE_FORMAT = 'tendriller-shared-roots-cache/v2';
+const CACHE_FORMAT = 'tendriller-shared-roots-cache/v3';
 const KIT_CONTENT_MODULE = new URL('../../docs/tutorial/shared/helpers/kit-content.mjs', import.meta.url);
 
-/** The image's nodes and root for one profile, stored in a fresh in-memory CAS (the fill step's input). */
+/**
+ * The image's nodes and root for one profile, stored in a fresh in-memory CAS (the fill step's
+ * input), and the roots of the builds its packages pin (`builds`; none from a wasm-os that names
+ * none).
+ */
 export async function osImage({ exceptions } = {}) {
   const os = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href);
   if (typeof os.osImageRoot !== 'function') return null;
   const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   try {
-    return { cas, ref: (await os.osImageRoot(cas, { exceptions })).ref };
+    const root = await os.osImageRoot(cas, { exceptions });
+    return { cas, ref: root.ref, builds: Array.isArray(root.builds) ? root.builds : [] };
   } catch (error) {
     if (String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) return null;
     throw error;
@@ -93,24 +100,26 @@ async function computeSharedRoots() {
   const version = (() => { try { return JSON.parse(readFileSync(join(wasmOsDir, 'package.json'), 'utf8')).version; } catch { return 'unknown'; } })();
   if (typeof os.osImageRoot !== 'function')
     throw unavailable('no OS image roots', `the installed @chronolog/wasm-os ${version} (${wasmOsDir}) has no osImageRoot, so it is older than the release's`);
-  const osImages = [];
+  const osImages = [], builds = new Set();
   for (const exceptions of OS_IMAGE_PROFILES) {
     const image = await osImage({ exceptions });
     if (image === null) throw unavailable(`no ${exceptions ?? 'base'} OS image root`, `@chronolog/wasm-os-nixpkgs is not installed beside @chronolog/wasm-os ${version} (${wasmOsDir})`);
     osImages.push(image.ref.slice('cas:sha256-'.length));
+    for (const build of image.builds) builds.add(build);
   }
   const kit = await kitContent();
   if (kit === null) throw unavailable('no kit content root', `neither @chronolog/wasm-os-tools nor @chronolog/wasm-os-apps has artifacts beside ${wasmOsDir}`);
-  return { osImages, kitContent: [kit.ref.slice('cas:sha256-'.length)] };
+  return { osImages, kitContent: [kit.ref.slice('cas:sha256-'.length)], osImageBuilds: [...builds].sort() };
 }
 
 const HEX = /^[0-9a-f]{64}$/u;
 /** Whether `roots` names a root for every OS image profile and one kit content root. */
+const builds = roots => (Array.isArray(roots?.osImageBuilds) ? roots.osImageBuilds : []).filter(r => HEX.test(r));
 const complete = roots => Array.isArray(roots?.osImages) && roots.osImages.length === OS_IMAGE_PROFILES.length && roots.osImages.every(r => HEX.test(r))
   && Array.isArray(roots?.kitContent) && roots.kitContent.length === 1 && HEX.test(roots.kitContent[0]);
 
 /**
- * The release's shared roots (64-hex hashes), `{ osImages, kitContent }`: from `root`'s cache when
+ * The release's shared roots (64-hex hashes), `{ osImages, kitContent, osImageBuilds }`: from `root`'s cache when
  * what they are computed from is unchanged (`sharedRootsInputs`), otherwise computed (`compute`)
  * and cached. Every OS image profile's root and the kit content root, or a SHARED_ROOTS_UNAVAILABLE
  * error naming what is missing: never an empty list a deploy would ship.
@@ -120,11 +129,12 @@ export async function releaseSharedRoots(root, { compute = computeSharedRoots } 
   const cachePath = join(root, '.cache/os-images.json');
   const cached = existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, 'utf8')) : null;
   // An incomplete cache (written before builds refused one) is computed again
-  if (cached?.key === key && complete(cached)) return { osImages: cached.osImages, kitContent: cached.kitContent };
+  if (cached?.key === key && complete(cached)) return { osImages: cached.osImages, kitContent: cached.kitContent, osImageBuilds: builds(cached) };
   const computed = await compute();
   if (!complete(computed)) throw unavailable('incomplete roots', `computed ${JSON.stringify(computed)}`);
   const { osImages, kitContent: kitContentRoots } = computed;
+  const osImageBuilds = builds(computed);
   mkdirSync(join(root, '.cache'), { recursive: true });
-  writeFileSync(cachePath, JSON.stringify({ key, osImages, kitContent: kitContentRoots }, null, 2) + '\n');
-  return { osImages, kitContent: kitContentRoots };
+  writeFileSync(cachePath, JSON.stringify({ key, osImages, kitContent: kitContentRoots, osImageBuilds }, null, 2) + '\n');
+  return { osImages, kitContent: kitContentRoots, osImageBuilds };
 }
