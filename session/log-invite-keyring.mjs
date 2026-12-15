@@ -75,17 +75,37 @@ export async function inviteKeyrings(app, inviteId = null) {
   });
 }
 
+// A warm reopen can run housekeeping alongside an explicit revocation. Each removal
+// advances a group epoch, so read the remaining members only after the prior rotation.
+const retirements = new WeakMap();
+
 /**
  * As an administrator device: retire the keyrings of invites that were withdrawn, expired or used
  * up (each removal rotates the page keys). Returns the keyrings removed.
  */
 export async function retireInviteKeyrings(app, { now = app.session.nowMs?.() ?? Date.now() } = {}) {
-  if (!app.can('admit')) return [];
+  return queueRetirement(app, null, now);
+}
+
+export function retireRevokedInvite(app, inviteId) {
+  return queueRetirement(app, inviteId);
+}
+
+async function queueRetirement(app, inviteId, now) {
+  const prior = retirements.get(app) ?? Promise.resolve();
+  const task = prior.catch(() => {}).then(() => removeKeyrings(app, inviteId, now));
+  retirements.set(app, task);
+  try { return await task; }
+  finally { if (retirements.get(app) === task) retirements.delete(app); }
+}
+
+async function removeKeyrings(app, inviteId, now) {
+  if (inviteId === null && !app.can('admit')) return [];
   const invites = new Map(app.invites().map(i => [i.inviteId, i]));
   const removed = [];
-  for (const m of await inviteKeyrings(app)) {
+  for (const m of await inviteKeyrings(app, inviteId)) {
     const invite = invites.get(inviteOfKeyring(m.keyringScope));
-    if (invite && !invite.revoked && invite.expiresAtMs > now && invite.uses < invite.maxUses) continue;
+    if (inviteId === null && invite && !invite.revoked && invite.expiresAtMs > now && invite.uses < invite.maxUses) continue;
     await app.removeMember(m.principalHex);
     removed.push(m.principalHex);
   }

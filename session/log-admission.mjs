@@ -11,7 +11,7 @@ import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclar
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
 import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
-import { attachInviteKeys, inviteKeyrings, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
+import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
@@ -442,7 +442,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     // Withdrawing an invite retires its keyring too (rotating the page keys)
     'admission.revokeInvite': async inviteId => {
       await app.revokeInvite(inviteId);
-      for (const m of await inviteKeyrings(app, inviteId)) await app.removeMember(m.principalHex);
+      await retireRevokedInvite(app, inviteId);
       return state();
     },
     'admission.redeem': async fragment => {
