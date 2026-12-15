@@ -86,6 +86,8 @@ tendril workspace verify
 tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
 ```
 
+Use the [update checklist](../AGENT_RESTART.md#choose-the-update) to select the affected layer. Check the installed CLI version and service documentation first. This section describes the signed-channel client.
+
 Pin a trusted release log with `releaseChannel: { logId, logUrl }` in the workspace or set both
 `TENDRIL_RELEASE_CHANNEL_LOG_ID` and `TENDRIL_RELEASE_CHANNEL_URL` in the environment. The URL is the full
 HTTPS log RPC endpoint ending in `/_tendril/log`. Obtain the log ID independently. The environment takes precedence.
@@ -101,7 +103,7 @@ templates and helpers in that executable. Pass `--no-binary` to skip this step d
 For an npm kit workspace, `workspace upgrade` reads `shell/tendriller-kit/universal` from the pinned
 release log, checks the archive against the signed digest and requires its composition to name
 the signed source commit. An explicit `--kit` selects a trusted local input. Use `--plan` to preview
-an online update. `workspace upgrade --check` verifies the installed composition locally.
+an online update. The npm CLI's `workspace upgrade --check` verifies the installed composition locally. In the standalone binary this command checks the binary channel first unless you pass `--no-binary`. A binary-only workspace has no separate npm kit to update.
 See [Release administration](../RELEASE_ADMINISTRATION.md) for channel setup and the deployment checks.
 
 When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
@@ -211,10 +213,10 @@ tendril template search [QUERY] [--from SOURCE]    # search local, global catalo
 tendril template install <name> [--from SOURCE] [--repo DIR] [--force]  # install verified template with .template-source.json lockfile
 tendril template update [<name>] [--repo DIR] [--force]                 # update installed library templates without clobbering local edits
 tendril template publish <name> [--to account|org:<name>] [--repo DIR]  # publish a template to your E2EE Home Tendril library
-tendril home show | init [--org SCOPE] [--handle H] [--slug S]          # canonical Personal / Org E2EE Home Tendril
+tendril home show | init [--org SCOPE]                                 # show Homes or print the browser setup URL
 tendril home set <slug> [--org SCOPE] | clear [--org SCOPE]             # update or clear Personal / Org Home pointer
-tendril home rotate [<slug>] [--org <scope>]                            # renew target bridges to the current Home access group
-tendril home link <slug> [--org SCOPE] [--folder NAME]                  # bookmark in Home, enrolling recovery on a personal Home
+
+# Link a page in the owner’s browser using “Connect to Home”.
 tendril template show session [--repo .]           # digest, source folder, instances and whether each is current
 tendril template new code-review --from session --repo . [--title T]  # bespoke repo template
 tendril template new triage --extends session [--repo .] [--title T]         # manifest-only variant
@@ -225,6 +227,8 @@ tendril page handle <slug> --handle H [--bio B]    # assign or rename this agent
 tendril page sync-template [slug] [--template NAME] [--dry-run] [--force] [--std-modules]
 tendril page init|build|publish|eject <slug> [--all-branches]
 ```
+
+For **Personal Home setup**, send the owner `https://tendriller.dev/home` (use the workspace service’s `/home` on other hosts). The service opens the signed-in account’s Home or guides the owner through setup. A page built from the Home template lacks the service reservation. Never use a template owner link, change the Home pointer or suggest replacement to fix a missing configuration file. For an organization, a delegated manager opens Personal Home and creates the organization Home under Teams & Organizations.
 
 `page new --template` creates the host page, writes `pages/<slug>/instance.json`
 (template, version, digest, params, session), opens the page's log as the agent

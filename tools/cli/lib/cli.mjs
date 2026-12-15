@@ -111,7 +111,7 @@ Workspace (one agent credential and signing key for many pages):
   template publish <name> [--to TARGET] [--repo DIR] [--message MSG]  Publish a local template into your Personal or Org Home Tendril library
   team list | show <slug> | create <slug> | invite <slug> | mount <slug> <path> <page> | unmount <slug> <path> | transfer <slug> <page>
                                         Manage teams through your Personal Home; create accepts --name/--description, invite --email/--role, routes --kind, transfer --path
-  home show | init [--org SCOPE] [--handle H] [--slug S] [--title T] [--no-publish]  Show or create your canonical Personal / Org E2EE Home Tendril
+  home show | init [--org SCOPE]          Show configured Homes or get the setup link for the owner
   home set <slug> [--org SCOPE] | clear [--org SCOPE]  Point or clear your Personal / Org Home Tendril pointer
   home link | rotate                               Pages connect to Home from the page in the owner's browser ("Connect to Home")
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)

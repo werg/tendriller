@@ -1,6 +1,6 @@
 // Canonical Personal & Org Home Tendril CLI commands + Tendril-backed template library adapter.
 import { attachPage } from './agent.mjs';
-import { createPageFromTemplate, detectRepoRoot } from './templates.mjs';
+import { detectRepoRoot } from './templates.mjs';
 import {
   describeTemplateSources,
   downloadHttpTemplate,
@@ -68,7 +68,7 @@ function makeSourceLibraryOpener(workspace, signal) {
 
 function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
   if (spec === 'account') {
-    if (!homeInfo.account) throw failure('home_not_configured', 'No Personal Home Tendril is configured yet. Run `tendril home init --handle <name>` first.');
+    if (!homeInfo.account) throw failure('home_not_configured', 'No Personal Home Tendril is configured yet. Run `tendril home init` for the setup link.');
     return { label: 'account', target: homeInfo.account };
   }
   if (spec.startsWith('org:')) {
@@ -78,7 +78,7 @@ function resolveTendrilTargetFromSpecifier(spec, homeInfo) {
     const matches = exact ? [exact] : orgs.filter(org => org.scope.toLowerCase().endsWith(`:${orgQuery}`));
     if (matches.length > 1) throw failure('ambiguous_org_scope', 'Use the full verified organization scope.');
     const [match] = matches;
-    if (!match) throw failure('org_home_not_configured', `No Org Home Tendril found for "${orgQuery}". Run \`tendril home init --org ${orgQuery} --handle <name>\` first.`);
+    if (!match) throw failure('org_home_not_configured', `No Org Home Tendril found for "${orgQuery}". Run \`tendril home init --org ${orgQuery}\` first.`);
     return { label: `org:${match.scope}`, target: match };
   }
   if (spec.startsWith('tendril://')) {
@@ -192,24 +192,15 @@ export async function homeCommand(workspace, args, flags, { signal, attach = att
   }
   if (action === 'init') {
     const org = flags.org?.trim() || null;
-    const defaultSlug = org ? `home-${org.replace(/[^a-z0-9]+/giu, '-').replace(/^-|-$/gu, '').toLowerCase()}`.slice(0, 48) : 'home';
-    const slug = flags.slug || defaultSlug;
-    const title = flags.title || (org ? `${org} Home` : 'My Home');
-    const handle = flags.handle || (org ? `home-${org.replace(/[^a-z0-9]+/giu, '-').replace(/^-|-$/gu, '').toLowerCase()}`.slice(0, 32) : 'home-keeper');
-    const created = await createPageFromTemplate(workspace, {
-      template: 'home',
-      slug,
-      agentHandle: handle,
-      agentBio: org ? `Maintains the ${org} Home Tendril & template library.` : 'Maintains your personal E2EE Home Tendril & template library.',
-      params: { title, scope: org ? `org:${org}` : 'account' },
-      publish: !flags['no-publish'],
-      signal,
-    });
-    const client = await workspace.client();
-    const pointer = await client.home.set({ pageId: created.id, ...(org ? { org } : {}) }, { signal }).catch(err => ({ warning: err.message }));
-    if (pointer?.warning) return { ...created, scope: org ? `org:${org}` : 'account', pointerWarning: pointer.warning,
-      next: `Open the owner link and sign in. The page exists. Finish account setup with tendril home set ${slug}${org ? ' --org ' + org : ''} and verify using tendril home show.` };
-    return { ...created, scope: org ? `org:${org}` : 'account', ...(pointer?.home ? { home: pointer.home } : { pointerWarning: pointer?.warning }) };
+    // Only the service can reserve a Home and bind its log to the signed-in owner.
+    const setupUrl = new URL('/home', workspace.config.service).href;
+    return {
+      scope: org ? `org:${org}` : 'account',
+      setupUrl,
+      next: org
+        ? `Ask a manager to open ${setupUrl} and create the Home for ${org} under Teams & Organizations.`
+        : `Send the owner ${setupUrl} to open or set up their Personal Home in their browser.`,
+    };
   }
   if (action === 'set') {
     const slug = targetArg;
@@ -227,7 +218,7 @@ export async function homeCommand(workspace, args, flags, { signal, attach = att
     // links itself from its administrator's browser tab ("Connect to Home")
     throw failure('home_link_in_browser', 'Connect a page to Home from the page itself: open it in the owner\'s browser and choose “Connect to Home”. Agents never hold Home\'s access keys.');
   }
-  throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] [--handle H] | set <slug> [--org SCOPE] | clear [--org SCOPE] `. Pages connect to Home from the page in the owner\'s browser.');
+  throw failure('home_action_unknown', 'Use `tendril home show | init [--org SCOPE] | set <slug> [--org SCOPE] | clear [--org SCOPE] `. Pages connect to Home from the page in the owner\'s browser.');
 }
 
 /** First-class Teams CLI (`tendril team list|show|create|invite|mount|unmount|transfer`) via Personal Home agent grant. */

@@ -254,3 +254,16 @@ test('template update stays on its enrolled source page when the account Home ch
   await run('update');
   assert.deepEqual(attached, ['first-page', 'first-page']);
 });
+
+test('Home setup sends the owner to the service without publishing a template or setting a pointer', async () => {
+  const { homeCommand } = await import('../lib/home.mjs');
+  const { createPageFromTemplate } = await import('../lib/templates.mjs');
+  const workspace = { config: { service: 'https://service.example/' }, client: () => assert.fail('unexpected agent request') };
+  for (const flags of [{handle:'home-keeper'}, {org:'studio'}]) {
+    const result = await homeCommand(workspace, ['init'], flags);
+    assert.equal(result.setupUrl, 'https://service.example/home');
+    assert.equal(result.scope, flags.org ? 'org:studio' : 'account');
+    assert.equal(result.id, undefined);
+  }
+  await assert.rejects(createPageFromTemplate(workspace, {template:'home', slug:'home'}), {code:'home_setup_required'});
+});
