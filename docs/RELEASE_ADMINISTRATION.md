@@ -114,3 +114,45 @@ necessary before unattended administration. The deployment check uses a fresh
 reader per job. Persist a monotonic verified cut across runners before relying
 on it for cross-run rollback detection. Keep the existing deployment ancestry
 and manifest checks enabled.
+
+## Proposed single-owner control through Personal Home
+
+This design is pending implementation. The current bootstrap tool still
+requires three maintainer keys. The existing [passkey unlock](PASSKEY_UNLOCK.md)
+derives page keys and grants no per-action release approval.
+
+Personal Home presents the project, proposed change, evidence and decision
+history. Keep the public release authority in its own log so consumers can
+verify it without access to Home. An owner can opt a Tendril into the same
+policy for specific actions such as publishing a branch, adding an administrator
+or changing the policy. Ordinary edits continue offline.
+
+1. An enrolled owner device reviews and signs a canonical action including
+   the log ID, operation, target, payload digest, policy revision, expected
+   predecessor and unique request ID. For deployment include the environment,
+   source commit and exact manifest digest. Use a trusted confirmation surface
+   independent of the server being upgraded.
+2. Tendriller requests fresh WebAuthn user verification for that specific
+   request. Bind the challenge to the signed action and a fresh server nonce.
+   Check the enrolled credential, origin, relying party, challenge, signature
+   and user verification. Account sign-in or keyring unlock alone is insufficient.
+3. A separately managed approval service signs a receipt for that same action
+   after successful verification. Its key is pinned in the log policy. It
+   needs no access to private page keys. Use opaque commitments for private
+   payloads and keep raw authentication data out of public release records.
+4. Chronolog verifies both signatures, current authority, predecessor and
+   request uniqueness before applying the action. Consume approval atomically
+   in the ordered authority domain. Bound validity using a verified settlement
+   reference so replay never consults a local clock. Apply the same rule to
+   peer, agent and direct submissions and to policy changes.
+
+The approval service attests that user verification occurred. Replicas trust
+that assertion. Two signatures alone do not prove two authentication factors.
+A service compromise must leave the independent owner signature mandatory.
+Require an explicitly enrolled recovery path with a tested offline backup
+before enabling this policy. Ordinary account recovery must never reset release
+authority. If the approval service goes offline, protected operations wait.
+
+Test rejection for missing proofs, changed targets, repeated approvals,
+revoked keys, stale policies and single-party policy edits. Exercise recovery,
+server outage, cold replay and checkpoint reopen before enabling production.
