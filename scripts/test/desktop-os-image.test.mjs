@@ -89,11 +89,12 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       if (rejectInstall) {
         await assert.rejects(provisionDeclarativeSandbox(app, spec, options), /SANDBOX_PACKAGES_FAILED:test_refusal/);
         assert.equal((await app.query('os/desktop', null)).packages?.['tendril-build'], undefined);
+        assert.ok(!await app.query('vfs', { query: 'stat', arguments: { path: spec.seed[0].path } }), 'a refused Desktop setup leaves no starter files');
       }
       const { registeredApps } = await step('setup', () => provisionDeclarativeSandbox(app, spec, options));
       assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name)]]);
       assert.ok(batches.some(commands => commands.includes('mkdir') && commands.includes('writeFile')), 'seed directories and files together');
-      assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv') && commands.includes('mkdir')), 'install packages, policy and app updates together');
+      assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv') && commands.includes('mkdir') && commands.includes('writeFile')), 'install packages, policy and app updates together');
       await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
       assert.equal(installs.length, 1, 'a repeated setup installs nothing');
       const config = app.session.authority.latest().registers.bindings.get('os/desktop').config;
