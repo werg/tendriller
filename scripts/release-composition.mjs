@@ -152,6 +152,16 @@ function verifySeaAsset(dist, item, platform) {
   }
 }
 
+function chronologPins(root, session) {
+  const packPin = json(join(root, 'package.json')).devDependencies?.['@chronolog/pack'];
+  if (!packPin?.startsWith('file:')) fail('Pin the Chronolog pack archive.');
+  const packPath = resolve(root, packPin.slice(5));
+  const packArchive = packedArchive(packPath);
+  if (packArchive.package.name !== '@chronolog/pack') fail('Wrong Chronolog pack archive.');
+  cleanIdentity(packArchive.json('provenance.json'), 'werg/chronolog', 'Chronolog pack', session);
+  return { source: session.source, packSha256: digest(readFileSync(packPath)) };
+}
+
 export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = {}) {
   const identity = sourceIdentity(root), dist = join(root, 'dist');
   cleanIdentity(identity, 'werg/tendriller', 'Release checkout');
@@ -189,6 +199,8 @@ export function verifyReleaseArtifacts(root, manifest, { requireSea = false } = 
     fail('Release composition identity does not match the manifest and its contents.');
   cleanIdentity(composition.core ?? {}, 'werg/tendriller', 'Release composition source', identity);
   cleanIdentity(composition.chronolog?.session ?? {}, 'werg/chronolog', 'Release composition session');
+  if (!isDeepStrictEqual(manifest.chronolog, chronologPins(root, composition.chronolog.session)))
+    fail('Release Chronolog pins differ from the qualified archives.');
   verifyFirstAppProfiles(composition, manifest);
   const componentRoles = [...roles, 'session', 'starter'];
   if (!Array.isArray(composition.components) || composition.components.length !== componentRoles.length ||
@@ -277,6 +289,7 @@ export function prepareRelease({ root, version, contract }) {
   if ((!hasBundledWerift && !hasPinnedWerift) ||
       sessionArchive.package.peerDependencies?.werift !== undefined || sessionArchive.package.peerDependenciesMeta?.werift !== undefined)
     fail('The default session must include native RTC with bundled or pinned werift@0.27.0.');
+  const chronolog = chronologPins(root, session);
   const sessionFile = `chronolog-peer-session-${session.source}.tgz`;
   copyFileSync(sessionPath, join(dist, sessionFile));
   components.push(component(dist, 'session', sessionFile));
@@ -323,7 +336,7 @@ export function prepareRelease({ root, version, contract }) {
     type: item.file.endsWith('.tgz') ? 'application/gzip' : item.file.endsWith('.zip') ? 'application/zip' : 'application/json' }));
   const manifest = { format: 'tendriller-core-release', version, contract, source_commit: identity.source,
     source_tree: identity.sourceTree, runtime: runtime.id, composition: { id: composition.id, file: 'composition.json' },
-    first_app: firstApp, artifacts };
+    chronolog, first_app: firstApp, artifacts };
   writeJson(join(dist, 'manifest.json'), manifest);
   writeFileSync(join(dist, 'SHA256SUMS'), artifacts.map(item => `${item.sha256}  ${item.file}`).join('\n') + '\n');
   return manifest;

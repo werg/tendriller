@@ -29,13 +29,13 @@ export async function releaseChannelFixture(viewName = 'channel/production') {
 
   return {
     source: { logId, logUrl, viewName },
-    async publish(entries) {
+    async publish(entries, stream = viewName) {
       const now = Math.max(lastTime + 1, Date.now());
       lastTime = now;
-      const body = { domain: 'release', viewName, keyMode: 'order-keyed',
+      const body = { domain: 'release', viewName: stream, keyMode: 'order-keyed',
         entries: Object.entries(entries).map(([key, value]) => [key, Buffer.from(JSON.stringify(value))]) };
       const draft = await host.draftExportedView(logId, signHostRequest({ logId, action: 'publish_export', body, signer, issuedAtMs: now }));
-      const cut = signExportedViewCutQuorum(members, { logId, viewName, domain: 'release', cutTimeMs: now, viewRoot: draft.viewRoot, authoritySeq: 0 });
+      const cut = signExportedViewCutQuorum(members, { logId, viewName: stream, domain: 'release', cutTimeMs: now, viewRoot: draft.viewRoot, authoritySeq: 0 });
       await host.publishExportedView(logId, signHostRequest({ logId, action: 'publish_export', body: { ...body, cut }, signer, issuedAtMs: now }));
       return cut;
     },

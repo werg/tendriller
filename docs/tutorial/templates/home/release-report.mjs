@@ -2,7 +2,8 @@
 const el = (tag, text, cls = '') => Object.assign(document.createElement(tag), { textContent: text, className: cls });
 export function renderReport(root, r) {
   const panel = el('section', '', 'release-report');
-  panel.append(el('h2', r.version + ' · ' + r.commit.slice(0, 10)), el('p', 'Checked ' + new Date(r.updated).toLocaleString() + ' · Quorum generation ' + r.seq));
+  const product = r.artifacts.some(a => a.key === 'shell/chronolog-peer-session/npm') ? 'Chronolog' : 'Tendriller';
+  panel.append(el('h2', product + ' ' + r.version + ' · ' + r.commit.slice(0, 10)), el('p', 'Checked ' + new Date(r.updated).toLocaleString() + ' · Quorum generation ' + r.seq));
   const lane = el('div', '', 'release-lane');
   for (const [label, value, ready] of [
     ['Candidate', r.staged ? 'Staged' : 'Review required', r.staged],

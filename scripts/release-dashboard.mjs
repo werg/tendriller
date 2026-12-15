@@ -45,7 +45,7 @@ export async function dashboardReport({ client, pin, bytes, signer, transport, f
   });
   const staged = artifacts.every(a => a.matched) && artifacts.length === Object.keys(status.builderParityByKey).length;
   const views = await Promise.all(channels.map(async stream => {
-    const deployment = await deployed(pin.targets?.[stream], commit, fetcher);
+    const deployment = items[0].key.endsWith('/npm') ? 'Chronolog npm packages' : await deployed(pin.targets?.[stream], commit, fetcher);
     try {
       const cut = await verifyDeployment(bytes, stream, pin, { ...transport, signal: AbortSignal.timeout(8000) });
       return { stream, deployment, published: cut.authoritySeq === expected.authoritySeq,
@@ -109,7 +109,8 @@ export async function dashboardAction(context, request) {
     return { file: 'reviewed-public-policy.json', value, message: 'Rotation accepted locally. Verify finality, update public policy pins and restart each console.' };
   }
   if (action === 'stage') {
-    await publishHomeTree(client.session, items.find(e => e.key === 'template/home'), homeFolder);
+    const home = items.find(e => e.key === 'template/home');
+    if (home) await publishHomeTree(client.session, home, homeFolder);
     await client.stage('channel/staging', items);
     return { message: 'Staged. Independent builders can now record results.' };
   }

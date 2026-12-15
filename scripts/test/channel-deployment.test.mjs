@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { releaseChannelFixture } from '../../tools/cli/test/fixtures/release-channel.mjs';
@@ -44,4 +45,70 @@ test('reject an ambiguous or incomplete artifact list before signing', () => {
   assert.throws(() => plan(raw.artifacts.slice(1)), /missing/i);
   assert.throws(() => plan([...raw.artifacts, raw.artifacts[0]]), /duplicate/i);
   assert.throws(() => plan([{ ...raw.artifacts[0], url: 'https://other.invalid/example' }, ...raw.artifacts.slice(1)]), /url/i);
+});
+
+test('Chronolog package review binds all npm archives without a Home or host build', async () => {
+  const names = ['peer-session', 'pack', 'protocol', 'crypto', 'records', 'prolly', 'datalog',
+    'kernel', 'chronolog-db', 'materializer', 'derivations'];
+  const artifacts = names.map(name => ({
+    name: name === 'chronolog-db' ? name : '@chronolog/' + name, sha256: 'b'.repeat(64),
+  }));
+  const bytes = list => Buffer.from(JSON.stringify({ format: 'chronolog-npm-release/v1',
+    source_commit: commit, version: '1.0.0', artifacts: list }));
+  const entries = releaseEntries(bytes(artifacts));
+  assert.equal(entries.length, 11);
+  assert.equal(entries[0].key, 'shell/chronolog-peer-session/npm');
+  assert.deepEqual(entries[0].urls, ['https://registry.npmjs.org/@chronolog/peer-session/-/peer-session-1.0.0.tgz']);
+  assert.throws(() => releaseEntries(bytes(artifacts.slice(1))), /package/i);
+  assert.throws(() => releaseEntries(bytes([...artifacts.slice(1), artifacts[1]])), /package/i);
+  const log = await releaseChannelFixture();
+  await log.publish(Object.fromEntries(entries.map(e => [e.key, { ...e, security: 'normal', publishedAtMs: Date.now(), revoked: false, seq: 1 }])));
+  const verify = list => verifyDeployment(bytes(list), 'production', log.source, { fetcher: log.fetch });
+  assert.equal((await verify(artifacts)).source, commit);
+  await assert.rejects(verify([{ ...artifacts[0], sha256: 'c'.repeat(64) }, ...artifacts.slice(1)]), /mismatch/i);
+});
+
+test('two signed server logs advance the identical package and host set through both streams', async () => {
+  const { verifyPair, authorizeNpm } = await import('../paired-release.mjs');
+  const host = await releaseChannelFixture(), packages = await releaseChannelFixture();
+  const pins = { host: host.source, packages: { ...packages.source, logUrl: 'https://npm.example/_tendril/log' } };
+  const fetcher = (input, init) => (String(input.url ?? input).startsWith('https://npm.example/') ? packages : host).fetch(input, init);
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const core = JSON.parse(manifest);
+  core.artifacts[1].sha256 = digest('session');
+  const bytes = Buffer.from(JSON.stringify({ ...core, composition: { id: 'd'.repeat(64) }, runtime: 'e'.repeat(64), chronolog: { source: 'c'.repeat(40), packSha256: digest('other') } }));
+  const npm = { format: 'chronolog-npm-release/v1', source_commit: 'c'.repeat(40), version: '2.0.0',
+    artifacts: ['peer-session', 'pack', 'protocol', 'crypto', 'records', 'prolly', 'datalog', 'kernel', 'chronolog-db', 'materializer', 'derivations']
+      .map((id, i) => ({ name: id === 'chronolog-db' ? id : '@chronolog/' + id, sha256: digest(i ? 'other' : 'session') })) };
+  const publish = (log, data, stream) => log.publish(Object.fromEntries(releaseEntries(data).map(e => [e.key, {
+    ...e, security: 'normal', publishedAtMs: Date.now(), revoked: false, seq: 1,
+  }])), 'channel/' + stream);
+  for (const stream of ['staging', 'production']) {
+    await publish(host, bytes, stream);
+    await publish(packages, JSON.stringify(npm), stream);
+  }
+  const { pair } = await verifyPair(bytes, 'staging', pins, { fetcher, npm });
+  let corrupt = false;
+  const registry = (url, init) => String(url).startsWith('https://registry.npmjs.org/') ?
+    new Response(corrupt ? 'changed' : url.includes('/peer-session/') ? 'session' : 'other') : fetcher(url, init);
+  const promote = expected => verifyPair(bytes, 'production', pins, { fetcher: registry, expected });
+  assert.equal((await promote(pair)).pair, pair);
+  corrupt = true;
+  await assert.rejects(promote(pair), /Registry mismatch/);
+  corrupt = false;
+  const status = { serviceOrigin: 'https://staging.tendriller.dev', build: { sourceCommit: commit,
+    compositionId: 'd'.repeat(64), runtimeId: 'e'.repeat(64) } };
+  const server = (url, init) => url === status.serviceOrigin + '/api/readiness' ? Response.json(status) :
+    String(url).startsWith('https://github.com/') ? new Response(bytes) : fetcher(url, init);
+  assert.equal((await authorizeNpm(npm, pins, { fetcher: server })).pair, pair);
+  status.build.compositionId = 'c'.repeat(64);
+  await assert.rejects(authorizeNpm(npm, pins, { fetcher: server }), /composition mismatch/);
+  await assert.rejects(promote(undefined), /differs from staging/);
+  npm.artifacts[4].sha256 = 'f'.repeat(64);
+  await assert.rejects(verifyPair(bytes, 'staging', pins, { fetcher, npm }), /evidence differs/);
+  await publish(packages, JSON.stringify(npm), 'production');
+  await assert.rejects(promote(pair), /differs from staging/);
+  npm.artifacts[1].sha256 = 'e'.repeat(64);
+  await publish(packages, JSON.stringify(npm), 'production');
+  await assert.rejects(promote(pair), /archive pins differ/);
 });

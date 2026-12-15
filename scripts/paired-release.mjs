@@ -1,0 +1,81 @@
+// Both jobs consult the same independently pinned logs. A staging receipt fixes
+// the entire package set and the exact host manifest for production.
+import { createHash } from 'node:crypto';
+import { readFile, appendFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { parseReleaseChannelEntry } from '@chronolog/peer-session';
+import { readVerifiedReleaseChannel } from '../session/release-channel.mjs';
+import { npmEntries, npmKeys, npmFromChannel } from './chronolog-npm.mjs';
+import { verifyDeployment } from './release-channel.mjs';
+
+export async function verifyPair(bytes, stream, { host, packages }, { expected, fetcher = fetch, signal, npm } = {}) {
+  if (!host?.logId || !packages?.logId || host.logId === packages.logId) throw Error('Pin two distinct release logs');
+  const manifest = JSON.parse(bytes);
+  if (manifest.format !== 'tendriller-core-release') throw Error('Expected the sealed Tendriller manifest');
+  const [deployment, snapshot] = await Promise.all([
+    verifyDeployment(bytes, stream, host, { fetcher, signal }),
+    readVerifiedReleaseChannel({ logId: packages.logId, logUrl: packages.logUrl, viewName: 'channel/' + stream, authPolicy: 'quorum' },
+      { keys: npmKeys, fetcher, signal }),
+  ]);
+  if (snapshot.lastError || snapshot.staleChannel || snapshot.cut.auth.kind !== 'quorum')
+    throw Error('Need a fresh Chronolog quorum cut');
+  const candidate = npmFromChannel(new Map(npmKeys.map(key => {
+    const raw = snapshot.entries.get(key);
+    return [key, raw && parseReleaseChannelEntry(raw)];
+  })));
+  const entries = npmEntries(candidate);
+  if (candidate.source_commit !== manifest.chronolog?.source ||
+      entries[0].sha256 !== manifest.artifacts.find(a => a.role === 'session')?.sha256 ||
+      entries[1].sha256 !== manifest.chronolog.packSha256)
+    throw Error('Host and Chronolog archive pins differ');
+  if (npm && JSON.stringify(npmEntries(npm)) !== JSON.stringify(entries)) throw Error('npm evidence differs from the release');
+  const pair = createHash('sha256').update(JSON.stringify(['release-pair/v1', host.logId, deployment.sha256,
+    packages.logId, entries])).digest('hex');
+  if ((stream === 'production' || expected !== undefined) && expected !== pair)
+    throw Error('Release pair differs from staging');
+  // The host can only go live after the registry serves the approved bytes.
+  // The npm authorizer itself runs before publication.
+  if (stream === 'production' && !npm) {
+    await Promise.all(entries.map(async entry => {
+      const response = await fetcher(entry.urls[0], { signal, redirect: 'error', credentials: 'omit', cache: 'no-store' });
+      if (!response.ok || !response.body) throw Error('Package unavailable: ' + entry.key);
+      const hash = createHash('sha256');
+      for await (const chunk of response.body) hash.update(chunk);
+      if (hash.digest('hex') !== entry.sha256) throw Error('Registry mismatch for ' + entry.key);
+    }));
+  }
+  return { pair, deployment, chronolog: { logId: packages.logId, source: candidate.source_commit, viewRoot: snapshot.cut.viewRoot } };
+}
+
+// The public staging service selects a candidate, never the trusted keys.
+// Both logs must independently endorse the same bytes before npm can publish.
+export async function authorizeNpm(npm, pins, { fetcher = fetch, signal } = {}) {
+  const origin = 'https://staging.tendriller.dev';
+  const get = async url => {
+    const response = await fetcher(url, { signal, credentials: 'omit', cache: 'no-store' });
+    if (!response.ok) throw Error('Release lookup failed at ' + url);
+    return response;
+  };
+  const status = await (await get(origin + '/api/readiness')).json();
+  const sha = status.build?.sourceCommit;
+  if (status.serviceOrigin !== origin || !/^[0-9a-f]{40}$/u.test(sha)) throw Error('Invalid staging identity');
+  const response = await get('https://github.com/werg/tendriller/releases/download/source-' + sha + '/manifest.json');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const manifest = JSON.parse(bytes);
+  if (manifest.source_commit !== sha || !manifest.composition?.id || manifest.composition.id !== status.build.compositionId ||
+      !manifest.runtime || manifest.runtime !== status.build.runtimeId) throw Error('Staging composition mismatch');
+  const staged = await verifyPair(bytes, 'staging', pins, { fetcher, signal, npm });
+  return verifyPair(bytes, 'production', pins, { fetcher, signal, npm, expected: staged.pair });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [stream, file = 'dist/manifest.json'] = process.argv.slice(2);
+  const pin = prefix => ({ logId: process.env[prefix + '_RELEASE_CHANNEL_LOG_ID'], logUrl: process.env[prefix + '_RELEASE_CHANNEL_URL'] });
+  const pins = { host: pin('TENDRIL'), packages: pin('CHRONOLOG') };
+  const signal = AbortSignal.timeout(60000);
+  const bytes = await readFile(file);
+  const result = stream === 'npm' ? await authorizeNpm(JSON.parse(bytes), pins, { signal }) :
+    await verifyPair(bytes, stream, pins, { expected: process.env.STAGED_PAIR, signal });
+  console.log(JSON.stringify(result));
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'pair=' + result.pair + '\n');
+}
