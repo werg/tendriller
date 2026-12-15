@@ -13,7 +13,7 @@ const scenario = (counters, data = 3000) => ({
 // solo-join is measured until the device can author, and counts its page-log requests until then
 const solo = (counters, writable = 1500, logRequests = 12) => {
   const value = scenario(counters);
-  value.summary = { ...value.summary, canAuthor: stat(writable, writable + 100, writable + 100), logRequestsUntilWritable: stat(logRequests) };
+  value.summary = { ...value.summary, jsHeapUsedMiB: stat(10), hostHeapUsedAfterGcMiB: stat(80), hostArrayBuffersAfterGcMiB: stat(5), canAuthor: stat(writable, writable + 100, writable + 100), logRequestsUntilWritable: stat(logRequests) };
   return value;
 };
 const result = (counters = { 'vm.native.call': 18, 'cbor.encode': 464, 'kernel.materialize.ms': 300 }, data) =>
@@ -205,9 +205,9 @@ test('solo-join: a lone device\'s page-log requests until it authors are pinned 
   const counters = { 'vm.native.call': 18, 'cbor.encode': 464 };
   // A baseline budgets its time to author, not the load milestones it was not measured to
   assert.deepEqual(Object.keys(budgetsFrom(result(counters)).scenarios['solo-join'].times), ['canAuthor']);
-  // The committed budget, written by hand before a baseline: pinned requests and a time, no counters
+  // The measured baseline includes work counters alongside the pinned request limit
   const committed = JSON.parse(readFileSync(new URL('../bench/budgets.json', import.meta.url), 'utf8'));
-  assert.equal(committed.scenarios['solo-join'].counters, undefined);
+  assert.ok(committed.scenarios['solo-join'].counters['cbor.encode'] > 0);
   const limit = committed.pinnedCounts['solo-join'].logRequestsUntilWritable;
   const budgets = { ...committed, scenarios: { 'solo-join': committed.scenarios['solo-join'] } };
   const rows = (writable, logRequests, options) => check({ scenarios: { 'solo-join': solo(counters, writable, logRequests) } }, budgets, options);

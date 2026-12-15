@@ -47,7 +47,7 @@ The owner signs in on the published page. The browser Worker (`shared/helpers/pa
 
 ## Templates and session pages
 
-After copying the Desktop template with `npm run page:new -- <slug> --template desktop`, initialize and publish it with `npm run deploy -- <slug> --init --access private`. The bundle builds while the agent provisions the log, and the same agent session publishes it.
+To create and publish a private Desktop, run `tendril page new <slug> --handle <distinct-handle> --template desktop --access private`. The agent builds the bundle while it provisions the log, then publishes from the same session. Private Desktops can install the public tools, but cannot run shell commands or Python. Chronolog refuses those runs because the results and checkpoints would be stored unencrypted.
 
 The bundled templates are `home`, `notes`, `project-hub`, and `session`.
 Run `tendril template list` before workspace initialization to list the built-ins. Once in a
