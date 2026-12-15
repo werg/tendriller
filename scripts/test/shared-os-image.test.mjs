@@ -584,3 +584,24 @@ test('the fill sends what the host names missing, several calls at once, each no
   assert.equal(most, 3, 'the leaves go as three calls at once');
   assert.equal(walks, 4, 'one ask first and one after each level');
 });
+
+test('deploy and acceptance check roots concurrently in bounded groups and keep listing order', async () => {
+  const { fillHostImages, hostImageStates } = await import('../fill-shared-images.mjs');
+  const images = Array.from({ length: 19 }, (_, i) => i.toString(16).padStart(64, '0'));
+  for (const check of [fillHostImages, hostImageStates]) {
+    let active = 0, peak = 0, reads = 0;
+    const fetch = async url => {
+      if (url.endsWith('/roots')) return Response.json({ images });
+      reads++;
+      peak = Math.max(peak, ++active);
+      if (url.endsWith(images[0])) await new Promise(resolve => setImmediate(resolve));
+      else await Promise.resolve();
+      active--;
+      return Response.json({ state: 'complete' });
+    };
+    const result = await check('https://host.test', { fetch });
+    assert.equal(reads, images.length);
+    assert.deepEqual(result.complete ?? Object.keys(result.states), images);
+    assert.ok(peak > 1 && peak <= 8, 'expected 2–8 simultaneous checks, got ' + peak);
+  }
+});

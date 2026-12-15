@@ -92,6 +92,30 @@ beforeEach(async () => {
 afterEach(() => { delete release.osImages; delete release.kitContent; });
 
 describe('shared OS image store', () => {
+  it('a warm fill checks only donors of matching content, independent of unrelated complete images', async () => {
+    const images = Array.from({ length: 12 }, () => image());
+    for (const img of images) await fill(img);
+    const donor = images[3]!;
+    const next = node(random(100), [donor.common]);
+    await admitSharedRoot(env, next.hash, T0);
+    await putSharedNodes(env, next.hash, [next], T0);
+    const counted = countingWrites();
+    expect(await advanceSharedRoot(counted.env, next.hash, T0)).toEqual({ state: 'complete', missing: [] });
+    // Read the target and list its batches, list indexes and check one donor, then write batch, index and root.
+    expect(counted.ops()).toBeLessThanOrEqual(7);
+  });
+
+  it('a cached index cannot lend content after its root enters collection', async () => {
+    const donor = image();
+    await fill(donor);
+    const later = T0 + (SHARED_GRACE_DAYS + 1) * DAY;
+    const next = node(random(100), [donor.common]);
+    await admitSharedRoot(env, next.hash, later);
+    await putSharedNodes(env, next.hash, [next], later);
+    expect((await sweepSharedRoots(env, { current: new Set([next.hash]), now: later })).collecting).toContain(donor.root.hash);
+    expect(await advanceSharedRoot(env, next.hash, later)).toEqual({ state: 'filling', missing: [donor.common.hash] });
+  });
+
   it('fills an admitted image once, parent before child, and then holds it whole: another upload stores nothing', async () => {
     const img = image();
     release.osImages = [img.root.hash];
