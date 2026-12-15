@@ -89,11 +89,12 @@ export function currentSnapshotReads(session) {
     historyFor(snapshot) { return history === 'current' && !covers(snapshot) ? 'catching-up' : history; },
     async refresh(live) {
       const requested = generation;
-      let snapshot = await live.refresh();
+      // Let the first coherent read paint while catching up. Explicit refresh
+      // supersedes any read in progress, even at the same log revision.
+      let snapshot = live.snapshot === null ? await live.ready() : await live.refresh();
       if (requested !== generation) return;
-      // refresh() can first join a pre-transition in-flight derive. A second refresh starts
-      // after that read and also clears revision dedup, so a genuinely unchanged empty page
-      // becomes ready without waiting for another operation or notification.
+      // A pre-transition or provisional read cannot certify emptiness. Start
+      // a fresh read even if the underlying revision has not changed.
       if (!covers(snapshot)) snapshot = await live.refresh();
       if (requested !== generation || !covers(snapshot)) return;
       return snapshot;
