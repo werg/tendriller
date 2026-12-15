@@ -1,0 +1,135 @@
+// Every shared write the Desktop makes is followed until the log decides it, so a refused write
+// never just vanishes. `materialized()` is this device's own fold, which can accept a write the
+// page's service refuses later (its verdict then folds the write away: a fork's window opens and
+// goes again). Following costs nothing on the normal path: nothing waits on the verdict, a
+// listener only notes it when it comes.
+//
+//   followRefusals(session, { onRefused, explain })  the session, with each write it returns followed
+//   describeWrite(submission)                        what a person calls the write ("Fork “pi”")
+//   refusalWords(code, explain)                      { title, next, code } for a refusal code
+//   refusalLog({ limit })                            the refusals this tab saw, newest first
+
+import { backgroundWrite } from './machine-timeline.mjs';
+
+// The page service's own codes for a write it refuses for good (Chronolog's log service), which
+// the OS words (friendly-failures.mjs) do not cover.
+const SERVICE_REFUSALS = Object.freeze({
+  UNAUTHORIZED: ['This page did not let you make that change.', 'Ask an administrator of this page for access, then try again.'],
+  late: ['This change reached the page too late to count.', 'It was made while offline for too long. Make it again.'],
+  quota: ['Too many changes this minute.', 'Wait a moment and try again.'],
+});
+
+/** Plain words for refusal `code`: the OS's (`explain`, friendlyError), the service's, or a plain fallback. */
+export function refusalWords(code, explain = () => null) {
+  const text = String(code ?? 'refused');
+  const os = explain(text);
+  if (os) return { title: os.title, next: os.next ?? '', code: text };
+  const service = SERVICE_REFUSALS[text];
+  if (service) return { title: service[0], next: service[1], code: text };
+  return { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: text };
+}
+
+const argsOf = update => update?.input?.arguments ?? update?.arguments ?? {};
+const commandOf = update => update?.command ?? update?.input?.command ?? '';
+
+/** What a person calls `submission`'s write: its window's title when it opens one, else its commands. */
+export function describeWrite(submission) {
+  const updates = submission?.updates ?? [];
+  // A routed command (`session.command`) names no topic
+  const is = (u, topic, name) => (u?.topic === undefined || u.topic === topic) && commandOf(u) === name;
+  const open = updates.find(u => is(u, 'wm', 'openWindow'));
+  const fork = updates.find(u => is(u, 'procs', 'fork'));
+  const title = argsOf(open).title;
+  if (fork) return title ? `Fork “${title}”` : 'Fork';
+  if (title) return `Open “${title}”`;
+  const names = [...new Set(updates.map(commandOf).filter(Boolean))];
+  return names.length ? `Change (${names.join(', ')})` : 'Change';
+}
+
+// Writes reported where they were made, not here: background work (due wake-ups and a shared
+// simulation's clock, which another device may have done first) and typed process input, which
+// the terminal's own outbox follows and flags in the window when the log refuses it
+// (proc-operation.mjs).
+const PROCESS_INPUT = new Set(['deliver', 'signal', 'resize', 'step']);
+const followed = submission => !backgroundWrite(submission) &&
+  !(submission?.updates?.length && submission.updates.every(u => u?.topic === 'procs' && PROCESS_INPUT.has(commandOf(u))));
+
+/**
+ * `session` with every write it returns (`submit`, `command`, `write`) followed: a write
+ * refused when this device folds it, or accepted here and refused later by the page's service,
+ * calls `onRefused({ id, label, code, title, next, late })` once. `late` is true when this
+ * device had shown the write. Reads and everything else pass through.
+ */
+export function followRefusals(session, { onRefused, explain } = {}) {
+  const report = (op, submission, outcome, late) => {
+    if (outcome?.outcome !== 'rejected') return;
+    onRefused?.({ id: op.id, label: describeWrite(submission), late, ...refusalWords(outcome.rejectionCode, explain) });
+  };
+  const follow = (op, submission) => {
+    if (!op || typeof op.materialized !== 'function' || !followed(submission)) return op;
+    void Promise.resolve().then(() => op.materialized()).then(done => {
+      if (done?.outcome === 'rejected') return report(op, submission, done, false);
+      // A provisional acceptance: the service's verdict may still refuse it (a listener, never a wait)
+      if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));
+    }).catch(() => {});
+    return op;
+  };
+  const asSubmission = (name, args, options = {}) => ({ ...options, updates: [{ command: name, input: { command: name, arguments: args } }] });
+  return new Proxy(session, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      if (typeof value !== 'function') return value;
+      if (property === 'submit') return async submission => follow(await value.call(target, submission), submission);
+      if (property === 'command') return async (name, args, options) => follow(await value.call(target, name, args, options), asSubmission(name, args, options));
+      if (property === 'write') return async (topic, name, args, options) => follow(await value.call(target, topic, name, args, options),
+        { ...options, updates: [{ topic, command: name, input: { command: name, arguments: args } }] });
+      return value.bind(target);
+    },
+  });
+}
+
+/** The refusals this tab saw, newest first, at most `limit`; `subscribe(fn)` hears each new one. */
+export function refusalLog({ limit = 20, now = () => Date.now() } = {}) {
+  const entries = [];
+  const listeners = new Set();
+  return {
+    add(refusal) {
+      entries.unshift({ ...refusal, atMs: now() });
+      entries.length = Math.min(entries.length, limit);
+      for (const fn of listeners) fn(entries[0]);
+    },
+    list: () => entries.slice(),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+}
+
+/**
+ * Shows each refusal as it comes (`toast`, the Desktop's notice) and keeps it in the tray:
+ * `button` (hidden until the first refusal) counts them in `count`, and `list` names each with its reason,
+ * so a write refused while its window was off screen or after it closed still leaves a trace.
+ */
+export function mountRefusals({ log, button, count, list, toast, doc = globalThis.document }) {
+  const item = r => {
+    const li = doc.createElement('li');
+    const what = doc.createElement('strong');
+    what.textContent = r.label;
+    const why = doc.createElement('span');
+    why.textContent = `${r.title} ${r.next}`.trim();
+    const code = doc.createElement('small');
+    code.textContent = r.code;
+    li.append(what, why, code);
+    return li;
+  };
+  const render = () => {
+    const entries = log.list();
+    button.hidden = entries.length === 0;
+    if (count) count.textContent = String(entries.length);
+    button.title = `${entries.length} change${entries.length === 1 ? '' : 's'} refused`;
+    list.replaceChildren(...entries.map(item));
+  };
+  render();
+  return log.subscribe(r => {
+    render();
+    toast?.(`${r.label} was refused. ${r.title}`, { tone: 'danger', duration: 12_000 });
+  });
+}

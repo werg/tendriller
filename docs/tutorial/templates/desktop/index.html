@@ -1559,6 +1559,12 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .egress-approvals { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--os-space-2); }
 .egress-approvals li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--os-space-2); }
 .egress-approvals .egress-meta { color: var(--os-muted); font-size: var(--os-text-sm); flex: 1; }
+/* Refused changes (refused-writes.mjs) */
+#topbar .sb-refused, #topbar .sb-refused b { color: var(--os-danger); }
+.refused-note { margin: 0 0 var(--os-space-2); color: var(--os-muted); font-size: var(--os-text-sm); }
+.refused-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--os-space-2); max-height: 50vh; overflow: auto; }
+.refused-list li { display: grid; gap: 2px; }
+.refused-list small { color: var(--os-muted); font: var(--os-text-sm) var(--os-font-mono); }
   </style>
 <style>
 </style></head>
@@ -1572,6 +1578,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <div class="sb-tray">
           <span id="status" role="status">Opening private desktop…</span>
           <span id="room-pill" class="local">Connecting…</span>
+          <button type="button" class="sb-icon sb-refused" id="sb-refused" popovertarget="refused-pop" aria-label="Refused changes" hidden><svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"/></svg><b id="refused-count">0</b></button>
           <button type="button" class="sb-icon" id="sb-people" popovertarget="people-pop" title="People in this workspace" aria-label="People"><svg viewBox="0 0 24 24"><path d="M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.2 3.2 0 0 1 0 6.2M21 20c0-2.6-1.6-4.8-4-5.6"/></svg><b id="people-count">1</b></button>
           <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
           <button type="button" class="sb-icon" id="expand-deck" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
@@ -1579,6 +1586,11 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         </div>
       </header>
 
+      <div id="refused-pop" class="sb-pop" popover aria-label="Refused changes">
+        <h3>Refused changes</h3>
+        <p class="refused-note">The page refused these changes, so they were not applied anywhere.</p>
+        <ul id="refused-list" class="refused-list"></ul>
+      </div>
       <div id="people-pop" class="sb-pop" popover aria-label="People">
         <h3>In this workspace</h3>
         <div id="presence-list">Just you</div>

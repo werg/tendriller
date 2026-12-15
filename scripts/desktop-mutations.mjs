@@ -26,6 +26,7 @@ const scheduler = 'docs/tutorial/shared/helpers/process-scheduler.mjs', schedule
 const windowClose = 'docs/tutorial/templates/desktop/window-close.mjs', windowCloseTest = 'scripts/test/desktop-window-close.test.mjs';
 const provisional = 'docs/tutorial/shared/helpers/provisional-proc.mjs', provisionalTest = 'scripts/test/provisional-process.test.mjs';
 const sandbox = 'docs/tutorial/shared/helpers/local-sandbox.mjs', domainTest = 'scripts/test/desktop-domain.test.mjs';
+const refusals = 'docs/tutorial/templates/desktop/refused-writes.mjs', refusalsTest = 'scripts/test/refused-writes.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
@@ -38,6 +39,16 @@ export const sites = [
     ['projection && !resizeOnly(batch.ops) && !sameProcBasis', 'projection && !sameProcBasis', 'typed input survives a resize'],
     ["ops.length > 0 && ops.every(op => op.opKind === 'resize')", "ops.length > 0 && ops.some(op => op.opKind === 'resize')",
       'input past a changed prompt is held'],
+  ]],
+  // A refused write is told and kept in the tray, also when the service refuses it after this device showed it
+  [refusalsTest, 'a fork this device showed and the service then refused is told once, with its reason, and stays in the tray', refusals, [
+    ["      if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));\n", '',
+      'a write refused after this device showed it is told'],
+    ['    button.hidden = entries.length === 0;', '    button.hidden = true;', 'a refused write leaves a trace in the tray'],
+  ]],
+  [refusalsTest, 'a write refused as it folds is told in the OS\'s words without following it further; accepted, background and typed writes tell nothing', refusals, [
+    ['const followed = submission => !backgroundWrite(submission) &&', 'const followed = submission =>',
+      'only the refused fork is told here'],
   ]],
   // A copy shared from a private window is used by the room as any shared window is (596751b6)
   [domainTest, 'desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay', sandbox, [
@@ -179,7 +190,7 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session'];
-const EXPECTED = 50;
+const EXPECTED = 53;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
