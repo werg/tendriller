@@ -422,7 +422,9 @@ export const EXECUTORS = {
     const page = tabPage(runtime, params.profile, params.tab);
     const startedAt = Date.now();
     const result = await addNoteIn(world, page, params);
-    if (result.operationId) sample(runtime, result.saved ? 'save.stored' : 'save.uncertain', Date.now() - startedAt);
+    // Stored is timed from the click; how long the composer took to take the save is its own metric
+    sample(runtime, 'composer.usable', result.usableMs ?? params.waitMs ?? 20_000);
+    if (result.operationId) sample(runtime, result.saved ? 'save.stored' : 'save.uncertain', result.storedMs);
     // A device whose enrollment the harness did not see complete (for example under faults) still signs its saves.
     if (result.operationId && !runtime.deviceOf.has(`${params.profile}/${params.slug}`)) await recordDevice(runtime, page, params.profile, params.slug);
     return { ...result, at: startedAt };
@@ -630,17 +632,25 @@ async function dismissComposerOverlay(page) {
 }
 
 /** Type and save one note in a tab (the notes or SQL inventory template). */
+/**
+ * Times of one save, apart: `usableMs` from the action's start until the composer takes a save (an
+ * overlay dismissed, a reload into a new release, the page still opening), and `storedMs` from the
+ * click until the page shows the save stored on this device.
+ */
 async function addNoteIn(world, page, params) {
+  const startedAt = Date.now();
   await dismissComposerOverlay(page);
   if (isSqlWorld(world)) {
     const addBtn = page.locator('#bin-form button[value="add"]');
     const enabled = await poll(() => addBtn.isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
-    if (!enabled.ok) return { skipped: 'submit-disabled', submission: await page.locator('#submission-status').textContent().catch(() => null) };
+    if (!enabled.ok) return { skipped: 'submit-disabled', usableMs: null, submission: await page.locator('#submission-status').textContent().catch(() => null) };
+    const usableMs = Date.now() - startedAt;
     const before = await page.locator('#op-id').inputValue();
     const binId = params.token;
     const units = String((params.n % 99) + 1);
     await page.locator('#bin-id').fill(binId);
     await page.locator('#bin-units').fill(units);
+    const clickedAt = Date.now();
     await addBtn.click();
     const storedOperation = id => page.evaluate(async id => {
       const operation = await window.tendril.application.backend.operations.get(id);
@@ -651,14 +661,16 @@ async function addNoteIn(world, page, params) {
       status: await page.locator('#result').textContent(),
     }), value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && (value.status ?? '').includes(value.id)
       && (/Stored locally: (true|false)/.test(value.status ?? '') || /Inspect or retry/.test(value.status ?? '')), { timeoutMs: 30_000 });
+    const storedMs = Date.now() - clickedAt;
     const { id, status } = settled.value;
     const operationId = id && id !== before ? id : null;
     const shown = Boolean(operationId) && (status ?? '').includes('Stored locally: true');
     const saved = shown || (Boolean(operationId) && await storedOperation(operationId));
-    return { operationId, saved, savedShown: shown, retained: binId, retainedLength: binId.length, typedLength: binId.length, status: status?.slice(0, 300), settled: settled.ok };
+    return { operationId, saved, savedShown: shown, retained: binId, retainedLength: binId.length, typedLength: binId.length, status: status?.slice(0, 300), settled: settled.ok, usableMs, storedMs };
   }
   const enabled = await poll(() => page.locator('#submit').isEnabled({ timeout: 2_000 }), value => value === true, { timeoutMs: params.waitMs ?? 20_000 });
-  if (!enabled.ok) return { skipped: 'submit-disabled', submission: await page.locator('#submission-status').textContent().catch(() => null) };
+  if (!enabled.ok) return { skipped: 'submit-disabled', usableMs: null, submission: await page.locator('#submission-status').textContent().catch(() => null) };
+  const usableMs = Date.now() - startedAt;
   // The composer names each save it sends on #form[data-last-operation] before dispatch; whether an
   // operation was actually created is the local journal's answer. A save that could not be stored is
   // listed under "Needs attention" (#outbox) by that same ID.
@@ -668,6 +680,7 @@ async function addNoteIn(world, page, params) {
   await page.locator('#note').fill(params.text);
   const typed = await page.locator('#note').inputValue();
   const retained = expectedRetainedText(typed);
+  const clickedAt = Date.now();
   await page.locator('#submit').click();
   const storedOperation = id => page.evaluate(async id => {
     const operation = await window.tendril.application.backend.operations.get(id);
@@ -684,7 +697,7 @@ async function addNoteIn(world, page, params) {
     await sleep(2_000);
     const after = await lastOperation();
     const created = after !== before && Boolean(after) && await storedOperation(after);
-    return { refused: !created, typedLength: typed.length, operationId: null, status: after && after !== before ? (await facts(after)).slice(0, 300) : await page.locator('#submission-status').textContent().catch(() => null),
+    return { refused: !created, usableMs, typedLength: typed.length, operationId: null, status: after && after !== before ? (await facts(after)).slice(0, 300) : await page.locator('#submission-status').textContent().catch(() => null),
       violations: created ? [{ invariant: 'text-integrity', detail: 'An over-length or empty note created an operation', operationId: after }] : [] };
   }
   const settled = await poll(async () => {
@@ -693,13 +706,14 @@ async function addNoteIn(world, page, params) {
   },
   // Only facts naming this attempt's operation ID count: stored, or retained in Needs attention.
   value => value.id && value.id !== before && /^[0-9a-f-]{36}$/.test(value.id) && /Stored locally: yes|Needs attention/.test(value.status ?? ''), { timeoutMs: 30_000 });
+  const storedMs = Date.now() - clickedAt;
   const { id, status } = settled.value;
   const operationId = id && id !== before ? id : null;
   // "Shown" = the page itself agrees: the composer cleared this exact text and nothing waits in Needs attention.
   const shown = Boolean(operationId) && /Stored locally: yes/.test(status ?? '') && !/Needs attention/.test(status ?? '')
     && await page.locator('#note').inputValue() !== typed;
   const saved = shown || (Boolean(operationId) && await storedOperation(operationId));
-  return { operationId, saved, savedShown: shown, retained, retainedLength: retained.length, typedLength: typed.length, status: status?.slice(0, 300), settled: settled.ok };
+  return { operationId, saved, savedShown: shown, retained, retainedLength: retained.length, typedLength: typed.length, status: status?.slice(0, 300), settled: settled.ok, usableMs, storedMs };
 }
 
 Object.assign(EXECUTORS, {

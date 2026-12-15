@@ -11,7 +11,7 @@ export const REPORT_FORMAT = 'tendriller-chaos-report-v1';
  * status: a chaos run's timings include injected faults and shared CPU. Stress runs
  * compare them across commits with bench:compare instead.
  */
-export const LATENCY_BUDGETS = Object.freeze({ 'save.stored': 3_000, 'native.command': 5_000, 'admission.approveToReady': 15_000, 'heal.converge': 30_000 });
+export const LATENCY_BUDGETS = Object.freeze({ 'save.stored': 3_000, 'composer.usable': 3_000, 'native.command': 5_000, 'admission.approveToReady': 15_000, 'heal.converge': 30_000 });
 
 const quantile = (sorted, q) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] : null;
 /** Summaries of latency samples: { name: { count, p50, p95, max, mean } }. */
