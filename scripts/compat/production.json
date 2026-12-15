@@ -1,7 +1,7 @@
 {
   "note": "What production runs. Update `deployed` (commit, Chronolog pin, storage revision) with each production deploy. A deploy that keeps production's storage revision must open the pages it wrote (scripts/test/production-log-compat.test.mjs, which checks `storageRevision` against the commit); one that starts a new revision records the owner decision under `freshStarts`. The fixture maker writes any pin's log; check a pin before recording it with `node scripts/fixtures/make-page-log.mjs --out <file> --pin <pin> --commit <commit>`. Production's `/.well-known/tendriller.json` names the source its build came from (`firstApp.release`).",
   "deployed": {
-    "tendriller": "8f7c321de3bf676ca8a4e5af8fa33b141f98a6de",
+    "tendriller": "8bc722622aedd978eb228226215d1127831696b8",
     "chronolog": "16b9304f",
     "storageRevision": 23,
     "fixtureMaker": "scripts/fixtures/make-page-log.mjs"
