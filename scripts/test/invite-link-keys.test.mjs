@@ -72,3 +72,16 @@ test('the share control\'s copy says who can read with each kind of link', () =>
   // A link without the key (a paranoid page, or made by a device without it) promises no reading alone
   assert.doesNotMatch(inviteLinkHint({ carriesKeys: false }, { kind: 'public', max: 10 }), /read|nobody else/u);
 });
+
+test('background invite cleanup and explicit withdrawal share a single key rotation', async () => {
+  const { retireInviteKeyrings, retireRevokedInvite } = await import('../../session/log-invite-keyring.mjs');
+  const inviteId = 'a'.repeat(64);
+  let rotations = 0;
+  let members = [{ keyringScope: 'invite:' + inviteId, principalHex: 'b'.repeat(64) }];
+  const app = {
+    session: {}, can: () => true, members: async () => members, invites: () => [{ inviteId, revoked: true }],
+    async removeMember() { rotations++; await Promise.resolve(); members = []; },
+  };
+  await Promise.all([retireInviteKeyrings(app), retireRevokedInvite(app, inviteId)]);
+  assert.equal(rotations, 1);
+});
