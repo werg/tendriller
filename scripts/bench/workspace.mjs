@@ -7,11 +7,12 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { FIXTURE_OWNER, startPackedHost, writeLocalNetworkPreload } from '../first-app-fixture.mjs';
 import { benchConfigRoot, benchProxyWorker } from './host.mjs';
+import { listOfficialTemplates, officialTemplateCreateArgs, readOfficialPageMetadata, syncWorkspaceTemplate } from '../publish-official-templates.mjs';
 
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -92,7 +93,6 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     // `tracePreload` (scripts/bench/trace-preload.mjs) traces a CLI process whose environment names a trace file
     const node = args => run(process.execPath, ['--import', preload, ...(tracePreload ? ['--import', tracePreload] : []), ...args]);
     const tendril = async args => JSON.parse(await node([cli, ...args]));
-    const setup = async args => JSON.parse(await node([join(app, 'setup.mjs'), ...args]));
 
     // As a deploy does (scripts/fill-shared-images.mjs): the host gets the release's OS images
     // once, from this checkout, before any page; the workspace, like a user's, has no image package
@@ -106,30 +106,66 @@ export async function prepareWorld({ root, directory, port, pages, log = console
       log(`bench: filled in ${fill.ms} ms: ${fill.output.at(-1) ?? ''}`);
     }
 
-    log('bench: register workspace agent');
-    await tendril(['workspace', 'init', '--service', SERVICE, '--owner', 'owner@example.test', '--handle', 'bench']);
+    // One workspace per account: account 0 is the operator's (`owner@example.test`), each other its
+    // own owner and agent in a workspace of its own (the same installed packages), so a page of one
+    // takes nothing from another account's private pages unsent (server/src/shared-files.ts)
+    const workspaces = new Map();
+    const workspaceFor = async account => {
+      if (workspaces.has(account)) return workspaces.get(account);
+      const dir = account === 0 ? app : join(directory, `application-${account}`);
+      if (account !== 0) {
+        await mkdir(dir, { recursive: true });
+        await run('tar', ['-xzf', starter, '-C', dir]);
+        await symlink(join(app, 'node_modules'), join(dir, 'node_modules'));
+      }
+      // The kit finds its workspace from where it is installed unless told: each account's is its own
+      const nodeIn = args => run(process.execPath, ['--import', preload, ...(tracePreload ? ['--import', tracePreload] : []), ...args], { cwd: dir, env: { ...process.env, TENDRIL_WORKSPACE: dir } });
+      const ws = { account, dir, tendril: async args => JSON.parse(await nodeIn([cli, ...args])), setup: async args => JSON.parse(await nodeIn([join(dir, 'setup.mjs'), ...args])) };
+      log(`bench: register workspace agent${account === 0 ? '' : ` of account ${account}`}`);
+      await ws.tendril(['workspace', 'init', '--service', SERVICE, '--owner', account === 0 ? 'owner@example.test' : `owner-${account}@example.test`,
+        '--handle', account === 0 ? 'bench' : `bench-${account}`]);
+      workspaces.set(account, ws);
+      return ws;
+    };
+    await workspaceFor(0);
     const created = {};
-    // A page is a slug (a notes page, prepared browser-first) or { slug, template, browserFirst, access }
-    // (another template from this checkout's docs/tutorial/templates, e.g. the desktop).
+    // A page is a slug (a notes page, prepared browser-first) or { slug, template, browserFirst, access, account }
+    // (another template from this checkout's docs/tutorial/templates, e.g. the desktop), or { official }:
+    // an official template page, published by the operator as scripts/publish-official-templates.mjs does.
     const specs = pages.map(value => typeof value === 'string' ? { slug: value, template: 'notes' } : value);
-    for (const { slug, template = 'notes', access = 'write', browserFirst = template === 'notes' } of specs) {
-      log(`bench: create, prepare and publish ${template} page ${slug}`);
+    for (const spec of specs) {
+      if (spec.official) {
+        const tpl = listOfficialTemplates(root).find(t => t.id === spec.official);
+        if (!tpl?.exists) throw Error(`No official template ${spec.official}`);
+        const ws = await workspaceFor(0);
+        log(`bench: publish the official ${tpl.id} template page ${tpl.slug}, as a deploy does`);
+        await aroundPage(tpl.slug, SERVICE, async () => {
+          syncWorkspaceTemplate(ws.dir, tpl, root);
+          return ws.tendril(officialTemplateCreateArgs(tpl));
+        });
+        const record = readOfficialPageMetadata(ws.dir, tpl.slug);
+        created[tpl.slug] = { slug: tpl.slug, id: record.id, template: tpl.id, official: true, account: 0, page_url: record.page_url, open_url: record.open_url, dir: ws.dir };
+        continue;
+      }
+      const { slug, template = 'notes', access = 'write', browserFirst = template === 'notes', account = 0 } = spec;
+      const ws = await workspaceFor(account);
+      log(`bench: create, prepare and publish ${template} page ${slug}${account === 0 ? '' : ` as account ${account}`}`);
       if (template !== 'notes') {
-        for (const name of new Set([template, 'commons'])) await run('cp', ['-rT', join(root, 'docs/tutorial/templates', name), join(app, 'templates', name)]).catch(() => {});
+        for (const name of new Set([template, 'commons'])) await run('cp', ['-rT', join(root, 'docs/tutorial/templates', name), join(ws.dir, 'templates', name)]).catch(() => {});
       }
       // `aroundPage` wraps each page's creation (scripts/bench/desktop-create.mjs measures it)
       const { page, publication } = await aroundPage(slug, SERVICE, async () => {
         // Each page its own agent handle: a workspace's handles are distinct
-        const page = await setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
+        const page = await ws.setup(['new', slug, '--template', template, '--name', `Bench ${slug}`, '--icon', '📝', '--agent-handle', `bench-${slug}`]);
         // Browser-first: the owner's first browser creates the page's data (no agent program needed to admit it).
-        await setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
-        return { page, publication: await setup(['deploy', slug]) };
+        await ws.setup(browserFirst ? ['init', slug, '--browser-first'] : ['init', slug, '--access', access]);
+        return { page, publication: await ws.setup(['deploy', slug]) };
       });
-      const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
-      created[slug] = { slug, id: page.id, template, page_url: record.page_url, open_url: record.open_url, publicationId: publication.publicationId };
+      const record = await jsonFile(join(ws.dir, '.tendriller/pages', page.id, 'page.json'));
+      created[slug] = { slug, id: page.id, template, account, page_url: record.page_url, open_url: record.open_url, publicationId: publication.publicationId, dir: ws.dir };
     }
     const distFiles = [];
-    for (const { slug } of specs) for (const entry of await readdir(join(app, 'pages', slug, 'dist'), { recursive: true }))
+    for (const { slug, dir } of Object.values(created)) for (const entry of await readdir(join(dir, 'pages', slug, 'dist'), { recursive: true }).catch(() => []))
       distFiles.push(`${slug}/${entry}`);
     return { host, service: SERVICE, app, preload, cli, tendril, pages: created, chronolog, distFiles, fill };
   } catch (error) { await host.dispose().catch(() => {}); throw error; }

@@ -6,7 +6,7 @@
 //   and multi-hop template propagation (`Official -> Org Template -> Team Page`)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -292,6 +292,22 @@ test('Item 1: official template catalog enumerates canonical templates and build
   assert.equal(manifest.format, 'tendriller-official-templates/v1');
   assert.equal(manifest.templates.home.logId, 'a'.repeat(64));
   assert.equal(manifest.templates.home.sourceCommit, 'b'.repeat(40));
+});
+
+test('the official Desktop is an open page published from the checkout\'s whole template, so its release makes the template\'s files public', async () => {
+  const { syncWorkspaceTemplate } = await import('../publish-official-templates.mjs');
+  const desktop = listOfficialTemplates().find(t => t.id === 'desktop');
+  assert.ok(desktop?.exists, 'the official templates include the Desktop');
+  assert.equal(officialTemplateCreateArgs(desktop).at(-1), 'read');
+  const dir = mkdtempSync(join(tmpdir(), 'official-desktop-'));
+  try {
+    assert.equal(syncWorkspaceTemplate(dir, desktop), true);
+    // The game payloads the kit's built-in copy leaves out
+    assert.ok(existsSync(join(dir, 'templates/desktop/doom-source.json')));
+    assert.ok(existsSync(join(dir, 'templates/desktop/template.json')));
+    assert.equal(syncWorkspaceTemplate(dir, listOfficialTemplates().find(t => t.id === 'home')), false);
+    assert.equal(existsSync(join(dir, 'templates/home')), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('Item 3: preview branch detection, inspection, 1-click promote (with watchdog), and discard', async () => {
