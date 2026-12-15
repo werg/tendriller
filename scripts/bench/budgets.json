@@ -373,6 +373,12 @@
         "signal.verify:chronolog:presence": 21,
         "signal.verify:rtc": 21
       }
+    },
+    "solo-join": {
+      "//": "Written by hand before its first baseline (no counters yet): canAuthor is cold-agent's p90 x 2, rounded. A baseline rewrite (--write-budgets --scenarios solo-join) replaces it with measured times and counters.",
+      "times": {
+        "canAuthor": 6000
+      }
     }
   },
   "pinnedCounters": {
@@ -437,6 +443,12 @@
       "finality.jetHits": 40,
       "jet.hit": 40,
       "jet.resolve": 40
+    }
+  },
+  "pinnedCounts": {
+    "//": "Ceilings no baseline rewrite changes (gate.mjs), on a load metric's worst run. solo-join: a new device of the owner's account, with nobody else online (owner browser closed, agent stopped), admits itself with the host's attestation and can author after at most this many page-log requests (/_tendril/log/*, sockets excluded): attest, genesis, boot, pulls, the join and its sync. Provisional until its first measured run: then pinned near the measured worst run.",
+    "solo-join": {
+      "logRequestsUntilWritable": 30
     }
   },
   "checkpoints": {

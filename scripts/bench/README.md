@@ -19,7 +19,7 @@ npm run bench:compare -- before.json after.json   # medians, change and Mann-Whi
 |---|---|
 | `--runs N` | repetitions per load scenario (default 5) |
 | `--ops N` | operations per convergence scenario (default 10) |
-| `--scenarios LIST` | `cold,warm,converge,fresh-large,large,navigation,agent,cold-agent` (default all but `large`) |
+| `--scenarios LIST` | `cold,warm,converge,fresh-large,large,navigation,agent,cold-agent,solo-join` (default all but `large`) |
 | `--items N` / `--small-items N` | existing notes on the large (200) / small (10) page |
 | `--rate-limit N` | raise the host's rate-limit bindings to at least N per minute (default 100000; `0` keeps production values such as PAGE_RATE 600/min) |
 | `--shape email` | seed the small page like a mail dashboard: every other note a 5-16 KB body (use with `--small-items 80`) |
@@ -71,6 +71,13 @@ not comparable with a quiet run.
      run records when the agent reported the device admitted (`agentReportsAdmitted`, from its
      timestamped stdout), the browser's attestation request, the snapshot fetch status and the
      agent's host requests in between (`agentActivity`).
+   - `solo-join` (after `cold-agent`, last): the owner browser closes and the agent program
+     stops, so nobody else is online. A new owner-account device opens the small page, admits
+     itself with the host's sign-in attestation and must author at once; each load ends at
+     `canAuthor` (30 s at most: a wait on a peer has none to end it, and the scenario fails).
+     `logRequestsUntilWritable` counts its page-log requests (`/_tendril/log/*`, sockets
+     excluded) until then, pinned in `pinnedCounts` (always enforced); its `canAuthor` time is
+     budgeted and warns.
    - `navigation`: open a real note card and close its sheet repeatedly, recording `openMs`, `closeMs`, and document requests. Every sample requires the same document, restored URL, and preserved unsent draft; any document request fails the scenario.
    - `converge`: the owner tab authors a note through the real form; times until
      its own list shows it (`localMs`) and until the warm profile renders it
@@ -126,7 +133,7 @@ still finds a member online (the agent program also opens `bulk` and replays its
 
 The perf gate budgets `large`, `large-warm`, `large-phone` and `large-phone-warm`, pinned to
 their fixture (`options.large`); see `gate.mjs`. A result without them fails the gate (a skipped
-scenario gives no evidence), so the release gate runs them: `--scenarios cold,warm,fresh-large,cold-agent,large
+scenario gives no evidence), so the release gate runs them: `--scenarios cold,warm,fresh-large,cold-agent,solo-join,large
 --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object`. Before its first
 visit the large page waits, as the small and large ones do, until its writes are final and the
 owner's checkpoint covers them within one cadence step.
@@ -134,7 +141,8 @@ owner's checkpoint covers them within one cadence step.
 The gate also enforces `pinnedCounters` (ceilings no baseline rewrite changes: a warm reload of
 the unchanged small page runs no reducer and refolds nothing, and a fresh device's reducer calls
 and signature checks per kind stay within the checkpoint tail) and `checkpoints` (publications
-per seeded page, requests and bytes per publication).
+per seeded page, requests and bytes per publication), and `pinnedCounts` (load metrics no
+rewrite changes: `solo-join`'s page-log requests until a lone new device authors).
 
 ## Load metrics (ms since navigation start)
 

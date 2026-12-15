@@ -20,7 +20,7 @@ import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
-const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', 'agent', 'cold-agent'];
+const ALL = ['cold', 'warm', 'converge', 'fresh-large', 'large', 'navigation', 'agent', 'cold-agent', 'solo-join'];
 // `large` (a long-lived page: thousands of ops, megabytes of notes) is opt-in.
 const DEFAULT_SCENARIOS = ALL.filter(name => name !== 'large');
 const LARGE_FLAGS = LARGE_FLAG_NAMES.map(name => largeFlagName(name, 'large-'));
@@ -695,6 +695,35 @@ setInterval(() => {
     loadScenario('cold-agent', loads);
   });
 
+  // solo-join: a new device of the owner's account opens the small page while no other device of
+  // the page is online (the owner browser closed, the agent program stopped). It admits itself with
+  // the host's sign-in attestation and must author at once: no member, admitter or peer to wait for.
+  // Measured until it can author (`canAuthor`); `logRequestsUntilWritable` counts its page-log
+  // requests to the host until then (nothing else is online, so every one is its own). Gated by
+  // `pinnedCounts['solo-join']` (always) and its time (warned). Runs last: it ends the owner's and
+  // the agent's sessions.
+  if (scenarios.includes('solo-join')) await runScenario('solo-join', async () => {
+    for (const tab of Object.values(ownerTabs)) await tab.close().catch(() => {});
+    await owner.context.close().catch(() => {});
+    if (agent) { await agent.stop().catch(() => {}); agent = null; }
+    log('bench: owner browser closed and agent program stopped; a new device joins alone');
+    const loads = [];
+    for (let index = 0; index < runs; index++) {
+      const fresh = await profile({ label: `solo-join-${index}`, expected: 0 });
+      const page = await fresh.context.newPage();
+      await throttlePage(page, { cpu: throttle.cpu });
+      // A wait on a peer has no peer to end it: the load times out and the scenario fails
+      const load = await measureLoad({ profile: fresh, page, url: world.pages.small.page_url, hostLog, until: 'canAuthor', timeoutMs: 30_000 });
+      load.errors = fresh.errors;
+      // measureLoad keeps the host's requests up to the milestone (`canAuthor`)
+      if (Number.isFinite(load.metrics.canAuthor)) load.metrics.logRequestsUntilWritable =
+        load.hostItems.filter(item => /\/_tendril\/log\//u.test(item.route) && !/\[ws\]/u.test(item.route)).length;
+      loads.push(load);
+      await fresh.context.close().catch(() => {});
+    }
+    loadScenario('solo-join', loads);
+  });
+
   result.server.scenarios = aggregateRoutes([...hostItemsBeforeRestart, ...await hostLog.since(hostRestarted ? 0 : scenarioSeq)]);
   result.server.setupRequests = setupSeq;
   result.finishedAt = new Date().toISOString();
@@ -724,9 +753,9 @@ setInterval(() => {
 function printReport(result) {
   const loadKeys = ['ttfb', 'domContentLoaded', ...MILESTONES, 'requests', 'transferBytes', 'hostRequests', 'idleGapMs'];
   const rows = [];
-  for (const name of ['cold', 'warm', 'fresh-large', ...LARGE_LOADS]) {
+  for (const name of ['cold', 'warm', 'fresh-large', ...LARGE_LOADS, 'solo-join']) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
-    for (const key of [...loadKeys, ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
+    for (const key of [...loadKeys, ...(name === 'solo-join' ? ['logRequestsUntilWritable'] : []), ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : [])]) if (scenario.summary[key]) rows.push({ scenario: name, metric: key, ...scenario.summary[key] });
   }
   for (const [name, keys] of [['navigation', ['openMs', 'closeMs', 'documentRequests']], ['converge', ['localMs', 'remoteMs']], ['agent', ['cliMs', 'remoteMs', 'afterCliMs']]]) {
     const scenario = result.scenarios[name]; if (!scenario?.summary) continue;
