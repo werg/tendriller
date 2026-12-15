@@ -28,7 +28,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   for (const directory of ['dist', '.build', 'server/public/downloads', 'docs/tutorial']) mkdirSync(join(root, directory), { recursive: true });
   const version = '1.2.3', contract = 3;
   writeFileSync(join(root, '.gitignore'), 'node_modules/@tendriller/kit\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
-  writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz' } });
+  writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz', '@chronolog/pack': 'file:pack.tgz' } });
   for (const file of TUTORIAL_FILES) {
     mkdirSync(dirname(tutorialSource(root, file)), { recursive: true });
     writeFileSync(tutorialSource(root, file), `fixture ${file}\n`);
@@ -50,6 +50,7 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
     }
     execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-czf', destination, '-C', directory, 'package']);
   };
+  pack('pack', { 'package.json': { name: '@chronolog/pack' }, 'provenance.json': chronolog }, join(root, 'pack.tgz'));
   pack('session', { 'package.json': { name: '@chronolog/peer-session', dependencies: { werift }, exports: Object.fromEntries(['.', './native', './browser', './worker', './kernel', './webrtc', './webrtc-native'].map(key => [key, './index.mjs'])) },
     'index.mjs': sessionSource, 'provenance.json': archivedSession }, join(root, 'session.tgz'));
   // Copy only the enumerated public plugin sources: the authoritative review fixture list plus the manifest files.
@@ -131,6 +132,8 @@ test('universal first-app kit selects its single portable exact graph for both e
   assert(!entries.some(name => name.includes('sql/engine/')));
   assert.equal(manifest.first_app.profile, 'universal');
   assert.deepEqual(verifyReleaseArtifacts(f.root, manifest), f.identity);
+  assert.throws(() => verifyReleaseArtifacts(f.root, { ...manifest,
+    chronolog: { ...manifest.chronolog, packSha256: '0'.repeat(64) } }), /Chronolog pins differ/);
 });
 
 for (const [name, sessionProof] of [['dirty', { dirty: true }], ['source', { source: 'not-a-commit' }],

@@ -1,5 +1,6 @@
 // The deployment, the kit and the binaries are one reviewed candidate.
 // Hash the actual manifest bytes, including the graph of assets it commits.
+import { npmEntries } from './chronolog-npm.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -13,7 +14,9 @@ const SESSION = 'shell/chronolog-peer-session/universal';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function releaseEntries(bytes) {
-  const { format, source_commit: commitSha, version, artifacts, home } = JSON.parse(bytes);
+  const manifest = JSON.parse(bytes);
+  if (manifest.format === 'chronolog-npm-release/v1') return npmEntries(manifest);
+  const { format, source_commit: commitSha, version, artifacts, home } = manifest;
   if (format !== 'tendriller-core-release' || !/^[a-f0-9]{40}$/u.test(commitSha) ||
       typeof version !== 'string' || !version || !Array.isArray(artifacts)) throw Error('Invalid release manifest');
   const root = `https://github.com/werg/tendriller/releases/download/source-${commitSha}/`;

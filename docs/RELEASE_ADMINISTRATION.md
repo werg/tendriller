@@ -3,9 +3,9 @@
 ## What the current code does
 
 The service workflow builds a candidate from the exact sealed deployment manifest.
-GitHub Releases distributes the bytes. A separate Chronolog log authorizes their
+GitHub Releases distributes the bytes. The Tendriller and Chronolog release logs jointly authorize their
 use. Before either host runs migrations or uploads runtime assets, the workflow
-checks the target channel. A missing pin or missing approval stops deployment.
+checks the target stream on both logs. A missing pin or missing approval stops deployment.
 A GitHub upload therefore does not imply a deployed release.
 
 This is a rollout procedure. A checkout, an npm publication, a GitHub tag, or a
@@ -16,10 +16,10 @@ both streams and the real verification client. Never reuse test identities.
 
 | Surface | What authorizes a change |
 | --- | --- |
-| Host deployment | A fresh quorum cut for the exact manifest, kit, pinned Chronolog session archive and each CLI binary |
+| Host deployment | Matching quorum cuts for the host and Chronolog packages, plus registry verification before production |
 | Online binary or workspace upgrade | A locally pinned channel, the signed entry and the downloaded digest. The kit also checks its composition and source commit. |
 | First install or explicit local kit | The operator selects a trusted bootstrap artifact. Provision an independently verified pin before online upgrades. |
-| Chronolog npm packages | The Chronolog repository's npm publishing workflow. A package version alone cannot authorize a host deployment. |
+| Chronolog npm packages | Chronolog CI checks the live staging composition and both logs against all 11 archives before npm publication. |
 | Page UI | A publish operation on that page log. Its encrypted branches retain their own membership rules. |
 | Reducers | A rule authorized by the page owner and a running follower for the applicable package keys, or explicit local administration. |
 
@@ -28,6 +28,54 @@ Templates provide source, parameters and customization. Releases authorize
 an exact build for each environment. Other templates, `std/*` and `pkg/*`
 still need their own entries. A workspace pin alone never changes a page log.
 Verify the follower and migration policy before promising automatic updates.
+
+## Coordinate a release from Team Home
+
+Use two source logs under the same team, one for each repository. Each has
+`channel/staging` and `channel/production`. Personal Home setup does not create
+either log. Repeat enrollment below for both repositories. Use a separate device
+configuration and store per log. Set the public `TENDRIL_RELEASE_CHANNEL_LOG_ID`,
+`TENDRIL_RELEASE_CHANNEL_URL`, `CHRONOLOG_RELEASE_CHANNEL_LOG_ID` and
+`CHRONOLOG_RELEASE_CHANNEL_URL` in both Tendriller environments and in the
+Chronolog repository. Keep the two log IDs distinct and consistent across CI.
+CI reads the public proof API. Only enrolled devices submit signed operations.
+
+1. Choose a new npm version. Build from the approved Chronolog main in a clean
+   checkout with empty output directories. Use the same tool versions as the
+   Linux release job. Run the following in Chronolog, with `T` pointing at
+   the trusted Tendriller checkout. Keep review files outside both repositories.
+
+   ```sh
+   node tools/package-pack.mjs --release --output artifacts/pack
+   node tools/package-standalone.mjs --all --release --output artifacts/standalone
+   node tools/package-peer-session.mjs --release --output artifacts/peer-session
+   node "$T/scripts/chronolog-npm.mjs" artifacts "$(git rev-parse HEAD)" > "$REVIEW/chronolog.json"
+   ```
+
+2. Use that manifest with the Chronolog device configuration in the console
+   below. Stage, attest and publish staging. Each enrolled builder runs
+   `node "$T/scripts/release-console.mjs" "$DEVICE" "$REVIEW/chronolog.json" attest staging`
+   in its own Chronolog checkout after an independent build. The command checks
+   every archive before writing claims to the server. An ordinary hosted runner
+   has no signer rights. Never copy device keys into the workflow.
+3. In Tendriller run `npm run bump:chronolog -- --from-local ../chronolog --release --prune`
+   against that exact source. Review the pin update. Approve the Tendriller
+   source and stage its sealed manifest with the other log. The host job checks
+   the source and both archive hashes against the Chronolog cut. It records a
+   digest of both log IDs, the host manifest and all eleven package entries.
+4. Test staging, record reviews and promote each candidate on its own log.
+   Resume the Chronolog release approval job on the original CI run. It reads
+   the live staging identity, checks the corresponding immutable host manifest
+   and verifies the same pair on both streams. Only then can npm publication run.
+5. Resume Tendriller production on the original run. Its staging digest must
+   match and npm must serve every approved archive byte for byte. A changed
+   pair needs a new staging run. This is ordered publication, not an atomic
+   transaction across npm and the host. If interrupted after npm publication,
+   keep the same approved artifacts and retry the failed job.
+
+For a host-only update retain the same Chronolog package set on both streams.
+To upgrade the verifier, review and update the pinned Tendriller commit in
+Chronolog's release workflow. The candidate cannot choose its own verifier.
 
 ## Establish the trust root
 
@@ -57,7 +105,7 @@ Verify the follower and migration policy before promising automatic updates.
 4. Verify the genesis signer set and threshold independently on every signer.
    Protect changes to the deployment workflow and pins. Set
    `TENDRIL_RELEASE_CHANNEL_LOG_ID` and `TENDRIL_RELEASE_CHANNEL_URL` in the
-   staging and production environments. Use the same ID and an HTTPS URL
+   staging and production environments. Use the same ID for each log across environments and an HTTPS URL
    ending in `/_tendril/log`. The workflow chooses the view by environment
    and checks the sealed manifest before the first deployment write. Distribute
    the pin independently to clients as described in [the CLI guide](tools/CLI.md).

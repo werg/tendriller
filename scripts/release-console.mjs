@@ -41,8 +41,17 @@ const save = (file, data) => writeFile(file, JSON.stringify(data, null, 2) + '\n
 
 // The builder runs in an isolated checkout with its own sealed outputs.
 export async function attestBuild(client, items, status, root = process.cwd()) {
-  const { verifyRestoredDeployment } = await import('./deployment-bundle.mjs');
-  verifyRestoredDeployment(root, items[0].sha256);
+  if (items[0].key === 'shell/chronolog-peer-session/npm') {
+    const { npmManifest, npmEntries } = await import('./chronolog-npm.mjs');
+    const { execFileSync } = await import('node:child_process');
+    const { join } = await import('node:path');
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    const built = npmEntries(npmManifest(join(root, 'artifacts'), commit));
+    if (JSON.stringify(built) !== JSON.stringify(items)) throw Error('Chronolog build differs from the candidate');
+  } else {
+    const { verifyRestoredDeployment } = await import('./deployment-bundle.mjs');
+    verifyRestoredDeployment(root, items[0].sha256);
+  }
   if (Object.keys(status.builderParityByKey).length !== items.length ||
       items.some(item => status.builderParityByKey[item.key]?.agreedHash !== (item.sha256 ?? item.treeRoot.slice(11))))
     throw Error('Staged entries differ from the independently built release');
@@ -95,7 +104,8 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
   if (action === 'stage') {
     if (stream !== 'staging' || files.length) throw Error('Stage only into staging');
     await confirm('stage ' + items[0].sha256);
-    await publishHomeTree(client.session, items.find(e => e.key === 'template/home'), homeFolder);
+    const home = items.find(e => e.key === 'template/home');
+    if (home) await publishHomeTree(client.session, home, homeFolder);
     await client.stage('channel/staging', items);
     report('Staged locally. Check status and collect independent builds before publication.');
     return;

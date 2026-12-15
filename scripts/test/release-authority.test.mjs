@@ -109,3 +109,19 @@ test('independent signing devices approve one candidate and clients verify its p
   await publishReviewedCut(host, second, freshReview, fresh, newVotes, members[1]);
   assert.equal((await verifyDeployment(bytes, 'staging', pin, transport)).cutTimeMs, fresh.cutTimeMs);
 });
+
+test('Team Home stages a Chronolog source candidate without publishing a Home tree', { timeout: 60000 }, async t => {
+  const { dashboardAction, dashboardReport } = await import('../release-dashboard.mjs');
+  const { first, commitSha, host, pin, transport } = await releaseFixture(t);
+  const bytes = Buffer.from(JSON.stringify({ format: 'chronolog-npm-release/v1', source_commit: commitSha, version: '2.0.1',
+    artifacts: ['peer-session', 'pack', 'protocol', 'crypto', 'records', 'prolly', 'datalog', 'kernel', 'chronolog-db', 'materializer', 'derivations']
+      .map(id => ({ name: id === 'chronolog-db' ? id : '@chronolog/' + id, sha256: '1'.repeat(64) })) }));
+  const context = { client: first, host, signer: members[0], pin: { ...pin, policy, teamSlug: 'tendriller' }, transport, bytes };
+  const initial = await dashboardReport(context);
+  await dashboardAction(context, { action: 'stage', candidate: initial.candidate });
+  const result = await dashboardReport(context);
+  assert.equal(result.staged, true);
+  assert.equal(result.artifacts.length, 11);
+  assert.equal(result.built, false);
+  await assert.rejects(dashboardAction(context, { action: 'approve', candidate: result.candidate }), /Wait for builds/);
+});
