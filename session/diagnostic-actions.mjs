@@ -13,6 +13,8 @@ const words = value => value.toLowerCase().replaceAll('_', ' ');
 export const EXACT = Object.freeze({
   // Newer Chronolog runtime codes (page observations, outbox, ML-DSA, genesis and submit)
   BEFORE_GENESIS: "The write is dated before the page log was created, so the service will not store it. Check this device's clock, then author the write again; it is dated now.",
+  PAGE_OBSERVATION_REPLAY_REFUSED: "This result is declared to be shared only with a proof, so it is never shared by replaying its facts, which would show what the proof keeps hidden. Attach the proof (the owner's agent makes it), then share it again.",
+  PAGE_OBSERVATION_REPLAY_UNASKED: "This result comes from private data, so it is only shared by replay when you ask for it: that shows its facts to the recipient. Share it again with evidence: 'replay' if that recipient may see them, or share a proof or an attestation instead.",
   AUTHOR_TIME_BEFORE_BINDING: "The write was given an author time before its topic's program was bound, so it was refused before signing. Leave the time out so the write is dated now, or give a time after the topic's binding, then submit it again.",
   MLDSA65_CONTEXT_LENGTH: 'A signature context was longer than ML-DSA allows (255 bytes). This is a programming error in the caller: pass a shorter context string and sign again.',
   MLDSA65_RANDOMNESS_LENGTH: 'ML-DSA signing was given randomness that is not 32 bytes. This is a programming error in the caller: pass exactly 32 random bytes, or let the library draw them.',
