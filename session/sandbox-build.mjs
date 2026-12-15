@@ -75,6 +75,39 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
   };
 }
 
+// Prepare content separately so provisioning can install all missing packages in one fact.
+export async function prepareSandboxBuilder(cas, {
+  topic = 'os/commons', pkgName = 'tendril-build', version = '0.1.0', wasmBytes = null, wasmHash = null, ref = null,
+} = {}) {
+  let pkgRef = ref;
+  if (!pkgRef) {
+    if (!(typeof wasmHash === 'string' && /^[0-9a-f]{64}$/u.test(wasmHash)) && (!(wasmBytes instanceof Uint8Array) || wasmBytes.byteLength === 0)) {
+      throw Object.assign(
+        new Error(`Package "${pkgName}" is not installed on ${topic} and no wasmBytes or CAS ref was supplied.`),
+        { code: 'sandbox_builder_missing' },
+      );
+    }
+    const { casRef, putBlobDag, putPackageDag } = await import('@chronolog/peer-session/kernel');
+    const entryPath = `${pkgName}.wasm`;
+    // `wasmHash`: the module is stored already (a host's shared copy, wasm-os-setup.mjs)
+    const hash = wasmHash ?? (await putBlobDag(cas, wasmBytes, 'public')).hash;
+    const pkg = await putPackageDag(cas, {
+      name: `@chronolog/${pkgName}`,
+      version,
+      runtime: 'wasi-proc-v3',
+      exports: { '.': entryPath },
+      fileRefs: { [entryPath]: casRef(hash) },
+      wasm: { entry: entryPath, abi: 'wasi-proc-v3' },
+      tool: {
+        bin: { [pkgName]: entryPath },
+        description: 'Oxc Wasm Tendriller page builder, TS/JSX transpiler, AST outliner, and reducer determinism linter',
+      },
+    }, 'public');
+    pkgRef = pkg.ref;
+  }
+  return pkgRef;
+}
+
 /**
  * Install `/pkg/tendril-build` (`tendril-build.wasm`) as a unified `chronolog-pkg/v1` package on
  * `topic` (`os/<name>`). If already installed on `topic`, this is a fast no-op unless `force: true`.
@@ -93,32 +126,7 @@ export async function installSandboxBuilder(session, {
   if (!force && state?.packages?.[pkgName]) {
     return { installed: false, alreadyPresent: true, topic, pkgName, ref: state.packages[pkgName] };
   }
-  let pkgRef = ref;
-  if (!pkgRef) {
-    if (!(typeof wasmHash === 'string' && /^[0-9a-f]{64}$/u.test(wasmHash)) && (!(wasmBytes instanceof Uint8Array) || wasmBytes.byteLength === 0)) {
-      throw Object.assign(
-        new Error(`Package "${pkgName}" is not installed on ${topic} and no wasmBytes or CAS ref was supplied.`),
-        { code: 'sandbox_builder_missing' },
-      );
-    }
-    const { casRef, putBlobDag, putPackageDag } = await import('@chronolog/peer-session/kernel');
-    const entryPath = `${pkgName}.wasm`;
-    // `wasmHash`: the module is stored already (a host's shared copy, wasm-os-setup.mjs)
-    const hash = wasmHash ?? (await putBlobDag(session.cas, wasmBytes, 'public')).hash;
-    const pkg = await putPackageDag(session.cas, {
-      name: `@chronolog/${pkgName}`,
-      version,
-      runtime: 'wasi-proc-v3',
-      exports: { '.': entryPath },
-      fileRefs: { [entryPath]: casRef(hash) },
-      wasm: { entry: entryPath, abi: 'wasi-proc-v3' },
-      tool: {
-        bin: { [pkgName]: entryPath },
-        description: 'Oxc Wasm Tendriller page builder, TS/JSX transpiler, AST outliner, and reducer determinism linter',
-      },
-    }, 'public');
-    pkgRef = pkg.ref;
-  }
+  const pkgRef = await prepareSandboxBuilder(session.cas, { topic, pkgName, version, wasmBytes, wasmHash, ref });
   const op = await session.submit({
     domain,
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
@@ -130,13 +138,7 @@ export async function installSandboxBuilder(session, {
   return { installed: true, alreadyPresent: false, topic, pkgName, ref: pkgRef };
 }
 
-/**
- * Install the pre-bundled Tendriller runtime importmap (`/pkg/tendriller-sdk/lib/importmap.json`)
- * as a CAS-backed `chronolog-pkg/v1` library package on `topic` (`os/<name>`).
- */
-export async function installTendrillerSdkPackage(session, {
-  topic = 'os/commons',
-  domain = 'os',
+export async function prepareTendrillerSdkPackage(cas, {
   pkgName = 'tendriller-sdk',
   version = '0.3.0',
   baseUrl = '/_tendril/sdk',
@@ -152,8 +154,8 @@ export async function installTendrillerSdkPackage(session, {
   for (const [rel, val] of Object.entries(extraFiles)) {
     rawFiles[rel] = val instanceof Uint8Array ? val : encoder.encode(String(val));
   }
-  const libTree = await putTreeDag(session.cas, rawFiles, 'public');
-  const pkg = await putPackageDag(session.cas, {
+  const libTree = await putTreeDag(cas, rawFiles, 'public');
+  const pkg = await putPackageDag(cas, {
     name: `@tendriller/${pkgName}`,
     version,
     runtime: 'wasi-proc-v3',
@@ -164,6 +166,17 @@ export async function installTendrillerSdkPackage(session, {
       description: 'Pre-bundled Tendriller runtime importmap and SDK metadata in CAS',
     },
   }, 'public');
+  return { ref: pkg.ref, libRoot: libTree.ref, importmap };
+}
+
+/**
+ * Install the pre-bundled Tendriller runtime importmap (`/pkg/tendriller-sdk/lib/importmap.json`)
+ * as a CAS-backed `chronolog-pkg/v1` library package on `topic` (`os/<name>`).
+ */
+export async function installTendrillerSdkPackage(session, {
+  topic = 'os/commons', domain = 'os', pkgName = 'tendriller-sdk', ...options
+} = {}) {
+  const pkg = await prepareTendrillerSdkPackage(session.cas, { pkgName, ...options });
   const op = await session.submit({
     domain,
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
@@ -172,7 +185,7 @@ export async function installTendrillerSdkPackage(session, {
   });
   await op.materialized();
   if (typeof session.sync === 'function') await session.sync();
-  return { installed: true, topic, pkgName, ref: pkg.ref, libRoot: libTree.ref, importmap };
+  return { installed: true, topic, pkgName, ...pkg };
 }
 
 /** Inspect a JS/TS/JSX/TSX file's AST symbols ephemerally via `/pkg/tendril-build ast`. */
