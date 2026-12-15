@@ -489,13 +489,13 @@ jobs:
         with:
           name: public-packages
           path: dist
+      # Restore SDK and runtime before installing tools, which links both from dist/.
       - run: node scripts/deployment-bundle.mjs
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
-      - run: npm --prefix tools ci
-      # The bench measures the built dist/ + server/public (scripts/bench/README.md).
       - id: build
-        run: npm run build
+        name: Prepare tools against the verified release for performance checks
+        run: npm --prefix tools ci
       - name: Bench unified Log Service, SQLite-CAS clean fork & memory ceiling
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
