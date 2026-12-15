@@ -117,6 +117,12 @@ describe('boot hint parsing and WASM type (unit)', () => {
     ]);
     expect(parseBootHints('{', files, 'index.html')).toBeNull();
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', document: 'other.html', modules: ['page.mjs'] }), files, 'index.html')).toBeNull();
+    const portable = {format:'tendriller-boot/v1', protocol:'tendriller-page-build/v3-wasm',
+      entry:'page.mjs', files:['page.mjs','x.wasm','configuration.json']};
+    expect(parseBootHints(JSON.stringify(portable), files, 'index.html')).toEqual({
+      document:'index.html', configuration:'configuration.json', modules:['page.mjs'], wasm:[], builtins:{}, workerModules:[],
+    });
+    expect(parseBootHints(JSON.stringify({...portable, entry:'x.wasm'}), files, 'index.html')?.modules).toEqual([]);
     // No Worker: no WASM is compiled from the document.
     expect(parseBootHints(JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], wasm: ['x.wasm'], configuration: 'page.mjs' }), files, 'index.html'))
       .toEqual({ document: 'index.html', modules: ['page.mjs'], wasm: [], builtins: {}, workerModules: [] });

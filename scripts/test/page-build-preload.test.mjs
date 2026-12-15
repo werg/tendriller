@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPageDirectory } from '../../tools/cli/lib/page-derivation.mjs';
+import { buildPageDirectory, pageBootHints, pageStartupReport } from '../../tools/cli/lib/page-derivation.mjs';
 
 /** Build `src` (the page folder) of workspace `dir` into `out` with the one pinned page build. */
 const buildPage = (dir, src, out) => buildPageDirectory({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } });
@@ -147,4 +147,19 @@ test('shared runtime builds ship one copy of the deferred runtime and wait for S
     assert.ok((await readFile(join(output,lazy),'utf8')).includes(runtime.split('/').pop()));
     assert.throws(()=>defineStandardBuild({sharedRuntime:true,compactPage:true}),/compactPage/);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('startup report counts shared imports once, excludes optional code and flags missing files', () => {
+  const hints = pageBootHints(['page.mjs','shared.mjs'], {modules:['worker.mjs','shared.mjs']});
+  const files = new Map(['index.html','configuration.json','page.mjs','shared.mjs','worker.mjs','lazy.mjs']
+    .map((name,i) => [name, new Uint8Array(i+1)]));
+  files.set('tendriller-boot.json', Buffer.from(JSON.stringify(hints)));
+  const report = pageStartupReport(files);
+  assert.equal(report.hintedBytes, 15);
+  assert.equal(report.hintedFiles, 5);
+  assert.deepEqual(report.largest.map(item => item.path), ['worker.mjs','shared.mjs','page.mjs']);
+  files.delete('worker.mjs');
+  assert.match(pageStartupReport(files).warnings[0], /worker.mjs/);
+  files.set('tendriller-boot.json', Buffer.from('{'));
+  assert.match(pageStartupReport(files).warnings[0], /Invalid boot hints/);
 });

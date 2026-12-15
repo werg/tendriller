@@ -23,7 +23,7 @@ import { accountData } from "./accounts/data";
 import { reportPage } from "./abuse/report";
 import { adminAccount, adminPage, appealPage } from "./abuse/admin";
 import { ADMIN_API_PREFIX, routeAdministration } from "./admin/routes";
-import { checkBroadcastAdminToken, createBroadcast, fleetVersionSummary, getChangelog, listActiveBroadcasts, listAllBroadcastsForAdmin, publicBroadcastKeys, revokeBroadcast, validAudienceParam } from "./broadcasts";
+import { checkBroadcastAdminToken, createBroadcast, fleetVersionSummary, getChangelog, listActiveBroadcasts, listAllBroadcastsForAdmin, publicBroadcastKeys, revokeBroadcast, syncReleaseBroadcasts, validAudienceParam } from "./broadcasts";
 import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
@@ -704,6 +704,11 @@ async function routeInner(
   if (path === "/dashboard/domains" || path.startsWith("/dashboard/domains/")) return routeCustomDomains(req, env, url);
   if (path === "/dashboard/billing" || path.startsWith("/dashboard/billing/")) return routeBillingDashboard(req, env, url);
   if (path === "/dashboard/export" || path === "/dashboard/delete") return accountData(req, env, url);
+  // Prepare release announcements while the visitor chooses access. The document
+  // still awaits the normal signed summary if this warm-up hasn't finished.
+  if (path === "/dashboard/access" && req.method === "GET") {
+    context?.waitUntil(syncReleaseBroadcasts(env).catch(() => {}));
+  }
   if (path === "/dashboard" || path.startsWith("/dashboard/")) return dashboard(req, env, url);
 
   if (path === "/home" && (req.method === "GET" || req.method === "HEAD")) {

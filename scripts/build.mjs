@@ -1,3 +1,4 @@
+import { BOOT_HINTS_FILE, pageBootHints } from '../tools/cli/lib/page-derivation.mjs';
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import { releaseSharedRoots } from "./lib/os-images.mjs";
 import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
@@ -476,9 +477,12 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   // Like the page builder, start the config alongside the entry module.
   // The setup, connect and dashboard routes all use this same device module.
+  const boot = pageBootHints(['page.mjs', 'home-session.mjs']);
+  writeJson(join(homeOut, BOOT_HINTS_FILE), boot);
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8").replace("</head>", `
   <link rel="preload" href="./configuration.json" as="fetch" crossorigin>
-  <link rel="modulepreload" href="./home-session.mjs">
+  ${boot.modules.map(path => `<link rel="modulepreload" href="./${path}">`).join('\n  ')}
+  <meta name="home-dashboard-module" content="./dashboard.mjs">
 </head>`);
   const stampedHomeHtml = releaseSource
     ? rawHomeHtml.replace("</head>", `  <meta name="tendriller-bundle-commit" content="${releaseSource}">\n</head>`)
@@ -519,7 +523,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
       const ext = rel.slice(rel.lastIndexOf("."));
       const type = ext === ".html" ? "text/html; charset=utf-8" : contentType(rel);
       treeEntries[rel] = `cas:sha256-${computeBlobDagHash(data)}`;
-      return { path: rel, type, size: data.length, sha256: sha256(data) };
+      return { path: rel, type, size: data.length, sha256: sha256(data), blobRef: treeEntries[rel] };
     });
   const tree = encodeTreeNode({ format: "chronolog-tree/v1", entries: treeEntries });
   const treeRoot = `cas:sha256-${computeCasHash(tree.bytes, tree.links)}`;
