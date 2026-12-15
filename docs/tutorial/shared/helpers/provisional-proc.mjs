@@ -691,10 +691,15 @@ export function createProvisionalProcController({
     }
   };
 
+  // A resize changes no input semantics. Input typed while one commits applies to whatever the
+  // resize drew, even a frame other than its projection (a scratchpad run's), so it follows the
+  // resize's step and is never held as a changed prompt.
+  const resizeOnly = ops => ops.length > 0 && ops.every(op => op.opKind === 'resize');
+
   function advancePipelined(batch, previous, next, projection) {
     if (!localDraft || !next || localDraft.baseStep !== batch.baseStep ||
         next.step !== (previous?.step ?? 0) + 1) return;
-    if (orderedInput && projection && !sameProcBasis(projection, procBasis(next))) {
+    if (orderedInput && projection && !resizeOnly(batch.ops) && !sameProcBasis(projection, procBasis(next))) {
       staleDraft = true;
       return;
     }

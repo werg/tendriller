@@ -24,12 +24,19 @@ const domain = 'docs/tutorial/templates/desktop/domain.mjs', journalTest = 'scri
 
 const scheduler = 'docs/tutorial/shared/helpers/process-scheduler.mjs', schedulerTest = 'scripts/test/provider-runtime.test.mjs';
 const windowClose = 'docs/tutorial/templates/desktop/window-close.mjs', windowCloseTest = 'scripts/test/desktop-window-close.test.mjs';
+const provisional = 'docs/tutorial/shared/helpers/provisional-proc.mjs', provisionalTest = 'scripts/test/provisional-process.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
   [windowCloseTest, 'a process another window still shows, or one that no longer runs, does not end with the window', windowClose, [
     ['  const ends = Boolean(win.pid) && running(procOf(win)) &&', '  const ends = Boolean(win.pid) &&', 'a process that ended is not signalled'],
     ['w.pid === win.pid && w.isLocal === win.isLocal);', 'w.pid === win.pid);', 'a private window never keeps a shared process alive'],
+  ]],
+  // A resize changes no input semantics: a prompt typed while one commits is never held for it
+  [provisionalTest, 'a prompt typed while a resize commits survives it and is submitted on the frame the resize drew', provisional, [
+    ['projection && !resizeOnly(batch.ops) && !sameProcBasis', 'projection && !sameProcBasis', 'typed input survives a resize'],
+    ["ops.length > 0 && ops.every(op => op.opKind === 'resize')", "ops.length > 0 && ops.some(op => op.opKind === 'resize')",
+      'input past a changed prompt is held'],
   ]],
   [schedulerTest, 'a refused wake is tried again on the next tick, and a closed scheduler tries nothing', scheduler, [
     ['            last = undefined;\n            retry();', '            retry();', 'a failed key is forgotten'],
@@ -160,8 +167,8 @@ export const sites = [
       'a journal line keeps the fact id of its run'],
   ]],
 ];
-export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers'];
-const EXPECTED = 45;
+export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib/wasm-os-runtime.mjs'];
+const EXPECTED = 47;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

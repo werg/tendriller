@@ -677,3 +677,44 @@ test('a peer\'s input to the same terminal authored earlier but arriving later r
   await until(() => statuses.some(text => /rejected at settlement/u.test(text)));
   assert.equal(submitted.length, 1, 'never signed again');
 });
+
+// A resize changes no input semantics. Here its run draws a frame other than its projection, as
+// a scratchpad's run does: the prompt typed while it commits still runs, once, on what it drew.
+test('a prompt typed while a resize commits survives it and is submitted on the frame the resize drew', async t => {
+  const resize = { opKind: 'resize', cols: 100, rows: 30 };
+  for (const [parent, survives] of [[[resize], true], [[{ opKind: 'stdin', data: 'x' }, resize], false]]) {
+    let current = { incarnation: 1, step: 1, checkpointRoot: 'one' };
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const sent = [];
+    const ctrl = createProvisionalProcController({
+      pid, mode: 'private', authorId: 'tab', orderedInput: true, holdForBarrier: true, debounceMs: 1, maxWaitMs: 5,
+      getCommittedProc: () => current, refreshCommitted: async () => current,
+      previewProvisional: async () => ({ proc: current }),
+      prepareOperation: async input => ({ intent: { submission: input,
+        projection: { ...procBasis(current), step: current.step + 1, checkpointRoot: 'projected' } } }),
+      commitUpdates: async ({ updates, expected }) => {
+        if (sent.length === 0) await gate;
+        sent.push({ expected, args: updates.map(update => update.input.arguments) });
+        current = { incarnation: 1, step: current.step + 1, checkpointRoot: `drawn-${current.step + 1}` };
+      },
+    });
+    t.after(() => ctrl.destroy());
+    for (const op of parent) ctrl.enqueue({ ...op, barrier: op === parent.at(-1) });
+    await until(() => ctrl.getState().committingBatch);
+    ctrl.enqueue({ opKind: 'stdin', data: '/model delta' });
+    ctrl.enqueue({ opKind: 'stdin', data: '\r', flushVfs: true, barrier: true });
+    release();
+    await ctrl.flush();
+    if (!survives) {
+      assert.equal(sent.length, 1, 'input past a changed prompt is held');
+      assert.equal(ctrl.getState().staleDraft, true);
+      continue;
+    }
+    assert.equal(ctrl.getState().staleDraft, false, 'typed input survives a resize');
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[1].args.map(({ data }) => data), ['/model delta\r'], 'the prompt is submitted once, whole');
+    assert.deepEqual(sent[1].expected, procBasis({ incarnation: 1, step: 2, checkpointRoot: 'drawn-2' }),
+      'the prompt runs on the frame the resize drew');
+  }
+});
