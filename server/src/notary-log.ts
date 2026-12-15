@@ -247,7 +247,8 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
 }
 
 import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
-import { bytesToHex } from '@chronolog/peer-session';
+// The host may not load Chronolog's application package here (scripts/check-boundaries.mjs)
+const bytesToHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 import { anchorDutyAfterWrite } from './log-anchors';
 import { guestContentStanding, isJoined, openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
