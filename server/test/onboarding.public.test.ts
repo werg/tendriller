@@ -105,7 +105,7 @@ describe('public application onboarding', () => {
     for (const id of ['durable-state', 'sql-transactions', 'reactive-view', 'operation-state',
       'signals', 'reviewed-evidence', 'camera', 'sensor-observation', 'screen-capture', 'location', 'motion',
       'audio-capture', 'hardware-instruments', 'agent-requested-observation', 'document-navigation', 'voice', 'preview',
-      'credential-protected-inference', 'agent-runtime', 'signed-publication', 'verified-observations']) {
+      'credential-protected-inference', 'agent-runtime', 'signed-publication', 'design-tokens', 'verified-observations']) {
       const entry = entries.get(id);
       expect(entry, id).toBeTruthy();
       expect(entry.imports.length, id).toBeGreaterThan(0);
@@ -114,6 +114,8 @@ describe('public application onboarding', () => {
       expect(entry.owner.length, id).toBeGreaterThan(0);
       expect(entry.example.length, id).toBeGreaterThan(0);
       expect(entry.boundary.length, id).toBeGreaterThan(20);
+    }
+    for (const [id, entry] of entries) {
       expect(new URL(entry.guide).origin, id).toBe(BASE);
       const guide = await req(entry.guide, { anonymous: true });
       expect(guide.status, id).toBe(200); await guide.text();

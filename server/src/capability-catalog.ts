@@ -208,7 +208,7 @@ const capabilities = [
     owner: 'Application-owned starter UI module', availability: 'provided-with-example',
     imports: ['@tendriller/kit/ui/foundation', '@tendriller/kit/ui/design'],
     api: ['adoptTokens', 'useStyle', 'accentPalette', 'adoptDesign', 'mountAppShell', 'mountCollection', 'mountSheet', 'mountFieldEditor'],
-    guide: '/docs/tutorial/shared/ui/DESIGN.md', example: 'shared/ui/showcase.html',
+    guide: '/docs/DESIGN.md', example: 'shared/ui/showcase.html',
     boundary: 'Every kit module styles itself from the --ds-* tokens (light and dark, accent from theme-color kept at 4.5:1) and installs its own CSS on mount; pages use the same tokens in their own CSS instead of hex values.' },
   { id: 'page-dev-telemetry', title: 'Live browser error capture, diagnostic copy and agent log streaming',
     keywords: ['errors', 'logs', 'diagnostics', 'debugging', 'telemetry', 'console.error', 'unhandledrejection', 'dev feedback'],

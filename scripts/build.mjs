@@ -367,6 +367,8 @@ export async function buildPublicArtifacts() {
   }
   mkdirSync(join(out, "contract"), { recursive: true });
   copyFileSync(join(root, "contract/v3.json"), join(out, "contract/v3.json"));
+  // Publish only the kit guide at a public documentation route. Tutorial sources stay private.
+  copyFileSync(join(root, "docs/tutorial/shared/ui/DESIGN.md"), join(out, "docs/DESIGN.md"));
   buildOnboardingAssets(root, out);
   await buildVerifierPage(out);
   return manifest;
