@@ -1,5 +1,5 @@
 import {observeAdmission} from '../connection.mjs';
-import { accessFeedback } from './access-feedback.mjs';
+import { accessFeedback, inviteLinkHint } from './access-feedback.mjs';
 // Devices and access: one reactive view over the owner's admission state. It renders
 // the newcomer's waiting state, every admitted device and agent from signed page
 // state with an Administrator badge, "New device signed in" and security notices (a member's
@@ -244,7 +244,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
   const max = element('input', { type: 'number', min: '1', max: '100000', placeholder: 'No limit', ariaLabel: 'Maximum people for a public link', className: 'ds-input', inputMode: 'numeric' });
   const maxField = element('label', { className: 'field' }, element('span', { textContent: 'How many people at most' }), max);
   const created = element('div', { role: 'status', className: 'invite-created' }), invites = element('ul', { className: 'admission-invites', ariaLabel: 'Invites' });
-  const KIND_HINTS = { email: 'Only someone signed in with this email can use it.', open: 'Anyone who opens the link first gets in; it then stops working.', public: 'Anyone with the link can join until it expires. Best for read-only pages.' };
+  const KIND_HINTS = { email: 'Only someone signed in with this email can use it.', open: 'Whoever opens the link first gets in and can read this page; it then stops working.', public: 'Anyone with the link can read this page, until it expires or you revoke it.' };
   const syncInviteFields = () => {
     emailField.hidden = kind.value !== 'email';
     maxField.hidden = kind.value !== 'public';
@@ -422,7 +422,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
         if (await ask(revoke, { message: 'Revoke this invite? The link stops working.', yes: 'Revoke', action: 'revoke' })) void call('admission.revokeInvite', item.inviteId).catch(() => {});
       }, { className: 'ds-btn ghost sm', dataset: { action: 'revoke' } }) : null;
       return element('li', { dataset: { state: stateWord } }, icon(item.binding.kind === 'email' ? 'user' : 'link'),
-        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? ' · opens with nobody online' : ''}` })),
+        element('span', {}, who, element('small', { textContent: `${item.role === 'admin' ? 'Administrator' : item.role === 'writer' ? 'Can edit' : 'Can read'} · used ${item.redemptions}${item.maxUses ? ` of ${item.maxUses}` : ''} · ${item.revoked ? 'revoked' : item.expired ? 'expired' : `until ${new Date(Number(item.expiresAtMs)).toLocaleDateString()}`}${item.carriesKeys && stateWord === 'active' ? (item.maxUses > 1 ? ' · anyone with the link can read' : ' · opens with nobody online') : ''}` })),
         revoke);
     });
   }
@@ -686,9 +686,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
       const shareBtn = typeof navigator.share === 'function' ? button('Share', () => void navigator.share({ url: href }).catch(() => {}), { iconName: 'send' }) : null;
       created.replaceChildren(element('b', { textContent: binding.kind === 'email' ? `Invite for ${binding.email} is ready` : 'Your invite link is ready' }),
         element('div', { className: 'row' }, field, copyButton(href, { label: 'Copy link', className: 'ds-btn sm' }), shareBtn),
-        element('p', { className: 'hint', textContent: invite.carriesKeys
-          ? 'Send it only to them: the link holds this page’s key, so it opens the page even when nobody else is online. This page won’t show it again.'
-          : 'Send it only to them: the link is the key. This page won’t show it again.' }));
+        element('p', { className: 'hint', textContent: inviteLinkHint(invite, binding) }));
       field.focus(); field.select(); email.value = '';
     }).catch(error => toast(error?.message ? `Invite not created: ${error.message}` : 'Invite not created. Try again.', { tone: 'danger' }));
   });
