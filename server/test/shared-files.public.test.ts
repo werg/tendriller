@@ -262,7 +262,7 @@ describe('shared publication files', () => {
 
 it('releases publication files in one bounded batch and preserves other pages on retry', async () => {
   const page = await create(), other = await sibling(page);
-  const hashes = await Promise.all(Array.from({ length: 12 }, async (_, i) => sha(unique('release ' + i))));
+  const hashes = await Promise.all(Array.from({ length: 88 }, async (_, i) => sha(unique('release ' + i))));
   await env.ACCOUNTS.batch(hashes.flatMap(hash => [
     env.ACCOUNTS.prepare("INSERT INTO shared_files(hash, size, state, created_at) VALUES (?, 1, 'ready', ?)").bind(hash, Date.now()),
     env.ACCOUNTS.prepare('INSERT INTO shared_file_refs(hash, page_id) VALUES (?, ?)').bind(hash, page.id),
@@ -278,7 +278,7 @@ it('releases publication files in one bounded batch and preserves other pages on
   await releasePageFiles(measured, page.id);
   expect(queries).toBeLessThanOrEqual(4);
   expect(deletes).toEqual([expect.arrayContaining(hashes.slice(1).map(sharedFileKey))]);
-  expect(deletes[0]).toHaveLength(11);
+  expect(deletes[0]).toHaveLength(87);
   expect(await refs(held)).toEqual([other.id]);
   expect(await sharedState(held)).toBe('ready');
   await releasePageFiles(measured, page.id);
