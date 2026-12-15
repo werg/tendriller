@@ -209,6 +209,7 @@ async function world(directory) {
         window.fixtureWriter = () => session.can('write');
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
         window.fixtureProcRoots = () => Object.values(snapshot.procs ?? {}).map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
+        window.fixtureLocalProcs = () => Object.values(localProcs).map(p => ({pid:p.pid,status:p.status}));
       `);
       if (dungeon) {
         // Match existing public rooms whose WM predates the OS domain.
@@ -554,10 +555,18 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await anon.locator('.wm-window.local[data-win-kind="terminal"] .cterm-screen', { hasText: '48 passed · 2 failed' })
         .waitFor({ state: 'attached', timeout: 60_000 });
       assert.equal(await anon.locator('.wm-window.shared').count(), 0);
-      // Close demo windows so the Pi fork proof starts clean.
-      while (await anon.locator('.wm-window:not([hidden]) button[data-action="close"]').count() > 0) {
-        await anon.locator('.wm-window:not([hidden]) button[data-action="close"]').first().click();
+      // Close demo windows so the Pi fork proof starts clean: each goes at once (a closing window
+      // is gone from the page well within a second, whatever its process still does), and the
+      // program the demo's terminal started ends with its window.
+      const demoProcs = await anon.evaluate(() => window.fixtureLocalProcs());
+      assert.ok(demoProcs.some(p => p.status === 'waiting'), JSON.stringify(demoProcs));
+      const open = anon.locator('.wm-window:not([hidden]):not(.os-closing)');
+      while (await open.count() > 0) {
+        const id = await open.first().getAttribute('data-win-id');
+        await open.first().locator('button[data-action="close"]').click();
+        await anon.locator(`.wm-window[data-win-id="${id}"]`).waitFor({ state: 'detached', timeout: 5_000 });
       }
+      await anon.waitForFunction(() => window.fixtureLocalProcs().every(p => ['exited', 'killed'].includes(p.status)), null, { timeout: 30_000 });
       await launch(anon, '#open-pi');
       const anonPi = anon.locator('.wm-window.local[data-app-name="pi"]').first();
       await anonPi.waitFor({ timeout: 60_000 });
@@ -611,7 +620,10 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     };
 
     mark('1. Private Shell using the same scratchpad as local apps');
-    // 1. Private Shell using the same scratchpad as local apps.
+    // 1. Private Shell using the same scratchpad as local apps. A member's new windows open shared
+    // by default: Ada picks Private Sandbox for this one, and Shared again after it.
+    await tabA.locator('#scope-btn-private').evaluate(button => button.click());
+    assert.equal(await tabA.evaluate(() => document.getElementById('app-scope').value), 'private');
     await launch(tabA, '#open-local-shell');
     const localWin = tabA.locator('.wm-window.local[data-win-kind="terminal"]').first();
     await localWin.waitFor({ timeout: 15_000 });
@@ -621,6 +633,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     assert.equal(await localWin.locator('[data-action="publish"]').count(), 0);
     // Tab B must NOT see Tab A's private local ephemeral window!
     assert.equal(await tabB.locator('.wm-window').count(), 0, 'ephemeral local window must stay strictly in Tab A');
+    await tabA.locator('#scope-btn-shared').evaluate(button => button.click());
+    assert.equal(await tabA.evaluate(() => document.getElementById('app-scope').value), 'shared');
 
 
     // The Terminal launcher opens the Shared Terminal while new windows open shared.
