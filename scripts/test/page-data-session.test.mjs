@@ -38,9 +38,9 @@ function context() {
 test('a template\'s setup runs in the page data\'s one session, opened with its options, before it closes', async () => {
   events.length = 0;
   const imports = { 'app/x': 'x' }, topics = { x: { module: 'app/x' } };
-  const result = await initializePageData(context(), { imports, topics, open: { derive: 'submitters', definition: { id: 'd' } },
+  const result = await initializePageData(context(), { imports, topics, open: { derive: 'submitters', prefetch: false, definition: { id: 'd' } },
     withOwner: async owner => { events.push(['setup', owner.created]); } });
-  assert.deepEqual(events, [['open', { derive: 'submitters', definition: { id: 'd' }, imports, topics }], ['setup', true], ['close']]);
+  assert.deepEqual(events, [['open', { derive: 'submitters', prefetch: false, definition: { id: 'd' }, imports, topics }], ['setup', true], ['close']]);
   assert.equal(result.dataInitialized, true);
 });
 
