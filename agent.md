@@ -4,6 +4,8 @@ The deliverable is a working signed page, not a preview or an installed adapter.
 
 For **Personal Home setup**, send the owner `https://tendriller.dev/home` (use the workspace service’s `/home` on other hosts). The service opens the signed-in account’s Home or guides the owner through setup. A page built from the Home template lacks the service reservation. Never use a template owner link, change the Home pointer or suggest replacement to fix a missing configuration file.
 
+[Check the first useful action](docs/LOCAL_FIRST.md#check-the-first-useful-action) before delivery. Record cold and retained timings, inspect the build’s startup report and test what still works while the log is unavailable.
+
 **Default to quick private opens.** For a trusted team use normal attested admission, the signed publisher bundle, verified owner/admin checkpoints and retained local state. Prefer the Notes or Session starter and publish from committed source. Keep existing access and Paranoid settings. Skip full replay and duplicate builds unless independent verification is needed. See [fast private defaults](docs/BUILD_AN_APP.md#fast-private-defaults).
 
 **Interactive pages listen by default.** connect a real agent receive route by default unless the user opts out or the app is clearly static or passive. Use [conversation delivery](docs/CONVERSATION_DELIVERY.md) to connect the narrowest authorized route for addressed requests and app-defined, user-relevant updates, not every edit. Verify a real event through that route and report its coverage (live, scheduled, on-demand, pending, or not connected). Browser-first changes which device creates the data; it is not an opt-out. Page publication, admission and sync do not prove that the agent receives updates.

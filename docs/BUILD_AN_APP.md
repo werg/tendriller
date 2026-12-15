@@ -49,6 +49,8 @@ For an agent-managed private app where the team trusts the publisher, use these 
 
 Omit `--sandbox` for encrypted releases. The sandbox directory builder cannot produce the private shell. Browser-first pages publish their initial bootstrap before a log exists. Workspace auto publication uses the generic shell for standard bundles without a Worker or with `publication: { genericWorker: true }` in `defineStandardBuild`. Use that declaration only when a generic Worker can open the installed log. A private **log** alone does not hide a custom Worker bundle. Desktop, for example, needs its own Worker extensions. Source auto publication on private logs and explicit `--publication encrypted` use the generic Worker. Check compatibility before switching a custom app. For confidential code, verify that the release is encrypted and inspect the public shell for leaks.
 
+**Keep startup small.** Inspect the startup report from `tendril page build <slug>`, then [test the first useful action](LOCAL_FIRST.md#check-the-first-useful-action) with a fresh browser and a delayed log. Keep account actions independent of private reads, and load optional tools on demand.
+
 ## The route and its checkpoints
 
 | Step | Do this | Evidence that it worked |

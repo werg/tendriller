@@ -2,7 +2,7 @@
 // publication are owner-side decisions. Source code cannot opt itself into a host build hook.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { pageConfiguration, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
+import { pageConfiguration, pageStartupReport, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
 import { buildPureRuntimePage, createWasmPageExecutor, servedRuntime, buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
 
 const failure = (code, message) => Object.assign(Error(message), { code });
@@ -98,7 +98,7 @@ export async function buildPortablePage({ workspaceRoot, plan, context, commitFi
     signal?.throwIfAborted();
     await writePageOutput(plan.source.output, result.built);
     return { mode: plan.mode, verifiable: true, protocol: result.protocol, engine: 'tendril-build.wasm',
-      treeRoot, runtimeRoot: result.runtimeRoot, compilerRef: result.compilerRef };
+      treeRoot, runtimeRoot: result.runtimeRoot, compilerRef: result.compilerRef, startup: pageStartupReport(result.built) };
   } catch (cause) {
     const { rm } = await import('node:fs/promises');
     await rm(plan.source.output, { recursive: true, force: true });
@@ -222,8 +222,10 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
     context, source, signal, ...(portable ? { wasm } : {}),
   });
   const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
+  const startup = pageStartupReport(built);
   const receipt = {
     commitSha: commit.sha, treeRoot: release.treeRoot, protocol, ...(cacheHit ? { cacheHit } : {}), ...(compilerRef ? { compilerRef } : {}), ...(runtimeRoot ? { runtimeRoot } : {}),
+    ...(startup ? {startup} : {}),
     files: release.files.length, bytes: release.files.reduce((sum, file) => sum + file.size, 0),
   };
   signal?.throwIfAborted();

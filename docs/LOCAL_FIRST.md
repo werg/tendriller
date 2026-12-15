@@ -75,6 +75,17 @@ Local authoring is never blocked by any of these: Save works in every state.
 
 `attachment.resume()` (Chronolog's `resumeAttachment()`) re-notifies status listeners and emits one `materialized` change, so live views and status listeners re-derive by themselves after the page returns from the back/forward cache. Pages need no manual `live.refresh()` on `pageshow`.
 
+### Check the first useful action
+
+Measure from the user's click to the first working control or useful data, then separately to admission, encrypted reads and saved changes. Test in a clean browser and again with retained state. Hold the log response open in a browser test. The shell should explain what is pending and independent actions should work. For example, Personal Home can show recent account links while device admission is pending. A private bookmark or a key backup still requires the owner's session.
+
+Run `tendril page build <slug>` and inspect `startup` (inside `build` for portable builds). The local MCP `page_build` and `page_preview` results also include `startup` for pages with boot hints. `hintedFiles`, `hintedBytes` and `largest` describe the local files named by the boot hints, counted once each before compression. They exclude the host runtime, remote SDK files, additional imports and log traffic. Check the browser waterfall for those and for repeated downloads across the page and Worker. A smaller package can be slower if the browser now fetches a series of tiny chunks.
+
+- Use the standard page builder and keep `tendriller-boot.json` in the publication. Its worker path lets the runtime start the device while page modules load. Reuse that worker through `openBrowserOwner`. Resolve publication assets against `document.baseURI` even when the importing module lives under `chunks/`.
+- Load optional editors, diagnostics and verifiers when requested. A dynamic import inside a single-file bundle can still transfer every byte at startup. Verify the requests on a real build.
+- Share one open promise per device in a tab. Render retained state while sync proceeds. Wait for catch-up only where the result depends on fresh state. Do not remove admission, signature verification or write acknowledgements to improve a timing.
+- Count requests to open the log, load configuration and start the Worker. Test a stalled or failed request as well as a successful one. A spinner or zero placeholder is not a successful first render.
+
 ### First-visit performance targets
 
 These are targets, not guarantees: on an email-sized page, first data renders in under 3 s on a desktop and under 5 s on a phone, from navigation on a new device whose only online member is the agent program. Measure with the bench `cold-agent` scenario (`dataRendered`):

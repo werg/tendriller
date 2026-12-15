@@ -662,12 +662,13 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
         engine: res.engine,
         treeRoot: res.treeRoot,
         totalBytes: res.totalBytes,
+        startup: res.startup,
         lint: res.lint,
       },
     };
   }
   if (target.encrypted) {
-    const { buildTwoLayerPrivatePage, writePageOutput } = await import('./page-derivation.mjs');
+    const { buildTwoLayerPrivatePage, writePageOutput, pageStartupReport } = await import('./page-derivation.mjs');
     const built = await buildTwoLayerPrivatePage({
       workspaceRoot: workspace.root,
       pageDir: plan.pageDir,
@@ -687,12 +688,12 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
       built: plan.source.output,
       source: plan.source,
       context: page,
-      build: { mode: plan.mode, encrypted: true, engine: built.receipt.engine, authority: built.receipt.authority, verifiable: false, encryptedFileCount: built.encryptedFiles.length },
+      build: { mode: plan.mode, encrypted: true, engine: built.receipt.engine, authority: built.receipt.authority, verifiable: false, startup: pageStartupReport(built.publicFiles), encryptedFileCount: built.encryptedFiles.length },
     };
   }
-  const { buildPageDirectory } = await import('./page-derivation.mjs');
-  const { engine } = await traceSpan('build:directory', () => buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label }));
-  return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true, engine } };
+  const { buildPageDirectory, pageStartupReport } = await import('./page-derivation.mjs');
+  const { engine, files } = await traceSpan('build:directory', () => buildPageDirectory({ ...(plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir }), output: plan.source.output, mode: plan.mode, params: plan.params, label: plan.label }));
+  return { built: plan.source.output, source: plan.source, context: page, build: { mode: plan.mode, verifiable: true, engine, startup: pageStartupReport(files) } };
 }
 
 /**

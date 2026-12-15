@@ -50,6 +50,8 @@ test('CLI --sandbox flag is a boolean switch and buildDirectoryWithSandboxWasm c
     assert.ok(pageJs.includes('/_tendril/sdk/core-browser-owner.mjs'));
     assert.ok(!pageJs.includes(': string'));
     assert.ok(workerJs.includes('/_tendril/sdk/kit-page-worker.mjs'));
+    assert.ok(res.startup.hintedFiles >= 3);
+    assert.ok(res.startup.hintedBytes > 0);
     assert.equal(boot.protocol, 'tendriller-page-build/v3-wasm');
   } finally {
     await rm(dir, { recursive: true, force: true });
