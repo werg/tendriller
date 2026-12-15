@@ -574,9 +574,15 @@ export async function releaseSharedRoot(env: Env, root: string, tid: string): Pr
   referencedCache.delete(root + '/' + tid);
 }
 
-/** A deleted page refers to no kit root any more. */
-export async function releasePageKitContent(env: Env, tid: string, now = Date.now()): Promise<void> {
-  for (const root of await rootList(env, now, true)) if ((await sharedRoot(env, root, now))?.kind === 'kit') await releaseSharedRoot(env, root, tid);
+/**
+ * A deleted page no longer refers to any root. Include retired kit versions and
+ * clear only this page's reference keys. R2 batch deletes tolerate absent keys,
+ * so no individual root lookups are needed, even after an interrupted deletion.
+ */
+export async function releasePageSharedRoots(env: Env, tid: string, now = Date.now()): Promise<void> {
+  const keys = (await rootList(env, now, true)).map(root => root + '/' + tid);
+  await deleteKeys(env, keys.map(key => REFS + key));
+  for (const key of keys) referencedCache.delete(key);
 }
 
 const OS_IMAGE_REF = /^cas:sha256-([0-9a-f]{64})$/u;
