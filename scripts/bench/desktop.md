@@ -1,0 +1,53 @@
+# Local Desktop interaction benchmarks
+
+Use Node 24, the packed dist archives and installed OS images. Use disposable data. A local host accepts anonymous writes. Run from the Tendriller checkout.
+
+```sh
+node scripts/bench/desktop-host.mjs --port 19875 --local-terminal
+```
+
+For a persistent project, use `tendril up demo --port 19875 --json` instead. Run `tendril bench demo --peers 16 --workers 4 --scenario all --out /tmp/terminal.json` for the native suite. This writes into the named local project and ignores the selected context. Use `--json` to send the full report to stdout. Use the project's workspace and URL for the lower-level benchmarks. `tendril down demo` preserves data across runs.
+
+For the temporary fixture, wait for WORKSPACE and READY. Reuse this process across runs. Enter redeploy for template changes or quit to delete the fixture. The initial image fill takes minutes on a cold host. A page reload reuses that work. Restart with rebuilt packages when changing the runtime or reducer.
+
+In a second terminal, set DIR to the printed WORKSPACE and URL to READY. The preload configures the fixture certificate and loopback transport.
+
+```sh
+node --import "$DIR/../local-network.mjs" scripts/bench/desktop-native.mjs \
+  --workspace "$DIR" --scenario all --peers 16 --workers 4 --runs 1 --out /tmp/terminal.json
+node scripts/bench/desktop-interactions.mjs --url "$URL" --scenario shared-nano --out /tmp/browser.json
+```
+
+Choose shell for echo, pwd, listing, reads, pipeline, write, append, readback, removal, expected error and recovery. Choose nano for launch, typing, resize, exit prompt, explicit cancellation, write prompt, save and exit. Choose bc for arithmetic, assignment, continued state and exit. Use ls for a minimal control. The default all runs shell, Nano and bc in sequence. Use --runs to repeat on the same connections. Successful native runs close their own window unless --keep is set. Saved files, journal entries and history remain in the fixture. Failures leave the window available for inspection.
+
+Run `tendril bench demo --scenario python --peers 2 --workers 2 --out python.json` separately to check Python startup, assignment, a division error, recovery with the saved variable and clean exit. Each step’s `readerTraffic` counts requests since setup or the preceding observation, including background catch-up. `readerTotalTraffic` includes `readerSetupTraffic`. The benchmark fails if read-only clients submit entries or upload content. Timings measure shared state visibility and exclude browser painting and local keystroke echo.
+
+- One native writer attaches to the local workspace owner. Each reader has its own guest identity, store and pushed host connection. The harness disables the direct peer mesh. Readers in one worker share an event loop and compiled builtins. Zero workers shares the writer event loop. Zero peers gives a writer baseline.
+- attachMs and connectMs are setup. Each operation starts before submission. submitMs, materializedMs and writerMs are cumulative. The last includes receipt or process validation. Each peerMs value ends when that client reads the expected journal row or process step and output. p50Ms, p95Ms and lastMs describe readers for that single operation. At 16 readers p95 is the slowest. A missing result or wrong output fails the run.
+- clientCpuMs includes all harness threads. writerLoopMaxMs samples the writer event loop at 20 ms resolution. These exclude host and workspace agent CPU. Record machine load, room history, cold versus warm and browser activity. A single slow observation cannot establish causation.
+- The browser runner uses visible xterm rows to measure the editor. It also covers startup, shared-ls, private-ls, private-nano, replay, game and app launch. Keep the native run and browser run separate for attribution. Use separate rooms when another person is testing.
+
+### Shared editing
+
+For interactive debugging, use the [integrated shell](../../docs/tools/CLI.md#run-a-shared-chronolog-os-terminal). Pass the printed WORKSPACE directory to `tendril --workspace "$DIR" --page desktop shell`. Use `--local-bridge` on the host to try the checkout OS bridge without rebuilding the packed engine.
+
+Use --local-terminal on the host to load the working tree's xterm, provisional process and operation helpers. To measure a local preview followed by a shared commit, run
+
+```sh
+node scripts/bench/desktop-interactions.mjs --url "$URL" --scenario shared-staged-nano --workspace "$DIR" --out /tmp/preview.json
+```
+
+This scenario writes a uniquely named scratch file. It measures typing, the save prompt, cancellation and save through process exit. It checks that the editor is still on its initial shared step at the destination prompt, then reads the saved text back in the shell. With --workspace it also waits for an independent guest to read exactly the saved content. The peerSavedMs clock starts before Enter. Closing the browser immediately after a local success can strand an undelivered edit. Use the independent native clients for peer delivery measurements.
+
+### Reusing a local image
+
+Desktop host keeps public image data in `.cache/desktop-images-v3` in the build checkout. It restores only the roots listed by the new local host. The fixture copies packs once even when several images share them, verifies the saved checksums and writes readiness last. The standard fill runs afterward to provide missing roots. The cache holds no accounts, page references, logs, or signing keys. Use `--cold-images` to exercise the full image upload or delete that cache directory to reclaim disk. Other benchmarks use their original cold setup.
+
+For a runtime update, use a disposable checkout with the desired Chronolog packages and run `npm run build:artifacts` before starting the host. A template redeploy preserves the existing bindings. Check the bound programs from the native client with
+
+```sh
+node --import "$DIR/../local-network.mjs" scripts/bench/desktop-native.mjs \
+  --workspace "$DIR" --scenario guards --peers 2 --workers 2 --out /tmp/guards.json
+```
+
+This requires both new reducer capabilities. It checks a sibling write, conflicting input, a stale file, atomic rollback and continued interaction. It creates scratch files and a bc job in the local fixture. Use higher peer counts to profile delivery separately.

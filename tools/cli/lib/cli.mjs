@@ -196,16 +196,17 @@ Page host (--page <slug|id>; optional when the workspace has one page):
   activity [--after N] | remove --yes
 
 Chronolog OS (shared Desktop, same --workspace and --page as other commands, or --url HTTPS_PAGE):
+  bench NAME [--peers N] [--scenario all|shell|nano|bc|python]   Run shared local interactions
   up [NAME] [--port N] [--json] | down [NAME]   Start or stop a persistent local project
   context add NAME --workspace DIR [--page SLUG] | add NAME --url URL | add NAME --project NAME
   context list | use NAME | clear | remove NAME  Select a Desktop, override with --context NAME
   cp [--force] FROM TO                           Prefix the Desktop path with :/mnt/
   inspect [PID] | inspect --operation ID          Show job or delivery details
   logs PID [--follow]                           Read a process output stream
-  shell [--cwd DIR] [--attach WINDOW] [--keep] [--history off]   Open a terminal, or rejoin a terminal from ps
+  shell [--timings] [--wait observed] [--cwd DIR] [--attach WINDOW] [--keep] [--history off]   Open a terminal, or rejoin a terminal from ps
   shell --close WINDOW                  Close a terminal after its job exits
   exec [--cwd DIR] [--tty] [--stdin] [--json] [--operation ID] -- PROGRAM [ARG …]
-  exec [--timings] [--wait local|synced|retained|finalized|observed] -- PROGRAM
+  exec [--timings] [--wait local|synced|accepted|finalized|observed] -- PROGRAM
   exec --command 'PIPELINE'                      Run shell syntax explicitly
   ps [--all] [--json]                            List terminals and active processes
 
@@ -254,9 +255,9 @@ const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', '
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
-  up:['port','json'], down:['json'], context:['workspace','url','page','project'],
+  bench:['scenario','peers','workers','runs','out','json'], up:['port','json'], down:['json'], context:['workspace','url','page','project'],
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
-  shell: ['cwd','attach','keep','close','url','history'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
+  shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
   'room-mcp': ['origin'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
   'command-batch': ['wait'], operation: [],
@@ -280,7 +281,7 @@ const flagsByCommand = {
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
-const arity = { up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
+const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], seals: [0, 1], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
@@ -1455,7 +1456,7 @@ export async function main(argv, { attach } = {}) {
     return;
   }
   const { cmd, args, flags } = parseArgs(argv);
-  const management = ['up','down','context'].includes(cmd);
+  const management = ['up','down','context','bench'].includes(cmd);
   const recovery = ['retry','operation'].includes(cmd);
   const jobLogs = cmd === 'logs' && args.length === 1;
   const desktop = jobLogs || ['shell','exec','ps','cp','inspect'].includes(cmd);
@@ -1481,8 +1482,12 @@ export async function main(argv, { attach } = {}) {
     throw invalid('watch --cursor, --topics and --limit require --events');
   if (desktop || recovery) await (await import('./desktop-project.mjs')).desktopTarget(flags);
   if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
-  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','retained','finalized','observed'].includes(flags.wait))
-    throw invalid('Use --wait local, synced, retained, finalized or observed.');
+  if (cmd==='exec' && flags.wait==='retained') throw invalid('Desktop logs have no retention receipts. Use --wait accepted, finalized or observed.');
+  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','accepted','finalized','observed'].includes(flags.wait))
+    throw invalid('Use --wait local, synced, accepted, finalized or observed.');
+  if (cmd==='shell' && flags.wait!==undefined && flags.wait!=='observed')
+    throw invalid('Use shell --wait observed to check each shell command against a second reader.');
+  if (cmd==='shell' && flags.close && (flags.timings || flags.wait)) throw invalid('Use --close WINDOW by itself.');
   if (cmd==='shell' && flags.history !== undefined && !['on','off'].includes(flags.history)) throw invalid('Use --history on or --history off.');
   if (cmd==='exec' && flags.wait==='local' && flags.url) throw invalid('--wait local needs a persistent workspace agent.');
   if (cmd==='inspect' && flags.wait !== undefined && (!flags.operation || flags.wait!=='observed'))
@@ -1510,7 +1515,7 @@ export async function main(argv, { attach } = {}) {
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
   // `session wait` bounds itself with --timeout (default 1800 s).
-  const unbounded = (cmd === 'exec' && flags.tty) || (cmd === 'logs' && (!jobLogs || flags.follow)) || ['shell', 'watch', 'mcp-stdio', 'room-mcp', 'agent'].includes(cmd)
+  const unbounded = cmd==='bench' || (cmd === 'exec' && flags.tty) || (cmd === 'logs' && (!jobLogs || flags.follow)) || ['shell', 'watch', 'mcp-stdio', 'room-mcp', 'agent'].includes(cmd)
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start');
@@ -1520,7 +1525,7 @@ export async function main(argv, { attach } = {}) {
     || (cmd === 'source' && args[0] === 'publish')
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
-  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : 30);
+  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
   if (seconds < 0 || seconds > 3600) throw invalid('--timeout must be between 0 and 3600 seconds');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();
@@ -1554,6 +1559,7 @@ export async function main(argv, { attach } = {}) {
   let completedResult;
   try {
     if (management) {
+      if (cmd==='bench') return await (await import('./desktop-project.mjs')).desktopBench(args[0],flags,lifetime.signal);
       const {contextCommand,lifecycle} = await import('./desktop-project.mjs');
       const result = cmd==='context' ? await contextCommand(args,flags) :
         await lifecycle(cmd,args[0] ?? 'local',flags,lifetime.signal);
@@ -1563,14 +1569,17 @@ export async function main(argv, { attach } = {}) {
     }
     if (desktop) {
       const { terminalCommand, openDesktopUrl } = await import('./terminal.mjs');
-      const guest = url => options => openDesktopUrl(url,{...options,local:flags.project || flags.local});
+      const connecting=performance.now();
+      const guest = (url,readOnly=false) => options => openDesktopUrl(url,{...options,readOnly,local:flags.project || flags.local});
       const open = flags.url !== undefined ? guest(flags.url) : openPage(flags.page);
       const signal = lifetime.signal;
       const status = await withSession(open, async ({session}) => {
-        const run = reader => terminalCommand(session,cmd,args,flags,{signal,reader});
+        const attachMs=Math.round(performance.now()-connecting);
+        const run = reader => terminalCommand(session,cmd,args,flags,{signal,reader,attachMs,
+          readerSetupMs:reader ? Math.round(performance.now()-connecting)-attachMs : undefined});
         if (flags.wait !== 'observed') return run();
         const url = flags.url ?? (await (await openWorkspace({root:workspaceDir ?? findWorkspace()})).page(flags.page)).page_url;
-        return withSession(guest(url), ({session:reader})=>run(reader), {signal});
+        return withSession(guest(url,true), ({session:reader})=>run(reader), {signal});
       }, {signal});
       if (status) process.exitCode = status;
       return;

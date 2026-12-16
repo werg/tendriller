@@ -440,7 +440,7 @@ Omit `--page` for a single-page workspace. A public Desktop can also be opened a
 | `shell --attach WINDOW` | Reopens a window and resumes its active foreground job. The window stays open on exit. Coordinate typing with others. |
 | `shell --close WINDOW` | Closes the selected shared terminal for everyone. Finish a running job first. |
 
-For scripts, `exec --json` returns the operation ID, output and exit code. Choose `--operation ID` before a workspace command if you need to inspect it later. If delivery is uncertain, check `tendril --page desktop operation ID` before using `tendril --page desktop retry ID` on a retained operation. A new ID would be a new write. The default timeout is 30 seconds for ordinary one-shot commands. Use `--timeout SECONDS` for longer work. Interactive sessions have no default deadline.
+For scripts, `exec --json` returns the operation ID, output and exit code. Choose `--operation ID` before a workspace command if you need to inspect it later. If delivery is uncertain, check `tendril --page desktop operation ID` before using `tendril --page desktop retry ID` on a locally stored operation. A new ID would be a new write. The default timeout is 30 seconds for ordinary one-shot commands. Use `--timeout SECONDS` for longer work. Interactive sessions have no default deadline.
 
 ### Start and reuse a local project
 
@@ -477,18 +477,31 @@ tendril inspect --operation sample-001 --wait observed
 tendril exec --timings --wait observed --timeout 90 --json -- ls -la
 ```
 
-Choose a fresh operation ID for each new action. Timings begin after attachment and input buffering. Progress goes to stderr. JSON output includes a delivery record.
+Choose a fresh operation ID for each new action. The CLI reports writer attachment and reader setup separately. Operation timings begin after setup and input buffering. Progress goes to stderr. JSON output includes a delivery record.
+
+Use `tendril shell --timings --wait observed` to connect one independent reader for the whole session. Each shell line prints its local output as soon as it is ready. The next prompt waits for the writer to sync and the reader to match that result. Without `--wait observed`, the persistent workspace shell can continue immediately after local execution. These receipt checks cover shell lines. Use the benchmark below for foreground jobs.
 
 | Wait mode | When the command returns |
 | --- | --- |
 | `local` | The persistent writer has a local result. Its agent continues publication. |
 | `synced` (default) | The writer has also completed a sync round. Check publication separately. |
-| `retained` or `finalized` | The corresponding acknowledgement has arrived. |
+| `accepted` | The log reports signer acceptance or finality. |
+| `finalized` | The final outcome has been checked and accepted. |
 | `observed` | A fresh guest on the public page has read the same operation, fact and complete OS result. This measures one independent replica. It cannot tell when a person saw the update. |
 
-A pending operation is still awaiting publication. Unconfirmed means the receipt gives no evidence of retention or finality. For the self-signed loopback fixture use `--local` with observation through an explicit workspace. Managed projects select this automatically.
+Pending means the writer still sees a provisional operation. A reader can already see that result. Unconfirmed means inspection provided no publication evidence. Page logs issue no peer retention receipts, so Desktop exec rejects `--wait retained` before submitting. Signer acceptance and finality depend on the page settlement window and can take minutes. Their default timeout is 360 seconds. For the self-signed loopback fixture use `--local` with observation through an explicit workspace. Managed projects select this automatically.
 
 After an interruption, check `tendril inspect --operation ID` or `tendril operation ID` in the original workspace. If retry is needed, `tendril retry ID` reuses the saved signed operation. Never substitute a new ID for an uncertain write.
+
+### Benchmark a managed project
+
+```sh
+tendril bench demo --peers 16 --workers 4 --scenario all --out timings.json
+```
+
+Run `tendril bench demo --scenario python --peers 2 --workers 2 --out python.json` separately to check Python startup, assignment, a division error, recovery with the saved variable and clean exit. Each step’s `readerTraffic` counts requests since setup or the preceding observation, including background catch-up. `readerTotalTraffic` includes `readerSetupTraffic`. The benchmark fails if read-only clients submit entries or upload content. Timings measure shared state visibility and exclude browser painting and local keystroke echo.
+
+Name a running local project explicitly. This writes real commands, history and test files. The default workload covers shell commands, a Nano edit with resize, cancel and save, and calculator state. Select `shell`, `nano` or `bc` for focused runs. The report measures the writer and independent readers from submission. It reports first, median, 95th percentile and last visibility, with all individual observations in the JSON file. Use `--runs 3` for repeated measurements on warm connections.
 
 ### Move files and diagnose jobs
 
@@ -501,6 +514,8 @@ tendril logs -f PID
 ```
 
 Replace PID with the job ID from `ps`. Job logs show retained output and follow updates. Without a PID, `logs` follows page activity. Copy transfers one file and reports its SHA-256 digest. Use `--force` to replace an existing destination.
+
+At an echoing line prompt such as Python, ordinary typing and backspace stay local until Enter or a control sequence flushes the line. Detaching with Ctrl+] drops unsent text. Raw and hidden input follow the guest terminal settings. Local echo alone does not confirm publication or delivery to readers.
 
 Press Tab at the shell prompt to complete commands and simple paths under `/mnt`. The client remembers up to 300 distinct commands per application. A leading space skips a line in local history. Use `tendril shell --history off` to disable persistence. Shared journals remain visible to the room.
 

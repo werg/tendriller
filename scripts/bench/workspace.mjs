@@ -43,7 +43,7 @@ export async function buildIdentity(root) {
     source: proof?.source ?? null, dirty: proof?.dirty ?? null };
 }
 
-export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null, combinedDesktopSetup = false }) {
+export async function prepareWorld({ root, directory, port, pages, log = console.log, rateLimit, frames = false, trackSockets = false, pageSettlement, aroundPage = (_slug, _service, work) => work(), fillImages = pages.some(page => page?.template === 'desktop'), tracePreload = null, cacheDesktopImages = false, combinedDesktopSetup = false }) {
   const version = (await jsonFile(join(root, 'package.json'))).version;
   const archive = name => join(root, 'dist', `tendriller-${name}-${version}.tgz`);
   const chronolog = await selectChronologArchives(root);
@@ -71,6 +71,13 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     if (choice.status !== 303 && choice.status !== 302) throw Error(`Benchmark access setup failed: HTTP ${choice.status}`);
     await choice.body?.cancel();
 
+    // Public cache restore is independent of installing the starter.
+    const restoring = cacheDesktopImages && fillImages ? (async () => {
+      const {imageCache} = await import('./desktop-image-cache.mjs');
+      const cache = await imageCache(host,root);
+      log('bench: restored ' + await cache.restore() + ' public image roots');
+      return cache;
+    })().catch(error => log('bench: local image cache unavailable: ' + error.message)) : null;
     log('bench: download starter workspace and install public archives');
     const source = await fetch(`${SERVICE}/downloads/tendriller-first-app.tgz`);
     if (source.status !== 200) throw Error(`Starter download failed: HTTP ${source.status}`);
@@ -100,9 +107,11 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     if (fillImages) {
       log('bench: fill the host\'s shared OS images');
       const started = Date.now();
+      const cache = await restoring;
       const output = (await execute(process.execPath, ['--import', preload, join(root, 'scripts/fill-shared-images.mjs'), SERVICE],
         { cwd: root, timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
       fill = { ms: Date.now() - started, output: output.trim().split('\n').slice(-4) };
+      if (cache) await cache.save().catch(error => log('bench: could not cache images: ' + error.message));
       log(`bench: filled in ${fill.ms} ms: ${fill.output.at(-1) ?? ''}`);
     }
 

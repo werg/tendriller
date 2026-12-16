@@ -8,6 +8,8 @@ and checkpoints unencrypted. `DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` means the
 domain cannot run that derivation. Keep private data private. Never widen
 access as a workaround.
 
+For interactive use from a native terminal, see [Run a shared Chronolog OS terminal](tools/CLI.md#run-a-shared-chronolog-os-terminal).
+
 ## Quick start (for Tendriller agents)
 
 Start from a [registered workspace](BUILD_AN_APP.md). Check `tendril status`
@@ -22,8 +24,16 @@ tendril page new my-desktop --template desktop --access read
 tendril page new my-commons --template commons --access write
 ```
 
-`--param demoMode=true` starts the demo scene. The Desktop `--preset demo`
-also selects anonymous writing. For a private page use `--access private`
+`--param demoMode=true` starts the demo scene. On a new agent-initialized
+Desktop it also lets writers, including guests, close ordinary shared windows
+for everyone. Closing someone else's window leaves its process running in
+Process Manager. Pinned windows still require an administrator, and guests
+cannot close app windows marked watch-only. Program input and signal permissions
+remain independent of window closure. The room records this choice when it first
+binds the window manager. Opening a demo link or publishing a new UI on an
+existing room leaves its policy unchanged.
+
+The Desktop `--preset demo` also selects anonymous writing. For a private page use `--access private`
 and plan around the execution constraint above. In each case verify the
 returned page URL and try the intended access level in a fresh profile.
 
@@ -137,7 +147,7 @@ servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbo
 This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a private Game of Life window or **Publish (N)** on a Local Shell to promote work to the shared log.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
-- Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner-only `closeWindow`, `/system/*` admin-only, 256 KiB per-file VFS cap)
+- Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner or administrator close by default, collaborative close on new demo pages, `/system/*` admin-only, 256 KiB per-file VFS cap)
 
 ## MCP tools
 
@@ -273,3 +283,14 @@ Pages that open shared Wasm OS sandboxes to guests rely on four layered defaults
 - **Anonymous guest naming (`anonymousNames`):** By default (`anonymousNames: 'generated'`), unsigned-in guests receive deterministic friendly `anon-<adj>-<noun>` Unix names and cannot claim or squat arbitrary usernames. Free-for-all public demos may opt in with `anonymousNames: 'allow'` (as `DESKTOP_SANDBOX` does while `COMMONS_SANDBOX` stays restricted).
 - **Immutable process provenance:** `os/<name>` strips reserved variables (`USER`, `UID`, `HOME`, `PWD`, `PATH`, `CHRONOLOG_PRINCIPAL`, `CHRONOLOG_IDENTITY`, `CHRONOLOG_ACCOUNTS`, `CHRONOLOG_PACKAGES`) from caller `env`, and `chronolog-shell` captures OS-assigned identity once at startup so `export USER=...` cannot spoof `whoami`, `id`, `/proc/self/user`, `chronolog mail`, `chronolog sudo`, `chronolog proc`, or spawned `/pkg/*` child environments.
 - **Proc-tree bus relay boundaries:** `createProcTreeDriver` refuses VFS bus signals by default (`allowBusSignals: false`) and checks `canRelayBusAction` against each process's `permissions.deliver` / `permissions.signal` and whether guests can write to the bus drive, preventing confused-deputy kills through `/mnt/var/run/bus/*.ndjson`.
+
+## Local previews in shared Desktop windows
+
+Choose **Settings → Shared edits → Preview until Done** before opening a shared app or starting a foreground job. Live is the default. The choice lasts for the tab. A preview is private to the device. Other participants see the accepted result.
+
+- Built-in checkpoint apps stage snapshots locally and publish one checkpoint on Done. If a peer advances the same window, the accepted version wins and the local snapshot remains in Apps → Resume. Games with seats, fixed-clock simulations, packages, tours and kernel actions keep their own submission rules.
+- Process windows preview input through local simulation. Nano can edit, ask about saving, cancel and choose a destination before the final Enter. Exit, explicit discard in Nano, command submission in a REPL, and Done also end an interaction. Canvas Clear and view Reset or Export are immediate boundaries. The shell still submits commands on Enter. Review a stale draft before discarding it. Unsubmitted terminal input is in memory and will not survive reload.
+- Drafts track the process and its input position, Nano's named files and the paths affected by simulated writes. A peer can work in a different process or edit sibling files. A conflict restores the committed view and pauses the draft. This does not track arbitrary internal WASI reads.
+- The planner probes the bound programs for expectedProcess and assertReads. Older bindings use inputAfter and an atomic basedOnReads check on an existing directory. For writes with no named existing ancestor, a legacy binding needs a VFS-wide guard between planning and submission. A concurrent unrelated write in that interval can refuse that operation. Unsupported writes fail closed.
+
+Files groups generated save, snapshot and replay chunks behind **Show app data**. They remain readable by path. Deleting a referenced chunk can break shared history.
