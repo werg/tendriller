@@ -3,11 +3,50 @@
 // browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
-import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
+import { importWasmOs, upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, topics } from './domain.mjs';
-import { ensureWarmNotebookKernel } from './notebook-host.mjs';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 export { definition, imports, topics };
+
+async function prewarmNotebookTemplate(app, { topic = 'procs', domain = 'os', wmTopic = 'wm', osTopic = 'os/desktop' } = {}) {
+  const wm = await app.query(wmTopic, null).catch(() => null);
+  let descriptorRef = wm?.apps?.['python-kernel']?.descriptorRef ?? null;
+  if (typeof descriptorRef !== 'string') {
+    const pyJob = app.session?.authority?.latest?.()?.registers?.bindings?.get(osTopic)?.config?.jobs?.python3;
+    descriptorRef = typeof pyJob === 'string' ? pyJob : pyJob?.descriptor ?? null;
+  }
+  if (typeof descriptorRef !== 'string' || !descriptorRef.startsWith('cas:sha256-')) {
+    return { pid: null, skipped: 'no_kernel_program' };
+  }
+  const { KERNEL_LIMITS, kernelUpdates, parseKernelFrames } = await importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname });
+  const tplPid = `tpl-python-kernel-${descriptorRef.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
+  const isClean = proc => {
+    if (!proc || typeof proc !== 'object' || proc.status !== 'waiting' || !['stdin', 'input'].includes(proc.waitReason)) return false;
+    if (typeof proc.descriptorRef === 'string' && proc.descriptorRef !== descriptorRef) return false;
+    if (proc.lastInput != null || proc.inbox?.length) return false;
+    const frames = parseKernelFrames(proc.stdout ?? proc.stdoutDelta);
+    return frames.length > 0 && frames.at(-1)?.type === 'ready' && !frames.some(f => f.type === 'execute_reply' || f.type === 'refused');
+  };
+  const existing = await app.query(topic, { query: 'get', arguments: { pid: tplPid } }).catch(() => null);
+  if (isClean(existing)) return { pid: tplPid, step: existing.step ?? null, reused: true, ready: true };
+  if (existing && existing.status !== 'exited' && existing.status !== 'killed') {
+    return { pid: tplPid, step: existing.step ?? null, reused: false, skipped: 'dirty' };
+  }
+  const tplPerms = { compute: 'writers', deliver: 'admins', signal: 'admins', fork: 'writers' };
+  const apply = async updates => {
+    const op = await app.submit({ domain, operationId: `kernel.prewarm.${globalThis.crypto.randomUUID()}`, attest: true, updates });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw new Error(String(done.rejectionCode ?? 'prewarm refused'));
+    await app.caughtUp?.();
+    return app.query(topic, { query: 'get', arguments: { pid: tplPid } }).catch(() => null);
+  };
+  let proc = await apply(kernelUpdates.spawn({ topic, pid: tplPid, descriptorRef, permissions: tplPerms }));
+  for (let q = 1; !isClean(proc) && q < KERNEL_LIMITS.startQuanta; q++) {
+    if (!proc || proc.status === 'exited' || proc.status === 'killed' || proc.status === 'waiting') break;
+    proc = await apply(kernelUpdates.step({ topic, pid: tplPid }));
+  }
+  return { pid: tplPid, step: proc?.step ?? null, reused: false, ready: isClean(proc) };
+}
 
 // The owner's device also brings the Desktop's OS to the image this release ships (the host's
 // shared root, or this checkout's image), so a page made with an older image gets new commands and
@@ -34,7 +73,7 @@ export const openPage = async context => {
           message: `The Desktop's mail and root vote could not be upgraded: ${String(error?.message ?? error).slice(0, 300)}` } }))
       // Pre-boot the shared CPython Notebook template once in the background so the very first
       // browser user gets an instant O(1) CoW fork instead of a ~25s cold start.
-      .then(() => ensureWarmNotebookKernel(owner.app))
+      .then(() => prewarmNotebookTemplate(owner.app))
       .then(result => { if (result?.pid && !result.reused && result.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: result.pid }); },
         error => context.report?.({ state: 'notebook_kernel_warm_skipped', message: String(error?.message ?? error).slice(0, 200) }));
   }, 0);
