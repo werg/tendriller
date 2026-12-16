@@ -7,6 +7,7 @@
 import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import { downloadProgress } from './download-progress.mjs';
+import { friendlyError } from './friendly-failures.mjs';
 
 export const NOTEBOOK_APP = 'notebook';
 export const NOTEBOOK_SIGNAL_FORMAT = 'chronolog-notebook-activity/v1';
@@ -341,12 +342,18 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const abortable = signal ? { signal } : {};
         let preview = await simulate(mode, { updates: all, selectProcess, ...options, ...abortable });
         const refused = result => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
-        if (refused(preview)) throw refusal('kernel:refused', String(refused(preview)?.reason ?? 'The kernel operation was refused.'));
+        const throwRefused = result => {
+          const rawReason = String(refused(result)?.reason ?? 'The kernel operation was refused.');
+          const friendly = friendlyError(rawReason);
+          const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
+          throw refusal('kernel:refused', message, { reason: rawReason });
+        };
+        if (refused(preview)) throwRefused(preview);
         // A cell that wrote files under /mnt publishes them in the same operation.
         if (preview.states?.[topic]?.driveOutput?.commands?.length) {
           all = [...positioned, { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }];
           preview = await simulate(mode, { updates: all, selectProcess, ...options, ...abortable });
-          if (refused(preview)) throw refusal('kernel:refused', String(refused(preview)?.reason ?? 'The kernel operation was refused.'));
+          if (refused(preview)) throwRefused(preview);
         }
         const procs = preview.states?.[topic]?.procs ?? {};
         check(procs);
@@ -627,6 +634,29 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const template = named === null && tplPid && request.op === 'execute' ? {
         pid: tplPid, permissions: granted ?? {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'},
       } : null;
+      // Never spawn a duplicate 21 MB CPython boot concurrently while background warmTemplate()
+      // is already booting the shared template in this browser Worker. Await it (abortable) so
+      // execute() immediately O(1) forks the freshly warmed kernel instead of doubling memory/stack.
+      const warmKey = mode + ':' + program.descriptorRef;
+      if (template && warming.has(warmKey)) {
+        progress?.({ stage: 'warming', message: 'Starting shared Python kernel…' });
+        const pendingWarm = warming.get(warmKey);
+        if (signal) {
+          if (signal.aborted) throw interrupted();
+          await new Promise((resolve, reject) => {
+            const onAbort = () => reject(interrupted());
+            signal.addEventListener('abort', onAbort, { once: true });
+            pendingWarm.then(
+              () => { signal.removeEventListener('abort', onAbort); resolve(); },
+              () => { signal.removeEventListener('abort', onAbort); resolve(); },
+            );
+          });
+        } else {
+          await pendingWarm.catch(() => {});
+        }
+      } else if (request.op === 'execute') {
+        progress?.({ stage: named ? 'running' : 'starting', message: named ? 'Running cell…' : 'Starting Python kernel…' });
+      }
       const session = (window, newId) => createKernelSession({
         transport: transport(mode, runs, progress, template), window, descriptorRef: program.descriptorRef, topic,
         ...(mode === 'shared' && { permissions: granted }),

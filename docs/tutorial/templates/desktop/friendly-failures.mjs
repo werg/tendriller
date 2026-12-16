@@ -13,11 +13,12 @@
 
 import { explainFailure, explainLimit, explainMissingCommand, explainMissingModule, wheelhouseNames } from '@chronolog/wasm-os/friendly-errors';
 
-/** The shell's own commands (chronolog-shell: shell.rs and coreutils.rs), for "Did you mean". */
+/** The shell's own commands (chronolog-shell: shell.rs, coreutils.rs, and chronolog-tools), for "Did you mean". */
 export const SHELL_BUILTINS = Object.freeze(['echo', 'printf', 'pwd', 'true', 'false', 'cat', 'ls', 'mkdir', 'rm', 'rmdir',
   'touch', 'cp', 'mv', 'head', 'tail', 'wc', 'grep', 'awk', 'sort', 'uniq', 'tr', 'cut', 'tee', 'find', 'stat', 'uname',
   'whoami', 'id', 'groups', 'who', 'mktemp', 'readlink', 'env', 'tar', 'gzip', 'gunzip', 'zcat', 'cmp', 'comm', 'realpath',
   'diff', 'patch', 'sha256sum', 'sha1sum', 'base64', 'sleep', 'basename', 'dirname', 'seq', 'rev', 'sed', 'date', 'which',
+  'chmod', 'ln', 'file', 'dd', 'timeout', 'git', 'npm', 'npx', 'curl', 'wget', 'make', 'zip', 'unzip', 'pytest', 'node',
   'cd', 'export', 'kill', 'read', 'set', 'unset', 'source', 'xargs', 'chronolog']);
 
 const DIM = '\x1b[2m', RED = '\x1b[31m', CYAN = '\x1b[36m', RESET = '\x1b[0m';
@@ -113,12 +114,38 @@ export const needsFriendly = block => typeof block?.text === 'string' && (Boolea
   /command not found|ModuleNotFoundError|CPU time limit exceeded|exited with status 152/u.test(block.text));
 
 /**
- * Append `block` with `append` (the terminal's own appendBlock): at once when there is nothing
- * to explain, else once the explanation is ready (never losing the block if that fails).
+ * Append `block` with `append` (the terminal's own appendBlock): always prints the command's own
+ * output immediately so slow wheelhouse lookups never stall or reorder terminal prompts, then
+ * appends any async "Did you mean" / `pip install` hints underneath once ready. Pure OS refusal
+ * codes and limit explanations are applied synchronously before appending.
  */
 export function friendlyTerminal(block, append, context) {
   if (!needsFriendly(block)) return append(block);
-  void friendlyBlock(block, context).then(append, () => append(block));
+  const text = strip(block.text);
+  const status = Number(/exited with status (\d+)/u.exec(text)?.[1] ?? NaN);
+  const limit = explainLimit({ status: Number.isFinite(status) ? status : undefined, stderr: text });
+  if (limit) {
+    return append({ ...block, text: `${block.text.replace(/\n*$/u, '')}\n${RED}${limit.title}${RESET} ${limit.next}` });
+  }
+  const missing = /sh: [^\n:]+: command not found/u.test(text);
+  const moduleMissing = /ModuleNotFoundError: No module named/u.test(text);
+  if (!missing && !moduleMissing) {
+    if (block.error) {
+      const explained = explainFailure(text);
+      if (explained && /^\s*[\w:/.-]+\s*$/u.test(text)) {
+        return append({ ...block, text: `${RED}${explained.title}${RESET} ${explained.next}\n${DIM}${explained.details}${RESET}` });
+      }
+    }
+    return append(block);
+  }
+  // Never withhold the shell's own error text waiting for async wheelhouse resolution.
+  append(block);
+  const baseLen = block.text.replace(/\n*$/u, '').length;
+  return friendlyBlock(block, context).then(enriched => {
+    if (!enriched || enriched === block || typeof enriched.text !== 'string') return;
+    const hint = enriched.text.slice(baseLen).replace(/^\n+/u, '');
+    if (hint) append({ text: hint });
+  }, () => {});
 }
 
 /** The image's wheel names, read once with `run(cmd)` (an ephemeral OS run); [] when it has none. */

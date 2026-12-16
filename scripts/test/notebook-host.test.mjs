@@ -590,3 +590,45 @@ test('concurrent notebook opens share a single warm-up and only the fork receive
   desk.procs[a.pid].inbox = [{kind:'stdin',data:'pending'}];
   assert.equal((await host.warmTemplate()).skipped,'dirty');
 });
+
+test('clicking Run while warmTemplate is still booting awaits the warm-up instead of double-spawning CPython', async () => {
+  const desk = fakeDesktop();
+  let releaseWarm;
+  const origSimulate = desk.deps.simulate;
+  let heldFirstSpawn = false;
+  desk.deps.simulate = async (mode, req) => {
+    if (!heldFirstSpawn && req.updates.some(u => u.command === 'spawn')) {
+      heldFirstSpawn = true;
+      await new Promise(resolve => { releaseWarm = resolve; });
+    }
+    return origSimulate(mode, req);
+  };
+  const host = notebookKernels({ ...desk.deps });
+  const warmPromise = host.warmTemplate('shared');
+  // Wait a microtask so warmTemplate enters simulate(spawn)
+  await new Promise(r => setTimeout(r, 10));
+  const seenProgress = [];
+  const runPromise = host({ id: 'nb-race' }, 'shared')(
+    { op: 'execute', cell: 'c1', source: '6*7' },
+    { progress: p => seenProgress.push(p) },
+  );
+  await new Promise(r => setTimeout(r, 10));
+  assert.ok(seenProgress.some(p => p?.stage === 'warming'), 'reports warming progress immediately');
+  releaseWarm();
+  await warmPromise;
+  const result = await runPromise;
+  assert.equal(result.decision, 'fork', 'execute O(1) forks the awaited template instead of double-spawning');
+  const totalSpawns = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
+  assert.equal(totalSpawns, 1, 'exactly one CPython spawn occurred');
+});
+
+test('a proc:wasi:run_failed refusal surfaces plain words while preserving the original code', async () => {
+  const desk = fakeDesktop();
+  desk.deps.simulate = async () => ({ outcomes: [{ outcome: 'rejected', reason: 'proc:wasi:run_failed' }] });
+  const host = notebookKernels({ ...desk.deps });
+  await assert.rejects(
+    host({ id: 'nb-fail' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' }),
+    err => err?.code === 'kernel:refused' && err?.reason === 'proc:wasi:run_failed' &&
+      /program stopped/u.test(err.message) && err.message.includes('proc:wasi:run_failed'),
+  );
+});

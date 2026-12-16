@@ -39,10 +39,11 @@ const STARTER_NOTES = [
   '',
   '## Included Tools',
   '- `/pkg/tendril-build` — Oxc Wasm TypeScript/JSX compiler',
+  '- `/pkg/chronolog-tools` — native WASI `npm`, `npx`, `make`, `zip`, `unzip`, `curl`, `wget`, and HTTPS `git`',
   '- `/pkg/nano`, `/pkg/sqlite3`, `/pkg/bc` — run in the terminal: try `nano notes.txt`',
   '- `/pkg/less`, `/pkg/lua`, `/pkg/gawk`, `/pkg/sed`, `/pkg/diff`, `/pkg/xz` and more from nixpkgs',
   '- `/pkg/jq`, `/pkg/rg`, `/pkg/fd` — fast data & code search',
-  '- CAS-native `git` — commit, log, and diff without a server',
+  '- Full CAS-native `git` — status, diff, branch, merge, stash, blame, log, and Tendril remotes',
   '',
   '> Tip: Press `Ctrl+K` / `Cmd+K` anywhere to open the Quick Command Palette.',
 ].join('\n') + '\n';
@@ -87,6 +88,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { name: 'tree-sitter', description: 'tree-sitter AST parser CLI (wasm32-wasip1)' },
     { name: 'wasm-tools', description: 'WebAssembly binary inspector, WAT parser & validator (wasm32-wasip1)' },
     { name: 'wcc', description: 'Self-hosted C-to-Wasm compiler (XCC, 340 KiB, Nix-built) with libc/headers' },
+    { name: 'chronolog-tools', description: 'Native WASI curl, wget, npm, npx, make, zip, unzip, and HTTPS git' },
   ],
   apps: [
     { name: 'pi', kind: 'tui' },

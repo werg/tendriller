@@ -1,8 +1,9 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
-import { desktopIndex, desktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
+import { desktopIndex, desktopSnapshot, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
+import { localProcessBranch } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { mountAppearance } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
@@ -125,7 +126,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, mountTuiBody, mountCanvasBody, mountViewBody;
+  let terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -207,15 +208,8 @@ const boot = async () => {
   const initialSnapshotReady = new Promise(resolve => { resolveInitialSnapshot = resolve; });
   const mounted = new Map();
 
-  function openWorkerSandboxBranch(domain = 'os') {
-    return {
-      submit: submission => session.extensions.call('sandbox.submit', [{ domain, ...submission }]),
-      query: (topic, input) => session.extensions.call('sandbox.query', [{ domain, topic, input }]),
-    };
-  }
-
   function ensureLocalSandboxBranch() {
-    return localSandboxBranch ??= openWorkerSandboxBranch();
+    return localSandboxBranch ??= localProcessBranch(session);
   }
 
   async function submitLocalProcBatch(updates, { authorTimeMs } = {}) {
@@ -337,7 +331,7 @@ const boot = async () => {
     }
   };
   const derive = view => desktopSnapshot(view, OS_TOPIC, PROCS_TOPIC, $('workspace-inspector').open,
-    needFileVersions ? draftCache : null);
+    needFileVersions ? draftCache : null, session);
 
   const reportError = error => void showFailure(error, { status: $('status') });
 
@@ -500,7 +494,9 @@ const boot = async () => {
   // a member goes to the session's own simulate (its run stops at once on the Worker's run lane).
   const simulateSubmission = (mode, { signal, ...submission }) => mode === 'shared' && signal && member
     ? session.simulate({ domain: 'os', ...submission, signal })
-    : session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
+    : mode === 'private' && submission.selectProcess
+      ? ensureLocalSandboxBranch().simulate(submission)
+      : session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
   let notebookKernel = null;
   let egress = null;
@@ -779,7 +775,7 @@ const boot = async () => {
       onComplete: async prefix => {
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
-        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'pip', 'node', 'js', 'py', 'python', 'python3', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'clear', 'help']);
+        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'clear', 'help']);
         for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
         for (const name of snapshot.jobs ?? []) candidates.add(name);
         try {
@@ -790,8 +786,9 @@ const boot = async () => {
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
       },
       onSubmit: raw => progress('Terminal', async report => {
-        report(win.isLocal ? 'Running…' : 'Running in the shared shell…');
         const cmd = raw.trim();
+        const prog = cmd.split(/\s+/u)[0] || 'command';
+        report(win.isLocal ? `Running ${prog}…` : `Running ${prog} in the shared shell…`);
         const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
         const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
         const argv = foregroundArgv(cmd);
@@ -803,7 +800,8 @@ const boot = async () => {
           return followJob();
         }
         if (argv && (snapshot.jobs ?? []).includes(argv[0].replace(/^\/pkg\//u, ''))) {
-          report(win.isLocal ? 'Starting…' : 'Starting in the shared terminal…');
+          const program = argv[0].split('/').pop();
+          report(win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`);
           return startJob(argv, raw, beforePrompt);
         }
         if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
@@ -820,7 +818,9 @@ const boot = async () => {
           term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
           return;
         }
-        // Native browser-bridge `npm` and `cargo` dependency commands -> SHA-256 FOD into shared CAS VFS (`pip` is the image's, a job).
+        // Network package fetches (`npm install` / `cargo add`) use the browser bridge into shared CAS VFS
+        // because one-shot shell runs have no HTTP egress; `npm --help`, `npm init`, `npm run`, `npm test`,
+        // `npm ls`, `npm uninstall`, and `npx` run directly inside the native WASI `chronolog-tools` guest.
         const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
         if (npmBare) {
           try {
@@ -831,20 +831,6 @@ const boot = async () => {
               : (out.message || 'Up to date.');
             await live.refresh();
             term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
-          } catch (err) {
-            term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
-          }
-          return;
-        }
-        const npmRunMatch = /^npm\s+run\s+([A-Za-z0-9:_-]+)$/u.exec(cmd);
-        if (npmRunMatch) {
-          try {
-            const pkgText = await os.file('/shared/package.json').readText();
-            const script = JSON.parse(pkgText || '{}')?.scripts?.[npmRunMatch[1]];
-            if (!script) throw new Error(`Missing script: "${npmRunMatch[1]}" in /shared/package.json`);
-            const res = await runShell(script, { cwd });
-
-            term.appendBlock({ command: cmd, text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'), error: !res.ok, meta: `npm run ${npmRunMatch[1]}`, promptLabel: beforePrompt });
           } catch (err) {
             term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
           }
@@ -1084,12 +1070,11 @@ const boot = async () => {
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
-      const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd }, pid, tty } };
-      const spawn = command(PROCS_TOPIC, 'applyFrom', { topic: OS_TOPIC });
+      const job = {topic:OS_TOPIC,pid,argv,cwd,tty};
       focusJobPid = pid;
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
-        try { await submitLocalProcBatch([exec, spawn]); }
+        try { await submitLocalProcBatch(terminalJobUpdates(job)); }
         catch (error) {
           if (error?.outcome === 'rejected') throw jobFailure(error.message);
           throw error;
@@ -1099,9 +1084,9 @@ const boot = async () => {
         if (local) localWindows.set(win.id, { ...local, pid, appName: argv[0].slice(0, 64) });
         syncWindows();
       } else {
-        exec.input.permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
-        const op = await session.submit({ domain: 'os', operationId: `job.${win.id}.${pid}`, attest: true, updates: [exec, spawn,
-          command('wm', 'openWindow', { id: win.id, title: win.title, kind: 'terminal', pid, appName: argv[0].slice(0, 64) })] });
+        const permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
+        const updates = terminalJobUpdates({...job,permissions,win});
+        const op = await session.submit({domain:'os',operationId:`job.${win.id}.${pid}`,attest:true,updates});
         const done = await op.materialized();
         if (done.outcome !== 'accepted') throw jobFailure(done.rejectionCode ?? 'The program could not start.');
         jobPidHere = pid;
@@ -1405,7 +1390,8 @@ const boot = async () => {
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
         badge.textContent = win.isLocal ? 'Private' : 'Shared';
-        badge.title = win.isLocal ? 'Only you can see this window' : 'Everyone in the workspace sees this window';
+        const scopeTitle = win.isLocal ? 'Only you can see this window' : 'Everyone in the workspace sees this window';
+        badge.title = scopeTitle;
         badge.hidden = tool;
         // A shared window's live group: drafts, cursors and previews go to whoever else has it open
         let group = null;
@@ -1428,6 +1414,14 @@ const boot = async () => {
           void controller?.flush?.();
         };
         const onSyncStatus = st => {
+          if (!win.isLocal && !tool) {
+            const confirming = st?.phase === 'idle' && st.awaitingConfirmation;
+            const label = confirming ? 'Shared · Confirming' : 'Shared';
+            if (badge.textContent !== label) {
+              badge.textContent = label;
+              badge.title = confirming ? 'Input saved on this device. Waiting for the shared log to confirm it.' : scopeTitle;
+            }
+          }
           if (!st || st.phase === 'idle' || !st.text) {
             syncPill.hidden = true;
             syncPill.textContent = '';
@@ -1437,9 +1431,14 @@ const boot = async () => {
           }
           syncPill.hidden = false;
           syncPill.dataset.phase = st.phase;
-          syncPill.title = st.receiptUnknown ? 'Check and retry the original operation' : 'Process input and delivery status';
-          syncPill.textContent = st.text;
-          syncPill.disabled = !st.canFlushNow && !st.refused;
+          const line = st.phase === 'provisional' && st.heldLine;
+          const hint = st.receiptUnknown ? 'Check and retry the original operation' :
+            st.refused ? 'Dismiss this notice' : line ? 'This line is on your device. Press Enter to run it.' :
+            st.canFlushNow ? 'Submit the current draft' : '';
+          syncPill.title = hint ? st.text + ' · ' + hint : st.text;
+          if (syncPill.textContent !== st.text) syncPill.textContent = st.text;
+          // Sending only part of a line is different from pressing Enter.
+          syncPill.disabled = line || (!st.canFlushNow && !st.refused);
           if (st.refused) syncPill.dataset.refused = 'true';
           else delete syncPill.dataset.refused;
         };
@@ -1669,15 +1668,21 @@ const boot = async () => {
     const scope = $('app-scope');
     renderPackages?.();
     const isShared = scope.value === 'shared';
+    const scopeNote = $('welcome-scope');
+    const note = isShared ? 'Shared windows open for everyone on this page. Choose Private to work on your own.' :
+      'Private windows open only in this browser.';
+    if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
     const privBtn = $('scope-btn-private');
     const sharedBtn = $('scope-btn-shared');
     if (privBtn) {
       privBtn.classList.toggle('active', !isShared);
+      privBtn.setAttribute('aria-pressed', String(!isShared));
       privBtn.title = 'New windows stay in this browser';
     }
     if (sharedBtn) {
       sharedBtn.disabled = !canWrite();
       sharedBtn.classList.toggle('active', isShared);
+      sharedBtn.setAttribute('aria-pressed', String(isShared));
       sharedBtn.title = canWrite() ? 'Everyone on this page sees new windows and can use them with you'
         : !workspaceReady ? 'Shared windows open once the workspace connects'
           : signInUrl && !signedIn() ? 'Sign in to open shared windows here'
@@ -2229,7 +2234,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
-    ({roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
+    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
     const httpOrigins = runtime.rememberedOrigins(processStorage.storage);
@@ -2512,7 +2517,7 @@ const boot = async () => {
     void refreshAccess();
     syncWindows();
     renderStatus();
-    await live.refresh();
+    await initialDesktopSnapshot(live, session);
     if (resolveInitialSnapshot) { resolveInitialSnapshot(); resolveInitialSnapshot = null; }
   } catch (error) {
     if (workspaceReady) { reportError(error); return; }
