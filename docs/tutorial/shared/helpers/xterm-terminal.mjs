@@ -11,7 +11,7 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
-import { createPredictiveEcho } from './predictive-echo.mjs';
+import { createPredictiveEcho, predictTerminalInput } from './predictive-echo.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -73,14 +73,14 @@ function ensureXtermStyles(doc) {
   const style = doc.createElement('style');
   style.id = XTERM_STYLE_ID;
   style.textContent = `${xtermCss}
-.xt-wrap{display:flex;flex-direction:column;height:100%;min-height:0;background:#08100d;position:relative;cursor:text}
-:root[data-theme=light] .xt-wrap{background:#fcfaf3}
+.xt-wrap{--xt-bg:${DARK_XTERM_THEME.background};display:flex;flex-direction:column;height:100%;min-height:0;background:var(--xt-bg);position:relative;cursor:text}
+:root[data-theme=light] .xt-wrap{--xt-bg:${LIGHT_XTERM_THEME.background}}
 .xt-wrap.xt-drop-active{outline:2px dashed #6ed39f;outline-offset:-3px}
 :root[data-theme=light] .xt-wrap.xt-drop-active{outline-color:#165c43}
 /* FitAddon reads the entire computed host size, including border-box padding. */
 .xt-host{position:relative;flex:1;min-height:0;overflow:hidden;margin:10px 12px}
 .xt-host .xterm{height:100%}
-.xt-host .xterm-viewport{scrollbar-width:thin;scrollbar-color:rgba(110,211,159,.28) transparent}
+.xt-host .xterm-viewport{background-color:var(--xt-bg);scrollbar-width:thin;scrollbar-color:rgba(110,211,159,.28) transparent}
 :root[data-theme=light] .xt-host .xterm-viewport{scrollbar-color:rgba(22,92,67,.28) transparent}
 .xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}
 .xt-key{position:absolute;top:6px;right:10px;z-index:3;pointer-events:none;padding:3px 7px;border-radius:5px;font:600 12px/1.3 ui-monospace,monospace;color:#08100d;background:#9ce7be}
@@ -245,6 +245,39 @@ export function createXtermTerminal(container, {
     if (!isInlineShell || !promptActive) return;
     promptActive = false;
     term.write(rewindToPromptStart());
+  };
+
+  const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+  let runningTimer = null;
+  let runningVisible = false;
+  let runningFrame = 0;
+  let runningLabel = '';
+
+  const clearRunningLine = () => {
+    if (runningTimer !== null) {
+      clearInterval(runningTimer);
+      runningTimer = null;
+    }
+    if (runningVisible) {
+      runningVisible = false;
+      term.write('\r\x1b[2K');
+    }
+  };
+
+  const startRunningLine = cmd => {
+    if (!isInlineShell) return;
+    clearRunningLine();
+    const prog = String(cmd ?? '').trim().split(/\s+/u)[0] || 'command';
+    runningLabel = prog.length > 32 ? `${prog.slice(0, 31)}…` : prog;
+    runningFrame = 0;
+    const paint = () => {
+      const frame = SPINNER_FRAMES[runningFrame % SPINNER_FRAMES.length];
+      runningFrame += 1;
+      runningVisible = true;
+      term.write(`\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m`);
+    };
+    paint();
+    runningTimer = setInterval(paint, 120);
   };
 
   // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
@@ -416,6 +449,7 @@ export function createXtermTerminal(container, {
   };
 
   const appendBlock = ({ command, text, error = false, meta = '', promptLabel = null } = {}) => {
+    clearRunningLine();
     const wasPrompt = promptActive;
     if (wasPrompt) clearInlinePrompt();
     let added = '';
@@ -446,19 +480,7 @@ export function createXtermTerminal(container, {
    */
   const predictRawInput = data => {
     if (!rawKeys || !data || typeof data !== 'string') return false;
-    const buf = term.buffer?.active;
-    if (!buf) return false;
-    const cols = term.cols || 80;
-    const cx = buf.cursorX ?? 0;
-    const cy = buf.cursorY ?? 0;
-    const rows = term.rows || 24;
-    if (getLineTty) {
-      const predicted = predictor.predictLine(data, { tty: getLineTty(), isAlternate: buf.type === 'alternate' });
-      if (!predicted) return false;
-      term.write(predicted.displayBytes);
-      return true;
-    }
-    const predicted = predictor.predictGrid(data, { cx, cy, cols, rows, predictMinCol });
+    const predicted = predictTerminalInput(predictor,term,data,{getLineTty,predictMinCol});
     if (!predicted) return false;
     term.write(predicted.displayBytes);
     return true;
@@ -563,7 +585,7 @@ export function createXtermTerminal(container, {
     return result;
   };
 
-  const setAnsiText = (text, { force = false } = {}) => {
+  const setAnsiText = (text, { force = false, historical = false } = {}) => {
     const next = String(text ?? '');
     if (next === lastTuiText && !force && !predictor.hasUnreconciledEcho) return;
     // Foreground jobs emit a VT stream. A clear followed by cursor-addressed
@@ -571,7 +593,12 @@ export function createXtermTerminal(container, {
     // including after a resize. Rebuild if local echo moved the cursor or
     // inserted bytes that the authoritative stream has yet to account for.
     const stream = rawKeys && frameLayout === 'stream';
-    const { extendsStream, matched, replay } = predictor.reconcileStream(lastTuiText, next, { isStream: stream });
+    // Scrubbing is a display change. Comparing a saved frame with unsent
+    // typing would count a false mismatch and suppress subsequent echoes.
+    if (historical) predictor.clear();
+    const { extendsStream, matched, replay } = historical && stream
+      ? { replay: true }
+      : predictor.reconcileStream(lastTuiText, next, { isStream: stream });
     if (rawKeys && !stream) {
       // Full-screen TUI apps (like pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
       // or `\x1b[2J\x1b[H`. Always paint only the latest complete frame inside alternate-screen
@@ -622,6 +649,7 @@ export function createXtermTerminal(container, {
   };
 
   const clear = () => {
+    clearRunningLine();
     predictor.clear();
     term.clear();
     term.reset();
@@ -668,11 +696,13 @@ export function createXtermTerminal(container, {
     }
 
     busy = true;
+    if (isInlineShell) startRunningLine(line);
     try {
       await onSubmit?.(line);
     } catch (err) {
       appendBlock({ command: line, text: err?.message ?? String(err), error: true, meta: 'error' });
     } finally {
+      clearRunningLine();
       busy = false;
       if (isInlineShell) redrawInlinePrompt();
       term.focus();
@@ -827,6 +857,7 @@ export function createXtermTerminal(container, {
     getSize: () => ({ cols: term.cols, rows: term.rows }),
     getPlainText: () => plainMirror,
     destroy() {
+      clearRunningLine();
       clearTimeout(resizeTimer);
       clearTimeout(keyTimer);
       ro?.disconnect();

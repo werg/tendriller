@@ -68,6 +68,25 @@ test('blocks that need nothing are appended at once, in order', () => {
   assert.equal(needsFriendly({ text: 'x', error: true }), true);
 });
 
+test('command not found is printed immediately even when wheelhouse lookup is slow, with hints appended once ready', async () => {
+  let resolveWheels;
+  const slowContext = {
+    commands: () => [...SHELL_BUILTINS, 'python3', 'python'],
+    wheels: () => new Promise(r => { resolveWheels = r; }),
+    canInstall: () => true,
+  };
+  const appended = [];
+  const block = { command: 'numpy', text: 'sh: numpy: command not found\n', error: true };
+  const pending = friendlyTerminal(block, b => appended.push(b), slowContext);
+  // Output MUST be appended synchronously before wheels() resolves.
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0], block);
+  resolveWheels(['numpy']);
+  await pending;
+  assert.equal(appended.length, 2);
+  assert.match(plain(appended[1].text), /numpy is a Python package\. Install it with pip install numpy/u);
+});
+
 test('the wheelhouse is read once, and a failed read means no pip suggestions', async () => {
   let runs = 0;
   const read = wheelhouseReader(async () => { runs++; return { ok: true, stdout: JSON.stringify({ wheels: [{ file: 'numpy-2.3.1-cp313-cp313-wasi_0_0_0_wasm32.whl' }] }) }; });
