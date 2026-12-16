@@ -1,10 +1,10 @@
-import { desktopReplication } from '../../../docs/tutorial/templates/desktop/replication.mjs';
+import { desktopReplication } from '../../../dist/kit/templates/desktop/replication.mjs';
 import { copyFile, shellEditor } from './terminal-files.mjs';
 import { desktopUrl } from './desktop-project.mjs';
 import { createInterface } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
-import { runOnOs } from '@chronolog/wasm-os/browser';
-import { foregroundArgv } from '@chronolog/wasm-os/jobs';
+import { runOnOs } from '../../../dist/kit/wasm-os/src/os-browser.mjs';
+import { foregroundArgv } from '../../../dist/kit/wasm-os/src/jobs.mjs';
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.mjs';
 import { commandJob } from './terminal-job.mjs';
 

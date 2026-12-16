@@ -1,8 +1,8 @@
 import { topicWake } from './terminal-delivery.mjs';
-import { guestsOf } from '../../../docs/tutorial/shared/helpers/local-sandbox.mjs';
+import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
 import { StringDecoder } from 'node:string_decoder';
-import { processWake } from '../../../docs/tutorial/shared/helpers/process-scheduler.mjs';
-import { expectedProcess, roomProcessPermissions } from '../../../docs/tutorial/shared/helpers/proc-operation.mjs';
+import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
+import { expectedProcess, roomProcessPermissions } from '../../../dist/kit/helpers/proc-operation.mjs';
 
 const update = (topic,command,args) => ({topic,command,input:{command,arguments:args}});
 const bounds = (value,min,fallback) => Math.min(512,Math.max(min,value || fallback));
