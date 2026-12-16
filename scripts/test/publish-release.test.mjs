@@ -60,9 +60,14 @@ function fixture(t) {
   copyFileSync(new URL('../review/fixture.mjs', import.meta.url), join(root, 'scripts/review/fixture.mjs'));
   writeFileSync(join(root, 'bin/gh'), fakeGh); chmodSync(join(root, 'bin/gh'), 0o755);
   writeFileSync(join(root, 'bin/package.json'), '{"type":"module"}');
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3', devDependencies: { '@chronolog/pack': 'file:pack.tgz' } }));
   writeFileSync(join(root, '.gitignore'), 'bin/\ndist/\nremote/\n');
   const chronolog = { repository: 'werg/chronolog', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40), dirty: false };
+  const archive = Buffer.from(packTarGz([
+    { path: 'package/package.json', bytes: JSON.stringify({ name: '@chronolog/pack' }) },
+    { path: 'package/provenance.json', bytes: JSON.stringify(chronolog) },
+  ]));
+  writeFileSync(join(root, 'pack.tgz'), archive);
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=Release test', '-c', 'user.email=release@example.test', 'commit', '-qm', 'Fixture source'], { cwd: root });
@@ -95,6 +100,7 @@ function fixture(t) {
   artifacts.push(...seaArtifacts);
   const firstApp = { file: 'tendriller-first-app-1.2.3.tgz', profile: 'universal', packages: FIRST_APP_PROFILES.events.packages, build_dependency: 'esbuild@0.28.2' };
   const manifest = { format: 'tendriller-core-release', version: '1.2.3', contract: 3, runtime: composition.runtime,
+    chronolog: { source: chronolog.source, packSha256: digest(archive) },
     source_commit: source, source_tree: sourceTree, composition: { id: composition.id, file: 'composition.json' },
     first_app: firstApp, artifacts, sea: { node: sea.version, platforms: Object.keys(SEA_PLATFORMS) } };
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest));

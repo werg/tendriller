@@ -93,7 +93,11 @@ test('a workspace with only the shipped packages installed builds a page with th
     readPrivate: async name => name === 'prepared.json' ? { applicationId, publisherKey: publicKey } : null };
   const { buildWorkspacePage } = await import(pathToFileURL(join(tools, 'lib/templates.mjs')).href);
   const built = await buildWorkspacePage({ root, pageContext: async () => context }, 'demo', { context });
-  assert.deepEqual(built.build, { mode: 'bundle', verifiable: true, engine: 'esbuild-wasm' }, 'without the optional native esbuild the pinned wasm builds');
+  const assets = ['index.html', 'configuration.json', 'page.mjs', 'worker.mjs']
+    .map(path => ({ path, bytes: readFileSync(join(page, 'dist', path)).length }))
+    .sort((a, b) => b.bytes - a.bytes);
+  const startup = { hintedFiles: 4, hintedBytes: assets.reduce((sum, item) => sum + item.bytes, 0), largest: assets.slice(0, 3) };
+  assert.deepEqual(built.build, { mode: 'bundle', verifiable: true, engine: 'esbuild-wasm', startup }, 'without the optional native esbuild the pinned wasm builds');
   for (const file of ['index.html', 'page.mjs', 'worker.mjs', 'configuration.json', 'tendriller-boot.json']) {
     assert.ok(readFileSync(join(page, 'dist', file)).length > 0, file);
   }
