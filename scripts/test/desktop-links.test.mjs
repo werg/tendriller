@@ -105,6 +105,7 @@ test('one launcher resolves built-in windows, bundled GUI apps and registered pr
   assert.deepEqual(shown, ['freedoom', 'fork', 'life', 'terminal', 'rewind']);
   // Registered later under the card's id: the card lights up
   assert.ok(availableScene('excalidraw', { ...context, gui: new Set([...context.gui, 'excalidraw']) }));
+  assert.ok(availableScene('notebook', { ...context, gui: new Set([...context.gui, 'notebook']) }));
   assert.ok(availableScene('chess', { ...context, procs: { ...context.procs, chess: { kind: 'canvas' } } }));
   assert.equal(availableScene('nope', context), null);
 });

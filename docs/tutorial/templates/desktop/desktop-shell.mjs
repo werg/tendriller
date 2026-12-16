@@ -99,10 +99,36 @@ function mountWelcome() {
   window.addEventListener('click', event => {
     if (welcome.hidden) return;
     const button = event.target.closest?.('button');
-    if (!button || button.disabled || button.matches('[data-open-welcome]')) return;
-    if (button.closest('#welcome') && !button.closest('.crdt-card') && button.id !== 'welcome-close') closeWelcome();
+    if (!button || button.disabled || button.matches('[data-open-welcome], [data-stay-welcome]')) return;
+    if (button.closest('#welcome') && button.id !== 'welcome-close'
+      && (!button.closest('.crdt-card') || button.matches('[data-scene]'))) closeWelcome();
     else if (button.matches('#sidebar .dock-grid > button, #room-packages button, #app-copies button')) closeWelcome();
   }, true);
+  const copyFeedback = (button, text) => {
+    const label = button.dataset.label ?? (button.dataset.label = button.textContent);
+    void navigator.clipboard?.writeText(text).then(() => {
+      button.textContent = 'Copied ✓';
+      clearTimeout(button._copyTimer);
+      button._copyTimer = setTimeout(() => { button.textContent = label; }, 1800);
+    }).catch(() => {});
+  };
+  const secondTab = $('welcome-second-tab');
+  if (secondTab) {
+    const url = new URL(location.href);
+    url.hash = '';
+    secondTab.href = url.toString();
+  }
+  const copyLink = $('welcome-copy-link');
+  if (copyLink) {
+    copyLink.addEventListener('click', () => {
+      const url = new URL(location.href);
+      url.hash = '';
+      copyFeedback(copyLink, url.toString());
+    });
+  }
+  for (const btn of welcome.querySelectorAll('[data-copy-cmd]')) {
+    btn.addEventListener('click', () => copyFeedback(btn, btn.dataset.copyCmd));
+  }
   for (const link of welcome.querySelectorAll('a[href^="#"]')) {
     const id = link.getAttribute('href').slice(1);
     if (!WELCOME_ANCHORS.has(id)) continue;

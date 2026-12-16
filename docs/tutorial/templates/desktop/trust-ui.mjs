@@ -434,10 +434,20 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
     },
     /** The status-bar button that opens "What my browser did". */
     trayButton() {
-      const open = button('What my browser did', { variant: 'ghost', size: 'sm', doc,
+      const open = button('', { variant: 'ghost', size: 'sm', doc,
         title: 'What this browser downloaded, ran, trusted and checked', onClick: () => openBrowserWork({
           costs: () => demand.costs(), attestation: target => demand.attestation(target), windows, name, doc }) });
       open.id = 'sb-browser-work';
+      const ns = 'http://www.w3.org/2000/svg';
+      const icon = doc.createElementNS(ns, 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('aria-hidden', 'true');
+      const path = doc.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3zm-2.5 9.2 1.8 1.8 3.6-3.8');
+      icon.append(path);
+      const label = doc.createElement('span');
+      label.textContent = 'Verified locally';
+      open.append(icon, label);
       return open;
     },
   };

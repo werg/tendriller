@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="Chronolog OS" />
-  <title>Chronolog OS · A shared UNIX sandbox for coding agents</title>
+  <title>Chronolog OS · A P2P shared, eventually consistent UNIX runtime on Wasm</title>
   <style>
     :root {
       color-scheme: light;
@@ -83,7 +83,7 @@
     }
     button:disabled { opacity: .42; cursor: not-allowed; }
 
-    .brand-art { width:100%; height:auto; max-width:570px; justify-self:center; filter: drop-shadow(0 10px 12px #48240116); }
+    .brand-art { width:100%; height:auto; max-width:440px; justify-self:center; filter: drop-shadow(0 10px 12px #48240116); }
     /* Editorial project hero section */
     .page-wrap { max-width: 1280px; margin: 0 auto; padding: clamp(1rem, 2.4vw, 1.8rem) clamp(1rem, 3vw, 2rem) 0; }
     .project-hero {
@@ -115,10 +115,11 @@
       color: var(--green); font: 680 .75rem/1 var(--mono); letter-spacing: .04em; text-transform: uppercase;
     }
     .live-dot {
-      width: 7px; height: 7px; border-radius: 999px; background: var(--green);
+      flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--green);
       box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 25%, transparent);
     }
     .tour-hero h2 {
+      text-wrap: balance;
       margin: 0; font-size: clamp(1.95rem, 3.8vw, 3.05rem); font-weight: 820;
       letter-spacing: -.04em; line-height: 1.06; color: var(--ink);
     }
@@ -143,6 +144,22 @@
       text-decoration: none;
     }
     .btn-hero-sec:hover:not(:disabled) { border-color: var(--green); background: var(--surface); }
+    .tour-actions [data-quick-exp="pi"]:disabled { opacity: .72; cursor: progress; }
+
+    /* Compact 3-pillar technical proof strip under the hero */
+    .proof-strip {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px; margin-top: 1.15rem;
+    }
+    .proof-item {
+      padding: 1rem 1.15rem; border-radius: 14px;
+      background: var(--surface); border: 1px solid var(--line);
+      display: grid; align-content: start; gap: .32rem;
+    }
+    .proof-num { font: 700 10.5px/1.2 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--green); }
+    .proof-item strong { font-size: .94rem; font-weight: 740; letter-spacing: -.015em; color: var(--ink); }
+    .proof-item p { margin: 0; font-size: .84rem; line-height: 1.48; color: var(--muted); }
+    @media (max-width: 860px) { .proof-strip { grid-template-columns: minmax(0, 1fr); } }
 
     .inline-anchor {
       color: var(--green); font-weight: 650; text-decoration: underline;
@@ -167,6 +184,7 @@
     .crdt-card :is(strong,code) {color:var(--ink)}
     .crdt-card code {font:500 .92em var(--mono)}
     .explain-nav,.source-links,.crdt-foot {display:flex;align-items:center;gap:.65rem 1.25rem;flex-wrap:wrap;font-size:.88rem}
+    .explain-nav {padding-bottom:1.15rem;border-bottom:1px solid var(--line)}
     .explain-nav a {text-decoration:none;font-weight:650;color:var(--green)}
     .explain-nav a:hover {text-decoration:underline}
     .explain-nav .crdt-kicker {margin-right:auto}
@@ -175,41 +193,67 @@
     .crdt-head,.explain-block:not(.explain-pair) {display:grid;grid-template-columns:minmax(0,1fr);gap:.85rem}
     .explain-block,.crdt-foot {border-top:1px solid var(--line);padding-top:1.6rem;scroll-margin-top:5rem}
     .explain-block:not(.explain-pair) {gap:1.45rem}
-    .process-story,.reducer-trace {align-self:stretch;min-width:0;margin:0;border:1px solid var(--line);border-radius:16px;padding:1.1rem;background:var(--surface-2)}
-    .process-story legend,.reducer-trace>strong {font:650 .83rem/1.45 var(--mono);color:var(--green)}
-    .process-story label {display:inline-flex;align-items:center;gap:.4rem;min-height:40px;padding:0 .6rem;cursor:pointer;border-radius:9px;font-weight:650;font-size:.87rem}
+    .process-story,.reducer-trace {display:grid;gap:.85rem;align-content:start;align-self:start;min-width:0;margin:0;border:1px solid var(--line);border-radius:16px;padding:1.25rem;background:var(--surface-2)}
+    .process-story>strong,.reducer-trace>strong {font:650 .83rem/1.45 var(--mono);color:var(--green)}
+    .process-toggle {display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:11px;background:var(--deck-bg);border:1px solid var(--line);width:fit-content;max-width:100%}
+    .process-story label {display:inline-flex;align-items:center;gap:.45rem;min-height:36px;padding:0 .75rem;cursor:pointer;border-radius:8px;font-weight:650;font-size:.86rem;color:var(--muted);transition:background .15s ease,color .15s ease}
+    .process-story label:hover {color:var(--ink)}
     .process-story label:has(:checked) {background:var(--green-soft);color:var(--green)}
     .process-story input {accent-color:var(--green);margin:0}
-    .process-outcome {margin-top:.85rem;text-align:center;font:600 .92rem/1.55 var(--mono)}
-    .process-origin {color:var(--accent)}
-    .process-paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:1rem 0;position:relative;gap:.6rem}
-    .process-paths::before {content:"";position:absolute;top:-.65rem;left:25%;right:25%;height:.65rem;border:1px solid var(--deck-line-strong);border-bottom:0;border-radius:8px 8px 0 0}
-    .process-paths div {display:grid;align-content:start;gap:.45rem;background:var(--deck-bg);border-radius:10px;padding:.7rem .35rem}
-    .process-paths small {font:500 .85rem/1.3 var(--sans);color:var(--muted)}
+    .process-outcome {display:grid;gap:.85rem;text-align:center;font:600 .92rem/1.55 var(--mono)}
+    .process-origin {color:var(--accent);padding:.15rem 0}
+    .process-paths {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-top:.95rem;position:relative;gap:.65rem}
+    .process-paths::before {content:"";position:absolute;top:0;left:25%;right:25%;height:.75rem;border:1px solid var(--deck-line-strong);border-bottom:0;border-radius:8px 8px 0 0}
+    .process-paths div {display:grid;align-content:start;gap:.45rem;min-width:0;background:var(--deck-bg);border:1px solid var(--line);border-radius:10px;padding:.8rem .85rem;overflow-wrap:anywhere}
+    .process-paths small {font:500 .85rem/1.35 var(--sans);color:var(--muted)}
     .process-paths code {color:var(--mint);line-height:1.5}
     .process-paths .one-path {color:var(--coral);font:600 .85rem/1.45 var(--sans)}
     .process-outcome p {text-align:left}
     .crdt-card:has([name="process-path"][value="fork"]:checked) .one-path,.crdt-card:has([name="process-path"][value="race"]:checked) .two-paths {display:none}
-    .reducer-trace {display:grid;gap:.75rem;align-content:center}
     .reducer-trace dl {font:500 .84rem/1.5 var(--mono)}
-    .reducer-trace dl div {display:grid;grid-template-columns:6.5rem 1fr;border-top:1px solid var(--line-strong);padding:.55rem 0;gap:.5rem}
+    .reducer-trace dl div {display:grid;grid-template-columns:6.2rem minmax(0,1fr);align-items:baseline;border-top:1px solid var(--line-strong);padding:.6rem 0;gap:.5rem}
     .reducer-trace dt {color:var(--green);font-weight:700}
     .reducer-steps {padding:0;list-style:none;counter-reset:step}
     .reducer-steps li {display:grid;gap:.4rem;counter-increment:step}
-    .reducer-steps h4::before {content:counter(step,decimal-leading-zero);color:var(--green);font:650 .85rem var(--mono);margin-right:.6rem}
+    .reducer-steps h4 {display:flex;align-items:baseline}
+    .reducer-steps h4::before {content:counter(step,decimal-leading-zero);color:var(--green);font:650 .85rem var(--mono);margin-right:.6rem;flex:none}
     .crdt-pillars {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
-    .crdt-pillar {padding:1rem 1.1rem;border-radius:14px;background:var(--surface-2);border:1px solid var(--line);display:grid;align-content:start;gap:.55rem;font-size:.9rem}
+    .crdt-pillar {padding:1.15rem 1.25rem;border-radius:14px;background:var(--surface-2);border:1px solid var(--line);display:grid;align-content:start;gap:.55rem;font-size:.9rem}
     .crdt-pillar p,.reducer-trace p,.process-outcome p {font-size:.92rem}
-    .crdt-head pre {white-space:pre-wrap;padding:.85rem 1rem;background:var(--deck-bg);color:var(--mint);font:600 .87rem/1.5 var(--mono);border-radius:9px}
+    .crdt-head pre {white-space:pre-wrap;padding:.85rem 1rem;background:var(--deck-bg);border:1px solid var(--line);color:var(--mint);font:600 .87rem/1.5 var(--mono);border-radius:10px}
+    .nix-cmd {display:flex;align-items:center;gap:.65rem;padding:.55rem .65rem .55rem 1rem;background:var(--deck-bg);border:1px solid var(--line);border-radius:10px}
+    .nix-cmd pre {flex:1;min-width:0;padding:0;background:transparent;border:0;border-radius:0}
+    .copy-cmd-btn {flex:none;padding:.34rem .7rem;border-radius:8px;background:var(--surface);border:1px solid var(--line-strong);color:var(--ink);font:640 .78rem/1.2 var(--sans)}
+    .copy-cmd-btn:hover:not(:disabled) {border-color:var(--green);color:var(--green)}
+    .btn-inline-try {display:inline-flex;align-items:center;gap:.45rem;width:fit-content;margin-top:.2rem;padding:.58rem 1.05rem;border-radius:10px;background:var(--green-soft);border:1px solid color-mix(in srgb,var(--green) 38%,transparent);color:var(--green);font:680 .88rem/1.2 var(--sans)}
+    .btn-inline-try:hover:not(:disabled) {background:var(--green);color:#fff;border-color:transparent}
+    [data-theme=dark] .btn-inline-try:hover:not(:disabled) {color:#081b12}
+    .arch-diagram {margin:0;padding:1.15rem 1.25rem;border-radius:16px;background:var(--surface-2);border:1px solid var(--line);display:grid;gap:.85rem}
+    .arch-diagram figcaption {font:650 .82rem/1.4 var(--mono);color:var(--green)}
+    .arch-flow {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr);gap:.65rem;align-items:center}
+    .arch-node {min-width:0;display:grid;gap:.35rem;padding:.9rem 1rem;border-radius:13px;background:var(--deck-bg);border:1px solid var(--line-strong)}
+    .arch-node.arch-hub {border-color:var(--accent)}
+    .arch-kicker {font:700 .7rem/1.2 var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--green)}
+    .arch-node.arch-hub .arch-kicker {color:var(--accent)}
+    .arch-node strong {font-size:.92rem;line-height:1.25;color:var(--ink)}
+    .arch-node > span:not(.arch-kicker) {font-size:.79rem;line-height:1.35;color:var(--muted)}
+    .arch-sub {margin-top:.3rem;padding:.55rem .65rem;border-radius:8px;background:var(--surface);border:1px solid var(--line);display:grid;gap:.15rem}
+    .arch-sub code {font:600 .74rem/1.3 var(--mono);color:var(--ink)}
+    .arch-sub small {font-size:.74rem;line-height:1.3;color:var(--muted)}
+    .arch-link {display:grid;place-items:center;color:var(--green)}
+    .arch-link svg {width:34px;height:22px;display:block}
     .crdt-foot {justify-content:space-between;padding-top:1rem}
     @media(max-width:900px){
       .explain-pair,.reducer-steps,.crdt-pillars {grid-template-columns:minmax(0,1fr)}
+      .arch-flow {grid-template-columns:minmax(0,1fr)}
+      .arch-link svg {transform:rotate(90deg);width:26px;height:22px}
       .explain-nav .crdt-kicker {flex-basis:100%}
       .crdt-section,.explain-block {scroll-margin-top:8rem}
     }
     @media(max-width:500px){
-      .process-story,.reducer-trace {padding:.8rem}
+      .process-story,.reducer-trace {padding:.95rem}
       .process-paths {font-size:.82rem}
+      .process-paths div {padding:.65rem .55rem}
       .reducer-trace dl div {grid-template-columns:1fr;gap:.2rem}
       .explain-nav {column-gap:.88rem}
     }
@@ -590,15 +634,12 @@
       .llm-bar { padding: .36rem .48rem; }
       .llm-status { max-width: 100%; width: 100%; margin-left: 0; }
     }
-    .history-invite {
-      display: flex; align-items: center; gap: .9rem; width: 100%; padding: .8rem 1rem;
-      background: #e4f0e5; border: 1px solid #b2d1bd; border-radius: 12px; color: #174e38;
-      text-align: left; box-shadow: inset 0 1px 0 #fff8; margin-top: 1rem;
-    }
-    .history-invite .sample-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-top:.65rem; }
-    .sample-actions button { padding:.44rem .75rem; background:var(--ds-surface); color:#174e38; border-radius:8px; border:1px solid #a9c5b2; font-size:.84rem; font-weight:650; }
-    .sample-actions #watch-history { background:#15543d; border-color:#15543d; color:white; }
-    .sample-actions button:hover { filter:brightness(1.09); }
+    .sample-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.35rem; align-items:center; }
+    .sample-actions button { padding:.42rem .78rem; background:var(--surface-2); color:var(--ink); border-radius:9px; border:1px solid var(--line-strong); font-size:.82rem; font-weight:650; }
+    .sample-actions button:hover:not(:disabled) { border-color:var(--green); background:var(--surface); }
+    .sample-actions #watch-history { background:var(--green); border-color:transparent; color:#fff; }
+    [data-theme=dark] .sample-actions #watch-history { color:#081b12; }
+    .sample-actions #watch-history:hover:not(:disabled) { background:var(--green-2); }
     .local-main { display:flex; flex:1; min-height:0; position:relative; }
     .local-viewport { min-width:0; }
     .local-history button[aria-expanded=true] { color:var(--mint)!important; border-color:#43785a!important; }
@@ -643,11 +684,6 @@
       .action-journal { position:absolute; inset:0 0 0 auto; z-index:2; width:min(315px,100%); box-shadow:-8px 0 28px #0003; }
     }
 
-    .history-invite strong, .history-invite small { display:block; line-height:1.45; }
-    .history-invite strong { font-size: .99rem; letter-spacing:-.02em; }
-    .history-invite small { color:#3e6657; font-weight:450; font-size:.83rem; }
-    .history-invite > b { margin-left:auto; font-size:1.4rem; }
-    .history-invite svg { flex:none; }
     .local-surface { display:flex; flex:1; min-height:0; flex-direction:column; background:var(--deck-surface); container-type:inline-size; }
     .local-viewport { position:relative; flex:1; min-height:0; }
     .local-viewport iframe { position:absolute; inset:0; border:0; width:100%; height:100%; background:var(--paper); }
@@ -770,24 +806,32 @@
       .local-history button { min-height:32px; flex:1; }
     }
     [data-theme-toggle] {padding:.37rem .68rem;background:var(--surface);border:1px solid var(--line-strong);font-size:.84rem;white-space:nowrap}
-    [data-theme=dark] .history-invite {background:#153929;color:#bef5d9;border-color:#37674d;box-shadow:none}
-    [data-theme=dark] .history-invite small {color:#b4d2bf}
-    [data-theme=dark] .sample-actions button {color:#daf6e7;background:#193627;border-color:#4b8668}
-    [data-theme=dark] .sample-actions #watch-history {background:#94e9b6;color:#10271d}
-    .gui-showcase {margin:16px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
-    .gui-showcase button[hidden] {display:none}
-    .scene-grid {margin:12px 0 18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr));gap:10px}
-    .scene-grid button {display:grid;grid-template-columns:auto 1fr;column-gap:10px;row-gap:3px;align-content:start;padding:12px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
+    .gui-intro {display:flex;align-items:center;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap}
+    .gui-intro-copy {display:flex;align-items:baseline;gap:.35rem .9rem;flex-wrap:wrap}
+    .gui-intro h3 {margin:0;font-size:1.05rem;font-weight:760;letter-spacing:-.02em;color:var(--ink)}
+    .gui-intro span {font-size:.88rem;color:var(--muted)}
+    .peer-tools {display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+    .peer-tool {display:inline-flex;align-items:center;gap:.35rem;padding:.34rem .72rem;border-radius:9px;background:var(--surface);border:1px solid var(--line-strong);color:var(--ink);font:640 .8rem/1.2 var(--sans);text-decoration:none}
+    .peer-tool:hover:not(:disabled) {border-color:var(--green);color:var(--green)}
+    .featured-row {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:12px}
+    .spotlight-card {display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto 1fr auto;column-gap:14px;row-gap:5px;padding:16px 18px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:16px;color:var(--ink);font:inherit}
+    .spotlight-card[hidden] {display:none}
+    .spotlight-card .app-icon {grid-row:span 3;width:40px;height:40px;--s:40px}
+    .spotlight-card strong {font-size:15.5px;font-weight:740;letter-spacing:-.015em;line-height:1.3;color:var(--ink)}
+    .spotlight-card small {font-size:13px;line-height:1.48;color:var(--muted)}
+    .spotlight-card.spotlight-coop {border-color:color-mix(in srgb,var(--accent) 45%,var(--line));cursor:pointer}
+    .spotlight-card.spotlight-coop:hover,.spotlight-card.spotlight-coop:focus-visible {border-color:var(--accent);box-shadow:0 8px 20px -10px rgba(15,28,22,.32);transform:translateY(-1px)}
+    .spotlight-card.spotlight-coop[aria-busy=true] {opacity:.65;cursor:progress}
+    .spotlight-card.history-invite {border-color:color-mix(in srgb,var(--green) 40%,var(--line))}
+    .spotlight-cta {display:inline-flex;align-items:center;gap:.35rem;width:fit-content;margin-top:.35rem;padding:.42rem .78rem;border-radius:9px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);color:var(--accent);font-size:.82rem;font-weight:680}
+    .scene-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+    .scene-grid button {display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:12px;row-gap:4px;align-content:start;padding:14px 16px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
     .scene-grid button[hidden] {display:none}
-    .scene-grid button:hover, .scene-grid button:focus-visible {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
+    .scene-grid button:hover:not(:disabled),.scene-grid button:focus-visible {border-color:var(--green);box-shadow:0 8px 18px -10px rgba(15,28,22,.28);transform:translateY(-1px)}
     .scene-grid button[aria-busy=true] {opacity:.65;cursor:progress}
-    .scene-grid .app-icon {grid-row:span 2;width:34px;height:34px}
-    .scene-grid strong {font-size:14px}
-    .scene-grid small {font-size:12.5px;line-height:1.4;color:var(--muted)}
-    .scene-grid .scene-headline {grid-column:1/-1;border-color:var(--accent);padding:16px}
-    .scene-grid .scene-headline strong {font-size:17px}
-    .scene-grid .scene-headline small {font-size:13.5px;color:var(--ink)}
-    .scene-grid .scene-headline .app-icon {width:44px;height:44px}
+    .scene-grid .app-icon {grid-row:span 2;width:36px;height:36px;--s:36px}
+    .scene-grid strong {font-size:14.5px;font-weight:700;letter-spacing:-.01em;line-height:1.3;color:var(--ink)}
+    .scene-grid small {font-size:12.5px;line-height:1.45;color:var(--muted)}
     .invite-dialog {width:min(26rem,calc(100vw - 32px));padding:18px;border:1px solid var(--deck-line-strong);border-radius:14px;background:var(--deck-surface);color:var(--deck-ink);font:13px/1.45 var(--sans)}
     .invite-dialog::backdrop {background:#0b142080}
     .invite-dialog h2 {margin:0 0 6px;font-size:15px}
@@ -798,15 +842,8 @@
     .invite-qr svg {background:#fff;padding:8px;border-radius:8px}
     .invite-qr:empty {display:none}
     .invite-actions {display:flex;justify-content:flex-end;margin-top:12px}
-    .gui-showcase button {display:grid;gap:4px;padding:8px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;cursor:pointer}
-    .gui-showcase button:hover {border-color:var(--accent);box-shadow:0 6px 16px #1329421c}
-    .gui-showcase svg {width:100%;height:auto;border-radius:8px;margin-bottom:4px}
-    .gui-showcase strong {font-size:14px;padding-inline:4px}
-    .gui-showcase small {font:11px/1.45 var(--mono);color:var(--muted);padding:0 4px 3px}
-    .gui-intro {display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
-    .gui-intro span {font-size:14px;color:var(--muted)}
-    @media(max-width:850px){.gui-showcase {grid-template-columns:repeat(3,minmax(0,1fr))}}
-    @media(max-width:520px){.gui-showcase {grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:860px){.scene-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:540px){.scene-grid {grid-template-columns:minmax(0,1fr)}}
     @media(max-width:620px) {
       .brand-art {max-width:290px}
     }
@@ -880,6 +917,7 @@
     #topbar .sb-icon { padding: 0 7px; position: relative; color: var(--deck-muted); }
     #topbar .sb-icon:hover:not(:disabled) { color: var(--deck-ink); }
     .sb-icon svg { width: 16px; height: 16px; }
+    #topbar #sb-browser-work svg { width: 14px; height: 14px; color: var(--mint); flex: none; }
     .sb-icon b { font: 650 11px var(--sans); color: var(--deck-muted); }
     .sb-clock { font: 650 12.5px var(--sans); font-variant-numeric: tabular-nums; padding: 0 6px 0 8px; color: var(--deck-ink); }
 
@@ -1038,10 +1076,16 @@
       animation: wm-in .22s cubic-bezier(.2, .8, .2, 1);
     }
     body:has(#welcome:not([hidden])) .desk-widget { visibility: hidden; }
+    body:has(#welcome:not([hidden])) #shell-layout::after {
+      content: ""; position: absolute; inset: 0; z-index: 35; pointer-events: none;
+      background: color-mix(in srgb, var(--wall-color) 42%, rgba(0, 0, 0, .35));
+      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+    }
     .welcome-bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 12px; flex: none; background: var(--deck-surface); border-bottom: 1px solid var(--deck-line); }
     .welcome-bar .app-icon { --s: 22px; }
     .welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-ink); }
-    .welcome-enter { flex: none; padding: 6px 12px; border: 0; border-radius: 8px; background: var(--mint); color: #0a2017; font-weight: 650; cursor: pointer; }
+    .welcome-enter { flex: none; padding: 6px 12px; border: 1px solid var(--deck-line-strong); border-radius: 8px; background: var(--deck-surface-2); color: var(--deck-ink); font-weight: 650; cursor: pointer; }
+    .welcome-enter:hover:not(:disabled) { border-color: var(--mint); background: var(--deck-hover); }
     .welcome-nav { display: flex; gap: 2px; margin-left: auto; }
     .welcome-nav a { padding: 5px 10px; border-radius: 8px; color: var(--deck-muted); font-size: 13px; font-weight: 600; text-decoration: none; }
     .welcome-nav a:hover { background: var(--hover); color: var(--deck-ink); }
@@ -1050,7 +1094,7 @@
     .welcome-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-behavior: smooth; }
     .welcome-scroll .page-wrap { padding-top: clamp(1rem, 2.4vw, 1.6rem); }
     .welcome-scroll :is(#featured-apps, .crdt-section, #chronolog-crdt) { scroll-margin-top: 1rem; }
-    #featured-apps { margin-bottom: 1.6rem; }
+    #featured-apps { margin: 1.75rem 0 2rem; display: grid; gap: 1rem; }
 
     /* Taskbar */
     #taskbar {
@@ -1713,7 +1757,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-open-welcome><span class="app-icon" data-icon="home"></span><span>Welcome</span></button>
               <button type="button" class="desk-icon" data-launch="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span>Terminal</span></button>
               <button type="button" class="desk-icon" data-launch="open-files"><span class="app-icon" data-icon="folder"></span><span>Files</span></button>
+              <button type="button" class="desk-icon" data-launch="open-notebook"><span class="app-icon" data-icon="chart"></span><span>Notebook</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
+              <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Freedoom</span></button>
               <button type="button" class="desk-icon" data-launch="open-excalidraw"><span class="app-icon" data-icon="whiteboard"></span><span>Excalidraw</span></button>
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
@@ -1825,52 +1871,73 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <section class="project-hero">
                 <div class="tour-hero">
                   <div class="hero-copy">
-                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>A computer that runs in everyone’s browser</span>
-                    <h2>Share a running computer. Rewind it. Fork it.</h2>
-                    <p class="tour-lead">Everyone on this page uses the same machine: its terminals, files and apps. Go back to any saved step, or split a running program in two and give each copy a different answer. Each browser runs the programs itself. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Peer-to-peer · Eventually consistent · WebAssembly</span>
+                    <h2>A P2P shared UNIX runtime on Wasm.</h2>
+                    <p class="tour-lead">An eventually consistent, peer-to-peer UNIX runtime running directly on WebAssembly—no central server. Everyone on this page shares the same live machine: its POSIX terminals, files and apps. Each browser executes programs locally, merges signed history as a CRDT, and can rewind or fork any running process. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
                       <button type="button" id="launch-demo" class="btn-hero-primary">Fork a running program</button>
-                      <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec">Ask Pi</button>
+                      <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec" title="Open Pi, the coding agent running inside this shared Wasm sandbox">Ask Pi</button>
                       <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair your coding agent</button>
-                    </div>
-                    <div class="history-invite">
-                      <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
-                        <g fill="#22694e"><rect x="1" y="1" width="18" height="18" rx="4"/><rect x="22" y="1" width="18" height="18" rx="4"/><rect x="1" y="22" width="18" height="18" rx="4"/></g>
-                        <path d="M37 24v4c0 5-3 7-7 7h-5m5-5-5 5 5 5" stroke="#cf5327" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-                        <g fill="#fffdf8" font-size="12" font-weight="700" text-anchor="middle"><text x="10" y="14">1</text><text x="31" y="14">2</text><text x="10" y="35">3</text></g>
-                      </svg>
-                      <div><strong>Rewind a puzzle</strong>
-                        <small>Fifteen opens with three moves already made. Pick an earlier move, choose Fork and play on. The original board stays as it was.</small>
-                        <div class="sample-actions">
-                          <button type="button" id="watch-history" disabled>▶ Watch a replay</button>
-                          <button type="button" id="try-history" disabled>Rewind it yourself →</button>
-                        </div>
-                      </div>
                     </div>
                   </div>
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
                 </div>
               </section>
-<section id="featured-apps" aria-label="Things to try">
-      <div class="gui-intro"><strong>Things to try</strong><span>New windows are shared with everyone on this page. Choose Private on the desktop to keep one to yourself.</span></div>
-      <div class="scene-grid">
-        <button type="button" id="scene-fork" data-scene="fork" hidden><span class="app-icon" data-icon="remix"></span><strong>Fork a running program</strong><small>A test run stops to ask for a format. Fork it and answer csv in one copy and json in the other.</small></button>
-        <button type="button" id="scene-freedoom" class="scene-headline" data-scene="freedoom" hidden><span class="app-icon" data-icon="target"></span><strong>Play a multiplayer Doom clone</strong><small>Freedoom: up to 4 players in real time, no server, every browser runs the game. Start one, choose Invite and send the link.</small></button>
-        <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong>Excalidraw</strong><small>Sketch a diagram while a friend draws on the same board.</small></button>
-        <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong>Chess</strong><small>Play Stockfish. Rewind a bad move and try another line.</small></button>
-        <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong>Game of Life</strong><small>Paint cells with friends and watch them grow. Rewind to any moment and take over from there.</small></button>
-        <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong>Terminal</strong><small>Edit a file with nano, then run it with python. Everyone here sees the output.</small></button>
-      </div>
-      <div class="gui-intro"><strong>More apps</strong></div>
-      <div class="gui-showcase">
-        <button disabled data-picker="puzzles"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="#f6c453"><path d="M52 10h18v18H52zM72 10h18v18H72zM92 10h18v18H92zM52 30h18v18H52zM92 30h18v18H92zM112 30h18v18h-18zM52 50h18v18H52zM72 50h18v18H72zM112 50h18v18h-18z"/></g><g fill="var(--deck-bg)" font-family="monospace" font-size="11" text-anchor="middle"><text x="61" y="23">1</text><text x="81" y="23">2</text><text x="101" y="23">3</text><text x="61" y="43">5</text><text x="101" y="43">7</text><text x="121" y="43">8</text><text x="61" y="63">9</text><text x="81" y="63">10</text><text x="121" y="63">12</text></g>
-        </svg><strong>Puzzles</strong><small>40 logic games</small></button>
-        <button disabled data-studio="nethack"><svg aria-hidden="true" viewBox="0 0 180 84">
-          <path fill="var(--deck-bg)" d="M0 0H180V84H0Z"/><g fill="var(--mint)" font-family="monospace" font-size="13"><text x="25" y="23">┌────────┐</text><text x="25" y="37">│...<tspan fill="var(--accent)">@</tspan>....│</text><text x="25" y="51">│....<tspan fill="var(--deck-ink)">d</tspan>...+#######</text><text x="25" y="65">└────────┘</text></g>
-        </svg><strong>NetHack</strong><small>Explore a dungeon</small></button>
-      </div>
-    </section>
+              <section class="proof-strip" aria-label="Core architecture">
+                <div class="proof-item">
+                  <span class="proof-num">01 · Native Wasm POSIX</span>
+                  <strong>Zero cloud VM</strong>
+                  <p>Shell, Python, SQLite, Git and Wasm apps run locally in every browser—plus deterministic RISC-V &amp; ARM64 Linux when needed.</p>
+                </div>
+                <div class="proof-item">
+                  <span class="proof-num">02 · O(1) Rewind &amp; Fork</span>
+                  <strong>4 KiB Merkle checkpoints</strong>
+                  <p>Interactive processes snapshot Asyncify stacks and memory pages by hash, so rewinding or splitting a live program shares unchanged pages.</p>
+                </div>
+                <div class="proof-item">
+                  <span class="proof-num">03 · Verifiable P2P CRDT</span>
+                  <strong>Signed, replayable history</strong>
+                  <p>Peers merge signed operations without a central server, converge deterministically, and inspect what their browser verified locally.</p>
+                </div>
+              </section>
+              <section id="featured-apps" aria-label="Things to try">
+                <div class="gui-intro">
+                  <div class="gui-intro-copy">
+                    <h3>Things to try</h3>
+                    <span id="welcome-scope">Choose Shared or Private on the desktop to decide who can see new windows.</span>
+                  </div>
+                  <div class="peer-tools" aria-label="Test with another peer">
+                    <a id="welcome-second-tab" class="peer-tool" href="./" target="_blank" rel="noopener">Open 2nd peer tab ↗</a>
+                    <button type="button" id="welcome-copy-link" class="peer-tool" data-stay-welcome>Copy invite link</button>
+                  </div>
+                </div>
+                <div class="featured-row">
+                  <button type="button" id="scene-freedoom" class="spotlight-card spotlight-coop" data-scene="freedoom" hidden>
+                    <span class="app-icon" data-icon="target"></span>
+                    <strong>Play a multiplayer Doom clone</strong>
+                    <small>Freedoom: up to 4 players in real time, no server—every browser runs the game. Start one, choose Invite and send the link.</small>
+                    <span class="spotlight-cta">Start co-op →</span>
+                  </button>
+                  <div class="spotlight-card history-invite">
+                    <span class="app-icon" data-icon="fifteen"></span>
+                    <strong>Rewind a puzzle</strong>
+                    <small>Fifteen opens with three moves already made. Pick an earlier move, choose Fork and play on. The original board stays as it was.</small>
+                    <div class="sample-actions">
+                      <button type="button" id="watch-history" disabled>▶ Watch a replay</button>
+                      <button type="button" id="try-history" disabled>Rewind it yourself →</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="scene-grid">
+                  <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong>UNIX Terminal</strong><small>Run python, sqlite3, git, nano and rg on the shared filesystem. Rewind or fork any process.</small></button>
+                  <button type="button" id="scene-notebook" data-scene="notebook" hidden><span class="app-icon" data-icon="chart"></span><strong>Python Notebook</strong><small>Run Python cells in a live Wasm kernel. Share outputs, rewind cells or fork a run.</small></button>
+                  <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong>Excalidraw</strong><small>Sketch a diagram while a friend draws on the same board.</small></button>
+                  <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong>Chess</strong><small>Play Stockfish. Rewind a bad move and try another line.</small></button>
+                  <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong>Game of Life</strong><small>Paint cells with friends and watch them grow. Rewind to any moment and take over from there.</small></button>
+                  <button type="button" disabled data-picker="puzzles"><span class="app-icon" data-icon="puzzle"></span><strong>Puzzles</strong><small>40 logic games compiled to Wasm. Rewind any move or fork a board.</small></button>
+                  <button type="button" disabled data-studio="nethack"><span class="app-icon" data-icon="dungeon"></span><strong>NetHack</strong><small>Explore a classic ASCII dungeon and rewind or fork at any turn.</small></button>
+                </div>
+              </section>
                 </div>
 <section id="chronolog-crdt" class="crdt-section" aria-labelledby="crdt-heading">
     <div class="crdt-card">
@@ -1886,12 +1953,15 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <h3 id="crdt-heading">Two answers to one prompt</h3>
           <p>Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
           <p>You share a terminal, so the program only expects one answer. Fork the program while it waits to make a second copy of the running process. Both copies already have the test results in memory.</p>
-          <p>To try it, choose <strong>Fork a running program</strong> at the top of this page. When the question appears, choose <strong>Fork</strong> on the terminal window. The original keeps running.</p>
+          <p>When the question appears, choose <strong>Fork</strong> on the terminal window—each copy answers independently while the original keeps running.</p>
+          <button type="button" id="scene-fork" class="btn-inline-try" data-scene="fork" hidden>▶ Try the fork demo now</button>
         </div>
-        <fieldset class="process-story">
-          <legend>Example · Test report</legend>
-          <label><input type="radio" name="process-path" value="race" checked> One process</label>
-          <label><input type="radio" name="process-path" value="fork"> Fork at the prompt</label>
+        <div class="process-story" role="radiogroup" aria-labelledby="process-story-title">
+          <strong id="process-story-title">Example · Test report</strong>
+          <div class="process-toggle">
+            <label><input type="radio" name="process-path" value="race" checked> One process</label>
+            <label><input type="radio" name="process-path" value="fork"> Fork at the prompt</label>
+          </div>
           <div class="process-outcome" aria-live="polite">
             <div class="process-origin">48 passed · 2 failed<br>Output format [csv/json]?</div>
             <div class="process-paths">
@@ -1901,7 +1971,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <p class="one-path">Your answer comes first in the shared history. Both of you see CSV. The program has moved on, so the agent’s reply can’t accidentally answer the next prompt.</p>
             <p class="two-paths">Each copy reads one answer from the same starting point. Your terminal prints CSV. The agent’s copy prints JSON from the same 50 test results.</p>
           </div>
-        </fieldset>
+        </div>
       </div>
 
       <section id="process-reducer" class="explain-block" aria-labelledby="reducer-heading">
@@ -1925,6 +1995,31 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <p class="two-paths">The branches share the test results. Each has its own next step.</p>
           </div>
         </div>
+        <figure class="arch-diagram">
+          <figcaption>Architecture · How peers share one running machine</figcaption>
+          <div class="arch-flow">
+            <div class="arch-node">
+              <span class="arch-kicker">Browser A (your tab)</span>
+              <strong>Wasm POSIX Runtime</strong>
+              <span>Shell · Python · SQLite · Git · Apps</span>
+              <div class="arch-sub"><code>Asyncify + 4 KiB CAS Pages</code><small>Local execution &amp; verification</small></div>
+            </div>
+            <span class="arch-link" aria-hidden="true"><svg viewBox="0 0 36 22"><path d="M2 7h30m-6-5 6 5-6 5M34 15H4m6-5-6 5 6 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div class="arch-node arch-hub">
+              <span class="arch-kicker">Chronolog CRDT Log</span>
+              <strong>Signed History · No VM</strong>
+              <span>Operations · Checkpoints · Files</span>
+              <div class="arch-sub"><code>P2P Sync &amp; Tendriller Relay</code><small>Eventually consistent · Forkable</small></div>
+            </div>
+            <span class="arch-link" aria-hidden="true"><svg viewBox="0 0 36 22"><path d="M2 7h30m-6-5 6 5-6 5M34 15H4m6-5-6 5 6 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div class="arch-node">
+              <span class="arch-kicker">Browser B &amp; Agents</span>
+              <strong>Peers &amp; Coding Agents</strong>
+              <span>2nd Tab · Friends · Claude / Codex</span>
+              <div class="arch-sub"><code>Deterministic Replay</code><small>Same state · Independent forks</small></div>
+            </div>
+          </div>
+        </figure>
         <ol class="reducer-steps">
           <li><h4>Capture the running program</h4>
             <p>The shell and other UNIX tools compile to WebAssembly. Chronolog OS supplies the POSIX environment they expect, including files and standard input. For interactive programs, a compiler pass called Asyncify makes the call stack saveable. At a pause, the runtime saves the stack and references memory in 4 KiB pages by hash. Forks share unchanged pages.</p></li>
@@ -1965,12 +2060,15 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <div class="crdt-head">
           <h3>Building the tools</h3>
           <p>The project uses Nix to pin the sources and compilers for UNIX tools. Here’s how to build <code>cmark</code>, a Markdown parser, on a development machine.</p>
-          <pre>$ nix build .#wasi.cmark</pre>
+          <div class="nix-cmd">
+            <pre>$ nix build .#wasi.cmark</pre>
+            <button type="button" class="copy-cmd-btn" data-copy-cmd="nix build .#wasi.cmark" data-stay-welcome>Copy</button>
+          </div>
           <p>A build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
         </div>
         <div class="crdt-head">
           <h3>Running the shared computer</h3>
-          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows.</p>
+          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows—open <strong>Verified locally</strong> in the top bar anytime to inspect what your browser downloaded, ran and checked.</p>
           <p>Thanks to <a class="inline-anchor" href="https://github.com/pithings/unkernel">Unkernel</a> for showing how to run a Linux kernel compiled to WebAssembly in a browser. Chronolog OS focuses on sharing and replaying processes. Most tools run directly as WebAssembly. For Linux compatibility, it also emulates RISC-V and ARM64 machines.</p>
         </div>
       </section>
