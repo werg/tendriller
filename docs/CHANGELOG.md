@@ -28,13 +28,13 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 <a id="2026-12-16-team-release-setup"></a>
 
-### 2026-12-16 · [Feature] Guided setup for team releases
+### 2026-12-16 · [Feature] Manage releases in Team Home
 
 Core `0.3.0-rc.17` · Slug `2026-12-16-team-release-setup` · Changelog only
 
-Team Home can open an owner setup tool for Tendriller, Chronolog and Chronolog OS. One passkey covers all three release histories.
+Team owners can enable, pause and review automated releases of Tendriller, Chronolog and Chronolog OS.
 
-The setup tool checks repository access, saves recovery files on the owner device and configures GitHub Actions after confirmation. A separate team service hosts the logs and confirms source changes. Setup alone publishes no releases.
+Tendriller manages signing and recovery on the server. Each workflow presents evidence from protected main. Staging and production use the same verified files.
 
 Reference: [/docs/RELEASE_ADMINISTRATION.md](https://tendriller.dev/docs/RELEASE_ADMINISTRATION.md)
 

@@ -1,3 +1,4 @@
+import { manageReleases } from './team-releases';
 /**
  * First-class Teams, Team Home Tendrils, Team Directory Routes (`/@<team>/<path>`),
  * and Canonical Official Template Directory (`/templates/<name>`).
@@ -962,6 +963,13 @@ export async function dispatchTeamsAction(env: Env, req: Request, sub: string, a
     return json({ team: created }, 201, HEADERS);
   }
 
+  const releases = /^teams\/([a-z0-9][a-z0-9-]{1,39})\/releases$/.exec(sub);
+  if (releases) {
+    const { team } = await requireTeamRole(env, releases[1]!, accountId, ['owner']);
+    if (m === 'POST' && req.headers.get('origin') !== new URL(req.url).origin && !req.url.startsWith('https://tendril.internal/'))
+      throw new HttpError(403,'bad_origin');
+    return manageReleases(env, team.id, accountId, req);
+  }
   const detailMatch = /^teams\/([a-z0-9][a-z0-9-]{1,39})$/u.exec(sub);
   if (detailMatch && m === 'GET') {
     const detail = await getTeamDetail(env, accountId, detailMatch[1]!);

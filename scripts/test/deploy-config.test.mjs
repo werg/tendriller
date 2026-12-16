@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { releasePins } from '../release-pins.mjs';
 import { deployConfigPath, writeDeployConfig } from '../deploy-config.mjs';
 import { assetRouting } from '../deployment-defaults.mjs';
 import { deploymentConfig } from '../provision.mjs';
@@ -121,4 +122,12 @@ test('a credential renewal must keep the build the host reports: a version witho
   await assert.rejects(confirmBuildIdentityKept('https://host.test', before, { fetch: host([build, { ...build, sourceCommit: null, compositionId: null }]), ...quick }),
     error => error.code === 'BUILD_IDENTITY_CHANGED' && error.after.sourceCommit === null);
   await assert.rejects(readBuildIdentity('https://host.test', { fetch: async () => new Response('', { status: 503 }) }), /answered 503/);
+});
+
+test('Team Home public configuration selects the distinct signed host channel', () => {
+  const base = 'https://tendriller.dev/team/releases/aaaaaaaaaaaa';
+  const pins = { tendriller:'1'.repeat(64), chronolog:'2'.repeat(64), 'chronolog-os':'3'.repeat(64) };
+  assert.deepEqual(releasePins(JSON.stringify({base,pins})).sources.host, {logId:pins.tendriller,logUrl:base+'/_tendril/log'});
+  assert.throws(() => releasePins(JSON.stringify({base,pins:{...pins,chronolog:pins.tendriller}})),/RELEASE_CHANNELS/);
+  assert.throws(() => releasePins(JSON.stringify({base:base.replace('.dev','.example'),pins})),/RELEASE_CHANNELS/);
 });

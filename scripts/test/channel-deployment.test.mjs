@@ -69,7 +69,7 @@ test('Chronolog package review binds all npm archives without a Home or host bui
 });
 
 test('three signed server logs advance the identical package and host set through both streams', async () => {
-  const { verifyPair, authorizeNpm } = await import('../paired-release.mjs');
+  const { verifyPair } = await import('../paired-release.mjs');
   const { osNames, osCatalog, osEntry, verifyOS } = await import('../os-release.mjs');
   const host = await releaseChannelFixture(), packages = await releaseChannelFixture(), os = await releaseChannelFixture();
   const archives = osNames.map((name, i) => ({ name, version: '0.' + i + '.0', integrity: 'sha512-' + 'A'.repeat(86) + '==' }));
@@ -94,7 +94,7 @@ test('three signed server logs advance the identical package and host set throug
     await publish(host, bytes, stream);
     await publish(packages, JSON.stringify(npm), stream);
   }
-  const { pair } = await verifyPair(bytes, 'staging', pins, { fetcher, npm });
+  const { pair } = await verifyPair(bytes, 'staging', pins, { fetcher, revision:1 });
   await assert.rejects(verifyPair(bytes, 'staging', { ...pins, os: pins.host }, { fetcher }), /distinct OS/);
   const updated = archives.map((item, i) => i === 1 ? { ...item, version: '0.1.1' } : item);
   await assert.rejects(verifyOS(updated, osPin, { fetcher }), /OS package set/);
@@ -104,21 +104,14 @@ test('three signed server logs advance the identical package and host set throug
   let corrupt = false;
   const registry = (url, init) => String(url).startsWith('https://registry.npmjs.org/') ?
     new Response(corrupt ? 'changed' : url.includes('/peer-session/') ? 'session' : 'other') : fetcher(url, init);
-  const promote = expected => verifyPair(bytes, 'production', pins, { fetcher: registry, expected });
+  const promote = expected => verifyPair(bytes, 'production', pins, { fetcher: registry, expected, revision:1 });
   assert.equal((await promote(pair)).pair, pair);
   corrupt = true;
   await assert.rejects(promote(pair), /Registry mismatch/);
   corrupt = false;
-  const status = { serviceOrigin: 'https://staging.tendriller.dev', build: { sourceCommit: commit,
-    compositionId: 'd'.repeat(64), runtimeId: 'e'.repeat(64) } };
-  const server = (url, init) => url === status.serviceOrigin + '/api/readiness' ? Response.json(status) :
-    String(url).startsWith('https://github.com/') ? new Response(bytes) : fetcher(url, init);
-  assert.equal((await authorizeNpm(npm, pins, { fetcher: server })).pair, pair);
-  status.build.compositionId = 'c'.repeat(64);
-  await assert.rejects(authorizeNpm(npm, pins, { fetcher: server }), /composition mismatch/);
   await assert.rejects(promote(undefined), /differs from staging/);
   npm.artifacts[4].sha256 = 'f'.repeat(64);
-  await assert.rejects(verifyPair(bytes, 'staging', pins, { fetcher, npm }), /evidence differs/);
+  await assert.rejects(verifyPair(bytes, 'staging', pins, { fetcher, revision:2, expected:pair }), /differs from staging/);
   await publish(packages, JSON.stringify(npm), 'production');
   await assert.rejects(promote(pair), /differs from staging/);
   npm.artifacts[1].sha256 = 'e'.repeat(64);
@@ -128,40 +121,29 @@ test('three signed server logs advance the identical package and host set throug
   await assert.rejects(verifyOS(archives, osPin, { fetcher }), /revoked/);
 });
 
-test('the paired jobs can finish in either order without retrying corrupt package bytes', async () => {
-  const { awaitPublication } = await import('../paired-release.mjs');
-  for (const [stream, message] of [['production', 'Package not yet published: pack'],
-    ['npm', 'Staging still serves another Chronolog revision']]) {
-    let calls = 0;
-    const run = () => { if (!calls++) throw Error(message); return 'verified'; };
-    assert.equal(await awaitPublication(stream, run, { attempts: 2, pause: async () => {} }), 'verified');
-    assert.equal(calls, 2);
-  }
-  await assert.rejects(awaitPublication('production', () => { throw Error('Registry mismatch for pack'); },
-    { attempts: 2, pause: assert.fail }), /Registry mismatch/);
-});
-
-test('only qualified main jobs execute delegated releases and the independent check precedes migration', async () => {
+test('only qualified main jobs submit hosted releases and the independent check precedes migration', async () => {
   const { readFile } = await import('node:fs/promises');
   const workflow = await readFile(new URL('../../.github/workflows/service.yml', import.meta.url), 'utf8');
-  for (const [stream, command] of [['staging', 'stage-tendriller'], ['production', 'promote']]) {
+  for (const [stream, command] of [['staging', 'stage-host'], ['production', 'approve-host']]) {
     const job = workflow.split('\n  ' + stream + ':\n')[1].split(/\n  [a-z_-]+:\n/u)[0];
     assert.match(job, /github.ref == 'refs\/heads\/main'/u);
     assert.ok(job.includes('environment: ' + stream));
-    const steps = ['node scripts/check-deployment-artifacts.mjs', "steps.current.outputs.current == 'true' && vars.RELEASE_MODE == 'owner-ci'",
-      'node scripts/owner-release.mjs ' + command, 'node scripts/paired-release.mjs ' + stream, 'npx wrangler d1 migrations apply'];
+    assert.match(job,/id-token: write/);
+    assert.doesNotMatch(job,/RELEASE_EXECUTOR/);
+    const steps = ['node scripts/check-deployment-artifacts.mjs',
+      'node scripts/hosted-release.mjs ' + command, 'npx wrangler d1 migrations apply'];
     const positions = steps.map(step => job.indexOf(step));
     assert.ok(positions.every((p, i) => p > (i ? positions[i - 1] : -1)), stream + ' job order');
     if (stream === 'staging') assert.doesNotMatch(job, /CHRONOLOG_RELEASE_EXECUTOR/u);
     else {
       assert.match(job, /needs: .*staging_acceptance.*staging_mcp_qualification/u);
-      assert.equal(job.match(/needs\.staging\.outputs\.pair/gu)?.length, 2);
+      assert.equal(job.match(/needs\.staging\.outputs\.plan/gu)?.length, 2);
     }
   }
 });
 
 test('the OS catalog pins every archive, rejects a missing package and preserves package versions', async t => {
-  const { buildOSCatalog, osNames, osBytes, osEntry, historicalOSRow } = await import('../os-release.mjs');
+  const { buildOSCatalog, osNames, osBytes, osEntry } = await import('../os-release.mjs');
   const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
   const { execFileSync } = await import('node:child_process');
   const { tmpdir } = await import('node:os');
@@ -182,8 +164,53 @@ test('the OS catalog pins every archive, rejects a missing package and preserves
   const [entry] = releaseEntries(osBytes(initial));
   assert.equal(entry.sha256, createHash('sha256').update(osBytes(initial)).digest('hex'));
   assert.throws(() => releaseEntries(osBytes(initial) + ' '), /canonical/);
-  assert.equal(historicalOSRow(entry.key, entry, 'b'.repeat(40)), true);
-  assert.equal(historicalOSRow(entry.key, entry, commit), false);
   await pack(osNames[3], '0.3.0', 'changed');
   assert.notEqual(osEntry(buildOSCatalog(dir, commit)).key, entry.key);
+});
+
+test('first deployment, retry, registry confirmation, host-only upgrade and owner intervention', async () => {
+  const { initial, advance } = await import('../../contract/release-plan.mjs');
+  const { osNames, osBytes, osCatalog, packages, nameOf } = await import('../../contract/release-manifest.mjs');
+  const archives = osNames.map(name => ({ name, version:'1.0.0', integrity:'sha512-'+'A'.repeat(86)+'==' }));
+  const os = osBytes(osCatalog(archives,'b'.repeat(40)));
+  const npm = JSON.stringify({format:'chronolog-npm-release/v1',source_commit:'c'.repeat(40),version:'1.0.0',
+    artifacts:packages.map(id => ({name:nameOf(id),sha256:'1'.repeat(64)}))});
+  const host = JSON.stringify({...JSON.parse(manifest),os:{archives},chronolog:{source:'c'.repeat(40),packSha256:'1'.repeat(64)}});
+  let state = initial();
+  const pins = {chronolog:'a',tendriller:'b','chronolog-os':'c'};
+  function step(action,text,plan,observed) {
+    const event = {action,text,plan,observed,revision:1,sha:JSON.parse(text).source_commit,run:'2',attempt:1,at:1};
+    const result = advance(state,event,pins);
+    state = result.state;
+    return result;
+  }
+  assert.throws(() => step('stage-host',host),/Matching/);
+  const catalog = step('stage-os',os).id;
+  assert.throws(() => step('promote-os',os,'wrong'),/digest/);
+  step('promote-os',os,catalog);
+  const pkg = step('stage-chronolog',npm).id;
+  assert.throws(() => step('record-chronolog',npm,pkg),/not authorized/);
+  const plan = step('stage-host',host).id;
+  assert.equal(step('stage-host',host).id,plan);
+  assert.throws(() => step('stage-host',host+' '),/Different bytes/);
+  assert.throws(() => step('approve-host',host,'other'),/Plan changed/);
+  assert.equal(step('approve-host',host,plan).writes.length,1);
+  assert.deepEqual(step('approve-host',host,plan).writes,[]);
+  assert.throws(() => step('deploy-host',host,plan),/Registry/);
+  step('record-chronolog',npm,pkg);
+  step('deploy-host',host,plan);
+  assert.throws(() => step('observe-host',host,plan,'different'),/not observed/);
+  step('observe-host',host,plan,commit);
+  assert.equal(state.live,plan);
+  step('stage-chronolog',npm.replace('1.0.0','1.1.0').replace('c'.repeat(40),'e'.repeat(40)));
+  const next = host.replaceAll(commit,'d'.repeat(40));
+  const upgrade = step('stage-host',next).id;
+  assert.notEqual(upgrade,plan);
+  assert.deepEqual(step('approve-host',next,upgrade).writes,[]);
+  state.enabled = false;
+  assert.throws(() => step('deploy-host',next,upgrade),/Inactive/);
+  state.enabled = true;
+  state.revoked[catalog] = true;
+  assert.throws(() => step('deploy-host',next,upgrade),/Plan changed/);
+  assert.equal(state.live,plan);
 });

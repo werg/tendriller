@@ -71,8 +71,10 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   execFileSync('git', ['-c', 'user.name=Composition test', '-c', 'user.email=test@example.test', 'commit', '-qm', 'Source fixture'], { cwd: root });
   const identity = sourceIdentity(root);
   mkdirSync(join(root, 'server/public/_tendril/home-bundle'), { recursive: true });
+  writeFileSync(join(root, 'server/public/_tendril/home-bundle/index.html'), 'Home');
   writeJson(join(root, 'server/public/_tendril/home-bundle/manifest.json'), {
-    format: 'tendriller-home-bundle/v1', sourceCommit: identity.source, version, treeRoot: 'cas:sha256-' + 'a'.repeat(64),
+    format: 'tendriller-home-bundle/v1', sourceCommit: identity.source, version, treeRoot: 'cas:sha256-2d1351d8beb559d6d93c83d3ea00385003f2899be0590f0e5eeeab9829d8c229',
+    files: [{ path: 'index.html', size: 4, sha256: digest('Home') }],
   });
   const runtime = runtimeManifest({ version, contract, assets: [], resources: [] });
   const metadata = name => ({ name, version, type: 'module', tendriller: { contract } });
@@ -343,18 +345,14 @@ test('sealing omits development runtime residue while restored-graph checks reje
   assert.deepEqual(readFileSync(join(f.root,'dist/tendriller-deployment.tgz')),archive);
   assert.equal(digest(readFileSync(join(f.root,'dist/manifest.json'))),expectedHash);
   restoreDeployment(f.root,expectedHash);verifyRestoredDeployment(f.root,expectedHash);
-  const { attestBuild } = await import('../release-console.mjs');
+  const { homeNodes } = await import('../release-home.mjs');
   const { releaseEntries } = await import('../release-channel.mjs');
-  const claims = [];
   const items = releaseEntries(readFileSync(join(f.root,'dist/manifest.json')));
-  const builderParityByKey = Object.fromEntries(items.map(item => [item.key, { agreedHash: item.sha256 ?? item.treeRoot.slice(11) }]));
-  const attest = () => attestBuild({ recordBuild: claim => claims.push(claim) }, items, { candidateId: 'candidate', builderParityByKey }, f.root);
-  await attest();
-  assert.deepEqual(claims.map(c => c.key), items.map(i => i.key));
-  claims.length = 0;
-  builderParityByKey['template/home'].agreedHash = '0'.repeat(64);
-  await assert.rejects(attest(), /Staged entries differ/);
-  assert.equal(claims.length, 0);
+  const home = items.find(row => row.key === 'template/home');
+  const folder = join(f.root,'server/public/_tendril/home-bundle');
+  const nodes = await homeNodes(home, folder);
+  assert.equal(nodes.at(-1)[0], home.treeRoot.slice(11));
+  await assert.rejects(homeNodes({ ...home, treeRoot: 'cas:sha256-' + '0'.repeat(64) },folder), /Wrong Home build/);
   mkdirSync(oldPath,{recursive:true});writeFileSync(join(oldPath,'stale.mjs'),'injected after restore');
   assert.throws(()=>verifyRestoredDeployment(f.root,expectedHash),/differ from the qualified bundle/);
   assert(manifest.artifacts.some(item=>item.role==='deployment'));

@@ -1,3 +1,4 @@
+import { releaseRoute } from './team-releases';
 import { enforcePreDoQuota } from './do-quotas';
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset } from "./runtime-assets";
@@ -643,6 +644,7 @@ async function routeInner(
       return toErrorResponse(error);
     }
   }
+  if (!onPagesDomain && path.startsWith('/team/releases/')) return releaseRoute(env, req, url);
   if (path === "/passkey/broker") return passkeyBroker(req, env);
   if (path.startsWith("/team/invite/")) {
     const inviteRes = await routeTeamInvite(req, env, url);

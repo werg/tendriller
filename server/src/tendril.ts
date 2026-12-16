@@ -1,3 +1,4 @@
+import { teamReleaseRequest, renewReleases } from './team-releases';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
 import { DO_USAGE_HEADER, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
 import { releaseAnonymousCreation } from './creation-gate';
@@ -199,6 +200,8 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async fetch(req: Request): Promise<Response> {
+    const release = /^team-releases\/([a-z2-7]{12})$/.exec(this.ctx.id.name ?? '');
+    if (release) return teamReleaseRequest(this, req, release[1]!);
     // The Worker names the page log's authority it last committed (internal: clients' x-tendril-*
     // headers are stripped): the relay reloads its copy of the log's head on a change
     noteAuthorityMark(this, req.headers.get('x-tendril-authority'));
@@ -1492,6 +1495,7 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    if (this.ctx.id.name?.startsWith('team-releases/')) return renewReleases(this);
     const finish = this.meterEvent(null);
     try { await this.runAlarm(); } finally { await this.syncSummaryChange(); finish(); }
   }

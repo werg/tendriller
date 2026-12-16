@@ -10,6 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { releasePins } from './release-pins.mjs';
 import { assetRouting, builtRuntimeId } from './deployment-defaults.mjs';
 
 export function deployConfigPath(configPath) {
@@ -66,7 +67,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const expectedIdentity = { sourceCommit: process.env.TENDRILLER_EXPECTED_SOURCE_COMMIT || undefined,
     compositionId: process.env.TENDRILLER_EXPECTED_COMPOSITION_ID || undefined };
   const channel = /^wrangler\.(staging|production)\.jsonc$/u.test(basename(process.argv[2])) ?
-    { logId: process.env.TENDRIL_RELEASE_CHANNEL_LOG_ID, logUrl: process.env.TENDRIL_RELEASE_CHANNEL_URL } : undefined;
+    releasePins(process.env.RELEASE_CHANNELS).sources.host : undefined;
   const { path, runtimeId, identity } = writeDeployConfig(process.argv[2], { expectedRuntimeId: expected, expectedIdentity, channel });
   console.log(`Wrote ${path} routing runtime ${runtimeId} statically, for source ${identity.sourceCommit} and composition ${identity.compositionId}`);
 }
