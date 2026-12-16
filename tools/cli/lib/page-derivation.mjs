@@ -28,7 +28,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
-import { isCompilerImport, noContinuationCompiler } from './no-compiler.mjs';
+import { isCompilerImport, NO_COMPILER_SOURCE, noContinuationCompiler } from './no-compiler.mjs';
 
 // Chronolog loads lazily, like every CLI library: the tools archive runs without it installed.
 let chronolog;
@@ -175,8 +175,10 @@ function vfsPlugin(files, lock) {
         const key = `${args.importer}\0${args.path}`;
         if (!Object.hasOwn(lock.resolutions, key)) return { errors: [{ text: `PAGE_RESOLUTION_MISSING:${args.importer}:${args.path}` }] };
         const target = lock.resolutions[key];
+        if (target === null && isCompilerImport(args)) return { path: args.path, namespace: 'no-compiler' };
         return target === null ? { path: args.path, external: true } : { path: target, namespace: 'vfs' };
       });
+      build.onLoad({ filter: /.*/, namespace: 'no-compiler' }, () => ({ contents: NO_COMPILER_SOURCE, loader: 'js' }));
       let loaded = 0;
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, args => {
         const bytes = files.get(args.path);
@@ -239,7 +241,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     await Promise.all([...vfs].map(async ([path, bytes]) => {
       if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
       const source = new TextDecoder().decode(bytes);
-      if (!source.includes('import(') || /\bimport\(\s*['"](?:node:|https?:|data:)/u.test(source)) return;
+      if (!source.includes('import(') || /\bimport\(\s*['"](?:node:|https?:|data:|binaryen['"])/u.test(source)) return;
       const { code } = await esbuild.transform(source, {
         format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
         legalComments: 'none', charset: 'utf8',

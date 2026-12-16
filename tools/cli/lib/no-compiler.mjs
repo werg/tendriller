@@ -6,8 +6,21 @@
 // pinned page SDK) keeps that one dynamic import out. A static import of binaryen is left alone, so
 // it still fails the build loudly.
 
-/** The error a browser or Worker bundle throws when something there asks for the compiler. */
-export const NO_COMPILER_SOURCE = "throw Object.assign(new Error('WASM_COMPILER_UNAVAILABLE: this bundle runs compiled programs and compiles none'), { code: 'WASM_COMPILER_UNAVAILABLE' });";
+/**
+ * The stub module a browser or Worker bundle loads for `import('binaryen')`.
+ *
+ * Chronolog's WASI process runner calls `await loadWasmContinuationCompiler()` (`await import('binaryen')`)
+ * eagerly before running any dynamic-main program such as CPython (`env.dlopen`), even when all
+ * needed `.so` side modules are already pre-built in the OS image. Throwing at module-evaluation
+ * time broke every browser CPython/Notebook run with `proc:wasi:run_failed` before the program
+ * executed a single instruction. Returning a throwing Proxy lets `loadWasmContinuationCompiler()`
+ * succeed for pre-built side modules while still throwing `WASM_COMPILER_UNAVAILABLE` the moment
+ * anything actually tries to invoke Binaryen.
+ */
+export const NO_COMPILER_SOURCE = [
+  "const unavailable = () => { throw Object.assign(new Error('WASM_COMPILER_UNAVAILABLE: this bundle runs compiled programs and compiles none'), { code: 'WASM_COMPILER_UNAVAILABLE' }); };",
+  "export default new Proxy(function () {}, { get(_target, prop) { if (prop === 'then') return undefined; unavailable(); }, apply: unavailable, construct: unavailable });",
+].join('\n');
 
 /** Whether an import is Chronolog's dynamic `import('binaryen')`. */
 export const isCompilerImport = args => args.kind === 'dynamic-import' && args.path === 'binaryen';

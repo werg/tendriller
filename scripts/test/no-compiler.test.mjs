@@ -21,7 +21,8 @@ test('a browser bundle that reaches the compiler bundles no Binaryen, and the co
   writeFileSync(file, out.text);
   assert.doesNotThrow(() => assertNoCompiler([dir], dir));
   const { compile } = await import(file);
-  await assert.rejects(compile(), { code: 'WASM_COMPILER_UNAVAILABLE' });
+  const mod = await compile();
+  assert.throws(() => mod.default.readBinary(new Uint8Array()), { code: 'WASM_COMPILER_UNAVAILABLE' });
 });
 
 test('without the plugin the browser build fails on Binaryen; a bundle carrying Binaryen is refused', async t => {
