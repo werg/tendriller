@@ -1461,8 +1461,8 @@ export async function main(argv, { attach } = {}) {
   const jobLogs = cmd === 'logs' && args.length === 1;
   const desktop = jobLogs || ['shell','exec','ps','cp','inspect'].includes(cmd);
   if ((desktop || management) && flags.help) {
-    const { terminalHelp } = await import('./terminal.mjs');
-    console.log(terminalHelp);
+    const { terminalHelp: usage } = await import('./terminal-help.mjs');
+    console.log(usage);
     return;
   }
   if (flags.help || cmd === 'help' || cmd === undefined) { console.log(usage); return; }
@@ -1563,8 +1563,8 @@ export async function main(argv, { attach } = {}) {
       const {contextCommand,lifecycle} = await import('./desktop-project.mjs');
       const result = cmd==='context' ? await contextCommand(args,flags) :
         await lifecycle(cmd,args[0] ?? 'local',flags,lifetime.signal);
-      if (cmd==='up' && !flags.json) console.log(result.url+'\ntendril shell --project '+result.project);
-      else await emit(result);
+      if (cmd==='up' && !flags.json) console.error('tendril shell --project '+result.project);
+      await emit(result);
       return;
     }
     if (desktop) {

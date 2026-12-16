@@ -66,7 +66,7 @@ async function bundle(source, target, plugins = []) {
     // dependencies (see `dependencies` below).
     external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
-  }, { name: `tools:${target}`, pluginKeys: { 'target-preview-runtime': embeddedRuntimeKey, 'shared-preview-library': 'v1', 'command-libraries': 'v1' } });
+  }, { name: `tools:${target}`, pluginKeys: { 'target-preview-runtime': embeddedRuntimeKey, 'shared-preview-library': 'v1', 'command-libraries': 'v1', 'terminal-entry': 'v1' } });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);
   recordNotices(result.metafile.inputs);
 }
@@ -79,7 +79,15 @@ await bundle('tools/cli/lib/workspace.mjs', 'lib/workspace.mjs');
 await bundle('tools/cli/lib/templates.mjs', 'lib/templates.mjs');
 await bundle('tools/cli/lib/source-git.mjs', 'lib/source-git.mjs');
 await bundle('tools/cli/lib/node-version.mjs', 'lib/node-version.mjs');
-await bundle('tools/cli/lib/cli.mjs', 'lib/cli.mjs');
+// The workspace upgrader runs before the optional OS and session peers are installed.
+// Keep their static imports in the terminal entry, behind the CLI's dynamic import.
+await bundle('tools/cli/lib/terminal.mjs', 'lib/terminal.mjs');
+await bundle('tools/cli/lib/cli.mjs', 'lib/cli.mjs', [{
+  name: 'terminal-entry',
+  setup(builder) {
+    builder.onResolve({ filter: /^\.\/terminal\.mjs$/ }, args => ({ path: args.path, external: true }));
+  },
+}]);
 await bundle('tools/cli/lib/git-remote.mjs', 'lib/git-remote.mjs');
 const entries = { tendril: 'cli/bin/tendril.mjs', 'tendril-preview': 'preview/bin/tendril-preview.mjs', 'git-remote-tendril': 'cli/bin/git-remote-tendril.mjs' };
 for (const [name, source] of Object.entries(entries)) await bundle('tools/' + source, 'bin/' + name + '.mjs', [previewLibrary, commandLibraries]);
