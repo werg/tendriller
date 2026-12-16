@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
+import { KERNEL_PROGRAM, ensureWarmNotebookKernel, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 import { EXPLORE_NOTEBOOK, EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from '../../docs/tutorial/templates/desktop/notebook-seed.mjs';
 import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 
@@ -631,4 +631,39 @@ test('a proc:wasi:run_failed refusal surfaces plain words while preserving the o
     err => err?.code === 'kernel:refused' && err?.reason === 'proc:wasi:run_failed' &&
       /program stopped/u.test(err.message) && err.message.includes('proc:wasi:run_failed'),
   );
+});
+
+test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on repeat calls', async () => {
+  const descriptorRef = 'cas:sha256-' + 'b'.repeat(64);
+  const procs = {};
+  let spawns = 0;
+  const fakeApp = {
+    async query(topic, q) {
+      if (topic === 'wm') return { apps: { [KERNEL_PROGRAM]: { descriptorRef } } };
+      if (topic === 'procs' && q?.query === 'get') return procs[q.arguments.pid] ?? null;
+      return null;
+    },
+    async submit({ updates }) {
+      for (const u of updates) {
+        if (u.topic === 'procs' && u.command === 'spawn') {
+          spawns += 1;
+          const a = u.input.arguments;
+          procs[a.pid] = {
+            pid: a.pid, descriptorRef: a.descriptorRef, status: 'waiting', waitReason: 'stdin',
+            step: 1, checkpointRoot: 'cas:sha256-' + '1'.repeat(64),
+            stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'ready', implementation: 'python', python: '3.13' }) + '\n',
+          };
+        }
+      }
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+  const first = await ensureWarmNotebookKernel(fakeApp);
+  assert.equal(first.reused, false);
+  assert.equal(first.ready, true);
+  assert.equal(spawns, 1);
+  const second = await ensureWarmNotebookKernel(fakeApp);
+  assert.equal(second.reused, true);
+  assert.equal(second.pid, first.pid);
+  assert.equal(spawns, 1, 'repeat pre-warm must not spawn a second template');
 });

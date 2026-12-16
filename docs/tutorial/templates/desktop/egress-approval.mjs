@@ -86,6 +86,9 @@ export function programLabel(proc) {
   if (name === 'pip' || name === 'pip3') return 'pip (Python)';
   if (python && argv.some(arg => /chronolog_kernel/u.test(arg))) return 'the Python notebook';
   if (python) return 'Python';
+  if (name === 'npm') return 'npm (package manager)';
+  if (name === 'git-https') return 'git (HTTPS remote)';
+  if (name === 'curl' || name === 'wget') return name;
   return name || String(proc?.pid ?? 'a program');
 }
 

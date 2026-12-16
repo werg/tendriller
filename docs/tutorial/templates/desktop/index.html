@@ -285,38 +285,6 @@
     :where(#computer-chassis) button.ghost:hover:not(:disabled){ background: rgba(110, 211, 159, .09); color: var(--deck-ink); }
     :where(#computer-chassis) button.on{ border-color: rgba(110, 211, 159, .45); color: var(--mint); background: var(--mint-soft); }
 
-    .wm-sync-pill {
-      display: inline-flex; align-items: center; gap: .28rem;
-      padding: .14rem .46rem !important; border-radius: 999px !important;
-      font: 600 10.5px/1.15 var(--mono) !important;
-      background: rgba(243, 181, 68, .12) !important;
-      border: 1px solid rgba(243, 181, 68, .36) !important;
-      color: var(--accent) !important;
-      max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      cursor: pointer;
-    }
-    .wm-sync-pill[hidden] { display: none !important; }
-    .wm-sync-pill[data-phase="committing"] {
-      background: rgba(110, 211, 159, .14) !important;
-      border-color: rgba(110, 211, 159, .42) !important;
-      color: var(--mint) !important;
-    }
-    .wm-sync-pill[data-phase="remote"], .wm-sync-pill[data-phase="rebased"] {
-      background: rgba(56, 189, 248, .12) !important;
-      border-color: rgba(56, 189, 248, .38) !important;
-      color: var(--cyan) !important;
-    }
-    .wm-sync-pill[data-phase="queued"] {
-      background: rgba(167, 139, 250, .14) !important;
-      border-color: rgba(167, 139, 250, .4) !important;
-      color: var(--violet) !important;
-    }
-    .wm-sync-pill[data-phase="conflict"] {
-      background: rgba(251, 113, 133, .14) !important;
-      border-color: rgba(251, 113, 133, .42) !important;
-      color: var(--warn) !important;
-    }
-
     /* Shell quick-command starter bar */
     .shell-quickbar {
       display: flex; align-items: center; gap: .32rem; flex-wrap: wrap;
@@ -1017,7 +985,7 @@
     .wm-titlebar button:hover:not(:disabled) { background: var(--hover); color: var(--deck-ink); }
     .wm-titlebar button.primary { background: var(--mint); color: var(--on-mint); }
     .wm-titlebar button.primary:hover:not(:disabled) { background: var(--green-2); color: var(--on-mint); }
-    .wm-titlebar button[data-action]::before, .wm-ctl::before {
+    .wm-titlebar button:is([data-action=share], [data-action=fork], [data-action=maximize], [data-action=close])::before, .wm-ctl::before {
       content: ""; width: 15px; height: 15px; flex: none; background: currentColor;
       -webkit-mask: var(--glyph) center / contain no-repeat; mask: var(--glyph) center / contain no-repeat;
     }
@@ -1038,6 +1006,8 @@
       background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent);
     }
     .wm-titlebar .wm-sync-pill[hidden] { display: none; }
+    .wm-titlebar .wm-sync-pill:disabled { cursor: default; opacity: 1; }
+    .wm-titlebar button.wm-sync-pill { display: block; }
     .wm-titlebar .wm-sync-pill[data-phase="committing"] { background: var(--mint-soft); border-color: color-mix(in srgb, var(--mint) 40%, transparent); color: var(--mint); }
     .wm-titlebar .wm-sync-pill:is([data-phase="remote"], [data-phase="rebased"]) { background: var(--cyan-soft); border-color: color-mix(in srgb, var(--cyan) 40%, transparent); color: var(--cyan); }
     .wm-titlebar .wm-sync-pill[data-phase="queued"] { background: color-mix(in srgb, var(--violet) 14%, transparent); border-color: color-mix(in srgb, var(--violet) 40%, transparent); color: var(--violet); }
@@ -1757,6 +1727,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-open-welcome><span class="app-icon" data-icon="home"></span><span>Welcome</span></button>
               <button type="button" class="desk-icon" data-launch="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span>Terminal</span></button>
               <button type="button" class="desk-icon" data-launch="open-files"><span class="app-icon" data-icon="folder"></span><span>Files</span></button>
+              <button type="button" class="desk-icon" data-launch="open-preview"><span class="app-icon" data-icon="globe"></span><span>Live Preview</span></button>
               <button type="button" class="desk-icon" data-launch="open-notebook"><span class="app-icon" data-icon="chart"></span><span>Notebook</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
               <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Freedoom</span></button>
@@ -1818,6 +1789,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <h3 id="cat-system">System</h3>
               <div class="dock-grid">
                 <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
+                <button type="button" id="open-preview"><span class="app-icon" data-icon="globe"></span><span class="app-name">Live Preview</span></button>
                 <button type="button" id="open-room-chat" disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
                 <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
                 <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>

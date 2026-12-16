@@ -5,6 +5,7 @@ import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, topics } from './domain.mjs';
+import { ensureWarmNotebookKernel } from './notebook-host.mjs';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 export { definition, imports, topics };
 
@@ -30,7 +31,12 @@ export const openPage = async context => {
       .then(() => upgradeWasmOsServices(owner.app, { name: DESKTOP_SANDBOX.name, ...DESKTOP_SUDO }))
       .then(result => { if (result.upgraded.length) context.report?.({ state: 'os_services_upgraded', topics: result.upgraded }); },
         error => context.report?.({ error: { code: 'os_services_upgrade_failed',
-          message: `The Desktop's mail and root vote could not be upgraded: ${String(error?.message ?? error).slice(0, 300)}` } }));
+          message: `The Desktop's mail and root vote could not be upgraded: ${String(error?.message ?? error).slice(0, 300)}` } }))
+      // Pre-boot the shared CPython Notebook template once in the background so the very first
+      // browser user gets an instant O(1) CoW fork instead of a ~25s cold start.
+      .then(() => ensureWarmNotebookKernel(owner.app))
+      .then(result => { if (result?.pid && !result.reused && result.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: result.pid }); },
+        error => context.report?.({ state: 'notebook_kernel_warm_skipped', message: String(error?.message ?? error).slice(0, 200) }));
   }, 0);
   return owner;
 };
