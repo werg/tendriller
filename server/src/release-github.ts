@@ -20,7 +20,8 @@ export async function verifyWorkflow(
   const repo = 'werg/' + product;
   const get = async (url: string) => {
     const res = await request(url, {
-      redirect: 'error',
+      // Workers return redirects in manual mode. The res.ok check below rejects every 3xx.
+      redirect: 'manual',
       headers: { 'User-Agent': 'Tendriller-Releases', Accept: 'application/json' },
     });
     need(res.ok, 'Cannot verify GitHub evidence');

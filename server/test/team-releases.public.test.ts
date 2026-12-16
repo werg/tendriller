@@ -149,14 +149,18 @@ it('binds the signed workflow to one submission and checks protected main and th
   const token = body + '.' + encode(String.fromCharCode(...new Uint8Array(signature)));
   const branch = { protected: true, commit: { sha } };
   const job = { name: 'build-and-verify', run_attempt: 1, head_sha: sha, conclusion: 'success' };
-  const request: typeof fetch = async (url) =>
-    Response.json(
+  const request: typeof fetch = async (url, init) => {
+    expect(init?.redirect).toBe('manual');
+    return Response.json(
       String(url).endsWith('/jwks')
         ? { keys: [{ ...jwk, kid: 'test' }] }
         : String(url).endsWith('/branches/main')
         ? branch
         : { total_count: 1, jobs: [job] }
     );
+  };
+  await expect(verifyWorkflow(base, input, token, async () =>
+    Response.redirect('https://example.org/', 302))).rejects.toThrow('Cannot verify GitHub evidence');
   const verify = (text = input.text) => verifyWorkflow(base, { ...input, text }, token, request);
   expect(await verify()).toMatchObject({ sha, run: '101', attempt: 2 });
   await expect(verify('changed')).rejects.toThrow('identity');
