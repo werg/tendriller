@@ -199,7 +199,7 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
     const input = (await readJson(req, 24 * 1024 * 1024)) as Submission & { nodes?: [string, string][] };
     if (typeof input.text !== 'string' || input.text.length > 256000 || !Object.hasOwn(actions, input.action))
       return reply({}, 400);
-    const evidence = await verifyWorkflow(base, input, req.headers.get('authorization')!.slice(7));
+    const evidence = await verifyWorkflow(base, input, req.headers.get('authorization')!.slice(7), t.env);
     const { sha, run, product } = evidence;
     let observed: string | undefined;
     if (input.action === 'observe-host') {

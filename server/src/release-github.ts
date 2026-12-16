@@ -1,3 +1,4 @@
+import type { Env } from './env';
 import { actions, audience, repositories, type Submission } from '../../contract/release-plan.mjs';
 
 const issuer = 'https://token.actions.githubusercontent.com';
@@ -11,6 +12,7 @@ export async function verifyWorkflow(
   base: string,
   input: Submission,
   token: string,
+  app: Pick<Env, 'GITHUB_CLIENT_ID' | 'GITHUB_CLIENT_SECRET'>,
   request = fetch,
   now = Date.now()
 ) {
@@ -18,13 +20,22 @@ export async function verifyWorkflow(
   const [product, environment, ...checks] = actions[input.action]!;
   const [repoId, workflow] = repositories[product]!;
   const repo = 'werg/' + product;
-  const get = async (url: string) => {
+  const get = async (kind: 'keys' | 'branch' | 'jobs', url: string) => {
+    const headers = new Headers({ 'User-Agent': 'Tendriller-Releases', Accept: 'application/json' });
+    // Public REST reads use the host's OAuth app quota. The separate signing
+    // key endpoint gets no client credentials, even when both share a fetcher.
+    if (kind !== 'keys') {
+      need(new URL(url).origin === 'https://api.github.com', 'Unexpected GitHub API origin');
+      const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = app;
+      need(id && secret, 'Configure the GitHub OAuth app before enabling releases');
+      headers.set('Authorization', 'Basic ' + btoa(id + ':' + secret));
+    }
     const res = await request(url, {
       // Workers return redirects in manual mode. The res.ok check below rejects every 3xx.
       redirect: 'manual',
-      headers: { 'User-Agent': 'Tendriller-Releases', Accept: 'application/json' },
+      headers,
     });
-    need(res.ok, 'Cannot verify GitHub evidence');
+    need(res.ok, 'Cannot verify GitHub evidence: ' + kind + ' HTTP ' + res.status);
     return (await res.json()) as any;
   };
   const parts = token.split('.');
@@ -32,7 +43,7 @@ export async function verifyWorkflow(
   const [header, payload, signature] = parts as [string, string, string];
   const h = decode(header);
   need(h.alg === 'RS256' && typeof h.kid === 'string', 'Wrong signing algorithm');
-  const keys = await get(issuer + '/.well-known/jwks');
+  const keys = await get('keys', issuer + '/.well-known/jwks');
   const jwk = keys.keys.find((k: JsonWebKey & { kid: string }) => k.kid === h.kid && k.kty === 'RSA');
   need(jwk, 'Unknown workflow key');
   const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, [
@@ -73,8 +84,8 @@ export async function verifyWorkflow(
   );
   const api = 'https://api.github.com/repos/' + repo;
   const [branch, jobs] = await Promise.all([
-    get(api + '/branches/main'),
-    get(api + '/actions/runs/' + c.run_id + '/jobs?filter=latest&per_page=100'),
+    get('branch', api + '/branches/main'),
+    get('jobs', api + '/actions/runs/' + c.run_id + '/jobs?filter=latest&per_page=100'),
   ]);
   need(branch.protected === true && branch.commit.sha === c.sha, 'Protected main has changed');
   need(jobs.total_count === jobs.jobs.length, 'Incomplete job list');
