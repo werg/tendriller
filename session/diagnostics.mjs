@@ -4,6 +4,9 @@ export { transportCauseSummary } from './transport-causes.mjs';
 /** Inert, redacted observations. Diagnostics never submit work or activate data. */
 export const DIAGNOSTIC_PROTOCOL = 'tendriller.diagnostics.v1';
 const actions = {
+  owner_review_unavailable: 'Check the deployed service version and run tendril team actions after the owner review installation finishes.',
+  permission_changed: 'Run the same team command with --check to see whether the owner needs to approve it again.',
+  release_owner_required: 'Ask the team owner to link the repository owner’s GitHub account before requesting release setup.',
   OWNER_BUSY: 'Attach to the running owner for this profile; do not open a second signer.',
   OWNER_UNREACHABLE: 'Reconnect the original owner and inspect retained operation references before resubmitting work.',
   ENDPOINT_STALE: 'Reattach this view and inspect its original operations before acting again.',

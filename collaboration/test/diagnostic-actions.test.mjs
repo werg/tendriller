@@ -124,3 +124,9 @@ test('unqualified proofs remain rejected without an automatic privacy downgrade'
   assert.match(finding.nextAction,/Keep it rejected/);
   assert.match(finding.nextAction,/only if the source permits that disclosure/);
 });
+
+test('team decisions distinguish missing server support from changed permission', () => {
+  assert.match(diagnosticFinding('owner_review_unavailable').nextAction, /tendril team actions/);
+  assert.match(diagnosticFinding('permission_changed').nextAction, /--check/);
+  assert.match(diagnosticFinding('release_owner_required').nextAction, /GitHub/);
+});
