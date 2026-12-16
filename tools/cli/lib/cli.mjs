@@ -112,8 +112,8 @@ Workspace (one agent credential and signing key for many pages):
   template install <name> [--from SOURCE] [--repo DIR] [--force]  Install a verified template with .template-source.json provenance
   template update [<name>] [--repo DIR] [--force]  Update installed library templates without clobbering local edits
   template publish <name> [--to TARGET] [--repo DIR] [--message MSG]  Publish a local template into your Personal or Org Home Tendril library
-  team list | show <slug> | create <slug> | invite <slug> | mount <slug> <path> <page> | unmount <slug> <path> | transfer <slug> <page>
-                                        Manage teams through your Personal Home; create accepts --name/--description, invite --email/--role, routes --kind, transfer --path
+  team actions | setup-releases <slug> | request <id> | list | show <slug> | create <slug> | invite <slug> | mount <slug> <path> <page> | unmount <slug> <path> | transfer <slug> <page>
+                                        Reads use Personal Home. Changes return a one-time owner review link; create accepts --name/--description, invite --email/--role, routes --kind, transfer --path
   home show | init [--org SCOPE]          Show configured Homes or get the setup link for the owner
   home set <slug> [--org SCOPE] | clear [--org SCOPE]  Point or clear your Personal / Org Home Tendril pointer
   home link | rotate                               Pages connect to Home from the page in the owner's browser ("Connect to Home")

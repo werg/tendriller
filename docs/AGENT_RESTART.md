@@ -1,5 +1,7 @@
 # Re-arm consumers after publishing or restarting
 
+For team changes, use [one-time owner review](AGENT_DELEGATION.md). Check `tendril team actions` before requesting access to Personal Home.
+
 The running agent program (`tendril agent run`), an attached agent listener and a
 browser view have separate lifetimes. The actual request worker and its host
 conversation receiver also have independent lifetimes. Publishing a page does not start an agent, migrate a listener

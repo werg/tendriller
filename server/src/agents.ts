@@ -1,3 +1,4 @@
+import { agentRequest } from './agent-requests';
 import { enforcePreDoQuota } from './do-quotas';
 import { cancelAnonymousCreation, releaseAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Account-level maintenance agents: self-chosen @handle + bio, credentials, page grants, and service-origin agent API. */
@@ -130,6 +131,10 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
   if (path === '/api/agents/join') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST');
     return joinAgent(req, env);
+  }
+  if (path === '/api/agent/requests' || path.startsWith('/api/agent/requests/')) {
+    const agent = await authenticateAgentRequest(env, req);
+    return agentRequest(env, req, url, agent);
   }
   if (path === '/api/agent') {
     const agent = await authenticateAgentRequest(env, req);
