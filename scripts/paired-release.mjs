@@ -7,16 +7,19 @@ import { pathToFileURL } from 'node:url';
 import { parseReleaseChannelEntry } from '@chronolog/peer-session';
 import { readVerifiedReleaseChannel } from '../session/release-channel.mjs';
 import { npmEntries, npmKeys, npmFromChannel } from './chronolog-npm.mjs';
+import { verifyOS } from './os-release.mjs';
 import { verifyDeployment } from './release-channel.mjs';
 
-export async function verifyPair(bytes, stream, { host, packages }, { expected, fetcher = fetch, signal, npm } = {}) {
+export async function verifyPair(bytes, stream, { host, packages, os }, { expected, fetcher = fetch, signal, npm } = {}) {
   if (!host?.logId || !packages?.logId || host.logId === packages.logId) throw Error('Pin two distinct release logs');
   const manifest = JSON.parse(bytes);
   if (manifest.format !== 'tendriller-core-release') throw Error('Expected the sealed Tendriller manifest');
-  const [deployment, snapshot] = await Promise.all([
+  if (!os?.logId || os.logId === host.logId || os.logId === packages.logId) throw Error('Pin a distinct OS release log');
+  const [deployment, snapshot, system] = await Promise.all([
     verifyDeployment(bytes, stream, host, { fetcher, signal }),
     readVerifiedReleaseChannel({ logId: packages.logId, logUrl: packages.logUrl, viewName: 'channel/' + stream, authPolicy: 'quorum' },
       { keys: npmKeys, fetcher, signal }),
+    verifyOS(manifest.os?.archives, os, { fetcher, signal }),
   ]);
   if (snapshot.lastError || snapshot.staleChannel || snapshot.cut.auth.kind !== 'quorum')
     throw Error('Need a fresh Chronolog quorum cut');
@@ -30,7 +33,7 @@ export async function verifyPair(bytes, stream, { host, packages }, { expected, 
       entries[1].sha256 !== manifest.chronolog.packSha256)
     throw Error('Host and Chronolog archive pins differ');
   if (npm && JSON.stringify(npmEntries(npm)) !== JSON.stringify(entries)) throw Error('npm evidence differs from the release');
-  const pair = createHash('sha256').update(JSON.stringify(['release-pair/v1', host.logId, deployment.sha256,
+  const pair = createHash('sha256').update(JSON.stringify(['release-pair/v2', system, host.logId, deployment.sha256,
     packages.logId, entries])).digest('hex');
   if ((stream === 'production' || expected !== undefined) && expected !== pair)
     throw Error('Release pair differs from staging');
@@ -46,7 +49,7 @@ export async function verifyPair(bytes, stream, { host, packages }, { expected, 
       if (hash.digest('hex') !== entry.sha256) throw Error('Registry mismatch for ' + entry.key);
     }));
   }
-  return { pair, deployment, chronolog: { logId: packages.logId, source: candidate.source_commit, viewRoot: snapshot.cut.viewRoot } };
+  return { pair, deployment, os: system, chronolog: { logId: packages.logId, source: candidate.source_commit, viewRoot: snapshot.cut.viewRoot } };
 }
 
 // The public staging service selects a candidate, never the trusted keys.
@@ -91,7 +94,7 @@ export async function awaitPublication(stream, check, { attempts = 1, pause = de
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [stream, file = 'dist/manifest.json'] = process.argv.slice(2);
   const pin = prefix => ({ logId: process.env[prefix + '_RELEASE_CHANNEL_LOG_ID'], logUrl: process.env[prefix + '_RELEASE_CHANNEL_URL'] });
-  const pins = { host: pin('TENDRIL'), packages: pin('CHRONOLOG') };
+  const pins = { host: pin('TENDRIL'), packages: pin('CHRONOLOG'), os: pin('OS') };
   const bytes = await readFile(file);
   const attempts = process.env.RELEASE_MODE !== 'owner-ci' ? 1 : stream === 'npm' ? 240 : 30;
   const result = await awaitPublication(stream, () => {

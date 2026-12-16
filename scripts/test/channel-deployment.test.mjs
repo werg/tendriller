@@ -68,13 +68,20 @@ test('Chronolog package review binds all npm archives without a Home or host bui
   await assert.rejects(verify([{ ...artifacts[0], sha256: 'c'.repeat(64) }, ...artifacts.slice(1)]), /mismatch/i);
 });
 
-test('two signed server logs advance the identical package and host set through both streams', async () => {
+test('three signed server logs advance the identical package and host set through both streams', async () => {
   const { verifyPair, authorizeNpm } = await import('../paired-release.mjs');
-  const host = await releaseChannelFixture(), packages = await releaseChannelFixture();
-  const pins = { host: host.source, packages: { ...packages.source, logUrl: 'https://npm.example/_tendril/log' } };
-  const fetcher = (input, init) => (String(input.url ?? input).startsWith('https://npm.example/') ? packages : host).fetch(input, init);
+  const { osNames, osCatalog, osEntry, verifyOS } = await import('../os-release.mjs');
+  const host = await releaseChannelFixture(), packages = await releaseChannelFixture(), os = await releaseChannelFixture();
+  const archives = osNames.map((name, i) => ({ name, version: '0.' + i + '.0', integrity: 'sha512-' + 'A'.repeat(86) + '==' }));
+  const system = osEntry(osCatalog(archives, '5'.repeat(40)));
+  const row = { ...system, security: 'normal', publishedAtMs: Date.now(), revoked: false, seq: 1 };
+  await os.publish({ [system.key]: row });
+  const osPin = { ...os.source, logUrl: 'https://os.example/_tendril/log' };
+  const pins = { os: osPin, host: host.source, packages: { ...packages.source, logUrl: 'https://npm.example/_tendril/log' } };
+  const fetcher = (input, init) => (String(input.url ?? input).startsWith('https://os.example/') ? os : String(input.url ?? input).startsWith('https://npm.example/') ? packages : host).fetch(input, init);
   const digest = value => createHash('sha256').update(value).digest('hex');
   const core = JSON.parse(manifest);
+  core.os = { archives };
   core.artifacts[1].sha256 = digest('session');
   const bytes = Buffer.from(JSON.stringify({ ...core, composition: { id: 'd'.repeat(64) }, runtime: 'e'.repeat(64), chronolog: { source: 'c'.repeat(40), packSha256: digest('other') } }));
   const npm = { format: 'chronolog-npm-release/v1', source_commit: 'c'.repeat(40), version: '2.0.0',
@@ -88,6 +95,12 @@ test('two signed server logs advance the identical package and host set through 
     await publish(packages, JSON.stringify(npm), stream);
   }
   const { pair } = await verifyPair(bytes, 'staging', pins, { fetcher, npm });
+  await assert.rejects(verifyPair(bytes, 'staging', { ...pins, os: pins.host }, { fetcher }), /distinct OS/);
+  const updated = archives.map((item, i) => i === 1 ? { ...item, version: '0.1.1' } : item);
+  await assert.rejects(verifyOS(updated, osPin, { fetcher }), /OS package set/);
+  const next = osEntry(osCatalog(updated, '6'.repeat(40)));
+  await os.publish({ [system.key]: row, [next.key]: { ...row, ...next } });
+  assert.equal((await verifyOS(updated, osPin, { fetcher })).source, next.commitSha);
   let corrupt = false;
   const registry = (url, init) => String(url).startsWith('https://registry.npmjs.org/') ?
     new Response(corrupt ? 'changed' : url.includes('/peer-session/') ? 'session' : 'other') : fetcher(url, init);
@@ -111,6 +124,8 @@ test('two signed server logs advance the identical package and host set through 
   npm.artifacts[1].sha256 = 'e'.repeat(64);
   await publish(packages, JSON.stringify(npm), 'production');
   await assert.rejects(promote(pair), /archive pins differ/);
+  await os.publish({ [system.key]: { ...row, revoked: true } });
+  await assert.rejects(verifyOS(archives, osPin, { fetcher }), /revoked/);
 });
 
 test('the paired jobs can finish in either order without retrying corrupt package bytes', async () => {
@@ -143,4 +158,32 @@ test('only qualified main jobs execute delegated releases and the independent ch
       assert.equal(job.match(/needs\.staging\.outputs\.pair/gu)?.length, 2);
     }
   }
+});
+
+test('the OS catalog pins every archive, rejects a missing package and preserves package versions', async t => {
+  const { buildOSCatalog, osNames, osBytes, osEntry, historicalOSRow } = await import('../os-release.mjs');
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { execFileSync } = await import('node:child_process');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'os-archives-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'package'));
+  const pack = async (name, version, note) => {
+    await writeFile(join(dir, 'package/package.json'), JSON.stringify({ name, version, note,
+      repository: { url: 'git+https://github.com/werg/chronolog-os.git' } }));
+    execFileSync('tar', ['czf', name.replace('@chronolog/', 'chronolog-') + '-' + version + '.tgz', 'package'], { cwd: dir });
+  };
+  for (let i = 0; i < 3; i++) await pack(osNames[i], '0.' + i + '.0');
+  assert.throws(() => buildOSCatalog(dir, commit), /complete OS/);
+  await pack(osNames[3], '0.3.0');
+  const initial = buildOSCatalog(dir, commit);
+  assert.deepEqual(initial.archives.map(a => a.version), ['0.0.0', '0.1.0', '0.2.0', '0.3.0']);
+  const [entry] = releaseEntries(osBytes(initial));
+  assert.equal(entry.sha256, createHash('sha256').update(osBytes(initial)).digest('hex'));
+  assert.throws(() => releaseEntries(osBytes(initial) + ' '), /canonical/);
+  assert.equal(historicalOSRow(entry.key, entry, 'b'.repeat(40)), true);
+  assert.equal(historicalOSRow(entry.key, entry, commit), false);
+  await pack(osNames[3], '0.3.0', 'changed');
+  assert.notEqual(osEntry(buildOSCatalog(dir, commit)).key, entry.key);
 });

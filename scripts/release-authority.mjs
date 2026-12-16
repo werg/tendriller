@@ -7,6 +7,7 @@ import {
   admitPrincipal, buildProllyTree, canonicalJson, LogApplicationSession,
   signExportedViewCutQuorum, signHostRequest, verifyExportedViewCutQuorum,
 } from '@chronolog/peer-session';
+import { historicalOSRow } from './os-release.mjs';
 import { releaseEntries } from './release-channel.mjs';
 
 export function releasePolicy({ mode, owner, executor, maintainers, builders, reviewers, mergeServer, mergeRecovery }) {
@@ -114,7 +115,9 @@ async function inspect(client, { policy, logId, candidateId, bytes }, stream, cu
   const viewName = 'channel/' + stream;
   const rows = await client.streamEntries(viewName);
   const actual = new Map(rows);
-  if (actual.size !== items.length || actual.size !== rows.length) throw Error('Unexpected release entry set');
+  const os = JSON.parse(bytes).format === 'chronolog-os-release/v1';
+  const retained = os ? rows.filter(([key, row]) => historicalOSRow(key, row, items[0].commitSha)).length : 0;
+  if (actual.size !== items.length + retained || actual.size !== rows.length) throw Error('Unexpected release entry set');
   for (const { key, ...item } of items) {
     const value = actual.get(key);
     if (!value || value.revoked !== false || value.security !== 'normal' ||
