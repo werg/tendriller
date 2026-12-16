@@ -180,7 +180,7 @@ test('pageRunOptions: a page adds its run lane and a lazy proof verifier to whom
   const submitters = pageDerive('submitters');
   const options = pageRunOptions(submitters, { runLane, processProofs: { loadVerifier } });
   assert.deepEqual(options.policy, submitters.policy);
-  assert.equal(options.attest, true);
+  assert.equal(options.attest, 'own');
   assert.equal(options.runLane, runLane);
   assert.equal(options.processProofs.loadVerifier, loadVerifier);
   assert.equal(options.processProofs.verifierWasm, undefined);
@@ -194,7 +194,7 @@ test('pageDerive: a submitter runs and signs its own commands; every device take
   assert.equal(pageDerive(undefined), null);
   assert.equal(pageDerive('execute'), null);
   const { policy, attest } = pageDerive('submitters');
-  assert.equal(attest, true);
+  assert.equal(attest, 'own');
   assert.equal(policy.mode, 'trust', 'it runs what nobody claimed: it never waits for another device');
   assert.equal(policy.threshold, 1);
   assert.equal(policy.trustedSigners, '*');
@@ -817,24 +817,22 @@ test('browser creator uses the page clock and keys its device without separate p
 });
 
 test('Desktop readers follow shared writes without publishing and can subsequently author a signed operation',async t=>{
-  const {desktopReplication}=await import('../../docs/tutorial/templates/desktop/replication.mjs');
-  assert.deepEqual(desktopReplication.policy,pageDerive('submitters').policy);
-  assert.equal(desktopReplication.attest,false);
   const host=pageHost();
   const options={base:BASE,imports,topics,privateLog:false,builtins:createBuiltinRuntime(),syncIntervalMs:0};
   const {app:owner,background}=await openLogPage({...options,store:new MemoryBytesStore(),fetch:host.fetchAs('acct:owner')});
   t.after(()=>owner.close());
   await background;
-  const guest=host.fetchAs('acct:second'), writes=[];
+  const guest=host.fetchAs('acct:second'), writes=[], cacheModes=[];
   const fetch=(url,init)=>{
     const method=new URL(url).pathname.split('/').at(-1);
     if(['putContent','submitEntry','submitEntries'].includes(method)) writes.push(method);
+    cacheModes.push({method, verb:init?.method, cache:init?.cache});
     return guest(url,init);
   };
-  const {app:reader}=await openLogPage({...options,store:new MemoryBytesStore(),fetch,derive:desktopReplication});
+  const {app:reader}=await openLogPage({...options,store:new MemoryBytesStore(),fetch,derive:'submitters'});
   t.after(()=>reader.close());
   const write=async(app,text)=>{
-    const op=await app.write('notes','add',{command:'add',arguments:{text}},{attest:true});
+    const op=await app.write('notes','add',{command:'add',arguments:{text}});
     assert.equal((await op.materialized()).outcome,'accepted');
     await app.caughtUp();
   };
@@ -846,4 +844,9 @@ test('Desktop readers follow shared writes without publishing and can subsequent
   assert.ok(writes.some(m=>m.startsWith('submitEntr')));
   await owner.caughtUp();
   assert.deepEqual(owner.topic('notes').map(n=>n.text),['first','second']);
+  assert.ok(cacheModes.some(r=>r.method==='getContent' && r.verb==='GET'),JSON.stringify(cacheModes));
+  for (const {method,verb,cache} of cacheModes) {
+    if (method==='getContent' && verb==='GET') assert.equal(cache,'default','public immutable bytes may use the browser cache');
+    else if (['submitEntries','submitEntry','pullAfter','page'].includes(method)) assert.equal(cache,'no-store',method);
+  }
 });

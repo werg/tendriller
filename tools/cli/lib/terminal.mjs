@@ -1,7 +1,7 @@
-import { desktopReplication } from '../../../dist/kit/templates/desktop/replication.mjs';
 import { copyFile, shellEditor } from './terminal-files.mjs';
 import { desktopUrl } from './desktop-project.mjs';
 import { createInterface } from 'node:readline';
+import { recoveryStore } from './terminal-pending.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { runOnOs } from '../../../dist/kit/wasm-os/src/os-browser.mjs';
 import { foregroundArgv } from '../../../dist/kit/wasm-os/src/jobs.mjs';
@@ -35,7 +35,7 @@ export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
   try {
     ({app} = await openLogPage({base:base.href,signal,store:new MemoryBytesStore(),
       builtins:createBuiltinRuntime({providers:[sqliteProvider(),machineProvider()]}),
-      derive:desktopReplication,prefetch:false,peers:false,...options}));
+      derive:'submitters',prefetch:false,peers:false,...options}));
     await app.caughtUp();
   } catch (error) { await close(); throw error; }
   return {session:app,detach:async()=>{try {if (!readOnly) await app.sync();} finally {await close();}}};
@@ -60,7 +60,7 @@ export async function runLine(session,options,stream,tracking) {
   const tracker = tracking && deliveryTracker(tracking);
   let operation, resultRow, publishing;
   const operationId = options.operationId ?? (stream || 'exec.')+crypto.randomUUID();
-  const scope = Object.getOwnPropertyDescriptor(session,'scopeOperationId')?.value ?? session.scopeOperationId;
+  const scope = session.scopeOperationId?.bind(session);
   const receipt = scope?.(operationId) ?? operationId;
   const adapter = {
     sync:()=>session.sync(), caughtUp:async()=>{
@@ -98,7 +98,7 @@ export async function runLine(session,options,stream,tracking) {
   }
 }
 
-export async function terminalCommand(session,cmd,args,flags,{signal,reader,attachMs,readerSetupMs,input=process.stdin,out=process.stdout,err=process.stderr}={}) {
+export async function terminalCommand(session,cmd,args,flags,{signal,reader,attachMs,readerSetupMs,job=commandJob,input=process.stdin,out=process.stdout,err=process.stderr}={}) {
   let cwd = flags.cwd ?? '/mnt/shared';
   const json = value => out.write(JSON.stringify(value,null,flags.pretty?2:0)+'\n');
   const print = result => {
@@ -209,13 +209,73 @@ export async function terminalCommand(session,cmd,args,flags,{signal,reader,atta
   const stream = 'sh:'+win.order+':'+id+':';
   let keep = flags.keep || flags.attach !== undefined, status = 0;
   if (tty) err.write('Shared terminal '+clean(id)+' · input is visible to the room · exit to leave\n');
-  const foreground = async argv => {
+  let rl, pending, failure, editingLine=false, cancelledQueue=false;
+  const target = flags.context ? ' --context '+flags.context : flags.project ? ' --project '+flags.project :
+    (flags.workspace ? ' --workspace '+JSON.stringify(flags.workspace) : '')+(flags.page ? ' --page '+flags.page : '');
+  const resume=windowId=>'tendril shell'+target+' --attach '+windowId;
+  const inspect=operationId=>'tendril inspect'+target+' --operation '+operationId;
+  const recovery=tty && !flags.tty && !flags.url && flags.history!=='off' ? recoveryStore(session) : null;
+  if (recovery) {
+    try {
+      for (const row of await recovery.list())
+        err.write(clean('Unconfirmed foreground operation for '+row.id+' · '+inspect(row.operationId)+' · '+row.file)+'\n');
+    } catch (e) { err.write('Could not read foreground recovery records. '+clean(e.message)+'\n'); }
+  }
+  function prompt(prefix='') {
+    if (!tty || rl.closed) return;
+    editingLine=true;
+    rl.setPrompt((pending?'[pending] ':prefix)+clean(flags.context || flags.project || flags.page || 'shared')+':'+clean(cwd)+'$ ');
+    rl.prompt(Boolean(prefix));
+  }
+  async function fence() {
+    await pending;
+    if (failure) throw failure;
+    signal?.throwIfAborted();
+  }
+  function watch({operationId,done,record}) {
+    err.write('Pending '+clean(operationId)+' · type ahead while the workspace confirms.\n');
+    const interrupt=Promise.withResolvers();
+    const abort=()=>interrupt.reject(signal.reason);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort',abort,{once:true});
+    pending=Promise.race([done,interrupt.promise]).then(()=>{
+      status=0;
+      pending=null;
+      keep=flags.keep || flags.attach!==undefined;
+      let message='Exit confirmed locally · publication unconfirmed';
+      try { record.remove(); } catch { message+=' · recovery file remains at '+record.file; }
+      // Let readline redraw wrapped input and preserve its editing cursor.
+      if (editingLine && !rl.closed) prompt('['+clean(message)+'] ');
+      else err.write(clean(message)+'\n');
+    },error=>{
+      keep=true;
+      failure=Object.assign(Error(clean('Foreground exit unconfirmed. '+(error?.message??'Interrupted.')+' No queued commands ran. Check '+
+        inspect(operationId)+' before rejoining with '+resume(id)+'. Recovery file '+record.file),{cause:error}),{operation:{operationId}});
+      if (editingLine && !rl.closed) out.write('\n');
+      rl?.close();
+    }).finally(()=>signal?.removeEventListener('abort',abort));
+  }
+  const foreground = async (argv,allowHistory=true) => {
     keep = true;
-    const target = flags.context ? ' --context '+flags.context : flags.project ? ' --project '+flags.project : '';
-    const pending = setTimeout(()=>err.write('Opening '+clean(argv?.[0] ?? win.pid)+' in '+clean(id)+'… Ctrl+] detaches after startup.\n'),350);
-    const result = await commandJob({session,win,argv,cwd,input,out,signal,onReady:()=>clearTimeout(pending)})
-      .finally(()=>clearTimeout(pending));
-    if (result.detached) {err.write('Detached. Resume with tendril shell'+target+' --attach '+clean(id)+'\n');return false;}
+    const opening = setTimeout(()=>err.write('Opening '+clean(argv?.[0] ?? win.pid)+' in '+clean(id)+'… Ctrl+] detaches after startup.\n'),350);
+    let handoff;
+    const onPending=recovery && allowHistory && !flags.wait ? request=>{
+      try {
+        const record=recovery.record(request);
+        handoff={operationId:request.operationId,done:request.done,record};
+        request.done.catch(()=>{});
+        return true;
+      } catch {
+        return false;
+      }
+    } : undefined;
+    const result = await job({session,win,argv,cwd,input,out,signal,onPending,onReady:()=>clearTimeout(opening)})
+      .finally(()=>clearTimeout(opening));
+    if (result.detached) {err.write('Detached. Resume with '+clean(resume(id))+'\n');return false;}
+    if (result.pending) {
+      watch(handoff);
+      return true;
+    }
     status=result.exitCode;
     keep = flags.keep || flags.attach !== undefined;
     return true;
@@ -228,26 +288,35 @@ export async function terminalCommand(session,cmd,args,flags,{signal,reader,atta
     }
     if (win.pid && !await foreground(null)) return 0;
   }
-  let rl;
   const editor=()=>createInterface({...editing?.options(),input,output:tty?out:undefined,terminal:tty,crlfDelay:Infinity,signal});
   try {
     if (flags.tty) { await foreground(args); return status; }
     let finished=false;
     while (!finished && !signal?.aborted) {
       rl=editor();
-      const prompt=()=>{if (tty) {rl.setPrompt(clean(flags.context || flags.project || flags.page || 'shared')+':'+clean(cwd)+'$ ');rl.prompt();}};
-      rl.on('SIGINT',()=>{rl.write(null,{ctrl:true,name:'u'});out.write('^C\n');prompt();});
+      if (failure) throw failure;
+      // Enter and Ctrl-C may arrive together before the iterator resumes.
+      rl.on('line',()=>{editingLine=false;});
+      rl.on('SIGINT',()=>{
+        if (pending && !editingLine) {
+          cancelledQueue=true;
+          err.write('Queued commands cancelled. Waiting for the foreground operation before leaving.\n');
+          rl.close();
+          return;
+        }
+        rl.write(null,{ctrl:true,name:'u'});out.write('^C\n');prompt();
+      });
       prompt();
       finished=true;
       for await (const line of rl) {
-        signal?.throwIfAborted();
-        if (line.trim()==='exit') return 0;
+        await fence();
+        if (cancelledQueue || line.trim()==='exit') return 0;
         try { await editing?.record(line); }
         catch (error) { err.write('Could not save local history. '+clean(error.message)+'\n'); }
         const argv=tty && foregroundArgv(line);
         if (argv && jobs.includes(argv[0].replace(/^\/pkg\//u,''))) {
           rl.close();
-          if (!await foreground(argv)) return 0;
+          if (!await foreground(argv,!/^\s/u.test(line))) return 0;
           finished=false;
           break;
         }
@@ -266,6 +335,7 @@ export async function terminalCommand(session,cmd,args,flags,{signal,reader,atta
         prompt();
       }
     }
+    await fence();
     return status;
   } finally {
     rl?.close();

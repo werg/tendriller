@@ -18,7 +18,10 @@ export class NotarySignalRoom {
 
   append(signal: RelayedSignal) {
     const item = { ...signal, seq: ++this.cursor };
-    this.items.push(item);
+    // Live subscribers can ingest the signed public batch immediately. A
+    // reconnect needs only the mark and tags to repair gaps from its cursor.
+    const { publicBatch: _liveOnly, ...retained } = item;
+    this.items.push(retained);
     if (this.items.length > 512) this.items.shift();
     return item;
   }

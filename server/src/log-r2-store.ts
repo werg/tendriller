@@ -15,6 +15,7 @@ type Garbage = { name: string; key?: string };
 const INLINE_BYTES = 4096;
 const LEAF_PAYLOAD = 48 * 1024;
 const STAGE_WRITE_PARALLEL = 4;
+const PAGE_READ_PARALLEL = 4;
 const READER_GRACE_MS = 10 * 60_000;
 type Boundary = [string, string];
 type Manifest = { leaves: Boundary[]; bytes: number };
@@ -50,11 +51,16 @@ async function snapshot(env: Env, tid: string) {
     }
     return p;
   };
-  const slot = (key: string) =>
-    Math.max(
-      0,
-      leaves.findLastIndex(([first]) => first <= key),
-    );
+  // The manifest is sorted by the first key in each immutable leaf.
+  function slot(key: string) {
+    let lo = 0, hi = leaves.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (leaves[mid]![0] <= key) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, lo - 1);
+  }
   async function get(key: string) {
     if (dirty.has(key)) return dirty.get(key)?.slice() ?? null;
     const b = leaves[slot(key)];
@@ -71,22 +77,50 @@ async function snapshot(env: Env, tid: string) {
     return (await bodies.get(v.object, load, files)).slice();
   }
   function store(ns: string): BytesStore {
-    async function keys(prefix = '', after?: string, before?: string, limit = Infinity) {
-      const p = ns + prefix,
-        start = after !== undefined && ns + after > p ? ns + after : p;
-      const staged = [...dirty.keys()].filter((k) => k.startsWith(p));
-      const result: string[] = [];
-      for (let i = slot(start); i < Math.max(1, leaves.length) && result.length < limit; i++) {
-        if (i > slot(start) && !leaves[i]![0].startsWith(p)) break;
-        const existing = leaves[i] ? await leaf(leaves[i]![1]) : [];
-        const all = new Set([...existing.map(([k]) => k), ...staged.filter((k) => slot(k) === i)]);
-        for (const k of [...all].sort()) {
-          const name = k.slice(ns.length);
-          if (before !== undefined && name >= before && k.startsWith(ns)) return result;
-          if (k.startsWith(p) && (after === undefined || name > after) && dirty.get(k) !== null) result.push(name);
-          if (result.length >= limit) break;
-        }
+    // A paged pull often stops after a single row. Read later leaves only
+    // on demand, merging transaction-local changes into their owning leaf.
+    async function* range(prefix = '', after?: string, before?: string, limit = Infinity, width = 1) {
+      const p = ns + prefix;
+      const first = slot(after !== undefined && ns + after > p ? ns + after : p);
+      const staged = new Map<number, string[]>();
+      for (const k of dirty.keys()) {
+        if (!k.startsWith(p)) continue;
+        const i = slot(k);
+        const keys = staged.get(i);
+        if (keys) keys.push(k);
+        else staged.set(i, [k]);
       }
+      for (let i = first; i < Math.max(1, leaves.length) && limit > 0; i++) {
+        if (i > first && !leaves[i]![0].startsWith(p)) break;
+        const existing = leaves[i] ? await leaf(leaves[i]![1]) : [];
+        const values = new Map(existing);
+        const keys = [...values.keys()];
+        let batch: string[] = [];
+        const changes = staged.get(i);
+        for (const k of changes ? [...new Set([...keys, ...changes])].sort() : keys) {
+          if (!k.startsWith(p)) continue;
+          const name = k.slice(ns.length);
+          if (before !== undefined && name >= before) {
+            if (batch.length) yield batch;
+            return;
+          }
+          if ((after !== undefined && name <= after) || dirty.get(k) === null) continue;
+          // A bounded service page may overlap small body reads within this leaf.
+          // Keep large objects and open-ended scans strictly demand driven.
+          const value = values.get(k);
+          const large = value && 'size' in value && value.size > MAX_CACHED_BODY;
+          if (large && batch.length) { yield batch; batch = []; }
+          batch.push(name);
+          limit--;
+          if (large || batch.length >= width || limit <= 0) { yield batch; batch = []; }
+          if (limit <= 0) return;
+        }
+        if (batch.length) yield batch;
+      }
+    }
+    async function keys(prefix = '') {
+      const result: string[] = [];
+      for await (const batch of range(prefix)) result.push(...batch);
       return result;
     }
     const read = (k: string) => get(ns + k);
@@ -119,7 +153,16 @@ async function snapshot(env: Env, tid: string) {
         return true;
       },
       async *iteratePrefix(p, opts) {
-        for (const key of await keys(p, opts?.after, opts?.before, opts?.limit)) yield { key, value: (await read(key))! };
+        const width = Number.isFinite(opts?.limit) ? PAGE_READ_PARALLEL : 1;
+        for await (const batch of range(p, opts?.after, opts?.before, opts?.limit, width)) {
+          // A later failure matters only if that row is consumed. Drain all reads
+          // before yielding so an early return cannot leave outstanding storage I/O.
+          const results = await Promise.allSettled(batch.map(read));
+          for (const [index, result] of results.entries()) {
+            if (result.status === 'rejected') throw result.reason;
+            yield { key: batch[index]!, value: result.value! };
+          }
+        }
       },
     };
   }

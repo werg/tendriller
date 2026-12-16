@@ -88,3 +88,24 @@ test('grid TUI prediction protects status rows and respects minCol/cols boundari
   // Right edge prevents overflow
   assert.equal(echo.predictGrid('xyz', { cx: 78, cy: 5, cols: 80, rows: 24, predictMinCol: 0 }), null);
 });
+
+test('line prediction handles batched edits atomically and leaves nonblocking jobs to the guest', () => {
+  const echo = createPredictiveEcho();
+  const tty = {echo:true};
+  assert.equal(echo.predictLine('hidden',{tty:{...tty,blockingStdin:false}}),null);
+  assert.equal(echo.predictLine('foo\x7f\x7f\x7f\x7f',{tty}),null);
+  assert.equal(echo.lineEcho,'');
+  assert.equal(echo.predictLine('4+3\x7f2',{tty}).displayBytes,'4+3\b \b2');
+  assert.equal(echo.predictLine('\x7f\x7f\x7f',{tty}).rawBytes,'\b \b'.repeat(3));
+  assert.equal(echo.predictLine('\x7f',{tty}),null);
+});
+
+test('grid redraws never count as incorrect cooked-line predictions',()=>{
+  const echo=createPredictiveEcho();
+  for (let i=0;i<5;i++){
+    assert.ok(echo.predictGrid('x'));
+    const result=echo.reconcileStream('old','new');
+    assert.equal(result.replay,true);
+    assert.equal(result.suppressed,false);
+  }
+});

@@ -25,7 +25,9 @@ export const terminalHelp = `Chronolog OS · shared Desktop
   tendril exec --json -- pwd            Include the operation ID and result
 
 Use --context NAME or --project NAME to override the selected Desktop.
-Use --history off to disable host command history. A leading space skips a line.
+Use --history off to disable local history and pending editor recovery files.
+A leading space skips a line. At [pending], type ahead while the editor exits.
+Commands wait for local confirmation. Check inspect --operation ID on failure.
 Use --workspace DIR and --page SLUG, or --url HTTPS_PAGE for a public guest.
 The current workspace and its only page are the defaults. Use --cwd /mnt/path
 to start elsewhere. Pass --operation ID to exec for a repeatable operation ID.

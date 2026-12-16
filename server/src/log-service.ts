@@ -341,18 +341,13 @@ export async function holdSignalLease(tendril: Tendril): Promise<void> {
 /** When the object next renews its listener lease while sockets are open. */
 export const signalLeaseRenewAt = (now: number): number => now + SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS;
 
-type SignalReader = Pick<LogServiceHost['service'], 'signalFor'> & {
-  signalForMany?(logId: string, principals: readonly string[], signal: RelayedSignal): Promise<readonly (RelayedSignal | null)[]>;
-};
+type SignalReader = Pick<LogServiceHost['service'], 'signalForMany'>;
 
-/** Recheck the intended listeners for this push, including on older service pins. */
+/** Recheck all intended listeners against one authority snapshot per push. */
 export async function signalViews(service: SignalReader, logId: string, principals: string[], item: RelayedSignal) {
-  if (service.signalForMany) {
-    const views = await service.signalForMany(logId, principals, item).catch(() => null);
-    // Never pair a notice with a different listener if the reply is incomplete.
-    return views?.length === principals.length ? views : principals.map(() => null);
-  }
-  return Promise.all(principals.map(key => service.signalFor(logId, key, item).catch(() => null)));
+  const views = await service.signalForMany(logId, principals, item).catch(() => null);
+  // Never pair a notice with a different listener if the reply is incomplete.
+  return views?.length === principals.length ? views : principals.map(() => null);
 }
 
 /** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring, which a reconnecting socket catches up from). */
@@ -369,12 +364,21 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
   const relay = signalHost(tendril);
   const views = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
   if (signalHosts.get(tendril) !== relay) return; // authority changed while checking this push
+  // Share an encoding only for identical views returned by the authority check.
+  const encoded = new Map<RelayedSignal, string>();
   for (const [index, { ws }] of listeners.entries()) {
     if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
     const seen = views[index];
     try {
       if (!seen) closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked');
-      else ws.send(encodeLogWire({ ring: room.id, cursor: item.seq, signals: [seen] }));
+      else {
+        let wire = encoded.get(seen);
+        if (wire === undefined) {
+          wire = encodeLogWire({ ring: room.id, cursor: item.seq, signals: [seen] });
+          encoded.set(seen, wire);
+        }
+        ws.send(wire);
+      }
     } catch { /* a closing socket cannot block delivery to the remaining listeners */ }
   }
 }

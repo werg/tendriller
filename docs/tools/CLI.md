@@ -442,6 +442,14 @@ Omit `--page` for a single-page workspace. A public Desktop can also be opened a
 
 For scripts, `exec --json` returns the operation ID, output and exit code. Choose `--operation ID` before a workspace command if you need to inspect it later. If delivery is uncertain, check `tendril --page desktop operation ID` before using `tendril --page desktop retry ID` on a locally stored operation. A new ID would be a new write. The default timeout is 30 seconds for ordinary one-shot commands. Use `--timeout SECONDS` for longer work. Interactive sessions have no default deadline.
 
+### A pending foreground exit
+
+Confirming a Nano save or discard can return you to a workspace shell with a `[pending]` prompt. You can type immediately. Commands, `exit` and Ctrl+D wait for the workspace agent to accept the operation locally and verify that the same editor exited successfully. Ctrl+C while a submitted command is waiting cancels the queued commands and leaves the shell after confirmation. Other readers may still be catching up.
+
+The client records the guarded request, including pending editor input, in a private file under `$TENDRIL_DESKTOP_HOME/pending` (default `~/.local/share/tendriller/desktop/pending`). The file is removed after local confirmation. Use `--history off` to avoid writing recovery files. Starting the editor with a leading space also skips this handoff. URL guests, `exec -it`, shells using an explicit `--wait` and clients unable to store a recovery file continue waiting in the foreground.
+
+On interruption or refusal the client keeps the window and recovery file and drops queued commands. A later history-enabled shell on the same workspace binding lists unconfirmed operations. Use the printed `tendril inspect --operation ID` command, then review the editor with `tendril shell --attach WINDOW`. If the owner has no receipt yet, check the window and file before making any more changes. The recovery file contains the original input for review. The shell never replays it. Remove the file after resolving the outcome.
+
 ### Start and reuse a local project
 
 Use the Tendriller development checkout with Node 24, packed dist archives and installed OS images. The standalone client can connect to an existing Desktop. Starting a host needs the checkout and its fixture assets. Local demos allow anonymous writes. Use disposable data.
@@ -501,7 +509,11 @@ tendril bench demo --peers 16 --workers 4 --scenario all --out timings.json
 
 Run `tendril bench demo --scenario python --peers 2 --workers 2 --out python.json` separately to check Python startup, assignment, a division error, recovery with the saved variable and clean exit. Each step’s `readerTraffic` counts requests since setup or the preceding observation, including background catch-up. `readerTotalTraffic` includes `readerSetupTraffic`. The benchmark fails if read-only clients submit entries or upload content. Timings measure shared state visibility and exclude browser painting and local keystroke echo.
 
-Name a running local project explicitly. This writes real commands, history and test files. The default workload covers shell commands, a Nano edit with resize, cancel and save, and calculator state. Select `shell`, `nano` or `bc` for focused runs. The report measures the writer and independent readers from submission. It reports first, median, 95th percentile and last visibility, with all individual observations in the JSON file. Use `--runs 3` for repeated measurements on warm connections.
+Compare the setup counters and each interaction separately. In reader traffic, `executedSteps` counts local execution, `trustedSteps` counts results accepted using evidence and `verifiedSteps` counts verification. Check `foldedFacts`, `instantiations` and `checkpointBytes` to distinguish a history fold from starting guest programs or loading a checkpoint. These are aggregate costs across all readers.
+
+Use `readerTrace` to see when each reader first received a socket message, started pulling, received headers and observed the requested state. `requestBytes` counts query strings and serialized bodies. `responseBytes` counts decoded HTTP body bytes. Both exclude headers, TLS and socket frames. `socketMessages` and `socketBytes` count incoming WebSocket messages and their decoded payload bytes separately, including live public facts. `readerTraffic.threadCpuMs` sums CPU time on the reader threads. With zero workers that thread also runs the writer. Use separate workers to isolate reader costs. Header waits can overlap and include service time.
+
+Name a running local project explicitly. This writes real commands, history and test files. The default workload covers shell commands, a Nano edit with resize, cancel and save, and calculator state. Select `shell`, `nano` or `bc` for focused runs. The report measures the writer and independent readers from submission. It reports first, median, 95th percentile and last visibility, with all individual observations in the JSON file. Use `--runs 3` for repeated measurements on warm connections. Add `--budget path/to/targets.json` to fail on regressions. For example, `{"writerMs":100,"p95Ms":300}` checks writer completion and independent reader visibility on every step.
 
 ### Move files and diagnose jobs
 
@@ -515,7 +527,9 @@ tendril logs -f PID
 
 Replace PID with the job ID from `ps`. Job logs show retained output and follow updates. Without a PID, `logs` follows page activity. Copy transfers one file and reports its SHA-256 digest. Use `--force` to replace an existing destination.
 
-At an echoing line prompt such as Python, ordinary typing and backspace stay local until Enter or a control sequence flushes the line. Detaching with Ctrl+] drops unsent text. Raw and hidden input follow the guest terminal settings. Local echo alone does not confirm publication or delivery to readers.
+At an echoing line prompt such as Python, ordinary typing and backspace stay local until Enter or a control sequence flushes the line. Detaching with Ctrl+] drops unsent text. Hidden input stays under guest control.
+
+In Nano, printable ASCII, horizontal arrows and backspace can appear immediately inside the editor. The CLI batches these edits after 160 ms of inactivity or 800 ms of continuous typing. A control key that needs guest processing flushes the batch. Ctrl+X on a recognized modified buffer offers a local save choice. Ctrl+C cancels the local question. For an unchanged named file, the browser and CLI send one operation. The OS checks each actual prompt and the destination before applying the next answer. A competing edit to the target rejects the operation. Changes to sibling files can proceed independently. If the screen is unfamiliar, use the guest’s own prompt. A local edit is still pending until published. Wait for save and exit before disconnecting. Ctrl+] can discard unsent edits.
 
 Press Tab at the shell prompt to complete commands and simple paths under `/mnt`. The client remembers up to 300 distinct commands per application. A leading space skips a line in local history. Use `tendril shell --history off` to disable persistence. Shared journals remain visible to the room.
 

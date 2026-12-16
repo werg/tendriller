@@ -889,6 +889,9 @@ test('foreground terminal echoes cooked REPL input at the bottom, preserving the
     w.setAnsiText(start);
     Object.assign(window,{w,screenLine:screen,start,setTty:v=>{tty=v}});
   });
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light'});
+  assert.equal(await page.locator('.xterm-viewport').evaluate(el=>getComputedStyle(el).backgroundColor),
+    'rgb(252, 250, 243)', 'space below the final row follows the light terminal background');
   assert.equal(await page.evaluate(()=>screenLine()),'>>>');
   assert.deepEqual(await page.evaluate(async()=>{
     const ok=[w.predictRawInput('\x7f'),w.predictRawInput('4+4'),w.predictRawInput('\x7f'),w.predictRawInput('2')];
@@ -1025,10 +1028,13 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await page.waitForTimeout(150);
   await expect(rows).toContainText('>>> 4+2');
   await page.evaluate(()=>window.resizeTwice());
-  await page.getByLabel('App history').press('Home');
-  await expect(rows).not.toContainText('4+2');
-  await page.getByText('Back to Live').click();
-  await expect(rows).toContainText('>>> 4+2');
+  // Repeated visits to a checkpoint are not mismatches with the guest.
+  for (let visit=0;visit<3;visit++) {
+    await page.getByLabel('App history').press('Home');
+    await expect(rows).not.toContainText('4+2');
+    await page.getByText('Back to Live').click();
+    await expect(rows).toContainText('>>> 4+2');
+  }
   await terminal.locator('textarea').focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(()=>window.calls.length>=2);

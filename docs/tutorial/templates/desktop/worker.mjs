@@ -1,4 +1,3 @@
-import { desktopReplication } from './replication.mjs';
 import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { SEQUENCE_VERIFIER_SHA256, casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
@@ -11,7 +10,7 @@ servePageWorker({
   definition,
   imports,
   topics,
-  derive: desktopReplication,
+  derive: 'submitters',
   // A page that runs Chronolog OS: its host anchors the log (2-minute window), unless the page keeps
   // its host out (owners); nothing in the desktop waits for finality either way
   settlement: osSettlement,

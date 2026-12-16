@@ -101,5 +101,7 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     for (const row of values) for (const [k,v] of Object.entries(row)) totals[k]=(totals[k]??0)+v;
     return totals;
   }
-  return { traffic, wait: (...args) => observe('wait', args), waitProc: (...args) => observe('waitProc', args), close };
+  const traces = async () => (await Promise.all(shards.map(s=>s.send('traces',[])))).flat();
+  return { traffic, traces, wait: (...args) => observe('wait', args), waitProc: (...args) => observe('waitProc', args),
+    waitSaved: (...args) => observe('waitSaved', args), close };
 }

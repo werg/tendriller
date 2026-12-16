@@ -275,3 +275,71 @@ test('Files opens text from one snapshot and queues only the last requested save
     await page.close();
   }
 });
+
+test('welcome action has readable contrast and window text actions do not render solid squares', async t => {
+  const { contrastRatio } = await import('../../../docs/tutorial/shared/ui/design.mjs');
+  const html = await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(html.replace(/<script[^>]*><\/script>/g,''));
+  for (const theme of ['light','dark']) {
+    const { ink, fill, blocks } = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      const style = getComputedStyle(document.querySelector('.welcome-enter'));
+      const bar = document.createElement('header');
+      bar.className = 'wm-titlebar';
+      bar.innerHTML = '<button data-action="invite">Invite</button><button data-action="window-menu">⋯</button>';
+      document.body.append(bar);
+      const blocks = [...bar.children].filter(button => {
+        const before = getComputedStyle(button, '::before');
+        return before.content !== 'none' && before.maskImage === 'none';
+      }).map(button=>button.dataset.action);
+      const hex = rgb => '#' + rgb.match(/\d+/g).map(n=>Number(n).toString(16).padStart(2,'0')).join('');
+      return { ink:hex(style.color), fill:hex(style.backgroundColor), blocks };
+    },theme);
+    assert.ok(contrastRatio(ink,fill)>=4.5,theme+' welcome contrast '+ink+' on '+fill);
+    assert.deepEqual(blocks,[]);
+  }
+});
+
+test('Freedoom accepts short movement taps only when playing and releases controls on blur', async t => {
+  const { build } = await import('../../lib/esbuild.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);
+  const helpers = new URL('../../shared/helpers/',desktop);
+  const {outputFiles} = await build({bundle:true,write:false,format:'esm',
+    stdin:{resolveDir:fileURLToPath(desktop),contents:
+      "import {keyControls} from './simulation-view.mjs'; import {simulations} from './simulation-catalog.mjs'; window.Game={keyControls,simulations};"},
+    plugins:[{name:'kit',setup(b){
+      b.onResolve({filter:/^@tendriller\/kit\/helpers\//},args=>({path:fileURLToPath(new URL(args.path.split('/').pop()+'.mjs',helpers))}));
+    }}]});
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<canvas tabindex="0" data-input="off"></canvas><button>Other window</button>');
+  await page.addScriptTag({type:'module',content:outputFiles[0].text});
+  await page.evaluate(()=>{
+    window.canvas=document.querySelector('canvas');
+    const app=Game.simulations.find(item=>item.id==='freedoom');
+    window.controls=Game.keyControls(canvas,app,()=>{});
+    canvas.focus();
+  });
+  const sample=()=>page.evaluate(()=>controls.sample().slice(0,3));
+  await page.keyboard.press('w');
+  await page.evaluate(()=>{canvas.dataset.input='on'});
+  assert.deepEqual(await sample(),[0,0,0],'spectator taps must not replay on taking a seat');
+  await page.keyboard.press('w');
+  assert.deepEqual(await sample(),[25,0,0]);
+  assert.deepEqual(await sample(),[0,0,0]);
+  await page.keyboard.press('Control+a');
+  assert.deepEqual(await sample(),[0,0,0],'browser shortcuts must not move the player');
+  await page.keyboard.down('d');
+  assert.deepEqual(await sample(),[0,24,0]);
+  await page.getByText('Other window').focus();
+  assert.deepEqual(await sample(),[0,0,0]);
+  await page.keyboard.up('d');
+  await page.evaluate(()=>{controls.setTouch({stick:[0,-1],held:[]});window.dispatchEvent(new Event('blur'))});
+  assert.deepEqual(await sample(),[0,0,0]);
+  await page.evaluate(()=>controls.close());
+});

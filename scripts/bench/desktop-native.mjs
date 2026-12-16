@@ -1,5 +1,6 @@
 // A native control for desktop-interactions.mjs. Attach once to the workspace's
 // existing owner and use its OS, log and image without launching Chromium.
+import { desktopBudget, desktopFailures } from './desktop-budget.mjs';
 import { shellCases, checkShell } from './desktop-shell-native.mjs';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { availableParallelism, freemem, loadavg } from 'node:os';
@@ -9,21 +10,22 @@ import { parseArgs } from 'node:util';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const { values } = parseArgs({options:{
-  keep:{type:'boolean'}, workers:{type:'string',default:'0'}, scenario:{type:'string',default:'all'}, workspace:{type:'string'}, page:{type:'string', default:'desktop'}, runs:{type:'string',default:'1'},
+  budget:{type:'string'}, 'reader-root':{type:'string'}, keep:{type:'boolean'}, workers:{type:'string',default:'0'}, scenario:{type:'string',default:'all'}, workspace:{type:'string'}, page:{type:'string', default:'desktop'}, runs:{type:'string',default:'1'},
   out:{type:"string"}, help:{type:"boolean"}, peers:{type:"string",default:"1"}, timeout:{type:"string",default:"90"},
 }});
 if (values.help) {
-  console.log('node scripts/bench/desktop-native.mjs --workspace DIR [--page desktop] [--scenario all|shell|ls|nano|bc|python|guards] [--peers 8] [--workers 4] [--timeout 90] [--keep] [--runs 1] [--out file.json]\nAttach to a local fixture agent. Commits real commands to a new shared terminal. Each reader checks the journal or process step. --keep leaves the window open on success. Use --peers 0 for a writer-only baseline.');
+  console.log('node scripts/bench/desktop-native.mjs --workspace DIR [--page desktop] [--scenario all|shell|ls|nano|cli-nano|bc|python|guards] [--peers 8] [--workers 4] [--timeout 90] [--keep] [--runs 1] [--budget limits.json] [--reader-root DIR] [--out file.json]\nAttach to a local fixture agent. Commits real commands to a new shared terminal. Each reader checks the journal or process step. --keep leaves the window open on success. Use --peers 0 for a writer-only baseline.');
   process.exit(0);
 }
 const runs = Number(values.runs);
 if (!values.workspace || !Number.isSafeInteger(runs) || runs < 1) throw Error('Supply --workspace DIR and a positive run count.');
 const scenario = values.scenario;
-if (!['shell','ls','nano','bc','python','all','guards'].includes(scenario)) throw Error('Unknown scenario ' + scenario);
+if (!['shell','ls','nano','bc','python','all','guards','cli-nano'].includes(scenario)) throw Error('Unknown scenario ' + scenario);
 const workers = Number(values.workers), count = Number(values.peers), timeoutMs = 1000 * Number(values.timeout);
 if (!Number.isSafeInteger(workers) || workers < 0 || workers > count ||
     !Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
   throw Error('Expected 0 <= workers <= peers and a positive timeout in seconds');
+const limits = values.budget ? desktopBudget(JSON.parse(await readFile(values.budget,'utf8')),count) : null;
 const root = resolve(values.workspace);
 // Resolve the fixture's ESM exports, including its import-only native APIs.
 async function load(name) {
@@ -68,7 +70,7 @@ try {
   if (count) {
     const { replicas } = await import('./desktop-replicas.mjs');
     const begin = performance.now();
-    observers = await replicas({root, url:page.page_url, count, timeoutMs, workers});
+    observers = await replicas({root:values['reader-root'] ? resolve(values['reader-root']) : root, url:page.page_url, count, timeoutMs, workers});
     results.connectMs = elapsed(begin);
     lastTraffic = results.readerSetupTraffic = await observers.traffic();
     console.error('Connected', count, 'native readers in', results.connectMs, 'ms');
@@ -77,25 +79,31 @@ try {
   // scopes the caller ID before submission. Never change it to retry a lost reply.
   const topic = 'os/desktop', writes = ['mail','sudo'];
   // Older fixture packages bind even frozen function properties via proxy.
-  const scope = Object.getOwnPropertyDescriptor(s, 'scopeOperationId')?.value ?? s.scopeOperationId;
+  const scope = s.scopeOperationId.bind(s);
   for (let run = 1; run <= runs; run++) {
-    async function measure({name, wait, submit, verify}) {
-      const callerId = stream + crypto.randomUUID(), operationId = scope(callerId);
+    async function measure({name, wait, submit, verify, prepare, exercise}) {
+      const callerId = exercise ? undefined : stream + crypto.randomUUID(), operationId = callerId && scope(callerId);
       const sample = {run, name, callerId, operationId};
       results.runs.push(sample);
       await checkpoint();
+      prepare?.(sample);
       const before = process.cpuUsage();
       delay.reset();
       delay.enable();
       const start = performance.now();
-      const seen = observers && wait(observers, operationId);
+      const seen = observers && wait(observers, operationId, start);
       seen?.catch(error => { sample.peerMs = error.times; });
-      const op = await submit(callerId);
-      sample.submitMs = elapsed(start);
-      const done = await op.materialized();
-      sample.materializedMs = elapsed(start);
-      if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Rejected');
-      const value = await verify(operationId);
+      let value;
+      if (exercise) {
+        value = await exercise(sample, start);
+      } else {
+        const op = await submit(callerId);
+        sample.submitMs = elapsed(start);
+        const done = await op.materialized();
+        sample.materializedMs = elapsed(start);
+        if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Rejected');
+        value = await verify(operationId);
+      }
       sample.writerMs = elapsed(start);
       if (count && values.out) await checkpoint();
       const times = await seen ?? [];
@@ -115,7 +123,11 @@ try {
         sample.lastMs = sorted.at(-1);
         // Collect after the observation clocks stop. Counts cover the interval
         // since setup or the preceding sample, including background catch-up.
-        const traffic = await observers.traffic();
+        const [traffic,traces] = await Promise.all([observers.traffic(),observers.traces()]);
+        if (traces.length !== count) throw Error('Missing reader traces');
+        sample.readerTrace=traces;
+        sample.verifyMs=sample.writerMs-sample.materializedMs;
+        sample.rssMiB=Math.round(process.memoryUsage.rss()/1048576);
         sample.readerTraffic = Object.fromEntries(Object.entries(traffic).map(([k,v]) => [k,v-lastTraffic[k]]));
         lastTraffic = results.readerTotalTraffic = traffic;
       }
@@ -137,6 +149,10 @@ try {
         submit: operationId => s.submit({domain:'os', operationId, authorTimeMs:Date.now(), updates, attest:true}),
         verify: async operationId => checkShell(await s.query(topic, {query:'result', operationId}), operationId, expected),
       });
+    }
+    if (scenario === 'cli-nano') {
+      const { cliNano } = await import('./desktop-cli-native.mjs');
+      await cliNano({s,win,run,measure,scope,timeoutMs});
     }
     if (scenario === 'python') {
       const { pythonRepl } = await import('./desktop-job-native.mjs');
@@ -166,6 +182,10 @@ try {
     const close = await s.command('closeWindow', {id, order:win.order}, {operationId:'wm.close.' + id});
     if ((await close.materialized()).outcome !== 'accepted') throw Error('Closing benchmark terminal failed');
     results.closed = true;
+  }
+  if (limits) {
+    results.budgetFailures=desktopFailures(results,limits);
+    if (results.budgetFailures.length) throw Error('Latency budget exceeded. '+results.budgetFailures.join(', '));
   }
 } catch (error) {
   results.error = error.message;

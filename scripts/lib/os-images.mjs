@@ -169,3 +169,12 @@ export async function releaseSharedRoots(root, { compute = computeSharedRoots, k
   writeFileSync(cachePath, JSON.stringify({ key, osImages, kitContent: kitContentRoots, osImageBuilds }, null, 2) + '\n');
   return { osImages, kitContent: kitContentRoots, osImageBuilds };
 }
+
+/** The identity a page bound to a shared release image will report. */
+export async function releaseOsImageDigest(root, exceptions) {
+  const profile = OS_IMAGE_PROFILES.indexOf(exceptions);
+  if (profile < 0) throw new Error('Unsupported Desktop OS profile ' + exceptions);
+  const { osImages } = await releaseSharedRoots(root);
+  const { osImageDigest } = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href);
+  return osImageDigest({ image: 'cas:sha256-' + osImages[profile], exceptions });
+}

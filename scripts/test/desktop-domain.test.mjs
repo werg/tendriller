@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { validateSchema, schemas } from '../../contract/index.mjs';
-import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
+import { localProcessBranch, localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.mjs';
@@ -202,7 +202,8 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
     permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
     tty: { cols: 80, rows: 24, raw: true }, entry: '_start', wasi: true });
-  const privateSubmit = updates => scratch.methods['sandbox.submit']({ updates });
+  const local = localProcessBranch({ extensions: { call: (name, [params]) => scratch.methods[name](params).then(result => structuredClone(result)) } });
+  const privateSubmit = updates => local.submit({ updates });
   const procQuery = pid => ({ query: 'get', arguments: { pid } });
   // Pi Agent's /model command sets and shows a value without calling a model.
   const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
@@ -1174,4 +1175,97 @@ test('Files hides only generated shared checkpoint chunks by default', async () 
   const all = [...user,...chunks];
   assert.deepEqual(explorerEntries(all),user);
   assert.deepEqual(explorerEntries(all,true),all);
+});
+
+test('private process replies transfer changed rows and new scrubber frames without dropping siblings or staged effects', async t => {
+  const frame = i => ({ step: i, stepId: 'batch', stdout: String(i % 10).repeat(8192), frame: { i } });
+  const first = Array.from({ length: 64 }, (_, i) => frame(i));
+  const idle = { step: 64, stepHistory: first, stdout: 'unchanged' };
+  let procs = { editor: idle, sibling: idle, exited: idle };
+  const outcomes = [{ outcome: 'accepted' }];
+  const effects = { driveOutput: { commands: [{ command: 'writeFile' }] }, staged: { topics: {} } };
+  const result = () => structuredClone({ accepted: true, outcomes, states: {
+    procs: { ...effects, procs }, vfs: { unused: 'x'.repeat(1 << 20) },
+  } });
+  let lost = false, reject = false, onlyVfs = false;
+  const branch = {
+    submit: async () => reject ? { ...result(), accepted: false, outcomes: [{ reason: 'denied' }] }
+      : onlyVfs ? { accepted: true, outcomes, states: { vfs: {} } } : result(),
+    simulate: async () => result(),
+    topicState: topic => topic === 'procs' ? { procs } : null,
+    close() {},
+  };
+  const { methods } = localSandboxExtensions({ app: { branch: async () => ({ ...branch }) } });
+  const sizes = [];
+  const client = localProcessBranch({ extensions: { async call(name, [params]) {
+    const packet = structuredClone(await methods[name](params));
+    sizes.push(JSON.stringify(packet).length);
+    if (lost) throw Error('reply lost');
+    return packet;
+  } } });
+  const read = async () => (await client.submit({ updates: [] })).states.procs.procs;
+  const initial = await read();
+  assert.deepEqual(initial, procs);
+  const updated = { ...idle, step: 65, stepHistory: [...first.slice(1), frame(64)] };
+  procs = { editor: updated, sibling: idle, child: { step: 0 } };
+  const next = await read();
+  assert.deepEqual(next, procs);
+  assert.equal(next.sibling, initial.sibling);
+  const previousBytes = JSON.stringify(result()).length;
+  t.diagnostic(`Serialized private update dropped from ${previousBytes} to ${sizes.at(-1)} bytes`);
+  assert.ok(sizes.at(-1) < 30_000, 'one new frame crosses the port');
+  assert.equal(initial.editor.step, 64);
+  const committed = procs;
+  procs = { ...procs, editor: { ...updated, stepHistory: [frame(1), { ...frame(2), stdout: 'changed' }] } };
+  const preview = await client.simulate({ selectProcess: { topic: 'procs', pid: 'editor' } });
+  assert.deepEqual(preview.states, { procs: { ...effects, procs: { editor: procs.editor } } });
+  assert.deepEqual(preview.outcomes, outcomes);
+  assert.ok(sizes.at(-1) < 30_000);
+  procs = committed;
+  onlyVfs = true;
+  assert.deepEqual(await read(), procs);
+  assert.ok(sizes.at(-1) < 1024, 'simulation did not replace the committed baseline');
+  onlyVfs = false;
+  reject = true;
+  assert.deepEqual(await client.submit({}), { accepted: false, outcomes: [{ reason: 'denied' }] });
+  assert.ok(sizes.at(-1) < 1024);
+  reject = false;
+  procs = { ...procs, sibling: { ...idle, permissions: { signal: 'owner' } } };
+  assert.deepEqual(await read(), procs, 'same-step permission changes still cross the port');
+  assert.ok(sizes.at(-1) < 1024);
+  lost = true;
+  procs = { different: idle };
+  await assert.rejects(read(), /reply lost/);
+  lost = false;
+  assert.deepEqual(await read(), procs);
+  await methods['sandbox.reset']();
+  assert.deepEqual(await read(), procs);
+  assert.deepEqual(await methods['sandbox.submit']({}), result(), 'unselected clients retain full responses');
+});
+
+test('private app submissions keep sibling writes in order and recover after an interrupted RPC', async () => {
+  const started = [], release = Promise.withResolvers();
+  let procs = {};
+  const branch = {
+    submit: async ({ updates: [update] }) => {
+      const current = procs;
+      started.push(update.topic);
+      if (update.topic === 'first') await release.promise;
+      if (update.topic === 'interrupt') throw Error('interrupted');
+      procs = { ...current, [update.topic]: { step: 1 } };
+      return { accepted: true, states: { procs: { procs } } };
+    },
+  };
+  const { methods } = localSandboxExtensions({ app: { branch: async () => branch } });
+  const client = localProcessBranch({ extensions: { call: (name, [params]) => methods[name](params) } });
+  const send = topic => client.submit({ updates: [{ topic }] });
+  const first = send('first'), second = send('second');
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  assert.deepEqual(started, ['first']);
+  assert.deepEqual(Object.keys((await first).states.procs.procs), ['first']);
+  assert.deepEqual(Object.keys((await second).states.procs.procs), ['first', 'second']);
+  const failed = send('interrupt'), third = send('third');
+  await assert.rejects(failed, /interrupted/);
+  assert.deepEqual(Object.keys((await third).states.procs.procs), ['first', 'second', 'third']);
 });

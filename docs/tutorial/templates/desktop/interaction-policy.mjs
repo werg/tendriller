@@ -2,7 +2,7 @@
 // an extra input. The preview still decides which drive effects the operation must include.
 export function terminalInputPolicy({ appName, data, tty, prompt = '' }) {
   const name = appName?.split('/').pop();
-  if (name === 'nano' || name === 'rnano') {
+  if (isNanoEditor(name)) {
     // Only the current prompt row from the rendered terminal belongs here. The transcript
     // can still contain an earlier question, even after cancellation. Unknown prompts,
     // combined keystrokes and clipped translations wait for explicit Done or process exit.
@@ -12,7 +12,7 @@ export function terminalInputPolicy({ appName, data, tty, prompt = '' }) {
   }
   // The canonical line discipline cannot deliver this partial line yet.
   // Only defer if the widget actually succeeded at echoing these bytes.
-  if (tty?.echo === true && !tty.raw && (/^[\x20-\x7e]+$/u.test(data) || data === '\x7f')) {
+  if (tty?.echo === true && !tty.raw && tty.blockingStdin !== false && /^[\x20-\x7f]+$/u.test(data)) {
     return { barrier: false, flushVfs: false, deferPreview: true };
   }
   const submit = /[\r\n]/u.test(data);
@@ -41,7 +41,7 @@ export function viewInputPolicy(action) {
 // Other write targets (including Save As) are checked from the simulated writes.
 export function draftPaths(proc) {
   const [name, ...args] = proc?.argv ?? [];
-  if (!['nano','rnano'].includes(name?.split('/').pop())) return [];
+  if (!isNanoEditor(name)) return [];
   const paths = [];
   for (const arg of args) {
     if (!arg || arg.startsWith('-') || arg.startsWith('+')) continue;
@@ -64,4 +64,18 @@ export function nanoEditor({header, prompt, footer, cursor, rows, typed}) {
     /^\s*GNU nano\s+\d/u.test(header) && /\^X\s+Exit\b/u.test(footer) &&
     (!prompt.trim() || /^\s*\[.*\]\s*$/u.test(prompt)) &&
     (typed || /\sModified\s*$/u.test(header));
+}
+
+// A raw terminal can equally well be a password reader. Only opt in
+// editors whose current screen identifies an editable text area.
+export const isNanoEditor = name => ['nano','rnano'].includes(name?.split('/').pop());
+
+export function editorGrid(appName,terminal,typed=true) {
+  if (!isNanoEditor(appName)) return false;
+  const buf=terminal?.buffer?.active;
+  if (!buf) return false;
+  const row=i=>buf.getLine(buf.baseY+i)?.translateToString(true)??'';
+  const {rows}=terminal;
+  return nanoEditor({header:row(0),prompt:row(rows-3),footer:row(rows-2)+' '+row(rows-1),
+    cursor:buf.cursorY,rows,typed});
 }
