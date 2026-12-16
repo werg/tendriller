@@ -17,6 +17,8 @@ changes. A compromised server can control recovery too.
 
 ## First installation
 
+An account-linked agent can [prepare the team and release setup](AGENT_DELEGATION.md) for step 3. The owner reviews the exact request once.
+
 1. Install a separately reviewed host build containing the team release routes
    and the matching Team Home bundle. Keep the prior build available for
    recovery. A fresh installation cannot authorize its own installation.
