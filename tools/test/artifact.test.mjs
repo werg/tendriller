@@ -37,6 +37,9 @@ test('the core tools archive serves public libraries and commands without a chec
   assert.deepEqual(Object.keys(pkg.bin).sort(), ['git-remote-tendril', 'tendril', 'tendril-preview']);
   const help = execFileSync(process.execPath, [join(installed, pkg.bin.tendril), '--help'], { cwd: root, encoding: 'utf8' });
   assert.match(help, /build\|publish <slug>/); assert.match(help, /agent run/);
+  assert.match(help, /team actions \| setup-releases/);
+  const shellHelp = execFileSync(process.execPath, [join(installed, pkg.bin.tendril), "shell", "--help"], { cwd: root, encoding: "utf8" });
+  assert.match(shellHelp, /Chronolog OS/);
   // Commands that never touch a session run without Chronolog or the core package installed.
   const guide = JSON.parse(execFileSync(process.execPath, [join(installed, pkg.bin.tendril), 'guide', '--server', 'https://staging.example'], { cwd: root, encoding: 'utf8' }));
   assert.equal(guide.service, 'https://staging.example');

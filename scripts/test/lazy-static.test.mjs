@@ -107,7 +107,7 @@ const STATIC_MUTATIONS = [
   ['commons/page.mjs', '  async function derive(view) {\n', '  async function derive(view) {\n    await view.query(SOURCE_TOPIC, { kind: \'refs\' });\n', 'commons/page.mjs: every change reads'],
   ['notes/page.mjs', 'mediaUrls?.destroy()', 'mediaUrls?.close?.()', 'notes/page.mjs: closing keeps its photo URLs'],
   ['desktop/index.html', 'height="768" loading="lazy"', 'height="768" fetchpriority="high"', 'desktop/index.html: image brand-art loads eagerly'],
-  ['desktop/page.mjs', 'controller = mountWhenShown(() => mountShellBody(win, body));', 'controller = mountShellBody(win, body);', 'desktop/page.mjs: a terminal mounts before'],
+  ['desktop/page.mjs', 'controller = mountWhenShown(() => mountShellBody(win, body, onSyncStatus));', 'controller = mountShellBody(win, body, onSyncStatus);', 'desktop/page.mjs: a terminal mounts before'],
   ['desktop/package-view.mjs', 'if (head()) showHead();', 'if (head()) void loadImage();', 'desktop/package-view.mjs: a package window reads'],
   ['desktop/simulation-view.mjs', 'let parked = !shownHere();', 'let parked = false;', 'desktop/simulation-view.mjs: a spectator engine'],
   ['commons/page.mjs', '// Build, preview and publish', "import { buildPageOnSandbox } from '@tendriller/core/sandbox-build';\n// Build, preview and publish", 'commons/page.mjs: every reader loads the build tools'],
