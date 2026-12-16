@@ -443,6 +443,10 @@ test('status and continue support peer inspection of yielded kernels and cross-o
   // Simulate Peer A's kernel yielded mid-computation: Peer B sees canContinue = true and cooperatively steps it
   desk.procs[pid].status = 'yielded';
   desk.procs[pid].waitReason = 'quantum';
+  // A scheduler yield is still pending. Only a full quantum can be resumed here.
+  assert.equal((await peerB({ op: 'status', pid })).canContinue, false);
+  desk.procs[pid].halt = { quantumFuel: 100 };
+  desk.procs[pid].fuelUsed = 100;
   const yStatus = await peerB({ op: 'status', pid });
   assert.equal(yStatus.state, 'yielded');
   assert.equal(yStatus.canContinue, true);
