@@ -495,14 +495,14 @@ export function tickRelativeTimes(root = document) {
 }
 
 const STYLE = String.raw`
-.sc-card{background:var(--ds-surface);border:1px solid var(--ds-line);border-radius:var(--ds-r-lg);padding:1.1rem 1.25rem;min-width:0;box-shadow:var(--ds-shadow-sm)}
+.sc-card{background:var(--ds-surface);border:1px solid var(--ds-line);border-radius:var(--ds-r-lg);padding:1.1rem 1.25rem;min-width:0;box-shadow:var(--ds-sheen),var(--ds-shadow-sm)}
 .sc-card[hidden]{display:none!important}
 .sc-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:.85rem}
-.sc-card-head h2{font-size:.95rem;font-weight:620;letter-spacing:-.012em;color:var(--ds-ink);margin:0}
+.sc-card-head h2{font-size:.96rem;font-weight:650;letter-spacing:-.015em;color:var(--ds-ink);margin:0}
 .sc-card-meta{margin:0;color:var(--ds-faint);font-size:.8rem;text-align:right;font-variant-numeric:tabular-nums}
-.sc-card-now{background:linear-gradient(180deg,var(--ds-accent-soft),var(--ds-surface) 70%);border-color:color-mix(in srgb,var(--ds-accent) 20%,var(--ds-line));position:relative}
+.sc-card-now{background:radial-gradient(480px 180px at 94% 0%,color-mix(in srgb,var(--ds-accent) 12%,transparent),transparent 72%),linear-gradient(180deg,var(--ds-accent-soft),var(--ds-surface) 72%);border-color:color-mix(in srgb,var(--ds-accent) 26%,var(--ds-line));position:relative}
 .sc-card-now .sc-card-head{margin-bottom:10px}
-.sc-phase{display:inline-flex;align-items:center;gap:6px;font-size:.76rem;font-weight:600;padding:3px 10px;border-radius:999px;background:var(--ds-accent-soft);color:var(--ds-accent-ink)}
+.sc-phase{display:inline-flex;align-items:center;gap:6px;font-size:.76rem;font-weight:620;padding:3px 10px;border-radius:999px;background:var(--ds-accent-soft);color:var(--ds-accent-ink);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ds-accent) 20%,transparent)}
 .sc-phase[data-phase=waiting],.sc-phase[data-phase=blocked]{background:var(--ds-warn-soft);color:var(--ds-warn)}
 .sc-phase[data-phase=done],.sc-phase[data-phase=ended]{background:var(--ds-ok-soft);color:var(--ds-ok)}
 .sc-now-text{font-size:1.5rem;line-height:1.25;font-weight:650;letter-spacing:-.03em;margin:12px 0 6px;overflow-wrap:anywhere}

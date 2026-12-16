@@ -26,7 +26,17 @@ export async function startSetup(flow, destination, resume = null, requestedMeth
   const progress = el('div.home-setup-progress', {ariaHidden:'true'}, el('span.home-setup-dot'));
   const controls = el('div.home-bounce-actions');
   const card = el('main.ds-card.home-first-run', progress, heading, status, controls, leaveLink);
-  const brand = el('div.home-setup-brand', icon('home'), el('span', 'Tendriller'));
+  const iconHref = document.querySelector('link[rel="icon"]')?.href;
+  const brandMark = iconHref
+    ? el('img', {
+      src: iconHref,
+      alt: '',
+      width: 36,
+      height: 36,
+      onerror: event => event.currentTarget.replaceWith(icon('home')),
+    })
+    : icon('home');
+  const brand = el('div.home-setup-brand', brandMark, el('span', 'Tendriller'));
   const stage = el('div.home-first-run-stage', el('div.home-setup-panel', brand, card));
   document.getElementById('boot')?.replaceWith(stage);
 
