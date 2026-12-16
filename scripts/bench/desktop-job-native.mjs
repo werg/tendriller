@@ -1,6 +1,6 @@
 // Exercise the shared job path without the browser's terminal or speculative previews.
 import assert from 'node:assert/strict';
-import { roomProcessPermissions } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
+import { roomProcessPermissions, terminalJobUpdates } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 
 export const command = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 
@@ -27,12 +27,10 @@ export async function terminalJob({ s, id, measure }, appName) {
       },
     });
   }
-  const launch = (args, expected) => send('launch', [
-    { topic, command: 'exec', input: { command: { argv: [appName, ...args], cwd: '/mnt/shared' },
-      pid, tty: { cols: 100, rows: 24 }, permissions } },
-    command('procs', 'applyFrom', { topic }),
-    command('wm', 'openWindow', { id, title: 'Terminal benchmark', kind: 'terminal', pid, appName }),
-  ], expected);
+  const launch = (args, expected) => send('launch', terminalJobUpdates({
+    topic,pid,argv:[appName,...args],cwd:'/mnt/shared',tty:{cols:100,rows:24},
+    permissions,win:{id,title:'Terminal benchmark'},
+  }), expected);
   return { pid, launch, stdin, send };
 }
 

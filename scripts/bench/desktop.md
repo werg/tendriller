@@ -39,6 +39,20 @@ node scripts/bench/desktop-interactions.mjs --url "$URL" --scenario shared-stage
 
 This scenario writes a uniquely named scratch file. It measures typing, the save prompt, cancellation and save through process exit. It checks that the editor is still on its initial shared step at the destination prompt, then reads the saved text back in the shell. With --workspace it also waits for an independent guest to read exactly the saved content. The peerSavedMs clock starts before Enter. Closing the browser immediately after a local success can strand an undelivered edit. Use the independent native clients for peer delivery measurements.
 
+### CLI save and exit
+
+Run from the checkout with current built kit helpers and a disposable local project.
+
+```sh
+node tools/cli/bin/tendril.mjs up cli-test --port 19875 --json
+node tools/cli/bin/tendril.mjs bench cli-test --scenario cli-nano --peers 2 --workers 2 --runs 2 --out /tmp/cli-nano.json
+node tools/cli/bin/tendril.mjs down cli-test
+```
+
+This runs the CLI's actual `commandJob` on an in-memory 100 × 24 terminal with a unique filename each time. It excludes shell startup, OS terminal rendering and human pauses. `launchMs` ends at Nano readiness. `echoMs`, `promptMs` and `destinationMs` time synchronous output for typing, Ctrl-X and Y. Missing local feedback fails the run.
+
+For each `cli-nano-save-exit` sample the shared clock starts just before Enter. `submitMs`, `materializedMs` and the operation IDs refer to the final CLI submission. `cliExitMs` ends at the job's return. The writer and each independent reader must observe both a successful process exit and the exact saved line including its newline. The readers can still be catching up with launch. Each entry in `launchStages`, `inputStages` and `stages` records a call's offset from launch, first typing or Enter respectively, and its own duration. A capability query can overlap Enter. Use the IDs to match simulation, submission and materialization.
+
 ### Reusing a local image
 
 Desktop host keeps public image data in `.cache/desktop-images-v3` in the build checkout. It restores only the roots listed by the new local host. The fixture copies packs once even when several images share them, verifies the saved checksums and writes readiness last. The standard fill runs afterward to provide missing roots. The cache holds no accounts, page references, logs, or signing keys. Use `--cold-images` to exercise the full image upload or delete that cache directory to reclaim disk. Other benchmarks use their original cold setup.
@@ -51,3 +65,16 @@ node --import "$DIR/../local-network.mjs" scripts/bench/desktop-native.mjs \
 ```
 
 This requires both new reducer capabilities. It checks a sibling write, conflicting input, a stale file, atomic rollback and continued interaction. It creates scratch files and a bc job in the local fixture. Use higher peer counts to profile delivery separately.
+
+## Shared visibility targets
+
+Run against a disposable, running project. The checked-in targets are goals in milliseconds. An over-budget run exits unsuccessfully and keeps the report. Repeat with the same project and workload when comparing changes.
+
+```sh
+for peers in 2 8 16 32 64; do
+  tendril bench demo --peers "$peers" --workers 4 --scenario all --runs 3 \
+    --budget scripts/bench/desktop-targets.json --out "visibility-$peers.json"
+done
+```
+
+The first run on these connections uses the cold overrides. Named steps take precedence. Setup budgets can limit `attachMs` and `connectMs`. Each sample separates submission, materialization, verification and independent visibility. `verifyMs` is the part of writer time after materialization. The `readerTrace` entries include background activity. The first socket message can belong to another operation. Reader and writer intervals overlap, so avoid adding them. Use the matching reader query to decide when the change was visible. For a local comparison, pass `--reader-root` to the underlying desktop-native script with a trusted alternate installation of the reader packages. This leaves the writer and shipping dependencies unchanged.

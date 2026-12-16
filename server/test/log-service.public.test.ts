@@ -1,3 +1,4 @@
+import { NotarySignalRoom } from '../src/notary-signals';
 import { describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import {
@@ -781,23 +782,27 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
   });
 });
 
-it('projects one push per listener in order on batched and legacy service pins, failing closed', async () => {
+it('projects one push per listener in order from a single batch, failing closed', async () => {
   const notice = { from: 'service', to: null, seq: 4, topic: '$log', payload: { sealed: ['private'] }, sentAtMs: 1 };
   const filtered = { ...notice, payload: {} };
   const principals = ['member', 'failed', 'guest', 'revoked'];
   const expected = [notice, null, filtered, null];
-  const signalFor = vi.fn(async (_id: string, key: string) => {
-    if (key === 'failed') throw new Error('lookup failed');
-    return key === 'member' ? notice : key === 'guest' ? filtered : null;
-  });
   const signalForMany = vi.fn(async () => expected);
-  expect(await signalViews({ signalFor, signalForMany }, 'log', principals, notice)).toEqual(expected);
+  expect(await signalViews({ signalForMany }, 'log', principals, notice)).toEqual(expected);
   expect(signalForMany).toHaveBeenCalledExactlyOnceWith('log', principals, notice);
   signalForMany.mockRejectedValueOnce(new Error('head unavailable')).mockResolvedValueOnce([notice]);
   for (let i = 0; i < 2; i++) {
-    expect(await signalViews({ signalFor, signalForMany }, 'log', principals, notice)).toEqual(principals.map(() => null));
+    expect(await signalViews({ signalForMany }, 'log', principals, notice)).toEqual(principals.map(() => null));
   }
-  expect(signalFor).not.toHaveBeenCalled();
-  expect(await signalViews({ signalFor }, 'log', principals, notice)).toEqual(expected);
-  expect(signalFor.mock.calls.map(([, key]) => key)).toEqual(principals);
+
+});
+
+it('delivers live public facts once and retains only a compact change notice for reconnect', async () => {
+  const room = new NotarySignalRoom();
+  const notice = { from: 'service', to: null, seq: 0, topic: '$log', payload: { entries: ['public'] }, sentAtMs: Date.now() };
+  const publicBatch = { domain: 'app', facts: [] };
+  const live = room.append({ ...notice, publicBatch });
+  expect(live).toHaveProperty('publicBatch', publicBatch);
+  const replay = await room.read('reader', null, async signal => signal);
+  expect(replay.signals).toEqual([{ ...notice, seq: 1 }]);
 });

@@ -9,7 +9,7 @@ import {
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { createProvisionalProcController, buildProcUpdates, PROVISIONAL_SIGNAL_FORMAT } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
-import { createProcOutbox, planProcOperation, procBasis } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
+import { createProcOutbox, planProcOperation, procBasis, terminalJobUpdates } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
 import { readDesktopProcessBasis } from '../../docs/tutorial/templates/desktop/startup.mjs';
 import { localSandboxExtensions } from '../../docs/tutorial/shared/helpers/local-sandbox.mjs';
 
@@ -857,10 +857,10 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   const task = await planProcOperation(options);
   const { submission } = task.intent;
   assert.deepEqual(submission.assumes, []);
-  assert.deepEqual(submission.updates.map(u => u.command), ['deliver', 'mkdir', 'applyFrom']);
+  assert.deepEqual(submission.updates.map(u => u.command), ['deliver', 'assertReads', 'applyFrom']);
   assert.equal(submission.updates[0].input.arguments.inputAfter, original.proc.lastInput ?? null);
   const guard = submission.updates[1].input.arguments;
-  assert.equal(guard.path, '/shared');
+  assert.deepEqual(Object.keys(guard), ['basedOnReads']);
   assert.deepEqual(guard.basedOnReads, { '/shared': { version: 1 }, '/shared/saved.txt': null });
 
   const stat = () => app.query('vfs', { query: 'stat', arguments: { path: '/shared' } });
@@ -872,6 +872,14 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   assert.equal(preview.states.procs.procs[pid].status, 'exited');
   const storage = webStorage();
   const offline = outbox(app, storage, async () => { throw Error('offline'); });
+  const broad = structuredClone(task);
+  broad.intent.submission.assumes.push({topic:'vfs',lastOpId:null});
+  await assert.rejects(offline.send(broad), /scope mismatch/);
+  const mkdir = structuredClone(task);
+  const guardUpdate = mkdir.intent.submission.updates[1];
+  guardUpdate.command = guardUpdate.input.command = 'mkdir';
+  guardUpdate.input.arguments.path = '/shared';
+  await assert.rejects(offline.send(mkdir), /scope mismatch/);
   const tampered = structuredClone(task);
   delete tampered.intent.submission.updates[1].input.arguments.basedOnReads['/shared'];
   await assert.rejects(offline.send(tampered), /scope mismatch/);
@@ -905,15 +913,19 @@ for (const race of ['input', 'target', 'directory']) test('conditional Nano reje
   await assert.rejects(planProcOperation({ ...options, id: 'proc.replan' }), /proc:prompt_changed|vfs:stale_read/);
 });
 
-test('conditional Nano on legacy root requires a fresh VFS head only for an actual write', async t => {
+test('root saves guard the destination and accept unrelated concurrent writes', async t => {
   const { app, options, peer, read } = await nanoDraft(t, { root: true });
   const question = await planProcOperation({ ...options, updates: build('hello\x18') });
   assert.deepEqual(question.intent.submission.assumes, []);
   const task = await planProcOperation(options);
-  assert.deepEqual(task.intent.submission.assumes, [{ topic: 'vfs', lastOpId: (await read()).vfsLastOpId }]);
+  assert.deepEqual(task.intent.submission.assumes, []);
+  assert.deepEqual(task.intent.submission.updates[1], vfsChange('assertReads', { basedOnReads: { '/saved.txt':null } }));
+  await peer([vfsChange('writeFile', {path:'/other.txt', text:'peer'})], 'peer.unrelated');
+  const preview = await app.simulate(task.intent.submission);
+  assert.deepEqual(preview.outcomes.map(o=>o.outcome), ['accepted','accepted','accepted']);
   await peer([vfsChange('writeFile', { path: '/saved.txt', text: 'other' })]);
   const stale = await (await app.submit(task.intent.submission)).materialized();
-  assert.equal(stale.rejectionCode, 'ASSUMPTION_FAILED:vfs');
+  assert.equal(stale.rejectionCode, 'vfs:stale_read: /saved.txt');
   await assert.rejects(planProcOperation({ ...options, id: 'proc.replan' }), /vfs:stale_read/);
 });
 
@@ -928,7 +940,6 @@ test('conditional guards name the original process once and the first input afte
   ]);
   const options = { id: 'proc.position', scope: 'log', pid, expected: procBasis(proc),
     conditional: true, expectedReads: reads, read: async () => ({ proc, reads }),
-    supportsExpectedProcess: true, supportsAssertReads: true,
     authorTimeMs: Date.now(), updates, ordered: true,
     simulate: async ({ updates }) => ({ outcomes: updates.map(() => ({ outcome: 'accepted' })),
       states: { procs: { procs: { [pid]: proc }, driveOutput: { commands: [{ command: 'writeFile', arguments: { path } }] } } } }),
@@ -1251,4 +1262,69 @@ test('background flush preserves explicit Done and held prompts but drains ordin
     await ctrl.flush();
     assert.deepEqual(writes, [build('partial')]);
   }
+});
+
+test('one launch builder applies Python templates and editor file protection in private and shared terminals',()=>{
+  const topic='os/desktop', pid='job', cwd='/mnt/shared', tty={cols:80,rows:24};
+  for (const [argv,extra] of [
+    [['python'],{useTemplate:true}], [['python3'],{useTemplate:true}],
+    [['python','report.py'],{}], [['nano','./saved.txt'],{protectFile:'/shared/saved.txt'}],
+    [['nano','-v','saved.txt'],{}], [['nano','../../tmp/out'],{}],
+  ]) {
+    const job={topic,pid,argv,cwd,tty};
+    const local=terminalJobUpdates(job);
+    const shared=terminalJobUpdates({...job,permissions:{deliver:'anyone'},win:{id:'win',title:'Terminal'}});
+    assert.deepEqual(local.map(u=>u.command),['exec','applyFrom']);
+    assert.deepEqual(shared.map(u=>u.command),['exec','applyFrom','openWindow']);
+    assert.deepEqual(local[1].input.arguments,{topic,...extra});
+    assert.deepEqual(shared[1],local[1]);
+    assert.equal(local[0].input.permissions,undefined);
+    assert.equal(shared[0].input.permissions.deliver,'anyone');
+    assert.equal(shared[2].input.arguments.pid,pid);
+  }
+});
+
+test('the terminal distinguishes an unsent local line from a live preview and a saved operation awaiting confirmation', async t => {
+  const statuses = [];
+  let watching = 1;
+  const ctrl = createProvisionalProcController({
+    pid, authorId:'tab', getCommittedProc:()=>({step:1}), debounceMs:60000,
+    previewProvisional: async () => ({proc:{step:1}}),
+    operationJournal:{dependencies:()=>[],status:()=>({pending:0,watching,unknown:false}),async recover(){}},
+    onStatus:st=>statuses.push(st),
+  });
+  t.after(()=>ctrl.destroy());
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(statuses.at(-1).phase,'idle');
+  assert.equal(statuses.at(-1).awaitingConfirmation,true);
+  watching = 0;
+  ctrl.enqueue(cookedChar('4+2'));
+  assert.equal(statuses.at(-1).text,'Local draft · Enter to run');
+  assert.equal(statuses.at(-1).awaitingConfirmation,false);
+  assert.equal(statuses.at(-1).heldLine,true);
+  ctrl.discardDraft();
+  ctrl.enqueue({opKind:'stdin',data:'x'});
+  assert.equal(statuses.at(-1).heldLine,false);
+  assert.match(statuses.at(-1).text,/^Preview/);
+});
+
+test('a guarded interaction prepares one fact without speculative RPCs or retyping across process changes', async () => {
+  const proc={pid,incarnation:2,stateRoot:'a'.repeat(64),lastInput:'last',step:4,status:'waiting',waitReason:'stdin',
+    fileGuard:{path:'/shared/notes.txt',digest:'f'.repeat(64)}};
+  const ops=[{opKind:'stdin',data:'hello'},{opKind:'interaction',steps:[
+    {data:'?',expect:{status:'stdin',lines:['Confirm']}},
+    {data:'y',expect:{status:'exited',write:'/shared/notes.txt'}},
+  ]}];
+  const updates=buildProcUpdates(pid,ops);
+  const plan=overrides=>planProcOperation({id:'job.once',scope:'here',pid,expected:procBasis(proc),updates,
+    authorTimeMs:frozenNow,ordered:true,read:async()=>({proc}),simulate:()=>assert.fail('preflight repeated'),...overrides});
+  const task=await plan();
+  const result=task.intent.submission.updates;
+  assert.deepEqual(result.map(u=>u.command),['interact','interact','interact','applyFrom']);
+  assert.deepEqual(result.slice(0,3).map(u=>u.input.arguments.data),['hello','?','y']);
+  assert.equal(result[0].input.arguments.inputAfter,'last');
+  assert.equal(result[0].input.arguments.expectedProcess.stateRoot,proc.stateRoot);
+  await assert.rejects(plan({read:async()=>({proc:{...proc,step:5}})}),/prompt_changed/);
+  await assert.rejects(plan({read:async()=>({proc:{...proc,fileGuard:{path:'/other'}}})}),/file_changed/);
+  assert.throws(()=>buildProcUpdates(pid,[...ops,{opKind:'stdin',data:'after'}]),/prompt_changed/);
 });

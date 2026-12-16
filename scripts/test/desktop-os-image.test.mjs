@@ -11,8 +11,8 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
-import { OS_IMAGE_PROFILES, osImage } from '../lib/os-images.mjs';
+import { importWasmOsModule, resolveWasmArtifact, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
 
 // The setup helpers import `@tendriller/core/*` as a page's application does: this checkout's
 // session module of that name (what the SDK ships), else the built SDK's export
@@ -36,6 +36,14 @@ const { DESKTOP_SANDBOX } = await import('../../docs/tutorial/templates/desktop/
 const { kitContentRoot } = await import('../../docs/tutorial/shared/helpers/kit-content.mjs');
 
 const DESKTOP_DIR = join(import.meta.dirname, '../../docs/tutorial/templates/desktop');
+
+test('the standalone kit includes every tool requested by Desktop setup', () => {
+  for (const { name } of DESKTOP_SANDBOX.tools) {
+    const file = name + '.wasm';
+    const bundled = readFileSync(join(ROOT, 'dist/kit/wasm-os/artifacts', file));
+    assert.ok(bundled.equals(readFileSync(resolveWasmArtifact(file, { workspaceRoot: ROOT }))), file);
+  }
+});
 
 /** Run `fn` as the named step: a failure says which step it was. */
 async function step(name, fn) {
@@ -98,6 +106,8 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
       assert.equal(installs.length, 1, 'a repeated setup installs nothing');
       const config = app.session.authority.latest().registers.bindings.get('os/desktop').config;
+      assert.equal(await releaseOsImageDigest(ROOT, exceptions), await app.query('os/desktop', { query: 'image' }),
+        'the advertised release digest must match the shared image bound at setup');
       assert.equal(config.osImage, image.ref, 'the OS names the root');
       assert.ok(registeredApps.some(a => a.name === 'pi'), 'the Desktop\'s app is registered');
 
@@ -288,4 +298,24 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   } finally {
     await app.close?.();
   }
+});
+
+test('the standalone kit accepts guarded terminal launches and refuses an unstaged write', async () => {
+  const { ensureProcTreeTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.mjs');
+  const { terminalJobUpdates } = await import('../../docs/tutorial/shared/helpers/proc-operation.mjs');
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity();
+  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] });
+  const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  try {
+    await app.caughtUp();
+    await ensureProcTreeTopic(app, { domain: 'os', apps: [{ name: 'pi', kind: 'tui' }], wasmOsDir: join(ROOT, 'dist/kit/wasm-os') });
+    await app.caughtUp();
+    const [, apply] = terminalJobUpdates({ topic: 'os/desktop', pid: 'guard', argv: ['nano', 'file.txt'], cwd: '/mnt/shared', tty: TTY });
+    assert.equal(apply.input.arguments.protectFile, '/shared/file.txt');
+    // Without a staged OS launch the reducer must refuse. A stale package
+    // rejects the guard in schema validation before reaching the reducer.
+    const op = await app.submit({ domain: 'os', updates: [apply] });
+    assert.equal((await op.materialized()).rejectionCode, 'proc:nothing_to_apply');
+  } finally { await app.close(); }
 });

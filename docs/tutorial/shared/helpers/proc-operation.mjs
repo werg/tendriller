@@ -36,10 +36,9 @@ function fileGuard(entry) {
 
 // applyFrom consumes the process's actual writes and ignores its own basedOnReads.
 // Guard those paths (including missing files) in the same atomic operation.
-function guardSave(submission, commands, expected, { reads, vfsLastOpId }, supportsAssertReads) {
+function guardSave(commands, expected, reads) {
   if (!expected || !reads) throw processRefusal('vfs:stale_read');
   const basedOnReads = {};
-  let directory;
   for (const { command, arguments: args } of commands) {
     const paths = command === 'move' ? [args.from, args.to] : guardedCommands.has(command) ? [args.path] : [];
     if (!paths.length) throw processRefusal('vfs:unsupported_draft_write');
@@ -54,63 +53,82 @@ function guardSave(submission, commands, expected, { reads, vfsLastOpId }, suppo
           throw processRefusal('vfs:stale_read');
         }
         basedOnReads[path] = guard;
-        if (entry?.kind === 'dir') directory ??= path;
       }
     }
   }
-  // Existing bindings return the identical state for mkdir of a directory.
-  // Its own non-null guard makes deletion a refusal, never a creation.
-  if (supportsAssertReads || directory) {
-    const command = supportsAssertReads ? 'assertReads' : 'mkdir';
-    const args = supportsAssertReads ? { basedOnReads } : { path: directory, basedOnReads };
-    return [{ topic: 'vfs', command, input: { command, arguments: args } }];
-  }
-  // Legacy mkdir rejects '/'. For paths without a named parent, fence only
-  // the short interval from the just-checked view to this write.
-  if (vfsLastOpId !== null && typeof vfsLastOpId !== 'string') throw processRefusal('vfs:stale_read');
-  submission.assumes.push({ topic: 'vfs', lastOpId: vfsLastOpId });
-  return [];
+  return { topic:'vfs', command:'assertReads', input:{command:'assertReads', arguments:{basedOnReads}} };
 }
 
-export async function planProcOperation({
-  id, scope, pid, topic = 'procs', expected, updates, authorTimeMs,
-  ordered, read, simulate, dependsOn = [], effectFree = false, includePreview = false,
-  conditional = false, expectedReads, supportsAssertReads = false, supportsExpectedProcess = false,
-}) {
-  const snapshot = await read();
-  const { proc } = snapshot;
-  const basis = procBasis(proc);
-  if (!proc || ((ordered || conditional) && (!expected || !sameProcBasis(basis, expected)))) {
+function guardProcessInput(updates, {pid, proc, topic}) {
+  const first = updates.findIndex(u => u.command === 'deliver' || u.command === 'interact');
+  return updates.map((u, i) => {
+    const args = u.input.arguments;
+    if (u.topic !== topic || args.pid !== pid || args.kind === 'http') throw processRefusal('proc:prompt_changed');
+    if (i !== first && i !== 0) return u;
+    const guarded = { ...args };
+    if (i === first) guarded.inputAfter = proc.lastInput ?? null;
+    if (i === 0) {
+      guarded.expectedProcess = expectedProcess(proc);
+    }
+    return { ...u, input: { ...u.input, arguments: guarded } };
+  });
+}
+
+// A checked interaction declares each input boundary and the only permitted
+// final write. The process reducer verifies these predicates while it executes
+// the signed fact. No simulation or process-tree round trip between answers.
+export function interactionUpdates(pid, ops, topic='procs') {
+  const end = ops.at(-1);
+  if (end?.opKind !== 'interaction' || !Array.isArray(end.steps) || !end.steps.length ||
+      ops.slice(0,-1).some(op => op.opKind !== 'stdin')) throw processRefusal('proc:prompt_changed');
+  const steps = [...ops.slice(0,-1).map(({data}) => ({data,expect:{status:'stdin'}})), ...end.steps];
+  if (steps.length > 16) throw processRefusal('proc:prompt_changed');
+  return steps.map(({data,expect}, i) => {
+    if (typeof data !== 'string' || !data || !expect ||
+        (i < steps.length-1 && (expect.status !== 'stdin' || expect.write !== undefined)))
+      throw processRefusal('proc:prompt_changed');
+    return {topic,command:'interact',input:{command:'interact',arguments:{pid,data,expect}}};
+  });
+}
+
+export function checkedInteraction(pid, proc, updates, topic='procs') {
+  if (!proc?.stateRoot || !proc.incarnation || proc.status !== 'waiting' || proc.waitReason !== 'stdin' ||
+      !updates.length || updates.some(u => u.command !== 'interact' || u.topic !== topic || u.input.arguments.pid !== pid))
     throw processRefusal('proc:prompt_changed');
+  const guarded = guardProcessInput(updates, {pid, proc, topic});
+  const {write} = updates.at(-1).input.arguments.expect;
+  if (write !== undefined) {
+    if (!canonical(write) || proc.fileGuard?.path !== write) throw processRefusal('proc:file_changed');
+    guarded.push({topic:'vfs',command:'applyFrom',input:{command:'applyFrom',arguments:{topic}}});
+  }
+  return guarded;
+}
+
+// Both terminal front ends prepare the same signed input. Presentation and
+// persistence are client concerns. Only the reducer decides whether it lands.
+export async function prepareProcessSubmission({
+  pid, topic = 'procs', proc, updates, operationId, authorTimeMs,
+  simulate, effectFree = false, selectProcess = false, guardInput = false,
+  conditional = false, expectedReads, reads,
+}) {
+  const submission = { updates, operationId, authorTimeMs, assumes: [] };
+  if (updates[0]?.command === 'interact') {
+    submission.updates = checkedInteraction(pid,proc,updates,topic);
+    return {submission, preview:null};
   }
   // Plain input appends in log order (TerminalInput.tla, AppendsLand). A
   // speculative answer belongs after this PID's last input. Later deliveries
   // in the same atomic operation follow the first, not the original position.
-  if (conditional) {
+  if (conditional || guardInput) {
     if (!simulate || topic !== 'procs') throw processRefusal('proc:prompt_changed');
-    const first = updates.findIndex(u => u.command === 'deliver');
-    if (first < 0 && !supportsExpectedProcess && updates.some(u => u.command !== 'resize')) {
-      throw processRefusal('proc:prompt_changed');
-    }
-    updates = updates.map((u, i) => {
-      const args = u.input.arguments;
-      if (u.topic !== topic || args.pid !== pid || args.kind === 'http') throw processRefusal('proc:prompt_changed');
-      if (i !== first && !(i === 0 && supportsExpectedProcess)) return u;
-      const guarded = { ...args };
-      if (i === first) guarded.inputAfter = proc.lastInput ?? null;
-      if (i === 0 && supportsExpectedProcess) {
-        guarded.expectedProcess = expectedProcess(proc);
-      }
-      return { ...u, input: { ...u.input, arguments: guarded } };
-    });
+    submission.updates = guardProcessInput(updates, {pid, proc, topic});
   }
-  const submission = { updates, operationId: id, authorTimeMs, assumes: [] };
   if (effectFree && (!simulate || proc.httpRequest || proc.frame?.request)) throw processRefusal('proc:effect_boundary');
-  let next = null;
+  let next = null, displayable = false;
   if (simulate) {
     // Limit replies from the sandbox worker. This option and the display
     // frame are transient, outside the signed submission and retry journal.
-    const run = () => simulate(includePreview ? { ...submission, selectProcess: { topic, pid } } : submission);
+    const run = () => simulate(selectProcess ? { ...submission, selectProcess: { topic, pid } } : submission);
     let preview = await run();
     assertPreview(preview, updates.length);
     if(effectFree){
@@ -121,16 +139,36 @@ export async function planProcOperation({
     if (preview.states?.[topic]?.driveOutput?.commands?.length) {
       const apply = { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } };
       const commands = preview.states[topic].driveOutput.commands;
-      const guards = conditional ? guardSave(submission, commands, expectedReads, snapshot, supportsAssertReads) : [];
-      submission.updates = [...updates, ...guards, apply];
+      const guards = conditional ? [guardSave(commands, expectedReads, reads)] : [];
+      submission.updates = [...submission.updates, ...guards, apply];
       preview = await run();
       assertPreview(preview, submission.updates.length);
       if (conditional && JSON.stringify(commands) !== JSON.stringify(preview.states?.[topic]?.driveOutput?.commands)) {
         throw processRefusal('vfs:stale_read');
       }
     }
-    next = preview.states?.[topic]?.procs?.[pid] ?? null;
+    const state = preview.states?.[topic];
+    next = state?.procs?.[pid] ?? null;
+    displayable = !state?.staged && !state?.driveOutput?.commands?.length && !next?.httpRequest && !next?.frame?.request;
   }
+  return {submission, preview:next, displayable};
+}
+
+export async function planProcOperation({
+  id, scope, pid, topic = 'procs', expected, updates, authorTimeMs,
+  ordered, read, simulate, dependsOn = [], effectFree = false, includePreview = false,
+  conditional = false, expectedReads,
+}) {
+  const {proc, reads} = await read();
+  const basis = procBasis(proc);
+  ordered = ordered || updates[0]?.command === 'interact';
+  if (!proc || ((ordered || conditional) && (!expected || !sameProcBasis(basis, expected)))) {
+    throw processRefusal('proc:prompt_changed');
+  }
+  const {submission, preview:next} = await prepareProcessSubmission({
+    pid, topic, proc, updates, operationId:id, authorTimeMs, simulate, effectFree,
+    selectProcess:includePreview, conditional, expectedReads, reads,
+  });
   const projection = next ? procBasis(next) : null;
   const task = operation({
     id, scope, basis, dependsOn,
@@ -356,20 +394,22 @@ function validSubmission(task) {
       !Number.isSafeInteger(submission.authorTimeMs) || submission.authorTimeMs < 0 ||
       !Array.isArray(submission.updates) || submission.updates.length === 0 ||
       !Array.isArray(submission.assumes)) return false;
-  return submission.assumes.every(guard => ['procs', 'vfs'].includes(guard.topic) &&
-    (guard.lastOpId === null || typeof guard.lastOpId === 'string')) &&
+  return submission.assumes.length === 0 &&
     submission.updates.every(({ topic, command, input }, index) => {
       if (input?.command !== command) return false;
       if (topic === 'vfs') {
         if (command === 'applyFrom') return index === submission.updates.length - 1 && input.arguments?.topic === 'procs';
-        const { path, basedOnReads } = input.arguments ?? {};
+        const { basedOnReads } = input.arguments ?? {};
         if (index < 1 || index !== submission.updates.length - 2 || submission.updates.at(-1)?.command !== 'applyFrom' ||
             !basedOnReads || !Object.keys(basedOnReads).length || !Object.keys(basedOnReads).every(canonical)) return false;
-        if (command === 'assertReads') return true;
-        return command === 'mkdir' && canonical(path) && Object.hasOwn(basedOnReads, path) &&
-          Number.isSafeInteger(basedOnReads[path]?.version) && basedOnReads[path].version > 0;
+        return command === 'assertReads' && Object.keys(basedOnReads).every(path => {
+          for (let parent = path.slice(0,path.lastIndexOf('/')); parent; parent = parent.slice(0,parent.lastIndexOf('/'))) {
+            if (!Object.hasOwn(basedOnReads,parent)) return false;
+          }
+          return true;
+        });
       }
-      return topic === 'procs' && input.arguments?.pid === pid && ['deliver', 'resize', 'signal'].includes(command);
+      return topic === 'procs' && input.arguments?.pid === pid && ['deliver', 'resize', 'signal', 'interact'].includes(command);
     });
 }
 
@@ -407,6 +447,35 @@ export async function submitProcessWindow(session, proc, window, operationId) {
   return result;
 }
 
-// A newer template can run against an older installed kit. Never let a
-// planner that ignores the conditional option sign a staged interaction.
-planProcOperation.supportsConditional = true;
+// The OS validates template eligibility against the actual executable,
+// environment and drive. Launch needs no extra describe request.
+function terminalJobApply(argv, topic, cwd) {
+  if (argv.length === 2 && ['nano','rnano'].includes(argv[0].split('/').pop()) &&
+      typeof cwd==='string' && !/^[-+]/u.test(argv[1]) && /^[\w./-]+$/u.test(argv[1])) {
+    const parts=[];
+    for (const part of (argv[1].startsWith('/') ? argv[1] : cwd+'/'+argv[1]).split('/')) {
+      if (part==='..') parts.pop();
+      else if (part && part!=='.') parts.push(part);
+    }
+    const path='/'+parts.slice(1).join('/');
+    if (parts[0]==='mnt' && canonical(path) && parts.length<=33 && path.length<=1024) return {topic,protectFile:path};
+  }
+  if (argv.length === 1 && ['python', 'python3'].includes(argv[0])) {
+    return {topic, useTemplate:true};
+  }
+  return {topic};
+}
+
+export function terminalJobUpdates({topic, pid, argv, cwd, tty, permissions, win}) {
+  const input = {command:{argv,cwd},pid,tty};
+  if (permissions) input.permissions = permissions;
+  const command = (topic,command,args) => ({topic,command,input:{command,arguments:args}});
+  const updates = [
+    {topic,command:'exec',input},
+    command('procs','applyFrom',terminalJobApply(argv,topic,cwd)),
+  ];
+  if (win) updates.push(command('wm','openWindow',{
+    id:win.id,title:win.title,kind:'terminal',pid,appName:argv[0].slice(0,64),
+  }));
+  return updates;
+}

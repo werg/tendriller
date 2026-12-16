@@ -100,3 +100,80 @@ test('Desktop cache copies only complete public images and refuses damaged packs
   assert.equal(await cache.restore(),0);
   assert.equal(objects.size,0);
 });
+
+test('desktop performance limits check slow readers, cold and warm runs and reject missing evidence', async () => {
+  const { desktopBudget, desktopFailures } = await import('../bench/desktop-budget.mjs');
+  const limits=desktopBudget({writerMs:100,p95Ms:300,cold:{writerMs:1500},steps:{'python-launch':{writerMs:2000}}},2);
+  const a={name:'ls',run:1,writerMs:1200,p95Ms:230};
+  const b={name:'ls',run:2,writerMs:100,p95Ms:300};
+  const c={name:'python-launch',run:2,writerMs:1500,p95Ms:190};
+  const report={runs:[a,b,c],peers:2,connectMs:23};
+  assert.deepEqual(desktopFailures(report,limits),[]);
+  assert.deepEqual(desktopFailures({...report,runs:[a,{...b,p95Ms:301}]},limits),['ls run 2 p95Ms 301 > 300']);
+  assert.throws(()=>desktopFailures({...report,runs:[{...a,p95Ms:null}]},limits),/missing p95Ms/);
+  assert.throws(()=>desktopFailures({...report,runs:[]},limits),/no samples/);
+  for (const bad of [{},{writerMs:-1},{p95Ms:'200'},{steps:{}},{writerMS:100},{cold:{}}])
+    assert.throws(()=>desktopBudget(bad,2),/budget/);
+  assert.throws(()=>desktopBudget({p95Ms:300},0),/readers/);
+});
+
+test('CLI observers require both a successful Nano exit and an exact saved file', async () => {
+  const { savedAndExited } = await import('../bench/desktop-replicas.mjs');
+  const path='/shared/test.txt';
+  let proc, file;
+  const check=()=>savedAndExited({async query(topic,args) {
+    if (topic==='procs') {
+      assert.deepEqual(args,{query:'get',arguments:{pid:'editor'}});
+      return proc;
+    }
+    assert.equal(topic,'vfs');
+    assert.deepEqual(args,{query:'readRange',arguments:{path,encoding:'utf8'}});
+    return file;
+  }},'editor',path,'sample\n');
+  assert.equal(await check(),false);
+  proc={status:'waiting'};
+  file={text:'sample\n'};
+  assert.equal(await check(),false);
+  proc={status:'exited',exitCode:0};
+  assert.equal(await check(),true);
+  file=null;
+  assert.equal(await check(),false);
+  file={text:'sample'};
+  await assert.rejects(check(),/Unexpected saved content/);
+  for (proc of [{status:'exited',exitCode:1},{status:'killed',exitCode:0}])
+    await assert.rejects(check(),/failed to exit cleanly/);
+});
+
+test('replication trace separates payload volume from header wait without retaining content', async () => {
+  const { measureReplicaResponse } = await import('../bench/desktop-replicas.mjs');
+  const counters = {responseBytes:0}, trace = {responseBytes:0};
+  const response = measureReplicaResponse(new Response('éabc'), counters, trace);
+  assert.equal(await response.text(), 'éabc');
+  assert.equal(counters.responseBytes, 5);
+  assert.equal(trace.responseBytes, 5);
+  const failed = new Response(null, {status:503});
+  assert.equal(measureReplicaResponse(failed, counters, trace), failed);
+  assert.equal(counters.responseBytes, 5);
+});
+
+test('native reader costs distinguish execution, evidence and checkpoint work without exposing log labels', async () => {
+  const { readerCosts } = await import('../bench/desktop-replicas.mjs');
+  const app = costs => ({ session: { costs: () => costs } });
+  const result = readerCosts([
+    app({ executedSteps: 1, trustedSteps: 4, checkpointBytes: 120, privateTopic: 99 }),
+    app({ executedSteps: 2, trustedSteps: 3, checkpointBytes: 50, foldedFacts: 20 }),
+  ]);
+  assert.equal(result.executedSteps, 3);
+  assert.equal(result.trustedSteps, 7);
+  assert.equal(result.checkpointBytes, 170);
+  assert.equal(result.foldedFacts, 20);
+  assert.equal('privateTopic' in result, false);
+});
+
+test('replica traffic counts decoded text and binary socket bytes without retaining frames', async () => {
+  const { socketBytes } = await import('../bench/desktop-replicas.mjs');
+  assert.equal(socketBytes('é'), 2);
+  assert.equal(socketBytes(new Uint8Array(12).subarray(3)), 9);
+  assert.equal(socketBytes(new Blob(['hello'])), 5);
+  assert.equal(socketBytes(null), 0);
+});

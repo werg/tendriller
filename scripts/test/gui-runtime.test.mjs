@@ -446,3 +446,52 @@ test('explicit app links share one checked download with the window and can retr
   assert.equal(calls.filter(n=>n==='freedoom-0').length,1);
   await assert.rejects(simulationData({...app,digest:'wrong'}),/changed/);
 });
+
+test('desktop startup reuses the initial snapshot and syncs once if room bindings have not arrived', async () => {
+  const { initialDesktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  for (const reason of [null, 'UNKNOWN_TOPIC:wm', 'UNKNOWN_TOPIC:other', 'offline']) {
+    const calls = [];
+    const live = {
+      async ready() { calls.push('ready'); if (reason) throw Error(reason); return 'current'; },
+      async refresh() { calls.push('refresh'); return 'synchronized'; },
+    };
+    const session = { async sync() { calls.push('sync'); } };
+    const opened = initialDesktopSnapshot(live, session);
+    if (reason === 'UNKNOWN_TOPIC:wm') {
+      assert.equal(await opened, 'synchronized');
+      assert.deepEqual(calls, ['ready','sync','refresh']);
+    } else {
+      if (reason) await assert.rejects(opened, {message:reason});
+      else assert.equal(await opened, 'current');
+      assert.deepEqual(calls, ['ready']);
+    }
+  }
+});
+
+test('draft file metadata uses a warm tree exactly once and stays on the captured root during an edit',async()=>{
+  const { desktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const cache = {};
+  let root = 'A', loads = 0, pinned = 0;
+  const tree = (treeRoot,version) => ({treeRoot,entries:[{path:'/notes',kind:'file',version}]});
+  const session = {async query(topic,req) {
+    assert.equal(topic,'vfs');
+    assert.equal(req.query,'tree');
+    loads++;
+    return tree(loads===1?'A':'C',loads===1?1:3);
+  }};
+  const view = {async query(topic,req) {
+    if (topic!=='vfs') return null;
+    if (req.query==='treeRoot') return root;
+    assert.equal(req.query,'tree');
+    pinned++;
+    return tree('B',2);
+  }};
+  const snapshot = () => desktopSnapshot(view,'os/desktop','procs',false,cache,session);
+  assert.equal((await snapshot()).processReads['/notes'].version,1);
+  assert.equal((await snapshot()).processReads['/notes'].version,1);
+  assert.equal(loads,1);
+  assert.equal(pinned,0);
+  root='B';
+  assert.equal((await snapshot()).processReads['/notes'].version,2);
+  assert.equal(pinned,1);
+});

@@ -1,3 +1,4 @@
+import { transact } from '../src/log-r2-store';
 import { readLogPull } from '../src/log-edge';
 import { env } from 'cloudflare:workers';
 import { expect, it, vi } from 'vitest';
@@ -632,4 +633,66 @@ it('a failed or private pull never supplies another reader or leaves a stuck fil
     const results=await Promise.all(['a','b'].map(async name=>(await get(async()=>new Response(name,{headers}))).text()));
     expect(results).toEqual(['a','b']);
   }
+});
+
+it('stops a cold prefix scan at the consumed leaf and merges staged changes in range order', async () => {
+  const tid = 'bounded-notary-range';
+  const entries = Array.from({ length: 400 }, (_, i) => ({ key: 'rows/' + String(i).padStart(4, '0'), value: Uint8Array.of(i) }));
+  await createPureR2LogStore(env, tid).putMany!(entries);
+  let reads = 0;
+  const files = new Proxy(env.FILES, { get(target, name) {
+    const fn = Reflect.get(target, name, target) as unknown;
+    if (name === 'get') return (key: string) => {
+      if (key.includes('/index/')) reads++;
+      return target.get(key);
+    };
+    return typeof fn === 'function' ? fn.bind(target) : fn;
+  } });
+  const cold = { ...env, FILES: files } as Env;
+  const store = createPureR2LogStore(cold, tid);
+  for await (const row of store.iteratePrefix!('rows/', { after: 'rows/0001' })) {
+    expect(row).toEqual(entries[2]);
+    break;
+  }
+  expect(reads).toBe(1);
+  await transact(cold, tid, async ({ store }) => {
+    await store.delete!('rows/0096');
+    await store.put('rows/0095a', Uint8Array.of(42));
+    const keys = [];
+    for await (const row of store.iteratePrefix!('rows/', { after: 'rows/0094', before: 'rows/0098' })) keys.push(row.key);
+    expect(keys).toEqual(['rows/0095', 'rows/0095a', 'rows/0097']);
+  });
+});
+
+it('loads a bounded page of external records concurrently in key order and drains a failed read', async () => {
+  const tid = 'bounded-body-reads';
+  const entries = Array.from({ length: 8 }, (_, i) => ({ key: 'row/' + i, value: new Uint8Array(4097).fill(i) }));
+  await createPureR2LogStore(env, tid).putMany!(entries);
+  async function scan(fail: boolean) {
+    let count = 0, active = 0, peak = 0;
+    const files = new Proxy(env.FILES, { get(target, name) {
+      if (name === 'get') return async (key: string) => {
+        if (key.endsWith('/manifest') || key.includes('/index/')) return target.get(key);
+        const n = count++;
+        peak = Math.max(peak, ++active);
+        try {
+          if (fail && n === 1) throw Error('body read interrupted');
+          await new Promise(resolve => setTimeout(resolve, n === 0 ? 10 : 1));
+          return await target.get(key);
+        } finally { active--; }
+      };
+      const fn = Reflect.get(target, name, target) as unknown;
+      return typeof fn === 'function' ? fn.bind(target) : fn;
+    } });
+    const store = createPureR2LogStore({ ...env, FILES: files } as Env, tid);
+    const rows = [];
+    try {
+      for await (const row of store.iteratePrefix!('row/', { after: 'row/0', limit: 5 })) rows.push(row);
+      expect(rows).toEqual(entries.slice(1, 6));
+      expect(count).toBe(5);
+      expect(peak).toBe(4);
+    } finally { expect(active).toBe(0); }
+  }
+  await expect(scan(true)).rejects.toThrow('body read interrupted');
+  await scan(false);
 });

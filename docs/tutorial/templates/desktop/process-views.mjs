@@ -1,5 +1,5 @@
-import { nanoExit } from './nano-exit.mjs';
-import { terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
+import { nanoExit, editorExit } from './nano-exit.mjs';
+import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
 import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
@@ -31,13 +31,6 @@ export function desktopProcessViews({
 }) {
   // A shared window's live drafts go to its group (helpers/window-group.mjs): the other devices
   // that have the window open. A private window has none.
-  let capabilityProbe;
-  const capabilities = () => capabilityProbe ??= Promise.all(['procs','vfs'].map(topic =>
-    session.query(topic, { query:'describe', arguments:{} }).catch(() => null)
-  )).then(([procs,vfs]) => ({
-    supportsExpectedProcess: procs?.supportsExpectedProcess === true,
-    supportsAssertReads: vfs?.supportsAssertReads === true,
-  }));
   const stagedFor = win => !win.isLocal && previewUntilDone();
   const makeProvisional = (win, group, {
     staged = false,
@@ -54,9 +47,7 @@ export function desktopProcessViews({
     onError = null,
   }) => {
     const mode = win.isLocal ? 'private' : 'shared';
-    if (staged && (!getDraftReads || !createProvisionalProcController.supportsLocalStaging || !planProcOperation.supportsConditional)) {
-      throw Error('This Desktop kit cannot hold private previews. Update the kit or choose Live in Settings.');
-    }
+    if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
     const submit = ({ updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
@@ -83,7 +74,7 @@ export function desktopProcessViews({
       canWrite: () => Boolean(win.isLocal || canWrite()),
       getCommittedProc: () => procOf(win),
       getDraftReads: staged ? getDraftReads : null, draftPaths,
-      stagedEditor: ['nano','rnano'].includes(win.appName?.split('/').pop()),
+      stagedEditor: isNanoEditor(win.appName),
       previewProvisional,
       resolveConflict,
       operationJournal,
@@ -91,10 +82,13 @@ export function desktopProcessViews({
       allowOrdered,
       holdForBarrier,
       prepareOperation: async ({ operationId: id, ...attempt }) => {
+        const checked = attempt.updates[0]?.command === 'interact';
         return planProcOperation({
           ...attempt, id, scope: session.applicationId, pid: win.pid,
-          ...(attempt.conditional ? await capabilities() : {}),
-          read: attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache) : read,
+          // The reducer checks this exact process and its launch-time file.
+          // Reading a fresh full desktop snapshot here would add no authority.
+          read: checked ? () => ({proc:procOf(win)}) :
+            attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache) : read,
           simulate: input => simulateSubmission(mode, input),
         });
       },
@@ -171,10 +165,10 @@ export function desktopProcessViews({
     // echoes, edits and turns ^C, ^\ and ^Z into signals as its termios says.
     const isJob = Boolean(win.job);
     const isRawTui = isPiAgent || isJob;
-    const isNano = isJob && ['nano','rnano'].includes(win.appName?.split('/').pop());
+    const isNano = isJob && isNanoEditor(win.appName);
     const sharedNano = isNano && !win.isLocal;
     const getLineTty = isJob && !isNano ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
-    let exitChoice;
+    let exitChoice, pendingExit = false;
     let displayedTty = sharedNano ? procOf(win)?.tty : null;
     let llmServer = null;
     let llmStatusEl = null;
@@ -279,7 +273,7 @@ export function desktopProcessViews({
       const text = proc.stdout ?? '';
       if (text !== lastText || force) {
         lastText = text;
-        term.setAnsiText(text, { force });
+        term.setAnsiText(text, { force, historical: scrubber?.historical });
         exitChoice?.rendered();
       }
     };
@@ -361,6 +355,7 @@ export function desktopProcessViews({
       },
       onStatus: st => {
         if (st.staleDraft || st.refused || st.receiptUnknown) exitChoice?.reset();
+        pendingExit = Boolean(st.pendingExit);
         inputControl.hidden = !st.hasDraft;
         onSyncStatus?.(st);
       },
@@ -408,7 +403,7 @@ export function desktopProcessViews({
       const policy = (staged || (tty?.echo && !tty.raw)) && terminalInputPolicy({appName:win.appName, data, prompt, tty});
       const isPiSubmit = isPiAgent && (data.includes('\r') || data.includes('\n'));
       const isQuit = data === '\x11';
-      const predicted = isRawTui && !isPiSubmit && !isQuit && !policy?.barrier && !prompt?.startsWith('Save modified buffer?') ? term.predictRawInput(data) : false;
+      const predicted = isRawTui && (!isNano || editorGrid(win.appName,xterm)) && !isPiSubmit && !isQuit && !policy?.barrier && !prompt?.startsWith('Save modified buffer?') ? term.predictRawInput(data) : false;
       provisional.enqueue({
         opKind: 'stdin',
         data,
@@ -429,7 +424,7 @@ export function desktopProcessViews({
       getLineTty,
       onRawData: data => {
         if (scrubber.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
-        if (exitChoice?.input(data)) return;
+        if (pendingExit || exitChoice?.input(data)) return;
         term.feedbackRawInput?.(data);
         deliverInput(data);
       },
@@ -452,7 +447,12 @@ export function desktopProcessViews({
     });
     if (isNano) {
       termMount.style.position = 'relative';
-      exitChoice = nanoExit(termMount, term.terminal, deliverInput);
+      exitChoice = nanoExit(termMount, term.terminal, deliverInput, (action,name) => {
+        const op=editorExit(procOf(win),action,name);
+        if (!op) return false;
+        provisional.enqueue(op);
+        return true;
+      });
     }
     registerTerminal(term); // the touch key bar (key-bar.mjs)
     if (isRawTui) {

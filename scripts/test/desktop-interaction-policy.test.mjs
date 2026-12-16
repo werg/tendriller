@@ -71,11 +71,23 @@ test('Nano offers a local exit choice only in a modified editing buffer', async 
 
 test('only echo-enabled canonical editing can postpone running a terminal preview', () => {
   const input = (data, tty = {echo:true}, appName = 'python') => terminalInputPolicy({appName, data, tty});
-  for (const appName of ['python','bc','/bin/python3','cat']) {
-    for (const data of ['4',' + 2','\x7f']) assert.deepEqual(input(data,{echo:true},appName),{...draft,deferPreview:true});
+  for (const appName of ['python','bc','/bin/python3','cat','custom-repl']) {
+    for (const data of ['4',' + 2','\x7f','4+3\x7f2']) assert.deepEqual(input(data,{echo:true},appName),{...draft,deferPreview:true});
   }
-  for (const tty of [{echo:false},{raw:true,echo:true},{}]) assert.deepEqual(input('x',tty),draft);
+  for (const tty of [{echo:false},{raw:true,echo:true},{echo:true,blockingStdin:false},{}]) assert.deepEqual(input('x',tty),draft);
   for (const data of ['\x1b[A','\x15','\t','Ω']) assert.deepEqual(input(data),draft);
   for (const data of ['\x03','\x04','\r','x\n']) assert.deepEqual(input(data),commit);
   assert.deepEqual(input('x',{echo:true},'nano'),draft);
+});
+
+test('both terminal front ends predict only on a recognized editor screen',async()=>{
+  const {editorGrid}=await import('../../docs/tutorial/templates/desktop/interaction-policy.mjs');
+  const lines=[' GNU nano 9.3   notes.txt','','','','^G Help','^X Exit'];
+  const term={rows:6,buffer:{active:{baseY:2,cursorY:1,getLine:i=>({translateToString:()=>lines[i-2]})}}};
+  assert.equal(editorGrid('/pkg/nano',term),true);
+  assert.equal(editorGrid('private-input',term),false);
+  lines[3]='Search:';
+  assert.equal(editorGrid('nano',term),false);
+  lines[3]='Save modified buffer?';
+  assert.equal(editorGrid('rnano',term),false);
 });

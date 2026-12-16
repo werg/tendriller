@@ -1,0 +1,10 @@
+{
+  "writerMs": 100,
+  "p95Ms": 300,
+  "cold": { "writerMs": 500, "p95Ms": 1000 },
+  "steps": {
+    "python-launch": { "writerMs": 2000, "p95Ms": 3000 },
+    "nano-launch": { "writerMs": 2000, "p95Ms": 3000 },
+    "bc-launch": { "writerMs": 2000, "p95Ms": 3000 }
+  }
+}

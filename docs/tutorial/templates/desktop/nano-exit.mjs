@@ -1,16 +1,14 @@
-import {nanoEditor} from './interaction-policy.mjs';
+import {editorGrid} from './interaction-policy.mjs';
 
 // Keep choices local until the user acts. Check every answer against the
 // parsed editor frame. A different menu or destination belongs to Nano.
-export function nanoExit(host, terminal, send) {
-  let typed = false, uncertain = false, phase = '', action = '', name = '', timer;
+export function nanoExit(host, terminal, send, transact) {
   const panel = document.createElement('div');
   panel.className = 'nano-exit';
   panel.hidden = true;
   const title = document.createElement('strong');
   title.setAttribute('role','status');
   host.append(panel);
-  const cancel = ['\x03','^C · Cancel'];
   function show(text, ...choices) {
     title.textContent = text;
     panel.replaceChildren(title);
@@ -19,25 +17,32 @@ export function nanoExit(host, terminal, send) {
       button.type = 'button';
       button.textContent = label;
       button.onpointerdown = event => event.preventDefault();
-      button.onclick = () => { terminal.focus(); input(key); };
+      button.onclick = () => { terminal.focus(); controller.input(key); };
       panel.append(button);
     }
     panel.hidden = false;
   }
+  const controller=nanoExitController(terminal,send,{
+    transact,show,hide:()=>{ panel.hidden=true; },
+    afterFrame:callback=>terminal.write('',()=>{ if(host.isConnected) callback(); }),
+  });
+  return {...controller,destroy(){ controller.reset(); panel.remove(); }};
+}
+
+export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}) {
+  let typed = false, uncertain = false, phase = '', action = '', name = '', timer;
+  const cancel = ['\x03','^C · Cancel'];
   const row = i => {
     const b = terminal.buffer.active;
     return b.getLine(b.baseY+i)?.translateToString(true) ?? '';
   };
-  const editor = () => nanoEditor({
-    header:row(0),prompt:row(terminal.rows-3),footer:row(terminal.rows-2)+' '+row(terminal.rows-1),
-    cursor:terminal.buffer.active.cursorY,rows:terminal.rows,typed,
-  });
+  const editor = () => editorGrid('nano',terminal,typed);
   // Only offer the shortcut for a fully visible, simple filename.
   const filename = () => /^\s*GNU nano\s+\S+\s+([\w./-]+)(?:\s+Modified)?\s*$/u.exec(row(0))?.[1] ?? '';
   function close() {
     clearTimeout(timer);
     phase = action = name = '';
-    panel.hidden = true;
+    hide();
   }
   function reset() {
     close();
@@ -76,6 +81,13 @@ export function nanoExit(host, terminal, send) {
       if (!['\r','\n','edit'].includes(data)) return true;
       action = data === 'edit' ? 'edit' : 'save';
     }
+    // The guest must reach each real prompt in this order or the entire
+    // operation is refused. No unverified answer gets retried as plain input.
+    if ((action === 'save' || action === 'discard') && transact?.(action,name)) {
+      reset();
+      uncertain = true;
+      return true;
+    }
     phase = 'confirm';
     show(action === 'save' ? 'Checking before saving…' :
       action === 'discard' ? 'Checking before discarding…' : 'Opening save prompt…', cancel);
@@ -89,8 +101,7 @@ export function nanoExit(host, terminal, send) {
     send(key);
   }
   function rendered() {
-    terminal.write('', () => {
-      if (!host.isConnected) return;
+    afterFrame(() => {
       typed = uncertain = false;
       if (!phase) return;
       if (name && filename() !== name) return close();
@@ -118,5 +129,16 @@ export function nanoExit(host, terminal, send) {
       close();
     });
   }
-  return {input, rendered, reset, destroy(){ reset(); panel.remove(); }};
+  return {input, rendered, reset, get active(){return Boolean(phase);}};
+}
+
+// Describe the interaction, not the resulting file. Only the guest can
+// choose the bytes, and the reducer checks the destination again at commit.
+export function editorExit(proc, action, name) {
+  if (!proc?.fileGuard || !name || proc.argv?.[1] !== name || !['save','discard'].includes(action)) return null;
+  const steps=[{data:'\x18',expect:{status:'stdin',lines:['Save modified buffer?', 'Y Yes', 'N No']}}];
+  if (action==='discard') steps.push({data:'n',expect:{status:'exited'}});
+  else steps.push({data:'y',expect:{status:'stdin',tail:'Write to File: '+name}},
+    {data:'\r',expect:{status:'exited',write:proc.fileGuard.path}});
+  return {opKind:'interaction',steps,barrier:true,flushVfs:action==='save'};
 }

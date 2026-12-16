@@ -1,4 +1,3 @@
-import { desktopReplication } from '../../docs/tutorial/templates/desktop/replication.mjs';
 // Independent anonymous Desktop readers on the loopback fixture. They each
 // verify their own log, with shared compiled builtins but separate stores,
 // identities and pushed log-service connections. Guests are not mesh members.
@@ -14,6 +13,37 @@ async function fixtureModule(root, name, subpath) {
   return import(pathToFileURL(join(dir, entry.import ?? entry)).href);
 }
 
+// Only aggregate fixed counters. Session costs may also contain functions
+// and future per-topic breakdowns which do not belong in benchmark output.
+export function readerCosts(apps) {
+  const totals = {};
+  for (const app of apps) {
+    const costs = app.session.costs();
+    for (const key of ['executedSteps', 'trustedSteps', 'verifiedSteps', 'pendingSteps',
+      'provenSteps', 'instantiations', 'checkpointBytes', 'foldedFacts']) {
+      if (Number.isFinite(costs[key])) totals[key] = (totals[key] ?? 0) + costs[key];
+    }
+  }
+  return totals;
+}
+
+// Count consumed, decoded HTTP body bytes. Never buffer a second copy.
+export function measureReplicaResponse(response, counters, trace) {
+  if (!response.body) return response;
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      counters.responseBytes += chunk.byteLength;
+      if (trace && !trace.done) trace.responseBytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(body, response);
+}
+
+export function socketBytes(data) {
+  return typeof data === 'string' ? Buffer.byteLength(data) : data?.byteLength ?? data?.size ?? 0;
+}
+
 export async function replicas({ root, url, count, timeoutMs = 120_000, workers = 0 }) {
   const base = new URL(url);
   if (!base.hostname.endsWith('.localhost') || base.protocol !== 'https:') throw Error('Expected a local HTTPS Desktop fixture');
@@ -23,31 +53,77 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     const backend = await import('./desktop-replica-workers.mjs');
     return backend.replicas({ root, url: base.href, count, timeoutMs, workers });
   }
-  const [{ openLogPage }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider, machineProvider }] =
+  const [{ openLogPage }, { perfCounters, MemoryBytesStore, createBuiltinRuntime, sqliteProvider, machineProvider }] =
     await Promise.all([fixtureModule(root, '@tendriller/core', 'log-page'), fixtureModule(root, '@chronolog/peer-session', 'log-service')]);
   const builtins = createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] });
   const dispatcher = createLocalDispatcher();
   const LocalSocket = localSocket(dispatcher);
-  const apps = [];
+  const apps = [], traces = [];
+  // A trace is local to one reader and one observation. Do not retain frames,
+  // URLs, file contents or request bodies. Intervals can overlap.
+  const at = trace => Math.round(performance.now() - trace.start);
+  const mark = (i,key) => {
+    const trace=traces[i];
+    if (trace && !trace.done) trace[key] ??= at(trace);
+  };
+  const socketFor = i => class extends LocalSocket {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message',({data})=>{
+        mark(i,'firstSocketMs');
+        calls.socketMessages++;
+        calls.socketBytes += socketBytes(data);
+      });
+    }
+  };
   // Count each transport call, including retries, without recording URLs,
   // submitted bodies or access paths. A read-only replica should not upload.
-  const calls={requests:0,pulls:0,contentReads:0,contentUploads:0,submissions:0,errors:0};
-  async function measuredFetch(input,init) {
+  const initialCpu = process.threadCpuUsage();
+  const calls={socketBytes:0,socketMessages:0,responseBytes:0,requestBytes:0,requests:0,pulls:0,contentReads:0,contentUploads:0,submissions:0,errors:0};
+  async function measuredFetch(index,input,init) {
     const method=new URL(input instanceof Request?input.url:input).pathname.split('/').pop();
+    const trace=traces[index], begin=performance.now();
+    const pull=method==='pullAfter';
+    if (pull) mark(index,'firstPullMs');
     calls.requests++;
+    // Count GET query arguments and serialized POST bodies, excluding headers.
+    const requestBytes = Buffer.byteLength(new URL(input instanceof Request ? input.url : input).search)
+      + (typeof init?.body === 'string' ? Buffer.byteLength(init.body) : init?.body?.byteLength ?? 0);
+    calls.requestBytes += requestBytes;
+    if (trace && !trace.done) trace.requestBytes += requestBytes;
     if (method==='pullAfter') calls.pulls++;
     if (method==='getContent') calls.contentReads++;
     if (method==='putContent') calls.contentUploads++;
     if (['submitEntries','submitEntry','submitAuthorityFact'].includes(method)) calls.submissions++;
     try {
       const response=await fetch(input,{...init,dispatcher});
+      if (trace && !trace.done) {
+        trace.requestCount++;
+        trace.headerWaitMs+=Math.round(performance.now()-begin);
+        if (pull) {
+          trace.firstPullHeadersMs ??= at(trace);
+          trace.lastPullHeadersMs = at(trace);
+        }
+      }
       if (!response.ok) calls.errors++;
-      return response;
+      return measureReplicaResponse(response, calls, trace);
     } catch (error) {
       calls.errors++;
       throw error;
     }
   }
+  // Read only aggregate metric families. In particular do not expose
+  // application-defined domain labels, file paths or principal keys.
+  const runtime = () => {
+    const cpu = process.threadCpuUsage(initialCpu);
+    const out = {...readerCosts(apps), threadCpuMs:(cpu.user + cpu.system) / 1000};
+    for (const [name,n] of Object.entries(perfCounters?.() ?? {})) {
+      const key = name.startsWith('fold.rebuild:') ? 'fold.rebuild' + (name.endsWith('.ms') ? '.ms' : '') : name;
+      if (/^(?:fold\.rebuild|vm\.(?:reduce|verify\.run|newContext)|session\.(?:live-fold\.(?:promoted|appended)|pull\.(?:pages|entries)|checkpoint\.(?:installed|read|read\.bytes|replayFromGenesis)))(?:\.ms)?$/u.test(key))
+        out[key]=(out[key]??0)+n;
+    }
+    return out;
+  };
   const pending = new Set();
   let closed = false;
   async function close() {
@@ -62,8 +138,8 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     for (let i = 0; i < count; i += 4) {
       const results = await Promise.allSettled(Array.from({ length: Math.min(count - i, 4) }, async (_, j) => {
         const { app } = await openLogPage({ base: base.href, store: new MemoryBytesStore(), builtins,
-          derive: desktopReplication, prefetch: false, peers: false, signals: LocalSocket,
-          fetch: measuredFetch });
+          derive: 'submitters', prefetch: false, peers: false, signals: socketFor(i+j),
+          fetch: measuredFetch.bind(null, i+j) });
         apps[i + j] = app;
         await app.caughtUp();
       }));
@@ -80,11 +156,14 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     const times = Array(count).fill(null);
     const observers = new Set();
     const waits = apps.map((app, index) => new Promise((resolve, reject) => {
+      const trace=traces[index]={start,requestBytes:0,responseBytes:0,queryCount:0,queryMs:0,requestCount:0,headerWaitMs:0};
+      trace.armedMs=at(trace);
       let stopped = false, reading = false, dirty = false, unsubscribe;
       const timer = setTimeout(() => finish(Error('Replica ' + index + ' timed out waiting for ' + label)), Math.max(1, start + timeoutMs - performance.now()));
       function finish(error) {
         if (stopped) return;
         stopped = true;
+        trace.done=true;
         clearTimeout(timer);
         observers.delete(finish);
         pending.delete(finish);
@@ -101,14 +180,24 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
         try {
           do {
             dirty = false;
-            if (await read(app, index)) finish();
+            const begin=performance.now();
+            const match=await read(app,index);
+            trace.queryCount++;
+            trace.queryMs+=Math.round(performance.now()-begin);
+            if (match) {
+              trace.matchedQueryStartMs=Math.round(begin-start);
+              finish();
+            }
           } while (dirty && !stopped);
         } catch (error) { finish(error); }
         finally { reading = false; }
       }
       observers.add(finish);
       pending.add(finish);
-      unsubscribe = app.onChange(changed);
+      unsubscribe = app.onChange(() => {
+        mark(index,'firstChangeMs');
+        void changed();
+      });
       void changed();
     }));
     const result = Promise.all(waits).catch(error => {
@@ -160,5 +249,18 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
       return true;
     });
   }
-  return { wait, waitProc, waitFile, traffic: () => ({...calls}), close };
+  function waitSaved(pid, path, text, start = performance.now()) {
+    return observe('saved file and exit ' + pid, start, app => savedAndExited(app, pid, path, text));
+  }
+  return { wait, waitProc, waitFile, waitSaved, traces: () => traces.map(({start,done,...trace})=>trace), traffic: () => ({...calls,...runtime()}), close };
+}
+
+export async function savedAndExited(app, pid, path, text) {
+  const proc = await app.query('procs', {query:'get', arguments:{pid}});
+  if (!proc || !['exited','killed'].includes(proc.status)) return false;
+  if (proc.status !== 'exited' || proc.exitCode !== 0) throw Error('Nano failed to exit cleanly for ' + pid);
+  const row = await app.query('vfs', {query:'readRange', arguments:{path,encoding:'utf8'}});
+  if (row == null) return false;
+  if (row.text !== text) throw Error('Unexpected saved content at ' + path);
+  return true;
 }

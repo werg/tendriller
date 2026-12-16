@@ -154,6 +154,7 @@ export async function desktopBench(name,flags,signal) {
     '--scenario',flags.scenario ?? 'all','--peers',String(peers),'--workers',flags.workers ?? String(Math.min(4,peers)),
     '--runs',flags.runs ?? '1'];
   if (flags.out) args.push('--out',resolve(flags.out));
+  if (flags.budget) args.push('--budget',resolve(flags.budget));
   const child=spawn(process.execPath,args,{stdio:['ignore',flags.json?'inherit':'ignore','inherit'],signal});
   const [code]=await once(child,'exit');
   if (code!==0) throw Error('Desktop benchmark failed. Check the last sample and project host.log.');

@@ -68,16 +68,26 @@ function paint(canvas, frame) {
 // touch controls (`app.touch`) add to the same vector, clamped to each field's bounds. The keys are
 // registered with the Desktop's shortcuts (desktop-keys.mjs) for the focused view, so its help
 // lists them; a key's repeats and its release still reach the view itself.
-function keyControls(canvas, app, register) {
+export function keyControls(canvas, app, register, resetTouch = () => {}) {
   const pressed = sampledKeys();
   let touch = { stick: [0, 0], held: [] };
   const keys = new Set((app.keys ?? []).flatMap(([, , a, b]) => [...a, ...b]));
   const index = new Map(app.fields.map(([name], i) => [name, i]));
-  const clear = () => pressed.clear();
-  canvas.onkeydown = e => { if (keys.has(e.code)) { e.preventDefault(); pressed.down(e.code); } };
+  const clear = () => {
+    pressed.clear();
+    touch = { stick: [0, 0], held: [] };
+    resetTouch();
+  };
+  const down = e => {
+    // Don't carry spectator taps into a later seat or steal browser shortcuts.
+    if (canvas.dataset.input !== 'on' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !keys.has(e.code)) return;
+    e.preventDefault();
+    if (!e.repeat) pressed.down(e.code);
+  };
+  canvas.onkeydown = down;
   for (const [field, , negative, positive, negativeLabel, positiveLabel] of app.keys ?? []) {
     for (const [codes, label, side] of [[negative, negativeLabel, 'minus'], [positive, positiveLabel, 'plus']]) {
-      if (codes.length) register({ id: field + '.' + side, keys: codes, label: label ?? field, run: e => pressed.down(e.code) });
+      if (codes.length) register({ id: field + '.' + side, keys: codes, label: label ?? field, run: down });
     }
   }
   canvas.onkeyup = e => { if (pressed.up(e.code)) e.preventDefault(); };
@@ -94,10 +104,11 @@ function keyControls(canvas, app, register) {
       const extra = touchVector(app.fields, app.touch, touch);
       return vector.map((v, i) => Math.max(app.fields[i][1], Math.min(app.fields[i][2], v + extra[i])));
     },
-    setTouch(state) { touch = state; },
+    clear,
+    setTouch(state) { if (canvas.dataset.input === 'on') touch = state; },
     close() {
       clear();
-      touch = { stick: [0, 0], held: [] };
+      canvas.onkeydown = canvas.onkeyup = canvas.onblur = null;
       window.removeEventListener('blur', clear);
       document.removeEventListener('visibilitychange', clear);
     },
@@ -366,7 +377,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         within: canvas, when: () => canvas.dataset.input === 'on' }));
     } catch (e) { report(e); }
   };
-  let controls, hoverCell = null;
+  let controls, hoverCell = null, resetTouch = () => {};
   // Whether a Life cell is alive in the frame on screen: one pixel per cell, empty cells are the
   // engine's background colour (life-engine.wat render); undefined before the first frame
   const lifeAlive = (x, y) => {
@@ -386,7 +397,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     btn('step').onclick = () => controls.action('step');
     btn('clear').onclick = () => controls.action('clear');
     btn('speed').onchange = () => controls.action('speed', Number(btn('speed').value));
-  } else controls = keyControls(canvas, app, register);
+  } else controls = keyControls(canvas, app, register, () => resetTouch());
   // The canvas in words for screen readers, from the heads-up values and the lobby (game-descriptions.mjs, UX8b)
   const described = mountCanvasDescription(canvas, { kind: app.pointer === 'life' ? 'life' : 'doom', read: () => {
     const players = root.dataset.players && JSON.parse(root.dataset.players);
@@ -396,7 +407,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
 
   // Touch controls (catalog `touch`): a stick and buttons over the view, on by default on a touch screen
   let touchOn = false;
-  const showTouch = () => { el('.sim-touch').hidden = !touchOn || seat < 0 || canvas.hidden; };
+  const showTouch = () => {
+    const hidden = !touchOn || seat < 0 || canvas.hidden;
+    if (hidden && !el('.sim-touch').hidden) resetTouch();
+    el('.sim-touch').hidden = hidden;
+  };
   if (app.touch) {
     touchOn = Boolean(globalThis.matchMedia?.('(pointer: coarse)').matches);
     const toggle = btn('touch');
@@ -406,6 +421,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const state = { stick: [0, 0], held: new Set() };
     const push = () => controls.setTouch({ stick: state.stick, held: [...state.held].map(i => app.touch.buttons[i].slice(0, 2)) });
     const stick = el('.sim-stick'), knob = stick.querySelector('span');
+    resetTouch = () => {
+      state.stick = [0, 0];
+      state.held.clear();
+      knob.style.transform = '';
+      push();
+    };
     const moveStick = e => {
       const box = stick.getBoundingClientRect(), r = box.width / 2;
       const dx = Math.max(-1, Math.min(1, (e.clientX - box.left - r) / r)), dy = Math.max(-1, Math.min(1, (e.clientY - box.top - r) / r));
@@ -415,11 +436,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     };
     stick.onpointerdown = e => { e.preventDefault(); stick.setPointerCapture(e.pointerId); moveStick(e); };
     stick.onpointermove = e => { if (stick.hasPointerCapture(e.pointerId)) moveStick(e); };
-    stick.onpointerup = stick.onpointercancel = () => { state.stick = [0, 0]; knob.style.transform = ''; push(); };
+    stick.onpointerup = stick.onpointercancel = stick.onlostpointercapture = () => { state.stick = [0, 0]; knob.style.transform = ''; push(); };
     el('.sim-touch-buttons').replaceChildren(...app.touch.buttons.map(([, , text, title], i) => {
       const b = button(text, { title, label: title });
       b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); state.held.add(i); push(); };
-      b.onpointerup = b.onpointercancel = () => { state.held.delete(i); push(); };
+      b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => { state.held.delete(i); push(); };
       b.oncontextmenu = e => e.preventDefault();
       return b;
     }));
@@ -630,6 +651,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     live?.close();
     live = null;
     canvas.dataset.input = 'off';
+    controls.clear?.();
     el('.sim-net').hidden = true;
     ghost.hidden = true;
     liveSeats = new Set();
@@ -1088,6 +1110,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
   function apply() {
     const visible = shownHere();
+    if (!visible) controls.clear?.();
     if (!visible && seat < 0 && live) {
       parked = true;
       stop();
