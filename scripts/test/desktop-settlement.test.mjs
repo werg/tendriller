@@ -28,6 +28,7 @@ registerHooks({
     if (specifier === '@chronolog/peer-session/sequence-verifier.wasm') return stub("export default 'sequence-verifier.wasm'");
     if (specifier === '@chronolog/wasm-os/zk-verifier') return stub('export const zkVerifierLoader = () => async () => null');
     // As the kit and a page's application import them: this checkout's helpers and session modules
+    if (specifier === '@tendriller/tools/templates') return { url: pathToFileURL(join(ROOT, 'tools/cli/lib/templates.mjs')).href, shortCircuit: true };
     const kit = /^@tendriller\/kit\/(.+)$/u.exec(specifier);
     if (kit && existsSync(join(SHARED, `${kit[1]}.mjs`))) return { url: pathToFileURL(join(SHARED, `${kit[1]}.mjs`)).href, shortCircuit: true };
     const core = /^@tendriller\/core\/(.+)$/u.exec(specifier);
@@ -41,7 +42,7 @@ const { osSettlement } = await import('../../docs/tutorial/shared/helpers/os-set
 function context() {
   const saved = {};
   return {
-    page: { applicationId: 'desktop' }, signer: { publicKey: 'key' },
+    workspace: ROOT, page: { slug: 'settlement-test', applicationId: 'desktop' }, signer: { publicKey: 'key' },
     readPrivate: async name => saved[name] ?? null, savePrivate: async (name, value) => { saved[name] = value; },
     // No log yet: the agent creates it
     host: { request: async () => ({}) },
