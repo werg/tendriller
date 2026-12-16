@@ -169,6 +169,8 @@ async function withStudio(app, check, initialize, {query = ''} = {}) {
     browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
     const pages = await Promise.all(['alpha','bravo'].map(async tab => {
       const page = await browser.newPage({viewport:{width:950,height:700}});
+      // Both peers generate and restore the same dungeon at the same game time.
+      if (app.id === 'nethack') await page.clock.setFixedTime(new Date('2026-03-10T12:00:00Z'));
       await page.goto(`http://127.0.0.1:${server.address().port}/?tab=${tab}${query}`);
       return page;
     }));
@@ -624,11 +626,14 @@ test('two browsers share a dungeon at idle turns without manual saves',{timeout:
     await turn(a,1);
     await frame(a).locator('body').evaluate(body=>body.ownerDocument.defaultView.focus());
     await rest(a);
+    // A visible turn alone does not confirm the remote checkpoint has been applied.
+    await count(b,'2 / 2');
     await turn(b,2);
     await frame(b).locator('body').evaluate(body=>body.ownerDocument.defaultView.focus());
     await rest(b);
     await turn(b,3);
     await turn(a,3);
+    await count(a,'3 / 3');
     await a.reload();
     await turn(a,3);
     assert.equal(points().length,3);
@@ -924,16 +929,27 @@ test('Python holds a locally echoed line across resize and history until Enter o
     const body=document.querySelector('main');
     const proc={pid:'py',step:2,stdout:'>>> ',checkpointRoot:'head',tty:{cols:2,rows:24,echo:true},
       stepHistory:[{step:1,stdout:'>>> '},{step:2,stdout:'>>> '}]};
+    // Match canonical tty echo on an accepted line. A guest that never
+    // echoes either submission correctly triggers adaptive backoff.
+    const project = updates => {
+      const data=updates[0].input.arguments.data;
+      if (!data) return proc;
+      const stdout=data==='4+4\x7f2\r' ? '4+4\b \b2\r\n6\r\n>>> ' : 'x^C\r\n>>> ';
+      return {...proc,step:proc.step+1,stdout:proc.stdout+stdout};
+    };
     const calls=window.calls=[];
     const views=Views.desktopProcessViews({
       session:{applicationId:'test'},shortWho:()=>'',isFocused:()=>false,procOf:()=>proc,
       scrubberFor:(win,body,render)=>Views.mountProcessScrubber(body,{render}),
-      jobFor:()=>({submitBatch:async updates=>{calls.push(['submit',updates[0].input.arguments.data ?? updates[0].command]);}}),
+      jobFor:()=>({submitBatch:async updates=>{
+        calls.push(['submit',updates[0].input.arguments.data ?? updates[0].command]);
+        Object.assign(proc,project(updates));
+      }}),
       refreshFor:async()=>{},
       previewProvisional:async()=>{calls.push(['preview']);return {proc}},
       simulateSubmission:async(mode,{updates})=>{
         calls.push(['plan',updates[0].input.arguments.data ?? updates[0].command]);
-        return {outcomes:updates.map(()=>({outcome:'accepted'})),states:{procs:{procs:{py:proc}}}};
+        return {outcomes:updates.map(()=>({outcome:'accepted'})),states:{procs:{procs:{py:project(updates)}}}};
       },
     });
     const view=views.mountTuiBody({id:'job',job:true,isLocal:true,pid:'py',appName:'python'},body);
@@ -962,6 +978,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await terminal.locator('textarea').focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(()=>window.calls.length>=2);
+  await expect(rows).toContainText('6');
   assert.deepEqual(await page.evaluate(()=>window.calls),[['plan','4+4\x7f2\r'],['submit','4+4\x7f2\r']]);
   await page.keyboard.type('x');
   await page.keyboard.press('Control+c');
