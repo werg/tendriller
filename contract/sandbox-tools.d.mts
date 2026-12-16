@@ -8,6 +8,13 @@ export declare function toVfsPath(osPath: string): string;
 export declare function shellQuote(arg: string): string;
 export declare function discoverLogTools(session: unknown): Promise<Array<Record<string, unknown>>>;
 export declare function invokeLogTool(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function execOsSandbox(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function editVfsFile(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function pageFsOp(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function extractCodeSymbols(source: string, path?: string): Array<{ name: string; kind: string; line: number; signature: string }>;
+export declare function searchSandboxCode(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function forkAndTestSandbox(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function notebookSandboxOp(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function inspectPageAstOnSandbox(session: unknown, options: { topic?: string; domain?: string; path: string }): Promise<Record<string, unknown>>;
 export declare function runSandboxPageBuild(
   session: unknown,

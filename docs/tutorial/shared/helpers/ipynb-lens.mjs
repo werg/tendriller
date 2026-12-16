@@ -177,6 +177,10 @@ export function connectNotebook(app, bridge = globalThis.chronologDesktop) {
     ...(typeof app.preview === 'function' && { preview: () => app.preview() }),
     // A link to a cell opened (c=): the app scrolls to it and marks it; true when it has the cell.
     ...(typeof app.reveal === 'function' && { reveal: cell => app.reveal(cell) }),
+    // Active viewers in the same notebook window (Desktop presence).
+    ...(typeof app.presence === 'function' && { presence: viewers => app.presence(viewers) }),
+    // Push updates for shared kernel live status (replaces polling).
+    ...(typeof app.kernelStatus === 'function' && { kernelStatus: status => app.kernelStatus(status) }),
     save() {
       const doc = read();
       label = describeNotebookChange(last, doc);

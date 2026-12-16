@@ -1,6 +1,6 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
-import { desktopIndex } from './startup.mjs';
+import { desktopIndex, desktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
@@ -8,6 +8,7 @@ import { mountAppearance } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
 import { windowClosePlan } from './window-close.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
+import { warmLinkedApp } from './app-assets.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -17,7 +18,8 @@ import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { joinWindowGroup } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
-import { mountDesktopShell } from './desktop-shell.mjs';
+import { closeWelcome, mountDesktopShell } from './desktop-shell.mjs';
+import { renderTasks } from './task-stacks.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
 import { arrivalPlan, desktopLink, desktopLinkPath } from './desktop-links.mjs';
@@ -45,9 +47,9 @@ import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { mountModeration } from './moderation.mjs';
 import { buildEnv, compileNote, desktopBuildClaims, pipNote, readBranchBytes } from './build-note.mjs';
 import { desktopEgress } from './egress-approval.mjs';
-import { mountTouchWm } from './touch-wm.mjs';
+import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar, registerTerminal } from './key-bar.mjs';
-import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, receivedSince, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, jobFailure, procFailureReason, receivedSince, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -114,6 +116,9 @@ const bytesToBase64 = bytes => {
 adoptTokens(document, { page: false });
 mountAppearance();
 mountDesktopShell();
+// A first visitor chooses a scene in Welcome. Don't start a second scene
+// behind it, even if an empty room arrives after they dismiss the guide.
+const welcomeOnArrival = !$('welcome').hidden;
 requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('desktop.shell-visible')));
 const boot = async () => {
   if (!engineSupport.ok) return; // engine-support.mjs shows what this browser lacks
@@ -197,7 +202,7 @@ const boot = async () => {
   let localProcs = {};
   let localFocusedId = null;
   let forceTour = false;
-  let autoDemoStarted = false;
+  let autoDemoStarted = welcomeOnArrival;
   let resolveInitialSnapshot = null;
   const initialSnapshotReady = new Promise(resolve => { resolveInitialSnapshot = resolve; });
   const mounted = new Map();
@@ -218,7 +223,7 @@ const boot = async () => {
     const runBatch = async batch => {
       const res = await branch.submit({ updates: batch, authorTimeMs });
       if (!res.accepted) {
-        const reason = res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'local_proc_refused';
+        const reason = procFailureReason(res.outcomes);
         throw Object.assign(new Error(reason), { outcome: 'rejected' });
       }
       const nextProcs = res.states?.[PROCS_TOPIC]?.procs
@@ -305,15 +310,7 @@ const boot = async () => {
   const jobFor = win => (win?.isLocal ? localJob : os.job);
   async function refreshProc(win) {
     if (!win || win.isLocal) return;
-    const readOne = async () => {
-      const view = await session.readView();
-      try {
-        return await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid: win.pid } });
-      } finally {
-        view.release?.();
-      }
-    };
-    const proc = await readOne();
+    const proc = await readDesktopProcess(session, win.pid);
     if (proc && typeof proc === 'object') {
       snapshot.procs = { ...snapshot.procs, [win.pid]: proc };
       mounted.get(win.id)?.controller?.update?.();
@@ -326,18 +323,21 @@ const boot = async () => {
   const desktop = $('desktop');
   const presenceEl = $('presence-list');
 
-  async function derive(view) {
-    const [wmRaw, osState, procState, db, journals, jobs] = await Promise.all([
-      view.query('wm', { query: 'wm', arguments: {} }),
-      view.query(OS_TOPIC, null),
-      view.query(PROCS_TOPIC, { query: 'list', arguments: {} }),
-      view.query('db', null).catch(() => null),
-      view.query('os/journals',null),
-      view.query(OS_TOPIC, { query: 'jobs' }).catch(() => []),
-    ]);
-    const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
-    return { wm, journals, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, dbRoot: db?.dbRoot ?? null };
-  }
+  const editMode = $('shared-edit-mode');
+  const previewUntilDone = () => editMode.value === 'preview';
+  const draftCache = {};
+  try { if (sessionStorage.getItem('desktop.shared-edits') === 'preview') editMode.value = 'preview'; } catch {}
+  // Mounted views retain their mode until they close. Keep serving their file versions.
+  let needFileVersions = previewUntilDone();
+  editMode.onchange = () => {
+    try { sessionStorage.setItem('desktop.shared-edits', editMode.value); } catch {}
+    if (previewUntilDone()) {
+      needFileVersions = true;
+      void live?.refresh().catch(reportError);
+    }
+  };
+  const derive = view => desktopSnapshot(view, OS_TOPIC, PROCS_TOPIC, $('workspace-inspector').open,
+    needFileVersions ? draftCache : null);
 
   const reportError = error => void showFailure(error, { status: $('status') });
 
@@ -383,16 +383,33 @@ const boot = async () => {
     }
   }
 
-  // A window and the process it shows share one fate (as they open together, submitProcessWindow):
-  // closing the window ends its process unless another window still shows it, so Process Manager
-  // lists only what still runs. A shared window closes for everyone, so its process ends with it in
-  // the same operation; only its opener or an administrator may close it. The window is read as it
-  // is now (window-close.mjs): a terminal's record names the job it started after it opened.
+  // Check the current record again after saves. A terminal may have started a
+  // job, or someone may have closed it and opened a new window with the same ID.
   const procRunning = proc => Boolean(proc) && !['exited', 'killed'].includes(proc.status);
-  async function closeWindowAndProcess(id) {
-    const plan = windowClosePlan(allWindows(), id, procOf, procRunning);
-    if (plan === null) return;
+  const myPrincipal = () => names?.account || session?.publicKeyHex;
+  function closeRestriction(win) {
+    if (win.isLocal) return '';
+    if (!canWrite()) return 'You need write access to close a shared window';
+    if (administrator) return '';
+    if (win.pinned) return 'Only a room administrator can close a pinned window';
+    if (win.guests === 'read' && !member) return 'Guests can only watch this window';
+    if (!snapshot.wm?.demoMode && win.owner && win.owner !== myPrincipal())
+      return 'Only the person who opened this window or a room administrator can close it';
+    return '';
+  }
+  function ownsWindowAndJob(win) {
+    const proc = procOf(win);
+    const me = myPrincipal();
+    return Boolean(me && win.owner === me && proc &&
+      (proc.owner === me || proc.ownerKey === session.publicKeyHex));
+  }
+  async function closeWindowAndProcess(clicked) {
+    const plan = windowClosePlan(allWindows(), clicked.id, procOf, procRunning);
+    if (!plan) return;
     const { win, ends } = plan;
+    if (win.isLocal !== clicked.isLocal || win.order !== clicked.order) throw Error('This window was replaced.');
+    const restriction = closeRestriction(win);
+    if (restriction) throw Error(restriction);
     if (win.isLocal) {
       localWindows.delete(win.id);
       if (localFocusedId === win.id) localFocusedId = null;
@@ -401,13 +418,14 @@ const boot = async () => {
       if (ends) void localJob.kill(win.pid).catch(reportError);
       return;
     }
-    if (!ends) return wmCommand('closeWindow', { id: win.id });
+    const target = { id: win.id, order: win.order };
+    if (!ends || !ownsWindowAndJob(win)) return wmCommand('closeWindow', target);
     try {
-      await submitShared([command('wm', 'closeWindow', { id: win.id }), command(PROCS_TOPIC, 'signal', { pid: win.pid, signal: 'SIGKILL' })]);
+      await submitShared([command('wm', 'closeWindow', { ...target, pid: win.pid }), command(PROCS_TOPIC, 'signal', { pid: win.pid, signal: 'SIGKILL' })]);
     } catch (error) {
       // Someone else's process: close the window only. Process Manager lists the process without one.
       if (!/denied|permission|unauthori[sz]ed/i.test(error.message)) throw error;
-      await wmCommand('closeWindow', { id: win.id });
+      await wmCommand('closeWindow', target);
     }
   }
 
@@ -605,9 +623,10 @@ const boot = async () => {
       // A public log is readable by its host; otherwise nothing is claimed either way
       hostCanRead: () => configuration?.privateLog === false ? true : null,
       tour: {
-        openScene: id => startScene(id), openApp: id => openAppById(id),
+        openScene: id => { closeWelcome(); return startScene(id); },
+        openApp: id => { closeWelcome(); return openAppById(id); },
         has: id => Boolean(resolveLauncher(id, launcherContext())),
-        runShared: runInSharedTerminal,
+        runShared: cmd => { closeWelcome(); return runInSharedTerminal(cmd); },
         state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
       },
     });
@@ -670,7 +689,7 @@ const boot = async () => {
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
 
-  function mountShellBody(win, body) {
+  function mountShellBody(win, body, onSyncStatus) {
     let cwd = '/mnt/shared';
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
     // Each run already has a signed operation ID and a bounded result in the
@@ -780,6 +799,7 @@ const boot = async () => {
           const pid = jobPid();
           if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
           detached.delete(pid);
+          focusJobPid = pid;
           return followJob();
         }
         if (argv && (snapshot.jobs ?? []).includes(argv[0].replace(/^\/pkg\//u, ''))) {
@@ -977,19 +997,24 @@ const boot = async () => {
     // same screen, and either kind of window can fork it while it waits.
     let job = null;
     let jobPidHere = win.pid ?? null;
+    // A peer can start a job in this same window. Only transfer the keyboard
+    // for a local launch while the initiating shell still owns it.
+    let focusJobPid = null;
     const detached = new Set();
     const jobPid = () => jobPidHere;
     const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid }) : null;
     const jobRunning = pid => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
     function closeJobView() {
       if (!job) return;
+      const returnFocus = jobHost.contains(document.activeElement);
       job.view.destroy();
+      onSyncStatus(null);
       job = null;
       jobHost.hidden = true;
       jobHost.replaceChildren();
       quickBar.hidden = termHost.hidden = false;
       term.fit();
-      term.focus();
+      if (returnFocus) term.focus();
     }
     function openJobView(pid) {
       closeJobView();
@@ -1001,7 +1026,9 @@ const boot = async () => {
       detach.type = 'button';
       detach.textContent = 'Back to shell';
       detach.title = 'The program keeps running. Type fg to return to it.';
-      detach.onclick = () => {
+      detach.onclick = async () => {
+        try { await job?.view.flush({ requireSaved:true }); } catch (error) { reportError(error); return; }
+        if (job?.pid !== pid) return;
         detached.add(pid);
         closeJobView();
         term.appendBlock({ text: `[${pid}] keeps running. Type fg to return to it.`, meta: 'job' });
@@ -1009,18 +1036,28 @@ const boot = async () => {
       const stop = document.createElement('button');
       stop.type = 'button';
       stop.textContent = 'Stop';
-      stop.onclick = () => void jobFor(win).kill(pid).then(() => (win.isLocal ? null : live.refresh())).catch(reportError);
+      stop.onclick = async () => {
+        try {
+          await job?.view.flush({ requireSaved:true });
+          if (job?.pid !== pid) return;
+          await jobFor(win).kill(pid);
+          if (!win.isLocal) await live.refresh();
+        } catch (error) { reportError(error); }
+      };
       bar.append(label, detach, stop);
       const inner = document.createElement('div');
       inner.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
       jobHost.replaceChildren(bar, inner);
+      const transfer = shouldFocusJob(focusJobPid, pid, termHost.contains(document.activeElement));
+      if (focusJobPid === pid) focusJobPid = null;
       quickBar.hidden = termHost.hidden = true;
       jobHost.hidden = false;
       const proc = jobProc(pid);
       const view = mountTuiBody({ id: win.id, isLocal: win.isLocal, pid, kind: 'tui', job: true,
-        appName: proc?.argv?.[0] ?? null, title: win.title }, inner, {});
+        appName: proc?.argv?.[0] ?? null, title: win.title }, inner, {onSyncStatus});
       job = { pid, view };
       view.fit?.();
+      if (transfer) view.focusFromShell();
     }
     function followJob() {
       const pid = jobPid();
@@ -1049,9 +1086,14 @@ const boot = async () => {
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
       const exec = { topic: OS_TOPIC, command: 'exec', input: { command: { argv, cwd }, pid, tty } };
       const spawn = command(PROCS_TOPIC, 'applyFrom', { topic: OS_TOPIC });
+      focusJobPid = pid;
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
-        await submitLocalProcBatch([exec, spawn]);
+        try { await submitLocalProcBatch([exec, spawn]); }
+        catch (error) {
+          if (error?.outcome === 'rejected') throw jobFailure(error.message);
+          throw error;
+        }
         jobPidHere = pid;
         const local = localWindows.get(win.id);
         if (local) localWindows.set(win.id, { ...local, pid, appName: argv[0].slice(0, 64) });
@@ -1061,7 +1103,7 @@ const boot = async () => {
         const op = await session.submit({ domain: 'os', operationId: `job.${win.id}.${pid}`, attest: true, updates: [exec, spawn,
           command('wm', 'openWindow', { id: win.id, title: win.title, kind: 'terminal', pid, appName: argv[0].slice(0, 64) })] });
         const done = await op.materialized();
-        if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'The program could not start.');
+        if (done.outcome !== 'accepted') throw jobFailure(done.rejectionCode ?? 'The program could not start.');
         jobPidHere = pid;
         await live.refresh();
       }
@@ -1079,6 +1121,7 @@ const boot = async () => {
         followJob();
       },
       fit: () => job?.view.fit?.(),
+      flush: options => job?.view.flush(options),
       destroy() {
         job?.view.destroy();
         term.destroy();
@@ -1151,7 +1194,19 @@ const boot = async () => {
     mruWindowIds = [id, ...mruWindowIds.filter(x => x !== id)].slice(0, 24);
   };
   let dragWinId = null;
-  function placeWindowIntoSlot(sourceId, targetId) {
+  function clearDrop(el) {
+    el.classList.remove('drag-over');
+    delete el.dataset.dropSide;
+  }
+  function finishDrag() {
+    dragWinId = null;
+    for (const el of desktop.querySelectorAll('.drag-over')) clearDrop(el);
+  }
+  function dropSide(el, x) {
+    return tileDropSide(x, el.getBoundingClientRect(), getComputedStyle(desktop).getPropertyValue('--split-left'),
+      desktop.classList.contains('layout-single') && !narrow());
+  }
+  function placeWindowIntoSlot(sourceId, targetId, side = '') {
     if (!sourceId || !targetId || sourceId === targetId) return;
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
@@ -1159,7 +1214,10 @@ const boot = async () => {
     const current = stageSlots.filter(id => activeIds.has(id)).slice(0, 2);
     const srcIdx = current.indexOf(sourceId);
     const dstIdx = current.indexOf(targetId);
-    if (srcIdx >= 0 && dstIdx >= 0) {
+    minimized.delete(sourceId);
+    if (side) {
+      stageSlots = side === 'left' ? [sourceId, targetId] : [targetId, sourceId];
+    } else if (srcIdx >= 0 && dstIdx >= 0) {
       [current[srcIdx], current[dstIdx]] = [current[dstIdx], current[srcIdx]];
       stageSlots = current;
     } else if (dstIdx >= 0) {
@@ -1226,7 +1284,10 @@ const boot = async () => {
       }
       if (maxVisible === 2) stageSlots = [...stageOrder];
     }
-    const visibleIds = new Set(stageOrder);
+    // Welcome belongs to this visitor. Keep the room's layout and task list
+    // current without acquiring window leases or joining viewer groups.
+    const readingWelcome = !$('welcome').hidden;
+    const visibleIds = new Set(readingWelcome ? [] : stageOrder);
 
     desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
     desktop.classList.toggle('layout-single', visibleIds.size <= 1);
@@ -1235,66 +1296,43 @@ const boot = async () => {
     if ($('close-tour')) $('close-tour').hidden = true;
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
-    const navSig = `${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}`).join('\n')}`;
+    const navSig = `${readingWelcome}:${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}:${w.appName}:${w.pid}:${minimized.has(w.id)}`).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
-      const tabBar = $('window-tabs');
-      if (tabBar) {
-        if (!all.length) {
-          const empty = document.createElement('span');
-          empty.className = 'wtab-empty';
-          empty.textContent = 'No open windows';
-          if (!workspaceReady && lastWindows.length) {
-            empty.textContent = 'Last session · reconnecting';
-            tabBar.replaceChildren(empty,...lastWindows.map(({id,label}) => {
-              const button = document.createElement('button');
-              button.type = 'button';
-              button.className = 'wtab';
-              button.textContent = label;
-              button.title = 'Focus when the room connects';
-              button.onclick = () => {
-                restoreFocus = id;
-                for (const tab of tabBar.querySelectorAll('button')) tab.classList.toggle('active',tab===button);
-              };
-              return button;
-            }));
-          } else tabBar.replaceChildren(empty);
-        } else {
-          tabBar.replaceChildren(...all.map(win => {
-            const tab = document.createElement('button');
-            tab.type = 'button';
-            const isActive = win.id === focused;
-            const isStaged = !isActive && visibleIds.has(win.id);
-            tab.className = `wtab ${win.isLocal ? 'local' : 'shared'}${isActive ? ' active' : ''}${isStaged ? ' staged' : ''}`;
-            tab.dataset.tabWinId = win.id;
-            tab.draggable = true;
-            tab.ondragstart = ev => {
-              dragWinId = win.id;
-              ev.dataTransfer?.setData('text/chronolog-win', win.id);
-              if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
-            };
-            tab.ondragend = () => { dragWinId = null; };
-            tab.ondragover = ev => {
-              if (dragWinId && dragWinId !== win.id) ev.preventDefault();
-            };
-            tab.ondrop = ev => {
-              const src = ev.dataTransfer?.getData('text/chronolog-win') || dragWinId;
-              if (src && src !== win.id) {
-                ev.preventDefault();
-                placeWindowIntoSlot(src, win.id);
-              }
-            };
-            const label = document.createElement('span');
-            label.textContent = displayTitle(win);
-            tab.title = `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'}`;
-            tab.setAttribute('aria-label', tab.title + (minimized.has(win.id) ? ' · minimized' : ''));
-            if (isActive) tab.setAttribute('aria-current', 'true');
-            tab.append(createIcon(iconKey(win), label.textContent), label);
-            tab.onclick = () => focusAnyWindow(win);
-            return tab;
-          }));
-        }
-      }
+      const bindDrag = (tab, win) => {
+        tab.draggable = true;
+        tab.ondragstart = ev => {
+          dragWinId = win.id;
+          ev.dataTransfer?.setData('text/chronolog-win', win.id);
+          if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+        };
+        tab.ondragend = finishDrag;
+        tab.ondragover = ev => {
+          if (dragWinId && dragWinId !== win.id) ev.preventDefault();
+        };
+        tab.ondrop = ev => {
+          const src = ev.dataTransfer?.getData('text/chronolog-win') || dragWinId;
+          if (src && src !== win.id) {
+            ev.preventDefault();
+            placeWindowIntoSlot(src, win.id);
+          }
+        };
+      };
+      const reconnecting = !workspaceReady && !all.length && lastWindows.length > 0;
+      renderTasks($('window-tabs'), reconnecting ? lastWindows : all, {
+        reconnecting, focused: reconnecting ? restoreFocus : focused, visibleIds, minimized,
+        running: win => procRunning(procOf(win)), bindDrag,
+        select(id) {
+          closeWelcome();
+          if (reconnecting) { restoreFocus = id; return; }
+          const current = allWindows().find(w => w.id === id);
+          if (current) focusAnyWindow(current);
+        },
+        sharedScope, createTerminal: shared => {
+          closeWelcome();
+          void openTerminal({shared}).catch(reportError);
+        },
+      });
     }
 
     for (const [id, entry] of mounted.entries()) {
@@ -1313,6 +1351,7 @@ const boot = async () => {
       // The window list and history live in the room snapshot. A spectator
       // need not load every iframe to see the tabs. Keep existing controllers
       // alive for pending saves, and let background package providers run.
+      if (!entry && !win.pkg && readingWelcome && !win.isLocal && win.id !== localFocusedId) continue;
       if (!entry && win.kind === 'gui' && !win.pkg && !visibleIds.has(win.id)) continue;
       if (!entry) {
         const el = document.createElement('section');
@@ -1336,25 +1375,26 @@ const boot = async () => {
           ev.dataTransfer?.setData('text/chronolog-win', win.id);
           if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
         };
-        titlebar.ondragend = () => {
-          dragWinId = null;
-          for (const item of mounted.values()) item.el.classList.remove('drag-over');
-        };
+        titlebar.ondragend = finishDrag;
         el.addEventListener('dragover', ev => {
           const src = dragWinId || ev.dataTransfer?.types?.includes('text/chronolog-win');
           if (!src || dragWinId === win.id) return;
           ev.preventDefault();
+          const side = dropSide(el, ev.clientX);
+          if (side) el.dataset.dropSide = side;
+          else delete el.dataset.dropSide;
           el.classList.add('drag-over');
         });
         el.addEventListener('dragleave', ev => {
-          if (!el.contains(ev.relatedTarget)) el.classList.remove('drag-over');
+          if (!el.contains(ev.relatedTarget)) clearDrop(el);
         });
         el.addEventListener('drop', ev => {
-          el.classList.remove('drag-over');
+          const side = dropSide(el, ev.clientX);
+          clearDrop(el);
           const src = ev.dataTransfer?.getData('text/chronolog-win') || dragWinId;
           if (src && src !== win.id) {
             ev.preventDefault();
-            placeWindowIntoSlot(src, win.id);
+            placeWindowIntoSlot(src, win.id, side);
           }
         });
         const titleSpan = document.createElement('span');
@@ -1475,13 +1515,14 @@ const boot = async () => {
         closeBtn.dataset.action = 'close';
         closeBtn.setAttribute('aria-label', 'Close window');
         closeBtn.onclick = async () => {
+          const clicked = entry.closeWindow;
           entry.closing = true;
           closeBtn.disabled = true;
           closeBtn.textContent = '…';
           closeBtn.title = 'Waiting for saves before closing';
           try {
             await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
-            await closeWindowAndProcess(win.id);
+            await closeWindowAndProcess(clicked);
             if (win.isLocal) renderStatus();
           } catch (error) { reportError(error); }
           finally {
@@ -1521,7 +1562,7 @@ const boot = async () => {
           });
         }
         // Process windows mount when first shown (observed-window.mjs)
-        else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body));
+        else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body, onSyncStatus));
         else if (win.kind === 'tui') controller = mountWhenShown(() => mountTuiBody(win, body, { onSyncStatus, group }));
         else if (win.kind === 'canvas') controller = mountWhenShown(() => mountCanvasBody(win, body, { onSyncStatus, group }));
         else if (win.kind === 'view') controller = mountWhenShown(() => mountViewBody(win, body, { onSyncStatus, group }));
@@ -1568,7 +1609,7 @@ const boot = async () => {
         entry.controller.visibility?.(!shouldHide);
       }
       // Acting on a window: it is focused here, and for a shared app, this visitor is part of it
-      windowView(win).set({ visible: !shouldHide, interacting: win.id === focused && (win.kind !== 'gui' || partHere(win)) });
+      windowView(win).set({ visible: !shouldHide, interacting: !shouldHide && win.id === focused && (win.kind !== 'gui' || partHere(win)) });
       // In the window's group while it is shown here
       if (entry.group && entry.group.isOpen === shouldHide) {
         if (shouldHide) entry.group.hide(); else entry.group.open();
@@ -1580,13 +1621,15 @@ const boot = async () => {
         requestAnimationFrame(() => entry.controller.fit?.());
       }
       if (!entry.closing) {
-        const restricted = !win.isLocal && !administrator && (win.pinned ||
-          (win.owner && win.owner !== (names?.account || session?.publicKeyHex)));
-        entry.closeBtn.disabled = Boolean(restricted);
-        entry.closeBtn.title = restricted
-          ? (win.pinned ? 'Only a room administrator can close a pinned window'
-            : 'Only the person who opened this window or a room administrator can close it')
-          : win.isLocal ? 'Close window' : 'Close shared window for everyone';
+        entry.closeWindow = win;
+        const restriction = closeRestriction(win);
+        entry.closeBtn.disabled = Boolean(restriction);
+        // The job may still be syncing when the terminal first appears.
+        const leavesJob = win.pid ? !ownsWindowAndJob(win) : win.kind === 'terminal' && win.owner !== myPrincipal();
+        entry.closeBtn.title = restriction || (win.isLocal ? 'Close window'
+          : leavesJob
+            ? 'Close shared window for everyone. Any running job stays in Process Manager.'
+            : 'Close shared window for everyone');
         entry.closeBtn.setAttribute('aria-label', entry.closeBtn.title);
       }
       if (entry.maxBtn) {
@@ -1616,7 +1659,10 @@ const boot = async () => {
     ].join('\n');
   }
   $('workspace-inspector').ontoggle = () => {
-    if ($('workspace-inspector').open) renderInspector(allWindows().find(w => w.id === localFocusedId));
+    if (!$('workspace-inspector').open) return;
+    renderInspector(allWindows().find(w => w.id === localFocusedId));
+    // Refresh from one coherent view even when no further changes arrive.
+    void live?.refresh().catch(reportError);
   };
   let renderPackages, scopeChosen = false;
   const syncScopeButtons = () => {
@@ -1984,13 +2030,23 @@ const boot = async () => {
   }
   // A deep link (#/?t=…&w=…&f=…) stays in the address while it is shown, so a reload shows it again
   const readDeepLink = () => parseDeepLink(parseRouteHash(location.hash, { defaultPath: '/' }));
-  void timeTravel.follow(readDeepLink());
-  addEventListener('hashchange', () => void timeTravel.follow(readDeepLink()));
+  const followDeepLink = () => {
+    const link = readDeepLink();
+    if (link) autoDemoStarted = true;
+    void timeTravel.follow(link);
+  };
+  followDeepLink();
+  addEventListener('hashchange', followDeepLink);
+  const warmLink = link => {
+    if (!document.hidden && !savesData()) void warmLinkedApp(link).catch(() => {});
+  };
   let arrivingLink = readLink();
+  warmLink(arrivingLink);
   if (arrivalPlan(arrivingLink).when === 'now') { autoDemoStarted = true; void followLink(arrivingLink); arrivingLink = null; }
   else if (arrivalPlan(arrivingLink).when !== 'workspace') arrivingLink = null;
   addEventListener('hashchange', () => {
     const link = readLink();
+    warmLink(link);
     const { when } = arrivalPlan(link);
     if (when === 'now' || (when === 'workspace' && workspaceReady)) void followLink(link);
     else if (when === 'workspace') arrivingLink = link;
@@ -2093,6 +2149,7 @@ const boot = async () => {
   const wmFocus = id => {
     const win = allWindows().find(w => w.id === id);
     if (!win) return;
+    closeWelcome();
     focusAnyWindow(win);
     const entry = mounted.get(id);
     if (!entry) return;
@@ -2101,7 +2158,7 @@ const boot = async () => {
   };
   mountDesktopA11y({
     list: () => allWindows().map(w => ({ id: w.id, title: displayTitle(w) })),
-    focusedId: () => activeWindowId(allWindows()),
+    focusedId: () => $('welcome').hidden ? activeWindowId(allWindows()) : null,
     focus: wmFocus,
     fit: fitVisibleWindows,
     openPalette: () => dock.togglePalette(),
@@ -2144,6 +2201,7 @@ const boot = async () => {
     if (button && !button.hidden) button.disabled = false;
   }
   for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = false;
+  $('welcome').addEventListener('welcomechange', syncWindows);
   syncWindows();
   performance.mark('desktop.interactive');
   // Nothing warms at start: a launcher warms its app on hover or focus (local-apps.mjs)
@@ -2224,7 +2282,7 @@ const boot = async () => {
       writeTopics: ['mail', 'sudo'], domain: 'os',
     });
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
-      allowOrdered: rebasing.enabled,
+      allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads,
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
     }));
@@ -2243,6 +2301,7 @@ const boot = async () => {
       deviceKey: () => session?.publicKeyHex ?? null,
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
+      signals: session.signals ?? null,
       // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked.
       async trust(mode, { by, mine }) {
         const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(() => null) : null;
@@ -2251,10 +2310,7 @@ const boot = async () => {
       },
       async read(mode, pid) {
         if (mode === 'private') return { proc: localProcs[pid] ?? null };
-        const view = await session.readView();
-        try {
-          return { proc: await view.query(PROCS_TOPIC, { query: 'get', arguments: { pid } }) };
-        } finally { await view.release(); }
+        return { proc: await readDesktopProcess(session, pid) };
       },
     });
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
@@ -2262,7 +2318,7 @@ const boot = async () => {
       onError: error => console.warn('Network access:', error) });
     window.addEventListener('pagehide', () => egress.stop());
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       resumeRecovery: record => localApps.resume(record),

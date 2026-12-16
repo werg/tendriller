@@ -14,6 +14,9 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
     expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('publishBranch');
     expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('sourceFiles');
     expect(Object.keys(pageBuild!.inputSchema.properties)).toContain('astPath');
+    for (const name of ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'report_feedback']) {
+      expect(hostedMcpTools.find(t => t.name === name), `hostedMcpTools advertises ${name}`).toBeDefined();
+    }
   });
 
   it('serves pre-bundled /_tendril/sdk/importmap.json, ESM entrypoints, and immutable chunks on service and page origins', async () => {

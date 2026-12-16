@@ -8,7 +8,7 @@
 // with `Boolean(flags…)`, must be listed; no flag documented with a value may be.
 
 export const BOOLEAN = new Set([
-  "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
+  "follow", "timings", "tty", "stdin", "json", "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "closed-imports", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
   "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
@@ -16,7 +16,7 @@ export const BOOLEAN = new Set([
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source
-  "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox",
+  "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);
@@ -28,6 +28,17 @@ export function parseArgs(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (pos[0] === 'logs' && a === '-f') { flags.follow = true; continue; }
+    if (pos[0] === 'exec' && pos.length === 1 && (a === '-it' || a === '-ti' || a === '-i' || a === '-t')) {
+      // A TTY already forwards stdin. Accept -i -t and -t -i like -it.
+      if (a !== '-i') {
+        flags.tty = true;
+        delete flags.stdin;
+      } else if (!flags.tty) flags.stdin = true;
+      continue;
+    }
+    // Once the program is named its remaining flags belong to the guest.
+    if (pos[0] === 'exec' && pos.length === 2) { pos.push(...argv.slice(i)); break; }
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
     if (a.startsWith("--") && a.length > 2) {
       let name = a.slice(2);

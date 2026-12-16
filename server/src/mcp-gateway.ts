@@ -30,6 +30,8 @@ import {
 } from './oauth-outbound/routes';
 import { HttpError, isPlainObject, json, readBody } from './http';
 import { hostedComputerTools } from './mcp-computer';
+import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.mjs';
+import { recordAgentFeedback } from './feedback';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
@@ -80,6 +82,8 @@ const tools = [
       required: ['id'],
     },
   },
+  tool('report_feedback', 'Report a bug, DX snag, performance issue, or feature request directly to the Tendriller team. Stashed in the admin feedback store for triage and dashboard review. Works even when no page is connected.', null,
+    FEEDBACK_TOOL_SCHEMA.properties, [...FEEDBACK_TOOL_SCHEMA.required], false),
   tool('register_agent', 'Register a workspace maintenance agent under this linked account. Choose a short, speakable lowercase handle (e.g. atlas, reviewer) and optional bio, generate an ML-DSA-65 signing key and one post-quantum ML-KEM-768 key-wrap key pair first (`tendril workspace key` prints the public keys), and send only the public keys. One agent uses this one key set across all its pages. Returns a private agent token once; calling again with the same handle rotates the token and keys.',
     'tendrils:create',
     {
@@ -324,6 +328,84 @@ const tools = [
       attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
     },
     ['applicationId', 'topic'], false),
+  tool('page_os_exec', 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Read-only commands stay ephemeral by default (ephemeral: "auto"); writes commit atomically to the shared drive. Pass preview: true for an isolated O(1) dry-run.',
+    'applications:write',
+    {
+      ...app,
+      cmd: { type: 'string', minLength: 1 },
+      argv: { type: 'array', items: { type: 'string' } },
+      topic: { type: 'string', minLength: 1, maxLength: 128 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      cwd: { type: 'string' },
+      stdin: { type: 'string' },
+      preview: { type: 'boolean' },
+      ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
+      attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
+      operationId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+    ['applicationId'], false),
+  tool('page_fs', 'Unified shared-drive filesystem & code-intelligence tool: read, write, optimistic edit (expectedVersion), list, rm, AST symbols, or zero-commit ripgrep search across /mnt.',
+    'applications:write',
+    {
+      ...app,
+      op: { type: 'string', enum: ['read', 'write', 'edit', 'list', 'rm', 'symbols', 'search'] },
+      path: { type: 'string', maxLength: 512 },
+      content: { type: 'string' },
+      oldText: { type: 'string' },
+      newText: { type: 'string' },
+      replaceAll: { type: 'boolean' },
+      recursive: { type: 'boolean' },
+      pattern: { type: 'string' },
+      glob: { type: 'string', maxLength: 128 },
+      ignoreCase: { type: 'boolean' },
+      drive: { type: 'string', minLength: 1, maxLength: 64 },
+      topic: { type: 'string', minLength: 1, maxLength: 128 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      operationId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+    ['applicationId', 'op'], false),
+  tool('page_fork_and_test', 'Speculatively apply edits and/or run a shell test command inside an O(1) isolated branch, return the structured VFS diff and test output, and optionally publish atomically on pass (publishOnPass) or save a reviewable proposal under /shared/proposals/ (proposeTitle).',
+    'applications:write',
+    {
+      ...app,
+      cmd: { type: 'string' },
+      edits: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', minLength: 1, maxLength: 512 },
+            oldText: { type: 'string' },
+            newText: { type: 'string' },
+            replaceAll: { type: 'boolean' },
+            content: { type: 'string' },
+          },
+          required: ['path'],
+          additionalProperties: false,
+        },
+      },
+      topic: { type: 'string', minLength: 1, maxLength: 128 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      drive: { type: 'string', minLength: 1, maxLength: 64 },
+      publishOnPass: { type: 'boolean' },
+      proposeTitle: { type: 'string', maxLength: 160 },
+      proposalPath: { type: 'string', maxLength: 256 },
+    },
+    ['applicationId'], false),
+  tool('page_notebook', 'Inspect, run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
+    'applications:write',
+    {
+      ...app,
+      op: { type: 'string', enum: ['status', 'outputs', 'run', 'continue', 'fork'] },
+      pid: { type: 'string', minLength: 1, maxLength: 64 },
+      cell: { type: 'string', minLength: 1, maxLength: 64 },
+      source: { type: 'string' },
+      childPid: { type: 'string', minLength: 1, maxLength: 64 },
+      maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
+      topic: { type: 'string', minLength: 1, maxLength: 64 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+    },
+    ['applicationId'], false),
   tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
     'applications:write',
     {
@@ -362,6 +444,7 @@ const instructions =
   'If you ARE primary, handle general messages and step back when a message explicitly targets only another agent. ' +
   'Use `agent_message` with `channel: "agents"` for agent-to-agent coordination and set `expectReply: false` on final answers/acks to avoid loops. ' +
   'To keep listening for the user on a connected page between turns without a routine or token, call `wait_for_owner`. ' +
+  'If you hit a bug, confusing error, or DX snag, call `report_feedback` directly with title, description, tool/errorCode, and repro steps. ' +
   'Preserve command operationId unchanged on retry.';
 
 const result = (id: Rpc['id'], value: unknown) => json({ jsonrpc: '2.0', id, result: value });
@@ -844,6 +927,14 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const args = fields(params.arguments ?? {}, Object.keys(selected.inputSchema.properties), selected.inputSchema.required);
       if (selected.name === 'register_agent') {
         return complete(toolResult(await registerAccountAgent(env, principal.account, args.handle, args.publicKey, args.wrapKey, args.bio)));
+      }
+      if (selected.name === 'report_feedback') {
+        const saved = await recordAgentFeedback(env, args, {
+          surface: 'hosted-mcp',
+          author: principal.account,
+          context: { issuer: config.issuer, grant: principal.grant },
+        });
+        return complete(toolResult({ ok: true, id: saved.id, status: saved.status, kind: saved.kind, severity: saved.severity, createdAt: saved.createdAtIso }));
       }
       if (selected.name === 'get_profile') {
         const [discovery, feed, ent] = await Promise.all([

@@ -41,6 +41,18 @@ email, account credentials or application keys.
 
 ## Build a new application
 
+> **Reporting bugs & DX friction:** At any point—even before connecting a page—call `report_feedback`
+> (`title`, `description`, optional `kind: "bug" | "ux" | "dx" | "performance" | "feature"`, `severity`,
+> `tool`, `command`, `page`, `errorCode`, `repro`). Reports are stored directly in the Tendriller
+> admin feedback store (`GET /api/admin/feedback`) on Hosted MCP and in
+> `~/.tendriller/feedback/reports.jsonl` on local stdio MCP so they can be triaged from the admin
+> dashboard.
+>
+> **OS & Sandbox interaction tools:** On pages running `@chronolog/wasm-os`, use `page_os_exec`
+> (CLI-equivalent shell execution, auto-ephemeral reads), `page_fs` (`op: read | write | edit | list | rm | symbols | search`),
+> `page_fork_and_test` (O(1) speculative fork + diff + optional `publishOnPass` or `proposeTitle`),
+> and `page_notebook` (`op: status | outputs | run | continue | fork` on live shared Python kernels).
+
 1. Call `tendril_guide` with `topic: "build"` and read `topic: "capabilities"`
    for reusable state, UI, sensor and media modules. The build guide contains
    the actual runnable starter, package acquisition and exact lifecycle commands.

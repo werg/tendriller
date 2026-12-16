@@ -444,3 +444,591 @@ export async function runSandboxPageBuild(session, {
     if (preview && typeof target.close === 'function') await target.close();
   }
 }
+
+const UTF8_DECODER = new TextDecoder();
+const UTF8_ENCODER = new TextEncoder();
+const KERNEL_MARK = '\x1echronolog-kernel/1 ';
+const SAFE_PID = /^[A-Za-z0-9._-]{1,64}$/u;
+
+function normalizeSafeVfsPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || rawPath.includes('\\')) {
+    throw Object.assign(new Error(`Invalid VFS path: ${String(rawPath)}`), { code: 'invalid_path' });
+  }
+  const vfs = toVfsPath(rawPath.trim());
+  const parts = vfs.split('/').filter(Boolean);
+  if (parts.some(seg => seg === '..')) {
+    throw Object.assign(new Error(`Path traversal not allowed: ${rawPath}`), { code: 'invalid_path' });
+  }
+  return parts.length ? '/' + parts.join('/') : '/';
+}
+
+async function readVfsTextAndStat(target, drive, vfsPath) {
+  const st = await target.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null);
+  if (!st || st.kind !== 'file') return { stat: st, text: null };
+  const chunk = await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } }).catch(() => null);
+  if (!chunk || typeof chunk.base64 !== 'string') return { stat: st, text: null };
+  return { stat: st, text: UTF8_DECODER.decode(decodeBase64Bytes(chunk.base64)) };
+}
+
+/**
+ * CLI-equivalent shell execution on a page's `os/<name>` Wasm OS topic.
+ * Auto-discovers the bound `os/*` topic when `topic` is omitted; non-modifying commands run
+ * ephemerally by default (`ephemeral: 'auto'`), while writes commit atomically to the shared drive.
+ */
+export async function execOsSandbox(session, {
+  topic,
+  domain = 'os',
+  cmd,
+  argv,
+  cwd,
+  stdin,
+  preview = false,
+  ephemeral = 'auto',
+  attest,
+  operationId,
+} = {}) {
+  const osTopic = await resolveOsTopic(session, topic);
+  const out = await invokeLogTool(session, {
+    topic: osTopic,
+    domain,
+    command: 'run',
+    ...(typeof cmd === 'string' ? { cmd } : {}),
+    ...(Array.isArray(argv) ? { argv } : {}),
+    ...(typeof cwd === 'string' ? { cwd } : {}),
+    ...(typeof stdin === 'string' ? { stdin } : {}),
+    preview,
+    ephemeral,
+    ...(attest !== undefined ? { attest } : {}),
+    ...(typeof operationId === 'string' ? { operationId } : {}),
+  });
+  const res = out.result ?? {};
+  const exitCode = Number.isInteger(res.exitCode) ? res.exitCode : (out.accepted ? 0 : 1);
+  return {
+    ok: Boolean(out.accepted) && exitCode === 0,
+    exitCode,
+    stdout: typeof res.stdout === 'string' ? res.stdout : '',
+    stderr: typeof res.stderr === 'string' ? res.stderr : '',
+    topic: osTopic,
+    preview: out.preview,
+    ephemeral: out.ephemeral,
+    modified: out.modified ?? false,
+    accepted: out.accepted,
+    rejectionCode: out.rejectionCode ?? null,
+    operationId: out.operationId,
+  };
+}
+
+/**
+ * Exact search-and-replace edit on a shared VFS file with optimistic concurrency (`expectedVersion`).
+ * Refuses missing files, unmatched text, ambiguous matches (unless `replaceAll: true`), and stale versions.
+ */
+export async function editVfsFile(session, {
+  path,
+  oldText,
+  newText,
+  replaceAll = false,
+  drive = 'vfs',
+  domain = 'os',
+  operationId,
+} = {}) {
+  if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') {
+    throw Object.assign(new Error('oldText must be a non-empty string and newText a string.'), { code: 'invalid_edit' });
+  }
+  const vfsPath = normalizeSafeVfsPath(path);
+  if (vfsPath === '/') throw Object.assign(new Error('Cannot edit drive root /.'), { code: 'invalid_path' });
+  const { stat, text: before } = await readVfsTextAndStat(session, drive, vfsPath);
+  if (!stat || stat.kind !== 'file' || before === null) {
+    throw Object.assign(new Error(`File not found: ${vfsPath}`), { code: 'file_not_found' });
+  }
+  const first = before.indexOf(oldText);
+  if (first < 0) {
+    throw Object.assign(new Error(`Target text not found in ${vfsPath}`), { code: 'edit_not_found' });
+  }
+  let count = 0;
+  let after;
+  if (replaceAll) {
+    const parts = before.split(oldText);
+    count = parts.length - 1;
+    after = parts.join(newText);
+  } else {
+    if (before.indexOf(oldText, first + oldText.length) >= 0) {
+      throw Object.assign(new Error(`Target text appears multiple times in ${vfsPath}; include more context or set replaceAll: true`), { code: 'edit_ambiguous' });
+    }
+    count = 1;
+    after = before.slice(0, first) + newText + before.slice(first + oldText.length);
+  }
+  const bytes = UTF8_ENCODER.encode(after);
+  const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-edit.${globalThis.crypto.randomUUID()}`;
+  const op = await session.submit({
+    domain,
+    operationId: opId,
+    attest: true,
+    updates: [{
+      topic: drive,
+      command: 'writeFile',
+      input: {
+        command: 'writeFile',
+        arguments: {
+          path: vfsPath,
+          base64: encodeBase64Bytes(bytes),
+          ...(stat.version !== undefined ? { expectedVersion: stat.version, onConflict: 'reject' } : {}),
+        },
+      },
+    }],
+  });
+  const done = await op.materialized();
+  if (typeof session.sync === 'function') await session.sync();
+  if (done.outcome !== 'accepted') {
+    throw Object.assign(new Error(`VFS edit refused: ${done.rejectionCode ?? 'conflict'}`), { code: done.rejectionCode ?? 'edit_conflict' });
+  }
+  return { ok: true, path: vfsPath, replacements: count, bytes: bytes.byteLength, operationId: opId };
+}
+
+/**
+ * Unified shared-drive filesystem & code-intelligence helper (`page_fs` MCP tool):
+ *   - `read`: read UTF-8 text from VFS
+ *   - `write`: write UTF-8 text to VFS (creates parent dirs automatically)
+ *   - `edit`: optimistic search-and-replace with `expectedVersion`
+ *   - `list`: list directory entries (`readdir`)
+ *   - `rm`: delete a file or directory
+ *   - `symbols`: zero-commit AST/declaration symbol outline with 1-based line numbers
+ *   - `search`: zero-commit ripgrep search across `/mnt`
+ */
+export async function pageFsOp(session, {
+  op = 'read',
+  path = '/',
+  content,
+  oldText,
+  newText,
+  replaceAll = false,
+  recursive = false,
+  pattern,
+  glob,
+  ignoreCase = false,
+  drive = 'vfs',
+  topic,
+  domain = 'os',
+  operationId,
+} = {}) {
+  if (op === 'read') {
+    const vfsPath = normalizeSafeVfsPath(path);
+    const { stat, text } = await readVfsTextAndStat(session, drive, vfsPath);
+    if (!stat || text === null) throw Object.assign(new Error(`File not found: ${vfsPath}`), { code: 'file_not_found' });
+    return { op: 'read', path: vfsPath, version: stat.version ?? null, bytes: stat.size ?? UTF8_ENCODER.encode(text).byteLength, content: text };
+  }
+  if (op === 'list') {
+    const vfsPath = normalizeSafeVfsPath(path);
+    const res = await session.query(drive, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => null);
+    const entries = Array.isArray(res?.entries) ? res.entries : Array.isArray(res) ? res : [];
+    return { op: 'list', path: vfsPath, entries };
+  }
+  if (op === 'symbols') {
+    return searchSandboxCode(session, { symbolsPath: path, drive, topic, domain });
+  }
+  if (op === 'search') {
+    return searchSandboxCode(session, { pattern, path, glob, ignoreCase, drive, topic, domain });
+  }
+  if (op === 'edit') {
+    return editVfsFile(session, { path, oldText, newText, replaceAll, drive, domain, operationId });
+  }
+  if (op === 'write') {
+    if (typeof content !== 'string') throw Object.assign(new Error('content must be a string.'), { code: 'invalid_write' });
+    const vfsPath = normalizeSafeVfsPath(path);
+    if (vfsPath === '/') throw Object.assign(new Error('Cannot write to drive root /.'), { code: 'invalid_path' });
+    const bytes = UTF8_ENCODER.encode(content);
+    const parent = vfsPath.slice(0, vfsPath.lastIndexOf('/')) || '/';
+    const updates = [];
+    if (parent !== '/') {
+      const st = await session.query(drive, { query: 'stat', arguments: { path: parent } }).catch(() => null);
+      if (!st) updates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+    }
+    updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes) } } });
+    const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-write.${globalThis.crypto.randomUUID()}`;
+    const sub = await session.submit({ domain, operationId: opId, attest: true, updates });
+    const done = await sub.materialized();
+    if (typeof session.sync === 'function') await session.sync();
+    if (done.outcome !== 'accepted') throw Object.assign(new Error(`VFS write refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'write_refused' });
+    return { ok: true, op: 'write', path: vfsPath, bytes: bytes.byteLength, operationId: opId };
+  }
+  if (op === 'rm') {
+    const vfsPath = normalizeSafeVfsPath(path);
+    if (vfsPath === '/') throw Object.assign(new Error('Cannot delete drive root /.'), { code: 'invalid_path' });
+    const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-rm.${globalThis.crypto.randomUUID()}`;
+    const sub = await session.submit({
+      domain, operationId: opId, attest: true,
+      updates: [{ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: vfsPath, recursive: recursive === true } } }],
+    });
+    const done = await sub.materialized();
+    if (typeof session.sync === 'function') await session.sync();
+    if (done.outcome !== 'accepted') throw Object.assign(new Error(`VFS delete refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'delete_refused' });
+    return { ok: true, op: 'rm', path: vfsPath, operationId: opId };
+  }
+  throw Object.assign(new Error(`Unknown page_fs op: ${String(op)}`), { code: 'invalid_request' });
+}
+
+/** Extract top-level symbol declarations with 1-based line numbers (zero execution). */
+export function extractCodeSymbols(source, path = '') {
+  const ext = String(path).split('.').pop()?.toLowerCase() ?? '';
+  const lines = String(source ?? '').split('\n');
+  const symbols = [];
+  const push = (kind, name, line, sig) => symbols.push({ name, kind, line, signature: sig.trim().slice(0, 140) });
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const n = i + 1;
+    if (ext === 'py') {
+      const cls = /^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)\b/u.exec(line);
+      if (cls) { push('class', cls[2], n, line); continue; }
+      const fn = /^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/u.exec(line);
+      if (fn) { push(fn[1].length > 0 ? 'method' : 'function', fn[2], n, line); continue; }
+    } else if (ext === 'rs') {
+      const m = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)\b/u.exec(line);
+      if (m) { push(m[1] === 'fn' ? 'function' : m[1], m[2], n, line); continue; }
+    } else if (ext === 'go') {
+      const fn = /^func\s+(?:\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/u.exec(line);
+      if (fn) { push('function', fn[1], n, line); continue; }
+      const ty = /^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface)\b/u.exec(line);
+      if (ty) { push(ty[2], ty[1], n, line); continue; }
+    } else {
+      const cls = /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(line);
+      if (cls) { push('class', cls[1], n, line); continue; }
+      const fn = /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/u.exec(line);
+      if (fn) { push('function', fn[1], n, line); continue; }
+      const arrow = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/u.exec(line);
+      if (arrow) { push('function', arrow[1], n, line); continue; }
+      const iface = /^\s*(?:export\s+)?(interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(line);
+      if (iface) { push(iface[1], iface[2], n, line); continue; }
+    }
+  }
+  return symbols;
+}
+
+/**
+ * Zero-commit code search (using `rg` inside an ephemeral preview) or symbol outline (direct VFS read).
+ */
+export async function searchSandboxCode(session, {
+  pattern,
+  path = '/mnt',
+  glob,
+  ignoreCase = false,
+  symbolsPath,
+  topic,
+  domain = 'os',
+  drive = 'vfs',
+} = {}) {
+  if (typeof symbolsPath === 'string' && symbolsPath.trim()) {
+    const vfsPath = normalizeSafeVfsPath(symbolsPath);
+    const { text } = await readVfsTextAndStat(session, drive, vfsPath);
+    if (text === null) throw Object.assign(new Error(`File not found: ${vfsPath}`), { code: 'file_not_found' });
+    return { mode: 'symbols', path: vfsPath, symbols: extractCodeSymbols(text, vfsPath) };
+  }
+  if (typeof pattern !== 'string' || !pattern.length) {
+    throw Object.assign(new Error('Provide either pattern (for code search) or symbolsPath (for symbol outline).'), { code: 'invalid_search' });
+  }
+  const guestPath = path.startsWith('/mnt') ? path : `/mnt${normalizeSafeVfsPath(path)}`;
+  const flags = ['--line-number', '--no-heading', '--color', 'never', '--max-count', '50'];
+  if (ignoreCase) flags.push('-i');
+  if (typeof glob === 'string' && glob.trim()) flags.push('-g', shellQuote(glob.trim()));
+  const cmd = `rg ${flags.join(' ')} ${shellQuote(pattern)} ${shellQuote(guestPath)}`;
+  const out = await execOsSandbox(session, { topic, domain, cmd, preview: true, ephemeral: 'always' });
+  const matches = [];
+  for (const line of out.stdout.split('\n')) {
+    if (!line) continue;
+    const m = /^([^:]+):(\d+):(.*)$/u.exec(line);
+    if (m) matches.push({ path: m[1], line: Number(m[2]), text: m[3] });
+    else {
+      const single = /^(\d+):(.*)$/u.exec(line);
+      if (single) matches.push({ path: guestPath, line: Number(single[1]), text: single[2] });
+    }
+  }
+  return { mode: 'search', pattern, path: guestPath, matches, count: matches.length, stderr: out.stderr };
+}
+
+async function listVfsSnapshot(target, drive, dir = '/', out = new Map()) {
+  const res = await target.query(drive, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
+  const entries = Array.isArray(res?.entries) ? res.entries : Array.isArray(res) ? res : [];
+  for (const entry of entries) {
+    const name = typeof entry === 'string' ? entry : entry.name;
+    if (!name || name === '.' || name === '..') continue;
+    const full = dir === '/' ? `/${name}` : `${dir}/${name}`;
+    const st = await target.query(drive, { query: 'stat', arguments: { path: full } }).catch(() => null);
+    if (!st) continue;
+    if (st.kind === 'dir') {
+      await listVfsSnapshot(target, drive, full, out);
+    } else if (st.kind === 'file') {
+      out.set(full, { size: st.size ?? 0, version: st.version ?? null, contentHash: st.contentHash ?? st.sha256 ?? null });
+    }
+  }
+  return out;
+}
+
+/**
+ * Run optional edits and a shell command speculatively inside an O(1) branch, compute the exact
+ * VFS file diff, and optionally publish on pass or save a reviewable proposal under `/shared/proposals/`.
+ */
+export async function forkAndTestSandbox(session, {
+  cmd = '',
+  edits = [],
+  topic,
+  domain = 'os',
+  drive = 'vfs',
+  publishOnPass = false,
+  proposeTitle = null,
+  proposalPath = null,
+} = {}) {
+  const osTopic = await resolveOsTopic(session, topic);
+  const beforeMap = await listVfsSnapshot(session, drive);
+  const branch = await session.branch({ domain });
+  try {
+    const branchUpdates = [];
+    for (const edit of Array.isArray(edits) ? edits : []) {
+      const vfsPath = normalizeSafeVfsPath(edit.path);
+      let afterText;
+      if (typeof edit.content === 'string') {
+        afterText = edit.content;
+      } else {
+        const { text: before } = await readVfsTextAndStat(branch, drive, vfsPath);
+        if (before === null) throw Object.assign(new Error(`File not found: ${vfsPath}`), { code: 'file_not_found' });
+        const idx = before.indexOf(edit.oldText ?? '');
+        if (!edit.oldText || idx < 0) throw Object.assign(new Error(`Target text not found in ${vfsPath}`), { code: 'edit_not_found' });
+        if (!edit.replaceAll && before.indexOf(edit.oldText, idx + edit.oldText.length) >= 0) {
+          throw Object.assign(new Error(`Target text ambiguous in ${vfsPath}`), { code: 'edit_ambiguous' });
+        }
+        afterText = edit.replaceAll ? before.split(edit.oldText).join(edit.newText ?? '') : before.slice(0, idx) + (edit.newText ?? '') + before.slice(idx + edit.oldText.length);
+      }
+      const parent = vfsPath.slice(0, vfsPath.lastIndexOf('/')) || '/';
+      if (parent !== '/') branchUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+      branchUpdates.push({
+        topic: drive,
+        command: 'writeFile',
+        input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(UTF8_ENCODER.encode(afterText)) } },
+      });
+    }
+    if (branchUpdates.length) {
+      const staged = await branch.submit({ operationId: `fork-edit.${globalThis.crypto.randomUUID()}`, updates: branchUpdates });
+      if (!staged.accepted) throw Object.assign(new Error('Speculative branch edit was refused.'), { code: 'fork_edit_refused' });
+    }
+    let execResult = { ok: true, exitCode: 0, stdout: '', stderr: '' };
+    if (typeof cmd === 'string' && cmd.trim()) {
+      const ran = await execOsCmd(branch, { topic: osTopic, domain, drive, cmd, isBranch: true });
+      const res = ran.result ?? {};
+      const exitCode = Number.isInteger(res.exitCode) ? res.exitCode : (ran.accepted ? 0 : 1);
+      execResult = { ok: Boolean(ran.accepted) && exitCode === 0, exitCode, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+    }
+    const afterMap = await listVfsSnapshot(branch, drive);
+    const diff = [];
+    const publishUpdates = [];
+    for (const [p, afterMeta] of afterMap) {
+      const prev = beforeMap.get(p);
+      const changed = !prev || prev.size !== afterMeta.size || prev.version !== afterMeta.version || prev.contentHash !== afterMeta.contentHash;
+      if (changed) {
+        diff.push({ path: p, change: prev ? 'modified' : 'added', size: afterMeta.size });
+        const chunk = await branch.query(drive, { query: 'readRange', arguments: { path: p } }).catch(() => null);
+        if (chunk?.base64) {
+          const parent = p.slice(0, p.lastIndexOf('/')) || '/';
+          if (parent !== '/') publishUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+          publishUpdates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: p, base64: chunk.base64 } } });
+        }
+      }
+    }
+    for (const p of beforeMap.keys()) {
+      if (!afterMap.has(p)) {
+        diff.push({ path: p, change: 'deleted' });
+        publishUpdates.push({ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: p, recursive: false } } });
+      }
+    }
+
+    let published = false;
+    let savedProposalPath = null;
+    if (publishOnPass && execResult.ok && publishUpdates.length > 0) {
+      const op = await session.submit({ domain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, attest: true, updates: publishUpdates });
+      const done = await op.materialized();
+      if (typeof session.sync === 'function') await session.sync();
+      published = done.outcome === 'accepted';
+    } else if (typeof proposeTitle === 'string' && proposeTitle.trim()) {
+      const id = globalThis.crypto.randomUUID().slice(0, 12);
+      const targetPath = typeof proposalPath === 'string' && proposalPath.trim()
+        ? normalizeSafeVfsPath(proposalPath)
+        : `/shared/proposals/proposal-${id}.json`;
+      const record = {
+        format: 'chronolog-proposal/v1',
+        id,
+        title: proposeTitle.trim(),
+        createdAt: Date.now(),
+        result: execResult,
+        diff,
+      };
+      const parent = targetPath.slice(0, targetPath.lastIndexOf('/')) || '/';
+      const propUpdates = [
+        ...(parent !== '/' ? [{ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } }] : []),
+        { topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: targetPath, base64: encodeBase64Bytes(UTF8_ENCODER.encode(JSON.stringify(record, null, 2) + '\n')) } } },
+      ];
+      const op = await session.submit({ domain, operationId: `fork-propose.${globalThis.crypto.randomUUID()}`, attest: true, updates: propUpdates });
+      const done = await op.materialized();
+      if (typeof session.sync === 'function') await session.sync();
+      if (done.outcome === 'accepted') savedProposalPath = targetPath;
+    }
+
+    return {
+      ok: execResult.ok,
+      result: execResult,
+      diff,
+      published,
+      ...(savedProposalPath ? { proposalPath: savedProposalPath } : {}),
+    };
+  } finally {
+    await branch.close();
+  }
+}
+
+function parseKernelFramesLocal(stdout) {
+  const frames = [];
+  for (const line of String(stdout ?? '').split('\n')) {
+    if (!line.startsWith(KERNEL_MARK)) continue;
+    try {
+      const parsed = JSON.parse(line.slice(KERNEL_MARK.length));
+      if (parsed && typeof parsed === 'object' && typeof parsed.type === 'string') frames.push(parsed);
+    } catch {}
+  }
+  return frames;
+}
+
+function summarizeKernelProc(proc, pid, deviceKey = null) {
+  if (!proc || typeof proc !== 'object') {
+    return { state: 'missing', pid: pid ?? null, step: null, checkpointRoot: null, ownerKey: null, canContinue: false, waitingForOtherOwner: false, waiting: null };
+  }
+  const ownerKey = typeof proc.ownerKey === 'string' && proc.ownerKey ? proc.ownerKey : null;
+  const isEnded = proc.status === 'exited' || proc.status === 'killed';
+  const isHttp = proc.status === 'waiting' && String(proc.waitReason ?? '').startsWith('http:');
+  const isPipe = proc.status === 'waiting' && proc.waitReason === 'pipe';
+  const isYielded = proc.status === 'yielded';
+  const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isPipe ? 'waiting_pipe' : isYielded ? 'yielded' : 'idle';
+  const waitingForOtherOwner = Boolean(isHttp && typeof deviceKey === 'string' && deviceKey && ownerKey && ownerKey !== deviceKey);
+  let waiting = null;
+  if (isHttp) {
+    const lastFetch = parseKernelFramesLocal(proc.stdout ?? proc.stdoutDelta)
+      .findLast(f => f.type === 'progress' && f.event === 'fetch' && typeof f.url === 'string');
+    if (lastFetch) waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? lastFetch.url);
+  }
+  return {
+    state,
+    pid: proc.pid ?? pid ?? null,
+    step: Number.isSafeInteger(proc.step) ? proc.step : null,
+    checkpointRoot: typeof proc.checkpointRoot === 'string' ? proc.checkpointRoot : null,
+    incarnation: proc.incarnation ?? null,
+    ownerKey,
+    canContinue: isYielded,
+    waitingForOtherOwner,
+    waiting,
+  };
+}
+
+/**
+ * Collaborative Python notebook kernel interaction on the shared `procs` topic:
+ *   - `status`: inspect a kernel (or list live notebook kernels when `pid` is omitted) without execution
+ *   - `outputs`: lazily fold recorded cell replies from `proc.stdout` without fetching checkpoints
+ *   - `continue`: cooperatively step a yielded shared kernel up to `maxQuanta` steps
+ *   - `run`: deliver a cell to an existing shared kernel `pid` (fenced by `inputAfter`) and return its reply
+ *   - `fork`: O(1) fork a shared kernel into a child PID for safe experimentation
+ */
+export async function notebookSandboxOp(session, {
+  op = 'status',
+  pid = null,
+  cell = 'c1',
+  source = '',
+  childPid = null,
+  maxQuanta = 8,
+  topic = 'procs',
+  domain = 'os',
+  deviceKey = null,
+} = {}) {
+  const getProc = id => session.query(topic, { query: 'get', arguments: { pid: id } });
+  if (op === 'status') {
+    if (typeof pid === 'string' && pid.trim()) {
+      if (!SAFE_PID.test(pid)) throw Object.assign(new Error('Invalid kernel pid.'), { code: 'invalid_pid' });
+      return summarizeKernelProc(await getProc(pid), pid, deviceKey);
+    }
+    const tree = await session.query(topic, { query: 'tree', arguments: {} }).catch(() => null);
+    const procs = tree?.procs && typeof tree.procs === 'object' ? tree.procs : {};
+    const kernels = Object.entries(procs)
+      .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).some(f => f.type === 'ready'))
+      .map(([id, p]) => summarizeKernelProc(p, id, deviceKey));
+    return { kernels };
+  }
+  if (!SAFE_PID.test(pid ?? '')) throw Object.assign(new Error('A valid kernel pid is required.'), { code: 'invalid_pid' });
+  if (op === 'outputs') {
+    const proc = await getProc(pid);
+    const frames = parseKernelFramesLocal(proc?.stdout);
+    const runs = frames.filter(f => f.type === 'execute_reply').map(f => ({
+      cell: f.cell, requestId: f.id, executionCount: f.execution_count, status: f.status, outputs: f.outputs,
+    }));
+    const cells = Object.fromEntries(runs.map(r => [r.cell, r]));
+    return { pid, cells, runs };
+  }
+  if (op === 'fork') {
+    const proc = await getProc(pid);
+    if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
+    const nextPid = typeof childPid === 'string' && SAFE_PID.test(childPid)
+      ? childPid : `${pid.slice(0, 48)}-f${globalThis.crypto.randomUUID().slice(0, 6)}`;
+    const args = { pid, childPid: nextPid };
+    if (Number.isSafeInteger(proc.step)) args.fromStep = proc.step;
+    if (typeof proc.checkpointRoot === 'string') args.fromCheckpointRoot = proc.checkpointRoot;
+    const submission = await session.submit({
+      domain, operationId: `nb-fork.${globalThis.crypto.randomUUID()}`, attest: true,
+      updates: [{ topic, command: 'fork', input: { command: 'fork', arguments: args } }],
+    });
+    const done = await submission.materialized();
+    if (typeof session.sync === 'function') await session.sync();
+    if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel fork refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'fork_refused' });
+    return { forkedFrom: pid, kernel: summarizeKernelProc(await getProc(nextPid), nextPid, deviceKey) };
+  }
+  const quanta = Math.max(1, Math.min(16, Number.isSafeInteger(maxQuanta) ? maxQuanta : 8));
+  if (op === 'continue') {
+    let proc = await getProc(pid);
+    if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
+    let steps = 0;
+    while (proc?.status === 'yielded' && steps < quanta) {
+      const sub = await session.submit({
+        domain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+        updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
+      });
+      const done = await sub.materialized();
+      if (typeof session.sync === 'function') await session.sync();
+      if (done.outcome !== 'accepted') break;
+      steps += 1;
+      proc = await getProc(pid);
+    }
+    const lastReply = parseKernelFramesLocal(proc?.stdout).findLast(f => f.type === 'execute_reply') ?? null;
+    return { kernel: summarizeKernelProc(proc, pid, deviceKey), steps, reply: lastReply };
+  }
+  if (op === 'run') {
+    if (typeof source !== 'string') throw Object.assign(new Error('source must be a string.'), { code: 'invalid_request' });
+    const proc = await getProc(pid);
+    if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
+    const requestId = `mcp-${globalThis.crypto.randomUUID().slice(0, 12)}`;
+    const line = JSON.stringify({ id: requestId, op: 'execute', cell, source }) + '\n';
+    const deliverArgs = { pid, kind: 'stdin', data: line, step: true, ...(proc.lastInput !== undefined ? { inputAfter: proc.lastInput } : {}) };
+    const sub = await session.submit({
+      domain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`, attest: true,
+      updates: [{ topic, command: 'deliver', input: { command: 'deliver', arguments: deliverArgs } }],
+    });
+    const done = await sub.materialized();
+    if (typeof session.sync === 'function') await session.sync();
+    if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel run refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'run_refused' });
+    let after = await getProc(pid);
+    let steps = 1;
+    while (after?.status === 'yielded' && steps < quanta) {
+      const stepSub = await session.submit({
+        domain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+        updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
+      });
+      const stepDone = await stepSub.materialized();
+      if (typeof session.sync === 'function') await session.sync();
+      if (stepDone.outcome !== 'accepted') break;
+      steps += 1;
+      after = await getProc(pid);
+    }
+    const reply = parseKernelFramesLocal(after?.stdout).findLast(f => f.type === 'execute_reply' && f.id === requestId) ?? null;
+    return { requestId, steps, kernel: summarizeKernelProc(after, pid, deviceKey), reply };
+  }
+  throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });
+}

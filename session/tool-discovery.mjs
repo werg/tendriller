@@ -6,5 +6,12 @@
 export {
   CHRONOLOG_TOOL_FORMAT,
   discoverLogTools,
+  editVfsFile,
+  execOsSandbox,
+  extractCodeSymbols,
+  forkAndTestSandbox,
   invokeLogTool,
+  notebookSandboxOp,
+  pageFsOp,
+  searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';
