@@ -341,21 +341,41 @@ export async function holdSignalLease(tendril: Tendril): Promise<void> {
 /** When the object next renews its listener lease while sockets are open. */
 export const signalLeaseRenewAt = (now: number): number => now + SIGNAL_LEASE_MS - SIGNAL_LEASE_RENEW_MS;
 
+type SignalReader = Pick<LogServiceHost['service'], 'signalFor'> & {
+  signalForMany?(logId: string, principals: readonly string[], signal: RelayedSignal): Promise<readonly (RelayedSignal | null)[]>;
+};
+
+/** Recheck the intended listeners for this push, including on older service pins. */
+export async function signalViews(service: SignalReader, logId: string, principals: string[], item: RelayedSignal) {
+  if (service.signalForMany) {
+    const views = await service.signalForMany(logId, principals, item).catch(() => null);
+    // Never pair a notice with a different listener if the reply is incomplete.
+    return views?.length === principals.length ? views : principals.map(() => null);
+  }
+  return Promise.all(principals.map(key => service.signalFor(logId, key, item).catch(() => null)));
+}
+
 /** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring, which a reconnecting socket catches up from). */
 export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
   const room = signalRoom(tendril);
   const item = signal.topic === '$log' ? room.append(signal) : signal;
-  const sockets = tendril.ctx.getWebSockets(SIGNAL_TAG).filter(ws => ws.readyState === WebSocket.READY_STATE_OPEN);
-  if (sockets.length === 0) return;
-  const relay = signalHost(tendril).host;
-  for (const ws of sockets) {
+  const listeners: { ws: WebSocket; key: string }[] = [];
+  for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
     const state = signalSocketState(tendril, ws);
-    if (state === null || state.logId !== logId || !forSignalSocket(item, state.signerId)) continue;
-    // As this listener may see it: a listener removed since it connected hears nothing more, and a
-    // guest's change notice names no private domain, id or write count (Chronolog's `noticeForGuest`)
-    const seen = await relay.service.signalFor(logId, state.signerHex, item).catch(() => null);
-    if (seen === null) { closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked'); continue; }
-    try { ws.send(encodeLogWire({ ring: room.id, cursor: item.seq, signals: [seen] })); } catch { /* closing */ }
+    if (state && state.logId === logId && forSignalSocket(item, state.signerId)) listeners.push({ ws, key: state.signerHex });
+  }
+  if (!listeners.length) return;
+  const relay = signalHost(tendril);
+  const views = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
+  if (signalHosts.get(tendril) !== relay) return; // authority changed while checking this push
+  for (const [index, { ws }] of listeners.entries()) {
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    const seen = views[index];
+    try {
+      if (!seen) closeLogSignalSocket(tendril, ws, 4003, 'Signal access revoked');
+      else ws.send(encodeLogWire({ ring: room.id, cursor: item.seq, signals: [seen] }));
+    } catch { /* a closing socket cannot block delivery to the remaining listeners */ }
   }
 }
 

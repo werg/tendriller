@@ -22,7 +22,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, signHostRequest, signLogSignalFrame, signalKeyId, signalRecipientDigest } from '@chronolog/peer-session';
-import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, sweepPageLogContent } from '../src/log-service';
+import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews, sweepPageLogContent } from '../src/log-service';
 import { testSettlementWindows } from '../src/log-anchors';
 import { api, apiJson, create, dashboard, inDO, req, type Handle } from './helpers';
 
@@ -779,4 +779,25 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     // Nothing left to start over
     expect(await bulk('start_over')).toMatchObject({ ok: false, error: { code: 'nothing_to_start_over' } });
   });
+});
+
+it('projects one push per listener in order on batched and legacy service pins, failing closed', async () => {
+  const notice = { from: 'service', to: null, seq: 4, topic: '$log', payload: { sealed: ['private'] }, sentAtMs: 1 };
+  const filtered = { ...notice, payload: {} };
+  const principals = ['member', 'failed', 'guest', 'revoked'];
+  const expected = [notice, null, filtered, null];
+  const signalFor = vi.fn(async (_id: string, key: string) => {
+    if (key === 'failed') throw new Error('lookup failed');
+    return key === 'member' ? notice : key === 'guest' ? filtered : null;
+  });
+  const signalForMany = vi.fn(async () => expected);
+  expect(await signalViews({ signalFor, signalForMany }, 'log', principals, notice)).toEqual(expected);
+  expect(signalForMany).toHaveBeenCalledExactlyOnceWith('log', principals, notice);
+  signalForMany.mockRejectedValueOnce(new Error('head unavailable')).mockResolvedValueOnce([notice]);
+  for (let i = 0; i < 2; i++) {
+    expect(await signalViews({ signalFor, signalForMany }, 'log', principals, notice)).toEqual(principals.map(() => null));
+  }
+  expect(signalFor).not.toHaveBeenCalled();
+  expect(await signalViews({ signalFor }, 'log', principals, notice)).toEqual(expected);
+  expect(signalFor.mock.calls.map(([, key]) => key)).toEqual(principals);
 });

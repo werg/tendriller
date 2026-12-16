@@ -44,8 +44,14 @@ export class TtlCache<V> {
     const value = await load();
     // A delete or clear during the load means the loaded value may predate it.
     if (generation !== this.generation || this.slots.get(key) !== before) return value;
+    this.set(key, value, scope);
+    return value;
+  }
+
+  /** Seed a completed value using the same scope, lifetime and bounds as a read. */
+  set(key: string, value: V, scope?: object): void {
     const ttl = value === null || value === undefined ? this.negativeTtlMs : this.ttlMs;
-    if (ttl <= 0) return value;
+    if (ttl <= 0) return;
     let slot = this.slots.get(key);
     if (!slot) {
       if (this.slots.size >= this.max) this.slots.delete(this.slots.keys().next().value!);
@@ -53,7 +59,6 @@ export class TtlCache<V> {
     }
     const entry = { value, expiresAt: Date.now() + ttl };
     if (scope) slot.scoped.set(scope, entry); else slot.unscoped = entry;
-    return value;
   }
 
   /** Synchronous peek used by tests and diagnostics. */

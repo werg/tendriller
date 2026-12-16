@@ -257,7 +257,7 @@ import { json } from './http';
 import type { PageRoute } from './urls';
 import type { CacheContext } from './immutable-cache';
 import { LOG_SERVICE_READ_ONLY, logServiceCapabilities } from './log-service';
-import { cachedLogPull, keepLogPull } from './log-edge';
+import { readLogPull } from './log-edge';
 import { admitPageTraffic } from './traffic-budget';
 import { requireWritesOpen } from './service-state';
 import { sha256Hex } from './ids';
@@ -363,142 +363,140 @@ export async function handleStatelessLogRoute(
   const url = new URL(req.url),
     cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent');
   const accept = req.headers.get('accept') ?? '';
-  if (cacheable) {
-    const hit = await cachedLogPull(env.PUBLIC_BASE, tid, page.key, url, accept);
-    if (hit) return hit;
-  }
-  const suspendedAccount = await grantedNotaryAccounts(env, tid);
-  const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
-  const host = openStatelessLogHost(env, tid, {
-    suspendedAccount,
-    pageRpc: true,
-    // A page whose log the host anchors (host finality): its object runs the duty, debounced
-    onAnchorDue: (genesis) => anchorDutyAfterWrite(env, tid, genesis, serviceKey, context ? (p) => context.waitUntil(p) : undefined),
-  });
-  let notify: RelayedSignal | null = null,
-    authority: Parameters<NonNullable<typeof host.service.authorityListener>>[1] | null = null;
-  host.service.signalListener = (_id, s) => {
-    notify = s;
-  };
-  host.service.authorityListener = (_id, c) => {
-    authority = c;
-  };
-  let denied: Response | null = null;
-  let effectiveLogId = index.log_id;
-  // The device a successful join (`selfAdmit`) admitted: its answer carries the keys sealed to it
-  let joiner: string | null = null;
-  const handler = createLogServiceHandler(
-    {
-      async call(m, args) {
-        const first = args[0] as { logId?: unknown; genesis?: { logId?: unknown } } | string | null;
-        const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
-        if (!['info', 'hasCasNode'].includes(m) && !restores.has(m) && id !== effectiveLogId) {
-          const state = await notaryPageState(env, tid);
-          if (typeof id === 'string' && state?.logId === id) {
-            effectiveLogId = state.logId;
-            invalidateNotaryPage(tid);
-          } else {
-            const lost = state?.lost === id || state?.deleted === id;
-            denied = json({ error: lost ? 'LOG_NOT_FOUND' : 'FORBIDDEN: not the page log' }, lost ? 404 : 403);
-            return null;
-          }
-        }
-        if (
-          (!page.key && m === 'hasCasNode' && !index.open_readers) ||
-          (['readExportedView', 'proveExportedViewLookup', 'proveExportedViewRange'].includes(m) && args[1] === 'delegation')
-        ) {
-          if (!req.headers.has('cookie')) {
-            denied = json({ error: 'FORBIDDEN' }, 403);
-            return null;
-          }
-          headers.set('cookie', req.headers.get('cookie')!);
-          if (
-            (
-              await room(env, tid, 'check-session', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ view: m !== 'hasCasNode', logId: effectiveLogId }),
-              })
-            ).status !== 200
-          ) {
-            denied = json({ error: 'FORBIDDEN' }, 403);
-            return null;
-          }
-        }
-        const out = await host.call(m, args);
-        const author = m === 'selfAdmit' ? (args[1] as { joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
-        if (author instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) joiner = bytesToHex(author);
-        if (m === 'publishExportedView' && (out as { viewName?: string })?.viewName === 'delegation')
-          await room(env, tid, 'sync-authority', { method: 'POST', body: JSON.stringify({ delegation: true }) });
-        if (m === 'deleteLog' || m === 'completeRestore') {
-          await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
-            .bind(m === 'deleteLog' ? null : id, tid)
-            .run();
-          invalidateNotaryPage(tid);
-        }
-        return out;
-      },
-    },
-    { methods: notaryMethods },
-  );
-  const res = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
-  if (denied) return denied;
-  if (!res) throw new HttpError(404, 'not_found');
-  let authorityMark: string | null = null;
-  let answer = res;
-  if (authority) {
-    const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
-    authorityMark = crypto.randomUUID();
-    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
-      .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), authorityMark, tid)
-      .run();
-    invalidateNotaryPage(tid);
-    const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
-    const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
-    if (
-      changed(before.imports, after.imports) ||
-      changed(before.delegations, after.delegations) ||
-      changed(orgGroupGrantsOf(before), orgGroupGrantsOf(after)) ||
-      changed(before.routes, after.routes) ||
-      changed(before.releases, after.releases) ||
-      changed(before.guardians, after.guardians) ||
-      changed(before.recoveryRequests, after.recoveryRequests) ||
-      central
-    ) {
-      // On a page with central access, a join's answer waits for the keys the host's keyring seals
-      // the new device (central-access.ts `centralKeysFor`): it reads at once, with nobody else online
-      const keysFor = central && joiner !== null && res.ok ? joiner : null;
-      const sync = await room(env, tid, 'sync-authority', {
-        method: 'POST',
-        body: JSON.stringify({ previousRequests: [...before.recoveryRequests.keys()], ...(keysFor ? { keysFor } : {}) }),
-      });
-      if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
-      if (keysFor) answer = await withJoinKeys(res, sync);
-    }
-  }
-  // The page's object serves the relay from its memory. Every relay call the router forwards, and
-  // every push, names the authority mark committed above (`relayAuthorityMark`): after a change (a
-  // member removed, a role changed) the object reads the log's head again before it relays, answers
-  // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
-  const row =
-    notify === null
-      ? null
-      : await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
-          .bind(tid)
-          .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
-  const listening = (row?.signal_listeners_until ?? 0) > Date.now();
-  if (listening && notify !== null) {
-    const mark = authorityMark ?? row?.authority_mark ?? null;
-    const push = room(env, tid, 'push-signal', {
-      method: 'POST',
-      headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
-      body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
+  const load = async (): Promise<Response> => {
+    const suspendedAccount = await grantedNotaryAccounts(env, tid);
+    const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
+    const host = openStatelessLogHost(env, tid, {
+      suspendedAccount,
+      pageRpc: true,
+      // A page whose log the host anchors (host finality): its object runs the duty, debounced
+      onAnchorDue: (genesis) => anchorDutyAfterWrite(env, tid, genesis, serviceKey, context ? (p) => context.waitUntil(p) : undefined),
     });
-    if (context) context.waitUntil(push);
-    else await push;
-  }
-  if (cacheable) keepLogPull(env.PUBLIC_BASE, tid, page.key, url, res, context, accept);
-  return answer;
+    let notify: RelayedSignal | null = null,
+      authority: Parameters<NonNullable<typeof host.service.authorityListener>>[1] | null = null;
+    host.service.signalListener = (_id, s) => {
+      notify = s;
+    };
+    host.service.authorityListener = (_id, c) => {
+      authority = c;
+    };
+    let denied: Response | null = null;
+    let effectiveLogId = index.log_id;
+    // The device a successful join (`selfAdmit`) admitted: its answer carries the keys sealed to it
+    let joiner: string | null = null;
+    const handler = createLogServiceHandler(
+      {
+        async call(m, args) {
+          const first = args[0] as { logId?: unknown; genesis?: { logId?: unknown } } | string | null;
+          const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
+          if (!['info', 'hasCasNode'].includes(m) && !restores.has(m) && id !== effectiveLogId) {
+            const state = await notaryPageState(env, tid);
+            if (typeof id === 'string' && state?.logId === id) {
+              effectiveLogId = state.logId;
+              invalidateNotaryPage(tid);
+            } else {
+              const lost = state?.lost === id || state?.deleted === id;
+              denied = json({ error: lost ? 'LOG_NOT_FOUND' : 'FORBIDDEN: not the page log' }, lost ? 404 : 403);
+              return null;
+            }
+          }
+          if (
+            (!page.key && m === 'hasCasNode' && !index.open_readers) ||
+            (['readExportedView', 'proveExportedViewLookup', 'proveExportedViewRange'].includes(m) && args[1] === 'delegation')
+          ) {
+            if (!req.headers.has('cookie')) {
+              denied = json({ error: 'FORBIDDEN' }, 403);
+              return null;
+            }
+            headers.set('cookie', req.headers.get('cookie')!);
+            if (
+              (
+                await room(env, tid, 'check-session', {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({ view: m !== 'hasCasNode', logId: effectiveLogId }),
+                })
+              ).status !== 200
+            ) {
+              denied = json({ error: 'FORBIDDEN' }, 403);
+              return null;
+            }
+          }
+          const out = await host.call(m, args);
+          const author = m === 'selfAdmit' ? (args[1] as { joinFact?: { author?: unknown } } | undefined)?.joinFact?.author : undefined;
+          if (author instanceof Uint8Array && (out as { ok?: boolean })?.ok === true) joiner = bytesToHex(author);
+          if (m === 'publishExportedView' && (out as { viewName?: string })?.viewName === 'delegation')
+            await room(env, tid, 'sync-authority', { method: 'POST', body: JSON.stringify({ delegation: true }) });
+          if (m === 'deleteLog' || m === 'completeRestore') {
+            await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
+              .bind(m === 'deleteLog' ? null : id, tid)
+              .run();
+            invalidateNotaryPage(tid);
+          }
+          return out;
+        },
+      },
+      { methods: notaryMethods },
+    );
+    const res = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
+    if (denied) return denied;
+    if (!res) throw new HttpError(404, 'not_found');
+    let authorityMark: string | null = null;
+    let answer = res;
+    if (authority) {
+      const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
+      authorityMark = crypto.randomUUID();
+      await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
+        .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), authorityMark, tid)
+        .run();
+      invalidateNotaryPage(tid);
+      const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
+      const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
+      if (
+        changed(before.imports, after.imports) ||
+        changed(before.delegations, after.delegations) ||
+        changed(orgGroupGrantsOf(before), orgGroupGrantsOf(after)) ||
+        changed(before.routes, after.routes) ||
+        changed(before.releases, after.releases) ||
+        changed(before.guardians, after.guardians) ||
+        changed(before.recoveryRequests, after.recoveryRequests) ||
+        central
+      ) {
+        // On a page with central access, a join's answer waits for the keys the host's keyring seals
+        // the new device (central-access.ts `centralKeysFor`): it reads at once, with nobody else online
+        const keysFor = central && joiner !== null && res.ok ? joiner : null;
+        const sync = await room(env, tid, 'sync-authority', {
+          method: 'POST',
+          body: JSON.stringify({ previousRequests: [...before.recoveryRequests.keys()], ...(keysFor ? { keysFor } : {}) }),
+        });
+        if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
+        if (keysFor) answer = await withJoinKeys(res, sync);
+      }
+    }
+    // The page's object serves the relay from its memory. Every relay call the router forwards, and
+    // every push, names the authority mark committed above (`relayAuthorityMark`): after a change (a
+    // member removed, a role changed) the object reads the log's head again before it relays, answers
+    // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
+    const row =
+      notify === null
+        ? null
+        : await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
+            .bind(tid)
+            .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
+    const listening = (row?.signal_listeners_until ?? 0) > Date.now();
+    if (listening && notify !== null) {
+      const mark = authorityMark ?? row?.authority_mark ?? null;
+      const push = room(env, tid, 'push-signal', {
+        method: 'POST',
+        headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
+        body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
+      });
+      if (context) context.waitUntil(push);
+      else await push;
+    }
+    return answer;
+  };
+  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load) : load();
 }
 
 /** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */

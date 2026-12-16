@@ -148,7 +148,7 @@ async function snapshot(env: Env, tid: string) {
       const garbage: Garbage[] = [];
       const replacement = new Map<number, Boundary[]>(),
         staged: string[] = [];
-      const pending: { name: string; value: Uint8Array | string }[] = [];
+      const pending: { name: string; value: Uint8Array | string; index?: Leaf }[] = [];
       const changed = new Map<number, Map<string, Value>>();
       const cleanup = async () => {
         for (let i = 0; i < staged.length; i += 1000) await files.delete(staged.slice(i, i + 1000));
@@ -184,7 +184,8 @@ async function snapshot(env: Env, tid: string) {
               end++;
             }
             const id = 'index/' + crypto.randomUUID();
-            pending.push({ name: base + id, value: JSON.stringify(sorted.slice(j, end)) });
+            const index = sorted.slice(j, end);
+            pending.push({ name: base + id, value: JSON.stringify(index), index });
             ranges.push([sorted[j]![0], id]);
             j = end;
           }
@@ -212,8 +213,18 @@ async function snapshot(env: Env, tid: string) {
       const won = await files.put(head, JSON.stringify({ bytes: total, leaves: next }), {
         onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },
       });
-      if (!won) await cleanup();
-      return won !== null;
+      if (!won) {
+        await cleanup();
+        return false;
+      }
+      // A notice can bring many readers at once. Seed only committed immutable
+      // objects so the first wave need not download identical leaves and bodies.
+      // Each transaction still reads the current manifest from the bucket.
+      for (const { name, value, index } of pending) {
+        if (index) indexes.set(name, index, files);
+        else if (value instanceof Uint8Array && value.length <= MAX_CACHED_BODY) bodies.set(name, value.slice(), files);
+      }
+      return true;
     },
   };
 }
