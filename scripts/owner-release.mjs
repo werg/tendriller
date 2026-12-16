@@ -17,10 +17,17 @@ const seeds = () => ({ signingSeed: randomBytes(32).toString('hex'), wrapSeed: r
 const identity = d => createLogIdentity({ signingSeed: Buffer.from(d.signingSeed, 'hex'), wrapSeed: Buffer.from(d.wrapSeed, 'hex') });
 const save = (path, data) => writeFile(path, JSON.stringify(data) + '\n', { flag: 'wx', mode: 0o600 });
 
-export async function enroll(directory, { product, logUrl, mergeServer, mergeRecovery }, connect = connectReleaseChannel) {
+export async function enroll(directory, { product, logUrl, mergeServer, mergeRecovery, teamSlug, teamHomeOrigin }, connect = connectReleaseChannel) {
   const url = new URL(logUrl);
   if (!['chronolog', 'tendriller', 'chronolog-os'].includes(product) || url.protocol !== 'https:' || url.username || url.password ||
       url.search || url.hash || !url.pathname.endsWith('/_tendril/log')) throw Error('Check product and release service URL');
+  const home = {};
+  if (teamSlug !== undefined || teamHomeOrigin !== undefined) {
+    if (typeof teamSlug !== 'string' || !/^[a-z0-9-]{1,63}$/.test(teamSlug) || typeof teamHomeOrigin !== 'string' ||
+        !teamHomeOrigin.startsWith('https://') || new URL(teamHomeOrigin).origin !== teamHomeOrigin)
+      throw Error('Check Team Home handle and HTTPS origin');
+    Object.assign(home, { teamSlug, teamHomeOrigin });
+  }
   const owner = seeds(), executor = seeds();
   const policy = { mode: 'owner-ci', owner: identity(owner).publicKeyHex, executor: identity(executor).publicKeyHex,
     mergeServer, mergeRecovery };
@@ -35,7 +42,7 @@ export async function enroll(directory, { product, logUrl, mergeServer, mergeRec
   try { genesis = await bootstrapAuthority(await connect({ logUrl }), identity(owner), policy, local); }
   finally { await local.close(); }
   const pin = { logUrl, logId: genesis.logId, genesis, policy, product };
-  await save(join(directory, 'owner.json'), { ...pin, ...owner, store });
+  await save(join(directory, 'owner.json'), { ...pin, ...home, ...owner, store });
   const secret = gzipSync(JSON.stringify({ ...pin, ...executor })).toString('base64');
   await writeFile(join(directory, 'executor.b64'), secret, { flag: 'wx', mode: 0o600 });
   await save(join(directory, 'public.json'), pin);

@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-16-team-release-setup",
+      "date": "2026-12-16",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Guided setup for team releases",
+      "summary": "Team Home can open an owner setup tool for Tendriller, Chronolog and Chronolog OS. One passkey covers all three release histories.",
+      "body": "The setup tool checks repository access, saves recovery files on the owner device and configures GitHub Actions after confirmation. A separate team service hosts the logs and confirms source changes. Setup alone publishes no releases.",
+      "docs_path": "/docs/RELEASE_ADMINISTRATION.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-15-release-channels",
       "date": "2026-12-15",
       "category": "feature",

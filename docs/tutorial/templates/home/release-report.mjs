@@ -58,6 +58,16 @@ export const reportStyles = `
 export function mountTeamReleases(root, team) {
   const origin = 'http://127.0.0.1:8792';
   const card = el('section', '', 'ds-card');
+  const setup = el('details', '', 'release-report');
+  const start = el('a', 'Open owner setup ↗', 'ds-btn');
+  start.href = 'http://127.0.0.1:8793/#team=' + encodeURIComponent(team);
+  start.target = '_blank';
+  start.rel = 'noopener noreferrer';
+  setup.append(el('summary', 'Set up releases'),
+    el('p', 'Use one passkey for Tendriller, Chronolog and Chronolog OS. Each project keeps its own history.'),
+    el('p', 'Connect an encrypted recovery drive. In a trusted Tendriller checkout on the owner device, start the setup tool with a new folder on that drive.'),
+    el('code', 'node scripts/team-setup.mjs /path/to/drive/releases'),
+    el('p', 'Have your private link from the team release service ready. Enter the pairing code only at http://127.0.0.1:8793/.'), start);
   const feedback = el('p', '');
   feedback.role = 'status';
   const content = el('div', '');
@@ -82,6 +92,6 @@ export function mountTeamReleases(root, team) {
     open.textContent = 'Open signing console';
   });
   card.append(el('style', reportStyles), el('h2', '@' + team + ' releases'),
-    el('p', 'Review template and service updates, check build results and track deployment.'), open, feedback, content, instructions);
+    el('p', 'Review template and service updates, check build results and track deployment.'), setup, open, feedback, content, instructions);
   root.replaceChildren(card);
 }
