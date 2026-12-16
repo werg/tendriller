@@ -137,7 +137,7 @@ export function pageRunOptions(derive, { runLane, processProofs } = {}) {
 
 export function pageDerive(derive) {
   if (derive === undefined || derive === null || derive === 'execute') return null;
-  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: true };
+  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: 'own' };
   if (typeof derive === 'object' && derive.policy && typeof derive.policy.mode === 'string') return derive;
   throw Object.assign(Error(`derive must be 'execute', 'submitters' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
 }
@@ -557,6 +557,7 @@ export async function openLogPage({
   const derive = pageRunOptions(policy, { runLane, processProofs });
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
+  // Chronolog marks hash-addressed public content GETs cacheable.
   const pageFetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
   // Bind a log invite to an email address on the host (`admission.invite` with an email binding)
   const inviteEmail = givenInviteEmail ?? (async body => readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
