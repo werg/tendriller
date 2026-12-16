@@ -18,9 +18,9 @@ export async function checkNotebook(a, b, { launch }) {
   const original = page => windows(page).and(page.locator(`[data-win-id="${winId}"]`));
   const forked = page => page.locator(`.wm-window.shared[data-app-name="notebook"]:not([data-win-id="${winId}"])`).first();
   const ensureOpen = async window => {
-    const openBtn = window.locator('[data-action="open-observed"]');
-    const forkBtn = window.locator('.wm-titlebar [data-action=fork]:enabled');
-    await openBtn.or(forkBtn).waitFor({ timeout: 60_000 });
+    const openBtn = window.locator('[data-action="open-observed"]:visible');
+    const forkBtn = window.locator('.wm-titlebar [data-action=fork]:not([hidden]):enabled');
+    await openBtn.or(forkBtn).first().waitFor({ timeout: 60_000 });
     if (await openBtn.isVisible().catch(() => false)) await openBtn.click();
     await forkBtn.waitFor({ timeout: 60_000 });
   };
