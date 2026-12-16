@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Full-stack Live Preview inside the Chronolog Desktop UI.
+ *
+ * Serves static HTML/CSS/JS/SVG assets directly from the shared VFS (`/shared/app` by default)
+ * inside a sandboxed iframe (`sandbox="allow-scripts"`) and bridges `fetch('/api/...')` and
+ * `fetch('http://localhost/...')` calls over `postMessage` into deterministic in-guest WASI
+ * handlers (`node` or `python3`), using the same `cl_preview_req` JSON contract as
+ * `@chronolog/wasm-os`'s `serveOsPreview()`.
+ */
+
+const BRIDGE_CHANNEL = 'chronolog-live-preview/v1';
+
+const MIME_BY_EXT = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
+});
+
+function normalizeVfsPath(baseDir, rawPath) {
+  const base = String(baseDir || '/shared/app').replace(/\/+$/u, '') || '/';
+  const joined = rawPath.startsWith('/') ? rawPath : `${base}/${rawPath.replace(/^\.\//u, '')}`;
+  const parts = [];
+  for (const seg of joined.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') parts.pop();
+    else parts.push(seg);
+  }
+  return `/${parts.join('/')}`;
+}
+
+function escapeInlineScript(code) {
+  return String(code ?? '').replace(/<\/script/giu, '<\\/script');
+}
+
+/**
+ * Build the sandboxed `srcdoc` HTML for a VFS web app, injecting the `window.fetch` bridge
+ * and inlining relative CSS/JS assets read from VFS so the preview runs with zero host server.
+ */
+export function buildPreviewDocument(rawHtml, {
+  assets = {},
+  apiPrefix = '/api',
+  bridgeId = 'preview',
+} = {}) {
+  let html = String(rawHtml ?? '<!doctype html><html><body><p>Empty index.html</p></body></html>');
+  const assetMap = new Map();
+  for (const [k, v] of Object.entries(assets)) {
+    const clean = k.replace(/^\.\//u, '').replace(/^\/+/u, '');
+    assetMap.set(clean, String(v ?? ''));
+    assetMap.set(`./${clean}`, String(v ?? ''));
+  }
+
+  // Inline relative <link rel="stylesheet" href="./..."> from VFS assets
+  html = html.replace(
+    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/giu,
+    (full, href) => {
+      const css = assetMap.get(href) ?? assetMap.get(href.replace(/^\.\//u, ''));
+      return css !== undefined ? `<style data-vfs-href="${href}">${css}</style>` : full;
+    },
+  );
+
+  // Inline relative <script ... src="./..."> from VFS assets
+  html = html.replace(
+    /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/giu,
+    (full, pre, src, post) => {
+      const js = assetMap.get(src) ?? assetMap.get(src.replace(/^\.\//u, ''));
+      if (js === undefined) return full;
+      const attrs = `${pre} ${post}`.trim();
+      return `<script ${attrs} data-vfs-src="${src}">${escapeInlineScript(js)}</script>`;
+    },
+  );
+
+  const bridgeScript = `<script>(function(){
+const CH=${JSON.stringify(BRIDGE_CHANNEL)},BID=${JSON.stringify(bridgeId)},PFX=${JSON.stringify(apiPrefix)};
+const origFetch=globalThis.fetch?globalThis.fetch.bind(globalThis):null;
+const pending=new Map();
+let seq=0;
+globalThis.addEventListener('message',ev=>{
+  const d=ev.data;
+  if(!d||d.channel!==CH||d.bridgeId!==BID||d.kind!=='response')return;
+  const slot=pending.get(d.id);
+  if(!slot)return;
+  pending.delete(d.id);
+  if(d.error)slot.reject(new TypeError(String(d.error)));
+  else slot.resolve(new Response(d.body??'',{status:d.status||200,headers:d.headers||{}}));
+});
+function shouldBridge(urlStr){
+  if(typeof urlStr!=='string')return false;
+  if(urlStr===PFX||urlStr.startsWith(PFX+'/')||urlStr.startsWith(PFX+'?'))return true;
+  if(/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?\\//u.test(urlStr))return true;
+  if(urlStr.startsWith('./')||urlStr.startsWith('/'))return true;
+  return false;
+}
+function normalizeUrl(urlStr){
+  const m=/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?(\\/.*)$/u.exec(urlStr);
+  if(m)return m[1];
+  if(urlStr.startsWith('./'))return '/'+urlStr.slice(2);
+  return urlStr;
+}
+globalThis.fetch=async function(input,init){
+  const urlStr=typeof input==='string'?input:input&&typeof input.url==='string'?input.url:String(input);
+  if(!shouldBridge(urlStr))return origFetch?origFetch(input,init):Promise.reject(new TypeError('Blocked external fetch in preview: '+urlStr));
+  const method=(init&&init.method)||(input&&input.method)||'GET';
+  const headers={};
+  const srcHeaders=(init&&init.headers)||(input&&input.headers);
+  if(srcHeaders&&typeof srcHeaders.forEach==='function')srcHeaders.forEach((v,k)=>{headers[k]=v;});
+  else if(srcHeaders&&typeof srcHeaders==='object')Object.assign(headers,srcHeaders);
+  let body='';
+  if(init&&init.body!=null)body=typeof init.body==='string'?init.body:String(init.body);
+  const id='req-'+(++seq);
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{pending.delete(id);reject(new TypeError('Preview request timed out'));},30000);
+    pending.set(id,{
+      resolve:r=>{clearTimeout(timer);resolve(r);},
+      reject:e=>{clearTimeout(timer);reject(e);},
+    });
+    parent.postMessage({channel:CH,bridgeId:BID,kind:'request',id,method:String(method).toUpperCase(),url:normalizeUrl(urlStr),headers,body},'*');
+  });
+};
+})();</script>`;
+
+  if (/<head\b[^>]*>/iu.test(html)) {
+    return html.replace(/<head\b[^>]*>/iu, m => `${m}\n${bridgeScript}`);
+  }
+  if (/<html\b[^>]*>/iu.test(html)) {
+    return html.replace(/<html\b[^>]*>/iu, m => `${m}\n<head>${bridgeScript}</head>`);
+  }
+  return `<!doctype html><html><head>${bridgeScript}</head><body>${html}</body></html>`;
+}
+
+/**
+ * Execute one preview HTTP request against the guest WASI runtime (dynamic JS/Python handler)
+ * or serve a static file directly from the shared VFS.
+ */
+export async function dispatchPreviewRequest(os, req, {
+  appDir = '/shared/app',
+  handlerPath = '',
+  runtime = 'auto',
+  apiPrefix = '/api',
+} = {}) {
+  const started = performance.now();
+  const fullUrl = String(req?.url || '/');
+  const rawPath = fullUrl.split('?', 1)[0];
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'Bad Request', ms: Math.round(performance.now() - started), mode: 'error' };
+  }
+  if (decoded.includes('\0') || decoded.split('/').includes('..')) {
+    return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'Bad Request', ms: Math.round(performance.now() - started), mode: 'error' };
+  }
+
+  const isApi = decoded === apiPrefix || decoded.startsWith(`${apiPrefix}/`);
+  if (handlerPath && isApi) {
+    const cleanHandler = handlerPath.startsWith('/mnt') ? handlerPath : `/mnt${handlerPath.startsWith('/') ? handlerPath : '/' + handlerPath}`;
+    const resolvedRuntime = runtime === 'python3' || (runtime === 'auto' && /\.py$/u.test(cleanHandler)) ? 'python3' : 'node';
+    const payload = JSON.stringify({
+      method: String(req?.method || 'GET').toUpperCase(),
+      url: fullUrl,
+      headers: req?.headers && typeof req.headers === 'object' ? req.headers : {},
+      body: typeof req?.body === 'string' ? req.body : '',
+    });
+    const cmd = resolvedRuntime === 'python3'
+      ? `python3 -c 'import importlib.util, json, os, sys; s = importlib.util.spec_from_file_location("_h", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); req = json.loads(os.environ["cl_preview_req"]); print(json.dumps(m.handle(req)))' ${JSON.stringify(cleanHandler)}`
+      : `js -e 'import(${JSON.stringify(cleanHandler)}).then(async m => { const fn = m.default || m.handle || m.fetch; const req = JSON.parse(process.env.cl_preview_req); const out = await fn(req); console.log(JSON.stringify(out)); })'`;
+    const res = await os.run(cmd, { mode: 'ephemeral', env: { cl_preview_req: payload } });
+    const ms = Math.round(performance.now() - started);
+    if (!res?.ok) {
+      return {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ error: 'PREVIEW_HANDLER_FAILED', stderr: res?.stderr ?? res?.reason ?? 'Handler failed' }),
+        ms,
+        mode: 'error',
+      };
+    }
+    const lastLine = String(res.stdout ?? '').trim().split('\n').at(-1) || '{}';
+    let reply;
+    try {
+      reply = JSON.parse(lastLine);
+    } catch {
+      return { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: String(res.stdout ?? ''), ms, mode: 'dynamic' };
+    }
+    const status = Number.isInteger(reply?.status) ? reply.status : 200;
+    const headers = { 'content-type': 'application/json; charset=utf-8', ...(reply?.headers && typeof reply.headers === 'object' ? reply.headers : {}) };
+    const body = typeof reply?.body === 'string' ? reply.body : JSON.stringify(reply?.body ?? '');
+    return { status, headers, body, ms, mode: 'dynamic' };
+  }
+
+  // Static VFS file lookup rooted under appDir
+  const rel = decoded === '/' ? 'index.html' : (decoded.endsWith('/') ? `${decoded.replace(/^\/+/u, '')}index.html` : decoded.replace(/^\/+/u, ''));
+  const vfsPath = normalizeVfsPath(appDir, rel);
+  const text = await os.file(vfsPath).readText().catch(() => null);
+  const ms = Math.round(performance.now() - started);
+  if (text === null || text === undefined) {
+    return { status: 404, headers: { 'content-type': 'text/plain' }, body: `Not Found: ${vfsPath}`, ms, mode: 'static' };
+  }
+  const ext = vfsPath.slice(vfsPath.lastIndexOf('.')).toLowerCase();
+  return { status: 200, headers: { 'content-type': MIME_BY_EXT[ext] ?? 'text/plain; charset=utf-8' }, body: text, ms, mode: 'static' };
+}
+
+/**
+ * Mount the interactive Full-Stack Live Preview Desktop window.
+ */
+export function createLivePreview(container, {
+  os,
+  canWrite = () => true,
+  initialDir = '/shared/app',
+  onOpenFile = null,
+} = {}) {
+  const bridgeId = `lp-${Math.random().toString(36).slice(2, 10)}`;
+  let appDir = initialDir;
+  let handlerPath = '';
+  let autoReload = true;
+  let lastDigest = '';
+  let loading = false;
+  const reqLog = [];
+
+  const root = document.createElement('div');
+  root.className = 'lp-wrap';
+  root.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0;background:var(--deck-surface,#111815);color:var(--deck-text,#e8f0ec);font:13px/1.4 system-ui,sans-serif';
+
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--deck-line,#24332b);background:var(--deck-panel,#16211c)';
+
+  const dirIn = document.createElement('input');
+  dirIn.type = 'text';
+  dirIn.value = appDir;
+  dirIn.placeholder = '/shared/app';
+  dirIn.title = 'App directory in VFS';
+  dirIn.setAttribute('aria-label', 'App directory');
+  dirIn.style.cssText = 'width:140px;padding:3px 7px;border:1px solid var(--deck-line,#2a3b33);border-radius:6px;background:var(--deck-surface,#0e1512);color:inherit;font:12px var(--mono,monospace)';
+
+  const apiIn = document.createElement('input');
+  apiIn.type = 'text';
+  apiIn.value = '';
+  apiIn.placeholder = 'API handler (auto: api.mjs / api.py)';
+  apiIn.title = 'Optional dynamic WASI /api/* handler in VFS';
+  apiIn.setAttribute('aria-label', 'API handler path');
+  apiIn.style.cssText = 'flex:1 1 180px;min-width:140px;padding:3px 7px;border:1px solid var(--deck-line,#2a3b33);border-radius:6px;background:var(--deck-surface,#0e1512);color:inherit;font:12px var(--mono,monospace)';
+
+  const mkBtn = (label, title) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'os-btn sm';
+    b.textContent = label;
+    if (title) b.title = title;
+    return b;
+  };
+  const buildBtn = mkBtn('Build & Reload', 'Compile TypeScript/JSX with Oxc Wasm (tendril-build) and reload');
+  const reloadBtn = mkBtn('↻ Reload', 'Reload preview from VFS');
+  const statusEl = document.createElement('span');
+  statusEl.setAttribute('role', 'status');
+  statusEl.style.cssText = 'font-size:11.5px;color:var(--deck-muted,#9bb2a6);margin-left:auto';
+
+  bar.append(dirIn, apiIn, buildBtn, reloadBtn, statusEl);
+
+  const iframe = document.createElement('iframe');
+  iframe.title = 'Live App Preview';
+  iframe.sandbox = 'allow-scripts';
+  iframe.style.cssText = 'flex:1;min-height:140px;width:100%;border:0;background:#fff';
+
+  // Collapsible API tester & request log
+  const apiDrawer = document.createElement('details');
+  apiDrawer.style.cssText = 'border-top:1px solid var(--deck-line,#24332b);background:var(--deck-panel,#16211c);max-height:220px;display:flex;flex-direction:column';
+  const apiSummary = document.createElement('summary');
+  apiSummary.style.cssText = 'padding:5px 8px;cursor:pointer;font-size:12px;color:var(--deck-muted,#9bb2a6);user-select:none';
+  apiSummary.textContent = 'API & Network (0 requests)';
+
+  const apiForm = document.createElement('form');
+  apiForm.style.cssText = 'display:flex;gap:5px;padding:4px 8px;align-items:center';
+  const methodSel = document.createElement('select');
+  methodSel.style.cssText = 'padding:2px 6px;border:1px solid var(--deck-line,#2a3b33);border-radius:5px;background:var(--deck-surface,#0e1512);color:inherit;font:12px var(--mono,monospace)';
+  for (const m of ['GET', 'POST', 'PUT', 'DELETE']) {
+    const opt = document.createElement('option');
+    opt.value = m;
+    opt.textContent = m;
+    methodSel.append(opt);
+  }
+  const routeIn = document.createElement('input');
+  routeIn.type = 'text';
+  routeIn.value = '/api/health';
+  routeIn.placeholder = '/api/...';
+  routeIn.style.cssText = 'flex:1;padding:3px 7px;border:1px solid var(--deck-line,#2a3b33);border-radius:5px;background:var(--deck-surface,#0e1512);color:inherit;font:12px var(--mono,monospace)';
+  const sendBtn = mkBtn('Test route', 'Send a request through the in-guest WASI handler');
+  sendBtn.type = 'submit';
+  apiForm.append(methodSel, routeIn, sendBtn);
+
+  const logEl = document.createElement('div');
+  logEl.style.cssText = 'overflow:auto;padding:0 8px 6px;font:11.5px/1.35 var(--mono,monospace);max-height:130px';
+  apiDrawer.append(apiSummary, apiForm, logEl);
+
+  root.append(bar, iframe, apiDrawer);
+  container.replaceChildren(root);
+
+  function renderLog() {
+    apiSummary.textContent = `API & Network (${reqLog.length} ${reqLog.length === 1 ? 'request' : 'requests'})`;
+    logEl.replaceChildren(...reqLog.slice(0, 20).map(item => {
+      const row = document.createElement('div');
+      row.style.cssText = 'padding:2px 0;border-bottom:1px solid #ffffff12;display:flex;gap:8px;align-items:baseline';
+      const tone = item.status >= 500 ? '#f28b82' : item.status >= 400 ? '#e3b45a' : '#6ed39f';
+      row.innerHTML = `<span style="color:${tone};font-weight:600">${item.status}</span><span>${item.method} ${item.url}</span><span style="color:#9bb2a6">${item.mode} · ${item.ms}ms</span><span style="color:#b8cfc4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${String(item.preview ?? '').replace(/</gu, '&lt;')}</span>`;
+      return row;
+    }));
+  }
+
+  async function detectHandler(dir) {
+    if (apiIn.value.trim()) return apiIn.value.trim();
+    for (const candidate of [`${dir}/api.mjs`, `${dir}/api.js`, `${dir}/api.py`]) {
+      const exists = await os.file(candidate).stat().catch(() => null);
+      if (exists) return candidate;
+    }
+    return '';
+  }
+
+  async function loadApp({ force = false } = {}) {
+    if (loading) return;
+    loading = true;
+    appDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+    try {
+      const entries = await os.tree(appDir).list().catch(() => []);
+      const digest = entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
+      handlerPath = await detectHandler(appDir);
+      if (!force && digest && digest === lastDigest) { loading = false; return; }
+      lastDigest = digest;
+
+      const html = await os.file(`${appDir}/index.html`).readText().catch(() => null);
+      if (!html) {
+        statusEl.textContent = `No index.html in ${appDir}`;
+        iframe.srcdoc = `<!doctype html><body style="font-family:system-ui;padding:16px;color:#555"><p>No <code>${appDir}/index.html</code> found yet.</p><p>Create one in Files or Terminal, then click Reload.</p></body>`;
+        return;
+      }
+      const assets = {};
+      for (const entry of entries) {
+        if (entry.kind !== 'file') continue;
+        const name = entry.name ?? entry.path.split('/').pop();
+        if (!/\.(css|js|mjs|json|svg)$/iu.test(name)) continue;
+        const content = await os.file(entry.path).readText().catch(() => null);
+        if (typeof content === 'string') assets[name] = content;
+      }
+      iframe.srcdoc = buildPreviewDocument(html, { assets, apiPrefix: '/api', bridgeId });
+      statusEl.textContent = handlerPath
+        ? `Live · ${appDir} + ${handlerPath.split('/').pop()}`
+        : `Live · ${appDir}`;
+    } catch (err) {
+      statusEl.textContent = `Preview error: ${err?.message ?? err}`;
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function runBuildAndReload() {
+    appDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+    statusEl.textContent = 'Building with Oxc Wasm…';
+    buildBtn.disabled = true;
+    try {
+      const tsx = await os.file(`${appDir}/page.tsx`).stat().catch(() => null);
+      const ts = tsx ? null : await os.file(`${appDir}/page.ts`).stat().catch(() => null);
+      const src = tsx ? `${appDir}/page.tsx` : ts ? `${appDir}/page.ts` : null;
+      if (src) {
+        const res = await os.run(`tendril-build /mnt${src} -o /mnt${appDir}/page.mjs`, { mode: canWrite() ? 'commit' : 'ephemeral' });
+        if (!res?.ok) {
+          statusEl.textContent = `Build failed: ${(res?.stderr || res?.reason || '').slice(0, 80)}`;
+          return;
+        }
+      }
+      await loadApp({ force: true });
+    } finally {
+      buildBtn.disabled = false;
+    }
+  }
+
+  const onMessage = async ev => {
+    const data = ev.data;
+    if (!data || data.channel !== BRIDGE_CHANNEL || data.bridgeId !== bridgeId || data.kind !== 'request') return;
+    if (ev.source !== iframe.contentWindow) return;
+    handlerPath = await detectHandler(appDir);
+    const out = await dispatchPreviewRequest(os, data, { appDir, handlerPath, apiPrefix: '/api' });
+    reqLog.unshift({ method: data.method, url: data.url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 140) });
+    if (reqLog.length > 50) reqLog.length = 50;
+    renderLog();
+    iframe.contentWindow?.postMessage({
+      channel: BRIDGE_CHANNEL,
+      bridgeId,
+      kind: 'response',
+      id: data.id,
+      status: out.status,
+      headers: out.headers,
+      body: out.body,
+    }, '*');
+  };
+  window.addEventListener('message', onMessage);
+
+  reloadBtn.onclick = () => void loadApp({ force: true });
+  buildBtn.onclick = () => void runBuildAndReload();
+  dirIn.onchange = () => void loadApp({ force: true });
+  apiIn.onchange = () => void loadApp({ force: true });
+  apiForm.onsubmit = async ev => {
+    ev.preventDefault();
+    handlerPath = await detectHandler(appDir);
+    const method = methodSel.value;
+    const url = routeIn.value.trim() || '/api/health';
+    const out = await dispatchPreviewRequest(os, { method, url, headers: {}, body: '' }, { appDir, handlerPath, apiPrefix: '/api' });
+    reqLog.unshift({ method, url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 200) });
+    apiDrawer.open = true;
+    renderLog();
+  };
+
+  void loadApp({ force: true });
+
+  return {
+    update() {
+      if (autoReload) void loadApp({ force: false });
+    },
+    reload: () => loadApp({ force: true }),
+    openPath(path) {
+      if (onOpenFile) void onOpenFile(path);
+    },
+    destroy() {
+      window.removeEventListener('message', onMessage);
+      iframe.srcdoc = '';
+    },
+  };
+}

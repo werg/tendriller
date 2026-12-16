@@ -57,6 +57,8 @@ let _pkgRegPromise = null;
 const loadPkgRegistry = () => (_pkgRegPromise ??= import('@tendriller/kit/helpers/pkg-registry'));
 let _workspaceAppsPromise = null;
 const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
+let _livePreviewPromise = null;
+const loadLivePreview = () => (_livePreviewPromise ??= import('./live-preview.mjs'));
 let _forksViewPromise = null;
 const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
 
@@ -126,7 +128,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, mountTuiBody, mountCanvasBody, mountViewBody;
+  let terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -144,7 +146,7 @@ const boot = async () => {
   });
   const queuedControls = new Set([
     'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-pi',
-    'open-files', 'open-connect-agent', 'open-connect-agent-side', 'open-forks',
+    'open-files', 'open-preview', 'open-connect-agent', 'open-connect-agent-side', 'open-forks',
   ]);
   let opening = 'connecting to workspace';
   let failed = false;
@@ -791,7 +793,14 @@ const boot = async () => {
         report(win.isLocal ? `Running ${prog}…` : `Running ${prog} in the shared shell…`);
         const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
         const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
-        const argv = foregroundArgv(cmd);
+        const availableJobs = snapshot.jobs ?? [];
+        const effect = classifyEffectCommand
+          ? classifyEffectCommand(cmd, availableJobs)
+          : (() => {
+              const a = foregroundArgv(cmd);
+              const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
+              return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
+            })();
         if (cmd === 'fg') {
           const pid = jobPid();
           if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
@@ -799,10 +808,13 @@ const boot = async () => {
           focusJobPid = pid;
           return followJob();
         }
-        if (argv && (snapshot.jobs ?? []).includes(argv[0].replace(/^\/pkg\//u, ''))) {
-          const program = argv[0].split('/').pop();
-          report(win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`);
-          return startJob(argv, raw, beforePrompt);
+        if (effect.mode === 'job' && effect.argv) {
+          const program = effect.program || effect.argv[0].split('/').pop();
+          const needsHttp = effect.effects?.includes('http');
+          report(needsHttp
+            ? `Starting ${program} (network approval if needed)…`
+            : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
+          return startJob(effect.argv, raw, beforePrompt);
         }
         if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
           const existing = allWindows().find(w=>w.isLocal===win.isLocal && w.appName===cmd && w.kind==='tui');
@@ -1386,7 +1398,7 @@ const boot = async () => {
         titleSpan.className = 'wm-title';
         titleSpan.textContent = displayTitle(win);
         // Workspace tools are local windows over the shared drive: no scope tag.
-        const tool = ['connect-agent', 'file-explorer', 'forks-gallery', 'procs', 'puzzles'].includes(win.kind);
+        const tool = ['connect-agent', 'file-explorer', 'live-preview', 'forks-gallery', 'procs', 'puzzles'].includes(win.kind);
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
         badge.textContent = win.isLocal ? 'Private' : 'Shared';
@@ -1590,6 +1602,10 @@ const boot = async () => {
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
             copyLink: path => timeTravel.copyLink({ file: path }, path) });
         }, 'Loading File Explorer…');
+        else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
+          const { createLivePreview } = await loadLivePreview();
+          return createLivePreview(body, { os, canWrite, onOpenFile: path => openFileInWorkspace(path) });
+        }, 'Loading Live Preview…');
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
 
@@ -2234,7 +2250,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
-    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv} = runtime);
+    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
     const httpOrigins = runtime.rememberedOrigins(processStorage.storage);

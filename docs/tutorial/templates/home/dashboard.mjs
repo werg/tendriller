@@ -150,10 +150,22 @@ function pageCardIcon(item) {
   });
 }
 
+function brandIconNode(fallback = 'home', size = 34) {
+  const src = document.querySelector('link[rel="icon"]')?.href;
+  if (!src) return icon(fallback);
+  return el('img.home-brand-img', {
+    src,
+    alt: '',
+    width: size,
+    height: size,
+    onerror: event => event.currentTarget.replaceWith(icon(fallback)),
+  });
+}
+
 const addButton = el('button.ds-btn.sm', {
   type: 'button',
   onclick: () => addSheet.open('new'),
-}, icon('plus'), el('span', 'Build or link'));
+}, icon('plus'), el('span.home-add-full', 'Build or link'), el('span.home-add-short', 'New'));
 
 const personalHomeLink = el('a.ds-btn.secondary.sm', {
   href: '#',
@@ -222,7 +234,7 @@ function buildShellMenu(origin) {
 }
 
 const shell = mountAppShell(document.body, {
-  icon: 'home',
+  icon: brandIconNode('home', 36),
   title: document.title || 'My Home',
   subtitle: 'Connecting…',
   actions: [siteHomeLink, personalHomeLink, themeToggleBtn, addButton],
@@ -857,12 +869,13 @@ for (const [id, label, ic] of [
   ['unlock', 'Device access', 'devices'],
   ['team', 'Team & members', 'users'],
   ['account', 'Account & billing', 'sliders'],
+  ['feedback', 'Agent feedback', 'activity'],
 ]) {
   const btn = el('button.home-tab', {
     type: 'button',
     role: 'tab',
     'aria-selected': String(id === activeTab),
-    hidden: id === 'account' || id === 'team' || id === 'releases',
+    hidden: id === 'account' || id === 'team' || id === 'releases' || id === 'feedback',
     onclick: () => switchTab(id),
   }, icon(ic), el('span', label), id === 'pages' ? pagesTabCount : null);
   tabButtons[id] = btn;
@@ -894,9 +907,12 @@ const templatesWrap = el('div.home-card-stack', { hidden: true });
 const unlockWrap = el('div.home-card-stack', { hidden: true });
 const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
+const feedbackWrap = el('div.home-card-stack', { hidden: true });
+let feedbackPanel = null;
+let feedbackChecked = false;
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, upstreamBannerSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -908,7 +924,7 @@ function refreshSiteChrome() {
     navHomeLink.hidden = false;
     shell.setMenu(buildShellMenu(origin));
     homeFooter.replaceChildren(
-      el('a.home-footer-brand', { href: homeHref, target: '_blank', rel: 'noopener' }, icon('leaf'), el('span', 'Tendriller')),
+      el('a.home-footer-brand', { href: homeHref, target: '_blank', rel: 'noopener' }, brandIconNode('leaf', 22), el('span', 'Tendriller')),
       el('span.home-footer-links',
         el('a', { href: homeHref, target: '_blank', rel: 'noopener' }, 'About'),
         el('a', { href: `${origin}/pricing`, target: '_blank', rel: 'noopener' }, 'Pricing'),
@@ -925,7 +941,7 @@ function refreshSiteChrome() {
     siteHomeLink.hidden = true;
     navHomeLink.hidden = true;
     homeFooter.replaceChildren(
-      el('span.home-footer-brand', icon('leaf'), el('span', 'Tendriller')),
+      el('span.home-footer-brand', brandIconNode('leaf', 22), el('span', 'Tendriller')),
       el('span.home-footer-links',
         el('span', 'End-to-end encrypted Home'),
       ),
@@ -1093,6 +1109,35 @@ function switchTab(next) {
   unlockWrap.hidden = next !== 'unlock';
   teamWrap.hidden = next !== 'team';
   accountWrap.hidden = next !== 'account';
+  feedbackWrap.hidden = next !== 'feedback';
+  if (next === 'feedback') {
+    const origin = serviceOriginUrl();
+    if (!feedbackPanel && origin) {
+      feedbackWrap.textContent = 'Opening Agent Feedback Triage…';
+      void import('./feedback-triage.mjs')
+        .then(({ createFeedbackTriagePanel }) => {
+          feedbackPanel = createFeedbackTriagePanel({
+            basePath: `${origin}/api/admin/feedback`,
+            fetchJson: async url => {
+              const r = await fetch(url, { credentials: 'include', headers: { Accept: 'application/json' } });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              return r.json();
+            },
+            patchJson: async (url, body) => {
+              const r = await fetch(url, { method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              return r.json();
+            },
+            toast,
+          });
+          feedbackWrap.replaceChildren(feedbackPanel.element);
+          void feedbackPanel.refresh();
+        })
+        .catch(error => { feedbackWrap.textContent = error.message; });
+    } else if (feedbackPanel) {
+      void feedbackPanel.refresh();
+    }
+  }
   if (next === 'templates') void renderTemplates();
   if (next === 'unlock') void refreshTrustedContacts();
   if (next === 'team' && scopeParam.startsWith('team:')) void refreshTeamOverview();
@@ -1146,7 +1191,7 @@ const linksCollection = mountCollection(pagesWrap, {
   },
   toCard: item => ({
     title: item.title,
-    subtitle: item.notes || item.url || 'Temporarily unreachable',
+    subtitle: item.notes || (item.url ? item.url.replace(/^https?:\/\//i, '').replace(/\/+$/, '') : '') || 'Temporarily unreachable',
     icon: pageCardIcon(item),
     tags: pageCardTags(item),
     at: item.updated_at ? new Date(item.updated_at) : null,
@@ -1342,9 +1387,9 @@ function renderTopNotices() {
   if (attention.length) {
     cards.push(el('div.home-bounce-card', { dataset: { notice: 'needs-you' } },
       el('strong', attention.length === 1 ? 'One page needs you' : `${attention.length} pages need you`),
-      el('ul.home-needs-you', { style: 'margin:0;padding-left:1.1rem' }, ...attention.map(a => el('li',
-        el('a', { href: a.url, target: '_blank', rel: 'noopener', style: 'font-weight:600' }, a.name || a.page_id),
-        el('span.ds-muted', ` · ${ATTENTION_TEXT[a.kind] ?? 'Something waits for you'}${a.count > 1 ? ` (${a.count})` : ''} · ${new Date(a.updated_at).toLocaleString()}`),
+      el('ul.home-needs-you', ...attention.map(a => el('li',
+        el('a', { href: a.url, target: '_blank', rel: 'noopener', style: 'font-weight:650' }, a.name || a.page_id),
+        el('span.ds-muted', `${ATTENTION_TEXT[a.kind] ?? 'Something waits for you'}${a.count > 1 ? ` (${a.count})` : ''} · ${new Date(a.updated_at).toLocaleString()}`),
       ))),
     ));
   }
@@ -2291,6 +2336,15 @@ async function refreshAccountOverview() {
     activePagesCursor = accountOverview.pagesNextCursor || null;
     archivedPagesCursor = accountOverview.archivedNextCursor || null;
     tabButtons.account.hidden = false;
+    if (!feedbackChecked) {
+      feedbackChecked = true;
+      const origin = serviceOriginUrl();
+      if (origin) {
+        fetch(`${origin}/api/admin/feedback?limit=1`, { method: 'HEAD', credentials: 'include' })
+          .then(r => { if (r.ok) tabButtons.feedback.hidden = false; })
+          .catch(() => {});
+      }
+    }
     refreshSiteChrome();
     renderHero();
     renderTopNotices();
