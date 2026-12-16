@@ -1,5 +1,99 @@
 # Release administration
 
+## Architecture review and proposed replacement
+
+**Status on 2026-12-16.** The current setup below is a prototype. Do not use
+it to enroll the production team for automated server approval. The agreed
+policy is owner control through Team Home, server-managed recovery and automatic
+execution after the required checks pass on protected main for each repository.
+The replacement described here is a design, not a deployed capability.
+
+### Where the current design breaks
+
+* **First publication.** On a fresh disposable log the CI permissions verified
+  but the first stage failed with `Release must match approved main`.
+  `scripts/release-authority.mjs` protects a second Git main in dual mode
+  and checks that it matches GitHub. Nothing in enrollment imports that
+  history or merges the candidate. `scripts/test/helpers/release-fixture.mjs`
+  manually creates the proposal and signs a merge before the paired test.
+  Chronolog's source reducer also requires the commit and its parents.
+  Switching the mode to server alone cannot solve this.
+* **Authority.** The standalone service trusts a configured team string and
+  pairing link. It never consults Tendriller team membership. The GitHub
+  setup checks a branch flag but does not check the required results for a
+  specific build. Its optional branch rule restricts updates, not test results.
+  In delegated mode one key records the build, passes the audit and votes.
+  The production job holds both the host and package keys. These are one trust
+  decision, even if the UI shows several successful checks.
+* **Availability.** A verified OS set failed the same verification after
+  moving the test clock forward 31 days. The default freshness limit in
+  `contract/release-channel.mjs` is 30 days. No scheduled refresh was found.
+  An idle dependency can therefore block an unrelated deployment.
+* **Partial publication.** `scripts/owner-ci.mjs` catches every failure of
+  package verification and attempts promotion. A network failure or invalid
+  proof does not establish that promotion is needed. Production entries can
+  be signed before registry verification and host deployment complete.
+  `scripts/paired-release.mjs` rediscovers the intended combination from the
+  current staging site and retries by matching error text.
+* **Drift.** The Chronolog and OS workflows check out different commits of
+  Tendriller for their verifiers. The Chronolog workflow at 7ffff8ca uses the
+  older two-log check. The host checks three. Repository names, package lists,
+  environment permissions and rollout order are spread over several scripts.
+
+### What should own each decision
+
+| Component | Responsibility |
+| --- | --- |
+| Team Home | Let a signed-in team owner connect the repositories once, review the policy, pause publication and see the last successful and pending releases. Authorize changes with the actual team ID and current owner role. |
+| Tendriller | Host the three Chronolog histories through the existing log infrastructure. Keep the histories separate from private Home data. Verify CI evidence, manage signing and recovery, and resume interrupted work. |
+| Chronolog | Enforce the versioned policy, immutable approvals, revocations and transitions. Verify signed release records independently of the server UI. |
+| CI | Build, test, submit evidence for the exact artifacts, publish the approved bytes and report the observed result. Give each job short-lived access limited to its repository and action. |
+
+For a hosted GitHub project use one source of truth for Git. Introduce a
+Chronolog release rule for an externally verified commit. Bind the team ID,
+repository ID, protected ref, commit, approved workflow identity, check results,
+build digest and policy revision. Enforce this rule inside Chronolog wherever
+release refs and entries are accepted. Preserve the existing native Git rules
+for repositories actually hosted in Chronolog. Never fabricate a source tree
+or silently skip the main check.
+
+Use one immutable release plan for the exact host build, Chronolog package set
+and OS catalog tested together. Record its ID in each participating history.
+The plan advances through qualification, staging acceptance, authorization,
+verified distribution and observed deployment. Each step records its own
+outcome. Use the plan ID and step as the retry identity. Check the original
+plan and current policy before any retry. Revocation, mismatched evidence or
+a superseding release stops it. If publication succeeded but deployment failed,
+retry deployment with the same bytes. Only claim live after readiness agrees.
+Do not promise an atomic update across GitHub, npm and the host.
+
+A host-only plan reuses verified dependencies and writes no package approval.
+A Chronolog change qualifies against a matching host before npm publication.
+An OS change publishes a new independently versioned set. A host selects it
+explicitly. Existing page images stay bound until their own upgrade.
+Renew proof of the current non-revoked state before expiry without changing
+package versions or reauthorizing a build.
+
+### Cutover and acceptance
+
+1. Reproduce the empty first release and idle-channel cases in automated
+   tests. Test changed commits, missing checks, stale or revoked approvals,
+   a lost response after each external write, and a newer overlapping plan.
+2. Build the hosted path in staging with disposable repositories. Require
+   a full first publication without fixture-created commits, a host-only
+   update, a coupled package update and an independent OS update.
+3. Exercise key rotation, owner removal and service restoration from a
+   separately stored backup. Server-managed recovery shares the server trust
+   boundary. It cannot independently recover from full operator compromise.
+   Keep the last working verifier and service build restorable. Use an
+   explicitly reviewed initial rollout to install and pin the first authority.
+   The new service cannot approve its own first installation.
+4. Retire the separate team server, loopback enrollment wizard, pairing
+   links, manual secret distribution and cross-repository polling from the
+   hosted path. Keep independent signing available only for teams that
+   deliberately select it. Share one versioned verifier with all three
+   workflows and exercise upgrades against the previous signed state.
+
 ## What the current code does
 
 The service workflow builds a candidate from the exact sealed deployment manifest.
@@ -30,6 +124,9 @@ still need their own entries. A workspace pin alone never changes a page log.
 Verify the follower and migration policy before promising automatic updates.
 
 ## Set up releases in Team Home
+
+**Prototype only.** This procedure uses a separate host and owner device.
+See the [architecture review](#architecture-review-and-proposed-replacement) before proceeding.
 
 Use this for the Tendriller, Chronolog and Chronolog OS repositories under
 one GitHub account. The guided flow creates three separate Chronolog logs,
