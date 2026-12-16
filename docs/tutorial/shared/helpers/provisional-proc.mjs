@@ -60,6 +60,7 @@ export function compactProvisionalOps(existingOps, incomingOp, { orderedInput = 
     if (prev && prev.opKind === 'stdin') {
       ops[ops.length - 1] = {
         ...prev,
+        ...(prev.deferPreview && { deferPreview: op.deferPreview === true }),
         data: `${String(prev.data ?? '')}${String(op.data ?? '')}`,
         flushVfs: Boolean(prev.flushVfs || op.flushVfs),
         barrier: Boolean(prev.barrier || op.barrier),
@@ -100,6 +101,16 @@ export function compactProvisionalOps(existingOps, incomingOp, { orderedInput = 
  */
 export function buildProcUpdates(pid, ops, { topic = 'procs', stepMode = 'final' } = {}) {
   const list = Array.isArray(ops) ? ops : [];
+  // Nano suppresses the intervening redraw when text and the save shortcut
+  // are already queued together. Execute that boundary inside the same fact.
+  if (stepMode === 'editor' && list.length === 1 && list[0].opKind === 'stdin') {
+    const {data} = list[0];
+    const boundary = Math.max(data.lastIndexOf('\x18'),data.lastIndexOf('\x0f'));
+    if (boundary > 0) {
+      return buildProcUpdates(pid, [data.slice(0,boundary),data.slice(boundary)].map(data =>
+        ({...list[0],data})), {topic,stepMode:'each'}).flat();
+    }
+  }
   const toUpdate = (op, step) => {
     if (op.opKind === 'resize') {
       return {
@@ -142,6 +153,9 @@ export function orderProvisionalBatches(batches) {
     (Number(a.baseStep ?? 0) - Number(b.baseStep ?? 0))
     || (Number(a.createdAtMs ?? 0) - Number(b.createdAtMs ?? 0))
     || byCode(String(a.authorId ?? ''), String(b.authorId ?? ''))
+    // Within a tab two gestures can share a millisecond. Its monotonic
+    // author clock keeps a queued child after its parent even with random IDs.
+    || (Number(a.authorTimeMs ?? 0) - Number(b.authorTimeMs ?? 0))
     || byCode(String(a.batchId ?? ''), String(b.batchId ?? '')));
 }
 
@@ -197,6 +211,9 @@ export function createProvisionalProcController({
   signals = null,
   canWrite = () => true,
   getCommittedProc,
+  getDraftReads = null,
+  draftPaths = () => [],
+  stagedEditor = false,
   previewProvisional,
   resolveConflict,
   commitUpdates,
@@ -221,6 +238,13 @@ export function createProvisionalProcController({
   now = () => Date.now(),
   makeId = defaultMakeId,
 } = {}) {
+  const staged = mode === 'shared' && Boolean(getDraftReads);
+  if (staged) {
+    if (!prepareOperation) throw Error('A staged draft requires conditional operation planning.');
+    // Draft keystrokes, including answers to prompts, stay on this device.
+    signals = null;
+  }
+  const stepMode = staged && stagedEditor ? 'editor' : 'final';
   const signalTopic = provisionalTopicFor(pid);
   const batchKey = (author, id) => JSON.stringify([author, id]);
   const signalAc = new AbortController();
@@ -248,6 +272,7 @@ export function createProvisionalProcController({
   // dismisses it (dismissRefusal), never only a notice that times out
   let refusedInput = null;      // { id, text }
 
+  let plannedPreview = null;
   let previewInFlight = false;
   let previewDirty = false;
   let lastPreviewSig = '';
@@ -262,6 +287,10 @@ export function createProvisionalProcController({
   let lastAuthorTimeMs = -Infinity;
   let recoveryTimer;
   let staleDraft = false;
+  // Only an echo-enabled cooked terminal can predict a complete partial
+  // line. Raw keys, controls, resizes and a line terminator need the guest.
+  const echoOnly = batch => Boolean(batch?.ops.length && !batch.forceImmediate &&
+    batch.ops.every(op => op.opKind === 'stdin' && op.deferPreview === true));
   let suspendedBatch = null;
   let retrySuspended = false;
   // Journaled operations in submission order, until each settles. An entry
@@ -313,7 +342,7 @@ export function createProvisionalProcController({
       text = 'Input unsent · retry send';
     } else if (staleDraft) {
       phase = 'conflict';
-      text = 'Prompt changed · discard the pending input';
+      text = staged ? 'Shared state changed · draft paused' : 'Prompt changed · discard the pending input';
     } else if (releasePeerWait) {
       phase = 'queued';
       text = 'Waiting for the previous edit to sync…';
@@ -340,6 +369,7 @@ export function createProvisionalProcController({
 
     onStatus({
       phase,
+      staleDraft,
       text,
       localRev: localDraft?.rev ?? committingBatch?.rev ?? 0,
       localOpCount: localOps.length,
@@ -383,7 +413,7 @@ export function createProvisionalProcController({
     const emit = () => {
       clearTimeout(signalTimer);
       signalTimer = null;
-      const active = staleDraft ? null : localDraft ?? committingBatch;
+      const active = staleDraft || echoOnly(localDraft) ? null : localDraft ?? committingBatch;
       if (active) {
         sendSignalNow({
           batchId: active.batchId,
@@ -424,6 +454,35 @@ export function createProvisionalProcController({
     }
   };
 
+  function draftMoved(batch, proc) {
+    const reads = getDraftReads();
+    if (!proc || !sameProcBasis(batch.baseBasis, procBasis(proc)) || !reads || !batch.expectedReads) return true;
+    return batch.paths.some(path => {
+      const was = batch.expectedReads[path], current = reads[path];
+      return was?.version !== current?.version || was?.opId !== current?.opId ||
+        was?.pageRoot !== current?.pageRoot || was?.kind !== current?.kind;
+    });
+  }
+
+  function interruptDraft(batch, proc) {
+    if (!localDraft) localDraft = { ...batch, status:'provisional' };
+    else if (batch.batchId !== localDraft.batchId) {
+      // Settlement may arrive after more typing. Keep the original and the
+      // new input in order for Review. This paused draft cannot be sent.
+      localDraft.ops = [...batch.ops, ...localDraft.ops];
+    }
+    staleDraft = true;
+    clearDebounceTimers();
+    clearPreviewTimers();
+    lastPreviewSig = '';
+    if (proc) {
+      lastDisplayedKey = 'C:' + committedBaseKey(proc);
+      onDisplayProc?.(proc, { provisional:false, remoteCount:0, localCount:0 });
+    }
+    emitStatus();
+    resolveWaiters();
+  }
+
   const collectActiveOverlayBatches = () => {
     const t = now();
     const list = [];
@@ -442,6 +501,7 @@ export function createProvisionalProcController({
     const current = procBasis(getCommittedProc?.());
     const available = new Set();
     return ordered.filter(batch => {
+      if (staged && (staleDraft || draftMoved(batch, getCommittedProc?.()))) return false;
       if (batch === localDraft && staleDraft) return false;
       const matching = !batch.baseBasis || sameProcBasis(batch.baseBasis, current);
       if (batch.parentBatchId ? !available.has(batchKey(batch.authorId, batch.parentBatchId)) : !matching && (orderedInput || batch.authorId !== authorId)) return false;
@@ -492,6 +552,7 @@ export function createProvisionalProcController({
     try {
       do {
         previewDirty = false;
+        if (!staleDraft && echoOnly(localDraft)) break;
         const committed = getCommittedProc?.();
         const batches = collectActiveOverlayBatches();
         if (!committed) break;
@@ -506,6 +567,21 @@ export function createProvisionalProcController({
           break;
         }
         const sig = computeOverlaySig(committed, batches);
+        // A lone committing batch already has a simulation in preparation.
+        // Combined overlays (peer edits or more typing) still need their own.
+        if (prepareOperation && batches.length === 1 && batches[0] === committingBatch && !releasePeerWait) {
+          if (plannedPreview && !localDraft && !staleDraft && lastDisplayedKey !== 'P:' + sig &&
+              sameProcBasis(plannedPreview.basis, procBasis(committed))) {
+            lastDisplayedKey = 'P:' + sig;
+            try {
+              onDisplayProc?.(plannedPreview.proc, {
+                provisional: true, localCount: committingBatch.ops.length, remoteCount: 0, hasConflict: false,
+              });
+            } catch (error) { onError?.(error); }
+          }
+          emitStatus();
+          break;
+        }
         if (sig === lastPreviewSig) {
           emitStatus();
           break;
@@ -519,7 +595,7 @@ export function createProvisionalProcController({
           operationId: b.authorId === authorId ? `proc.${b.batchId}` : undefined,
           authorTimeMs: Number.isSafeInteger(b.authorTimeMs) && b.authorTimeMs >= 0 ? b.authorTimeMs : undefined,
           dependsOn: b.parentBatchId ? [batchKey(b.authorId, b.parentBatchId)] : [],
-          updates: buildProcUpdates(pid, b.ops, { topic, stepMode: 'final' }),
+          updates: buildProcUpdates(pid, b.ops, { topic, stepMode }),
         }));
         try {
           const res = await previewProvisional({ mode, pid, topic, batches: payloadBatches });
@@ -635,17 +711,24 @@ export function createProvisionalProcController({
 
   const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis, { replaces = null, attempt = 0 } = {}) => {
     const operationId = `proc.${batch.batchId}${suffix}`;
-    const updates = buildProcUpdates(pid, ops, { topic, stepMode: 'final' });
+    const updates = buildProcUpdates(pid, ops, { topic, stepMode });
     if (prepareOperation) {
       const basis = replacementBasis(expected);
       const ordered = orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
       let prepared;
       try {
-        prepared = await prepareOperation({ operationId, updates, expected: basis,
+        const result = await prepareOperation({ operationId, updates, expected: basis,
+          includePreview: true,
+          ...(staged ? { conditional:true, expectedReads:batch.expectedReads } : {}),
           effectFree:suffix==='.r1' && orderedInput,
           ordered,
           authorTimeMs: batch.authorTimeMs,
           dependsOn: operationJournal?.dependencies() ?? [] });
+        prepared = result.task ?? result;
+        if (!suffix && result.preview && committingBatch === batch) {
+          plannedPreview = { proc: result.preview, basis: prepared.basis };
+          if (!localDraft && !remoteBatches.size) schedulePreview();
+        }
       } catch (error) {
         throw error?.outcome === 'rejected' ? error : processNotSent(error);
       }
@@ -736,6 +819,10 @@ export function createProvisionalProcController({
       emitStatus();
     }
     let committed = getCommittedProc?.();
+    if (staged && (!canWrite() || draftMoved(batch, committed))) {
+      interruptDraft(batch, committed);
+      return;
+    }
     let ops = filterObsoleteOps(batch.ops, committed, batch.baseStep);
     if (ops.length === 0) {
       sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'committed', committedStep: committed?.step ?? batch.baseStep, ops: [] });
@@ -767,6 +854,11 @@ export function createProvisionalProcController({
         return;
       } catch (fastErr) {
         if (interruptAttempt(batch,fastErr,`proc.${batch.batchId}`)) return;
+        if (staged) {
+          const latest = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+          interruptDraft(batch, latest);
+          return;
+        }
         // Fall through into smart conflict / rebase resolution!
         batch.lastError = String(fastErr?.message ?? fastErr);
         // Another process or file write moved a topic between planning and
@@ -1037,6 +1129,10 @@ export function createProvisionalProcController({
         rebaseDrafts([entry.expected], entry.projection);
         setNotice('settled', 'Process input settled');
       } else emitStatus();
+    } else if (staged) {
+      signedBatches.splice(index);
+      interruptDraft(entry.batch, getCommittedProc?.());
+      return false;
     } else if (receipt.status === 'rejected' && isAssumptionFailure(receipt.reason) &&
                entry.attempt < MAX_ASSUMPTION_RETRIES) {
       entry.retry = true;
@@ -1070,6 +1166,7 @@ export function createProvisionalProcController({
             await resendSigned(retry);
           } finally {
             committingBatch = null;
+            plannedPreview = null;
           }
           lastPreviewSig = '';
           emitStatus();
@@ -1090,6 +1187,9 @@ export function createProvisionalProcController({
           suspendedBatch = null;
           retrySuspended = false;
         } else {
+          // A staged draft can be minutes old. Order its fact at submission,
+          // so an intervening edit is checked against the original heads.
+          if (staged) localDraft.authorTimeMs = lastAuthorTimeMs = Math.max(now(), lastAuthorTimeMs + 1);
           committingBatch = { ...localDraft, status: 'committing' };
           localDraft = null;
         }
@@ -1099,6 +1199,7 @@ export function createProvisionalProcController({
           await commitBatchWithFallback(committingBatch);
         } finally {
           committingBatch = null;
+          plannedPreview = null;
         }
         lastPreviewSig = '';
         emitStatus();
@@ -1117,6 +1218,7 @@ export function createProvisionalProcController({
 
   const scheduleCommitTimers = () => {
     if (!localDraft || localDraft.ops.length === 0) return;
+    if (staged) return;
     if (holdForBarrier && !localDraft.forceImmediate && localDraft.ops.some(op => op.opKind === 'stdin')) {
       clearDebounceTimers();
       return;
@@ -1246,6 +1348,8 @@ export function createProvisionalProcController({
       const t = now();
       const committed = getCommittedProc?.();
       const op = { ...rawOp, id: rawOp.id ?? makeId(), createdAtMs: rawOp.createdAtMs ?? t };
+      if (op.deferPreview && (!op.predicted || op.barrier || op.flushVfs || committingBatch ||
+          !/^[\x20-\x7f]+$/u.test(op.data))) delete op.deferPreview;
 
       if (!localDraft) {
         localDraft = {
@@ -1259,6 +1363,7 @@ export function createProvisionalProcController({
             && lastDisplayedKey.startsWith('P:') && collectActiveOverlayBatches().some(
               b => b.authorId !== authorId && b.baseStep === committed?.step),
           baseBasis: procBasis(committed),
+          ...(staged ? { expectedReads: getDraftReads(), paths: draftPaths(committed) } : {}),
           parentBatchId: committingBatch?.batchId ?? suspendedBatch?.batchId ?? null,
           dependsOn: operationJournal?.dependencies() ?? [],
           createdAtMs: t,
@@ -1292,19 +1397,30 @@ export function createProvisionalProcController({
         return;
       }
 
-      const hitBarrier = Boolean(op.barrier) || !holdForBarrier && localDraft.ops.length >= maxOpsPerBatch;
-      lastPreviewSig = '';
-      schedulePreview({ immediate: hitBarrier || !op.predicted });
-      broadcastCurrentState({ immediate: hitBarrier });
-      emitStatus();
+      if (echoOnly(localDraft)) {
+        // The widget has already painted these characters. Repaint even
+        // the same checkpoint on discard to erase that unconfirmed echo.
+        lastDisplayedKey = '';
+        clearPreviewTimers();
+        clearDebounceTimers();
+        emitStatus();
+        return;
+      }
 
+      const hitBarrier = Boolean(op.barrier) || !staged && !holdForBarrier && localDraft.ops.length >= maxOpsPerBatch;
+      lastPreviewSig = '';
       if (hitBarrier) {
         localDraft.forceImmediate = true;
         clearDebounceTimers();
-        void runCommitLoop();
-      } else {
-        scheduleCommitTimers();
+        // Begin planning before preview selection. The commit broadcasts
+        // its own input unless it must queue behind another batch.
+        if (prepareOperation) void runCommitLoop();
       }
+      schedulePreview({ immediate: hitBarrier || !op.predicted });
+      if (localDraft) broadcastCurrentState({ immediate: hitBarrier });
+      emitStatus();
+      if (!hitBarrier) scheduleCommitTimers();
+      else if (!prepareOperation) void runCommitLoop();
     },
 
     /** Update and broadcast a live ephemeral drag overlay (e.g. canvas pen/line/rect ghost). */
@@ -1317,9 +1433,26 @@ export function createProvisionalProcController({
       }
     },
 
+    // A drive refresh alone can invalidate a target. Avoid replaying an
+    // unchanged preview whenever some other process advances.
+    checkDraft(proc) {
+      if (!destroyed && staged && localDraft && !staleDraft && (!canWrite() || draftMoved(localDraft, proc))) {
+        interruptDraft(localDraft, proc);
+      }
+    },
+
     /** Notify the controller that the authoritative committed `proc` state updated. */
     onCommittedProc(proc) {
       if (destroyed || !proc) return;
+      if (!staleDraft && echoOnly(localDraft) &&
+          (!sameProcBasis(localDraft.baseBasis, procBasis(proc)) || mode === 'shared' && !canWrite())) {
+        interruptDraft(localDraft, proc);
+        return;
+      }
+      if (staged && localDraft && !staleDraft && (!canWrite() || draftMoved(localDraft, proc))) {
+        interruptDraft(localDraft, proc);
+        return;
+      }
       if (proc.step > committingBatch?.baseStep) releasePeerWait?.();
       for (const [key, remote] of remoteBatches.entries()) {
         if (remote.status === 'committed' && reachedPreview(proc, remote)) {
@@ -1381,9 +1514,16 @@ export function createProvisionalProcController({
      * session's custody. It never waits for settlement: the session folds signed input
      * at once and sends it on its own, and a later refusal arrives as a notice.
      */
-    async flush({ requireSaved = false } = {}) {
+    async flush({ requireSaved = false, background = false } = {}) {
       if (destroyed) return;
-      if (requireSaved && holdForBarrier && localDraft?.ops.some(op => op.opKind === 'stdin') && !localDraft.forceImmediate) {
+      // A visibility change is not the user's Done or Enter action.
+      const held = localDraft ?? suspendedBatch;
+      if (background && !requireSaved && held && !held.forceImmediate &&
+          (staged || echoOnly(held) || holdForBarrier && held.ops.some(op => op.opKind === 'stdin'))) return;
+      if (requireSaved && staged && localDraft && !localDraft.forceImmediate) {
+        throw Error('Select Done or discard the local draft before continuing.');
+      }
+      if (requireSaved && (holdForBarrier || echoOnly(localDraft)) && localDraft?.ops.some(op => op.opKind === 'stdin') && !localDraft.forceImmediate) {
         throw Error('Submit or discard the current prompt before continuing.');
       }
       if (operationJournal?.status().unknown) {
@@ -1461,3 +1601,5 @@ export function createProvisionalProcController({
     },
   };
 }
+
+createProvisionalProcController.supportsLocalStaging = true;

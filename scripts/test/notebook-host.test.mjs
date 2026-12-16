@@ -564,6 +564,29 @@ test('notebookKernels warmTemplate boots once with write-protected permissions a
   assert.equal(r1.decision, 'fork', 'first notebook O(1) forks the pre-warmed template');
   assert.equal(r2.decision, 'fork', 'second notebook O(1) forks the same pre-warmed template');
   assert.notEqual(r1.kernel.pid, r2.kernel.pid);
+  const sdk = await import('@chronolog/wasm-os/notebook-kernel');
+  if (sdk.isCleanKernelTemplate) {
+    const requests = desk.log.submitted.flatMap(s=>s.updates.filter(u=>u.command==='deliver')
+      .map(u=>JSON.parse(u.input.arguments.data)));
+    assert.ok(requests[0].reseed, 'native template fork must reseed the first request');
+    assert.notEqual(requests[0].reseed, requests[1].reseed);
+  }
   const totalSpawns = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
   assert.equal(totalSpawns, 1, 'zero extra cold spawns across all notebook windows');
+});
+
+test('concurrent notebook opens share a single warm-up and only the fork receives interactive permissions', async () => {
+  const desk = fakeDesktop();
+  const permissions = { compute: 'writers', deliver: 'anyone', signal: 'owner', fork: 'anyone' };
+  const host = notebookKernels({ ...desk.deps, permissions: async () => permissions });
+  const [a,b] = await Promise.all([host.warmTemplate(),host.warmTemplate()]);
+  assert.equal(a.pid,b.pid);
+  assert.equal(desk.log.submitted.length,1);
+  assert.equal(desk.log.submitted[0].updates[0].input.arguments.permissions.deliver,'admins');
+  const result = await host({id:'nb-launch'},'shared')({op:'execute',cell:'c1',source:'1+1'});
+  const fork = desk.log.submitted.find(s => s.updates[0].command==='fork');
+  assert.deepEqual(fork.updates.map(u=>u.command),['fork','setPermissions']);
+  assert.deepEqual(fork.updates[1].input.arguments,{pid:result.kernel.pid,permissions});
+  desk.procs[a.pid].inbox = [{kind:'stdin',data:'pending'}];
+  assert.equal((await host.warmTemplate()).skipped,'dirty');
 });

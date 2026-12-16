@@ -1165,3 +1165,13 @@ test('split-domain GUI saves stage bytes before the conditional pointer and neve
   await assert.rejects(writePoint(input),/offline/);
   assert.deepEqual(calls,['submit']);
 });
+
+test('Files hides only generated shared checkpoint chunks by default', async () => {
+  const { explorerEntries } = await import('../../docs/tutorial/templates/desktop/workspace-apps.mjs');
+  const id = '263ac437-d7cc-48db-9a05-ac24101d20a6';
+  const user = ['.env','.gui-design.txt','.gui-sim-personal-0','sub/.gui-'+id+'-0'].map(name=>({path:'/shared/'+name,kind:'file'}));
+  const chunks = ['sim-','tape-','rec-',''].map(type=>({path:'/shared/.gui-'+type+id+'-11',kind:'file'}));
+  const all = [...user,...chunks];
+  assert.deepEqual(explorerEntries(all),user);
+  assert.deepEqual(explorerEntries(all,true),all);
+});

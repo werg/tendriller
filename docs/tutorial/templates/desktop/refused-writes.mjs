@@ -38,9 +38,13 @@ export function describeWrite(submission) {
   // A routed command (`session.command`) names no topic
   const is = (u, topic, name) => (u?.topic === undefined || u.topic === topic) && commandOf(u) === name;
   const open = updates.find(u => is(u, 'wm', 'openWindow'));
+  const seat = updates.find(u => is(u, 'wm', 'setSeat'));
+  if (seat) return argsOf(seat).join === false ? 'Leave seat' : argsOf(seat).join ? 'Join seat' : 'Change ready status';
   const fork = updates.find(u => is(u, 'procs', 'fork'));
   const title = argsOf(open).title;
   if (fork) return title ? `Fork “${title}”` : 'Fork';
+  // The job's window update attaches a process to the already open terminal.
+  if (open && updates.some(u => commandOf(u) === 'exec')) return 'Start program';
   if (title) return `Open “${title}”`;
   if (updates.length && updates.every(typedInput)) return 'Typed input';
   const end = updates.find(u => is(u, 'procs', 'signal'));

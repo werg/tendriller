@@ -3,7 +3,7 @@ import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox } from '@tendriller/kit/helpers/wasm-os-setup';
 import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
-import { definition, imports, topics } from './domain.mjs';
+import { definition, imports, desktopInitialTopics } from './domain.mjs';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.mjs';
 import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.mjs';
@@ -109,6 +109,10 @@ export async function initializePage(context, { groups = null, browserFirst = fa
   // matters only when it creates the log; every later open keeps the log's own.)
   // This owner only provisions and publishes. Probing the job descriptors
   // for future machine runs adds one request per job to this short session.
+  // Resolve the same parameters for a template instance and an ejected copy.
+  const { pageSource } = await import('@tendriller/tools/templates');
+  const source = await pageSource(context.workspace, context.page.slug);
+  const topics = desktopInitialTopics(source.instance?.params ?? source.params);
   const data = await traceSpan('init:page-data', () => initializePageData(context, { imports, topics, groups, browserFirst, ownerGrant, access, paranoid,
     open: { deferInitialBindings: true, definition, derive: 'submitters', settlement: osSettlement, syncIntervalMs: 0, prefetch: false },
     withOwner: owner => traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings)),

@@ -1,21 +1,27 @@
 // Desktop chrome around the tiling window manager: status bar, taskbar,
 // app drawer, desktop shortcuts and the Welcome window. Window placement
 // itself stays in page.mjs.
+import { parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { parseRouteHash } from '@tendriller/kit/helpers/router';
 import { hydrateIcons } from './desktop-icons.mjs';
 import { WELCOME_ANCHORS as ANCHORS, arrivalPlan, desktopLink } from './desktop-links.mjs';
 
 const $ = id => document.getElementById(id);
-const SEEN = 'chronolog.desktop.welcomed';
+// The old origin-wide flag was also set by peer windows during initial sync.
+// Only an intentional dismissal counts, separately for each Desktop.
+const seenKey = () => 'chronolog.desktop.welcome-dismissed:' + location.pathname;
 const WELCOME_ANCHORS = new Set(ANCHORS);
 
-function remember() { try { localStorage.setItem(SEEN, '1'); } catch {} }
-function seen() { try { return localStorage.getItem(SEEN) === '1'; } catch { return false; } }
+function remember() { try { localStorage.setItem(seenKey(), '1'); } catch {} }
+function seen() { try { return localStorage.getItem(seenKey()) === '1'; } catch { return false; } }
 
 export function openWelcome(anchor) {
   const welcome = $('welcome');
   closeDrawer();
+  $('desktop').inert = true;
   welcome.hidden = false;
+  welcome.focus({ preventScroll: true });
+  welcome.dispatchEvent(new Event('welcomechange'));
   const target = anchor && welcome.querySelector('#' + CSS.escape(anchor));
   requestAnimationFrame(() => {
     if (target) target.scrollIntoView({ block: 'start' });
@@ -26,7 +32,9 @@ export function openWelcome(anchor) {
 export function closeWelcome() {
   if ($('welcome').hidden) return;
   $('welcome').hidden = true;
+  $('desktop').inert = false;
   remember();
+  $('welcome').dispatchEvent(new Event('welcomechange'));
 }
 
 function closeDrawer() {
@@ -89,8 +97,11 @@ function mountWelcome() {
   // Anything launched from the Welcome window reveals the desktop. This runs
   // before the startup queue, which may stop the event at the document.
   window.addEventListener('click', event => {
-    const button = event.target.closest?.('#welcome button');
-    if (button && !button.closest('.crdt-card') && button.id !== 'welcome-close') closeWelcome();
+    if (welcome.hidden) return;
+    const button = event.target.closest?.('button');
+    if (!button || button.disabled || button.matches('[data-open-welcome]')) return;
+    if (button.closest('#welcome') && !button.closest('.crdt-card') && button.id !== 'welcome-close') closeWelcome();
+    else if (button.matches('#sidebar .dock-grid > button, #room-packages button, #app-copies button')) closeWelcome();
   }, true);
   for (const link of welcome.querySelectorAll('a[href^="#"]')) {
     const id = link.getAttribute('href').slice(1);
@@ -100,15 +111,18 @@ function mountWelcome() {
       welcome.querySelector('#' + CSS.escape(id))?.scrollIntoView({ block: 'start' });
     });
   }
-  new MutationObserver(records => {
-    if (records.some(r => [...r.addedNodes].some(n => n.classList?.contains('wm-window')))) closeWelcome();
-  }).observe($('desktop'), { childList: true });
+  // The room can restore or mount windows at any time. Only this visitor's
+  // navigation may reveal them or persist a dismissal.
   // A Welcome link opens its section; any other desktop link (desktop-links.mjs) keeps the window
   // closed, so the visitor lands in what the link opens. A plain first visit opens it at the top.
-  const link = () => desktopLink({ route: parseRouteHash(location.hash, { defaultPath: '/' }), search: location.search });
+  const link = () => {
+    const route = parseRouteHash(location.hash, { defaultPath: '/' });
+    return desktopLink({ route, search: location.search }) ?? parseDeepLink(route);
+  };
   addEventListener('hashchange', () => {
     const next = link();
     if (next?.kind === 'welcome') openWelcome(next.anchor);
+    else if (next) closeWelcome();
   });
   const { welcome: anchor } = arrivalPlan(link(), { seen: seen() });
   if (anchor) openWelcome(anchor);

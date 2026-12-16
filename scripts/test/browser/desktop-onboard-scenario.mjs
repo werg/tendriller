@@ -26,7 +26,7 @@ export async function checkOnboard(a, openVisitor, { launch }) {
   const b = await openVisitor(link);
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
-  await expect(a.locator('.os-toast', { hasText: 'joined' })).toBeVisible({ timeout: 45_000 });
+  await expect(a.locator('.os-join', { hasText: 'joined' })).toBeVisible({ timeout: 45_000 });
   await expect(alone).toBeHidden();
   await expect(a.locator('#net-pill')).not.toHaveAttribute('data-state', 'alone', { timeout: 30_000 });
   const state = await a.locator('#net-pill').getAttribute('data-state');
@@ -37,6 +37,15 @@ export async function checkOnboard(a, openVisitor, { launch }) {
   await launch(a, '#open-local-shell');
   const shell = '.wm-window.shared[data-win-kind="terminal"]';
   await a.locator(shell + ' .xterm:visible').click();
+  // A peer opening a window updates Bob's taskbar without pulling him out
+  // of the introduction or joining the terminal's viewer group for him.
+  await expect(b.locator('#window-tabs .wtab.shared').first()).toBeVisible({ timeout: 45_000 });
+  await expect(b.locator('#welcome')).toBeVisible();
+  await expect(b.locator('#desktop')).toHaveJSProperty('inert', true);
+  await expect(b.locator(shell)).toHaveCount(0);
+  await b.getByRole('button', { name: 'Enter desktop', exact: true }).click();
+  await expect(b.locator('#welcome')).toBeHidden();
+  await expect(b.locator('#desktop')).toHaveJSProperty('inert', false);
   await b.locator(shell).first().waitFor({ timeout: 45_000 });
   await b.locator(shell + ' .wm-titlebar').first().click();
   await b.locator(shell + ' .xterm:visible').click();

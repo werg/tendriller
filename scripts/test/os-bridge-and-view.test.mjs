@@ -1278,3 +1278,104 @@ test('file writes and removes resolve on the local fold and never wait for final
   assert.equal((await file.writeText('again', { settle: true })).version, 4);
   assert.equal(finalizedCalls, 0);
 });
+
+test('shared shell reads its materialized result in one topic query and rejects a different operation', async () => {
+  const calls = [];
+  const session = {
+    async readView() { assert.fail('a result lookup should not copy every topic to the tab'); },
+    async submit({ operationId }) {
+      calls.push(operationId);
+      return { async materialized() { calls.push('ready'); return { outcome: 'accepted' }; } };
+    },
+    async query(topic, input) {
+      calls.push([topic, input]);
+      return { operationId: 'one', result: { exitCode: 0, stdout: 'one.txt\n', cwd: '/mnt' } };
+    },
+  };
+  const os = createOsBridge(session, { topic: 'os/desktop' });
+  const run = operationId => os.run('ls', { mode: 'commit', operationId, journal: { topic: 'os/journals', stream: 'terminal' } });
+  assert.equal((await run('one')).stdout, 'one.txt\n');
+  await assert.rejects(run('two'), err => err.operationId === 'two' && err.accepted && /no longer retained/.test(err.message));
+  assert.deepEqual(calls, ['one', 'ready', ['os/desktop', { query: 'result', operationId: 'one' }],
+    'two', 'ready', ['os/desktop', { query: 'result', operationId: 'two' }]]);
+});
+
+test('a bound query named like the OS topic cannot redirect a command receipt', async () => {
+  const os = createOsBridge({
+    definition: { queries: { 'os/desktop': { topic: 'other' } } },
+    async query() { assert.fail('named application route shadows direct topic queries'); },
+    async submit() { return { async materialized() { return { outcome: 'accepted' }; } }; },
+    async readView() {
+      return { async query(topic, input) {
+        assert.equal(topic, 'os/desktop');
+        return { operationId: input.operationId, result: { exitCode: 0, stdout: 'pinned' } };
+      } };
+    },
+  });
+  assert.equal((await os.run('ls', { mode: 'commit', operationId: 'actual' })).stdout, 'pinned');
+});
+
+test('native shell submits the caller ID and validates the scoped receipt without changing the retry ID', async () => {
+  let receipt = 'scoped.shell';
+  const session = {
+    scopeOperationId: id => 'scoped.' + id,
+    async submit({ operationId }) {
+      assert.equal(operationId, 'shell');
+      return { async materialized() { return { outcome: 'accepted' }; } };
+    },
+    async query(topic, input) {
+      assert.equal(topic, 'os/desktop');
+      assert.deepEqual(input, { query: 'result', operationId: 'scoped.shell' });
+      return { operationId: receipt, result: { exitCode: 0, stdout: 'sales.csv\n' } };
+    },
+  };
+  const os = createOsBridge(session, { topic: 'os/desktop' });
+  const run = () => os.run('ls', { mode: 'commit', operationId: 'shell' });
+  const result = await run();
+  assert.equal(result.operationId, 'shell');
+  assert.equal(result.stdout, 'sales.csv\n');
+  receipt = 'shell';
+  await assert.rejects(run(), err => err.operationId === 'shell' && err.accepted && /no longer retained/.test(err.message));
+});
+
+test('file delete checks the revision opened by the editor and refuses a replacement', async () => {
+  const path = '/shared/note.txt';
+  const original = {version:1, pageRoot:'bytes', opId:'one'};
+  let current = original;
+  const os = createOsBridge({
+    readView: async () => ({ query: async (_,q) => q.query === 'stat' ? current : {text:'hello', version:1, pageRoot:'bytes'} }),
+    write: async (_, command, input) => {
+      assert.equal(command,'delete');
+      assert.deepEqual(input.arguments.basedOnReads,{[path]:original});
+      return {materialized:async () => current.opId === 'one' ? {outcome:'accepted'} :
+        {outcome:'rejected',rejectionCode:'vfs:stale_read'}};
+    },
+  });
+  const file = os.file(path);
+  const draft = await file.readSnapshot();
+  current = {...original,opId:'replacement'};
+  await assert.rejects(file.remove(draft),/vfs:stale_read/);
+  current = original;
+  await file.remove(draft);
+});
+
+test('single file reads bypass full views while missing files and editor snapshots stay consistent', async()=>{
+  let views=0;
+  const query=async(_,input)=>{
+    if(input.arguments.path==='/missing')return null;
+    if(input.query==='stat')return {version:2,opId:'writer'};
+    return {text:'ok',version:2};
+  };
+  const os=createOsBridge({query,readView:async()=>{views++;return {query}}});
+  const file=os.file('/sample');
+  assert.equal(await file.readText(),'ok');
+  assert.equal(new TextDecoder().decode(await file.readBytes()),'ok');
+  assert.equal((await file.stat()).version,2);
+  assert.equal(views,0);
+  assert.equal((await file.readSnapshot()).expectedOpId,'writer');
+  assert.equal(views,1);
+  assert.equal(await os.file('/missing').readBytes(),null);
+  assert.equal(views,2);
+  const routed=createOsBridge({definition:{queries:{vfs:{}}},query:()=>assert.fail('wrong route'),readView:async()=>({query})});
+  assert.equal(await routed.file('/sample').readText(),'ok');
+});

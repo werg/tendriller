@@ -307,7 +307,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     };
   }
 
-  function transport(mode, runs = null, onProgress = null) {
+  function transport(mode, runs = null, onProgress = null, template = null) {
     return {
       async get(pid) { return (await read(mode, pid)).proc ?? null; },
       async apply(updates, { check, expected = null, signal = null }) {
@@ -327,6 +327,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         // process's input, a step of this kernel, a resize or a drive write (no topic-wide assumption).
         let all = expected ? updates.map(update => update.command === 'deliver' && update.input.arguments.pid === expected.pid
           ? { ...update, input: { ...update.input, arguments: { ...update.input.arguments, inputAfter: proc?.lastInput ?? null } } } : update) : updates;
+        // The shipping SDK forks a named checkpoint without changing its
+        // permissions. Restore the room policy only on the fresh child, in
+        // the very same operation used for preview and publication.
+        if (template && args.pid === template.pid && updates[0].command === 'fork' &&
+            !all.some(update => update.command === 'setPermissions')) {
+          all = [...all, {topic, command:'setPermissions', input:{command:'setPermissions',
+            arguments:{pid:args.childPid, permissions:template.permissions}}}];
+        }
         const positioned = all;
         // Interrupt aborts the run this device prepares: on a run lane a one-shot run stops at once,
         // and an aborted preview or write leaves nothing behind.
@@ -469,7 +477,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   function isCleanTemplateProc(proc, descriptorRef) {
     if (!record(proc) || proc.status !== 'waiting' || !['stdin', 'input'].includes(proc.waitReason)) return false;
     if (typeof proc.descriptorRef === 'string' && proc.descriptorRef !== descriptorRef) return false;
-    if (proc.lastInput !== undefined && proc.lastInput !== null) return false;
+    if (proc.lastInput != null || proc.inbox?.length) return false;
     const frames = parseKernelFrames(proc.stdout ?? proc.stdoutDelta);
     return frames.length > 0 && frames.at(-1)?.type === 'ready' && !frames.some(f => f.type === 'execute_reply' || f.type === 'refused');
   }
@@ -542,7 +550,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       void pushStatus(mode, targetPid);
     }
   };
-  kernelFor.warmTemplate = (mode = 'shared') => warmSharedTemplate(mode);
+  const warming = new Map();
+  kernelFor.warmTemplate = (mode = 'shared') => {
+    const key = mode + ':' + programs()?.[KERNEL_PROGRAM]?.descriptorRef;
+    if (!warming.has(key)) {
+      warming.set(key, warmSharedTemplate(mode).finally(() => warming.delete(key)));
+    }
+    return warming.get(key);
+  };
   kernelFor.templatePidFor = templatePidForKernel;
   return kernelFor;
 
@@ -609,11 +624,20 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const runs = [];
       const granted = mode === 'shared' ? await permissions() : undefined;
       const tplPid = mode === 'shared' ? templatePidForKernel(program.descriptorRef) : null;
+      const template = named === null && tplPid && request.op === 'execute' ? {
+        pid: tplPid, permissions: granted ?? {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'},
+      } : null;
+      const session = (window, newId) => createKernelSession({
+        transport: transport(mode, runs, progress, template), window, descriptorRef: program.descriptorRef, topic,
+        ...(mode === 'shared' && { permissions: granted }),
+        ...(template && { templatePid: template.pid }),
+        ...(newId && { newId }),
+      });
+      const kernelSession = session(win.id);
       let effectiveNamed = named;
-      // Universal O(1) template reuse: even against older @chronolog/wasm-os builds without native
-      // templatePid support, if a clean shared template already exists and this notebook has no kernel
-      // yet, route through decideKernelRun's O(1) CoW fork path directly (0 CPython boot fuel).
-      if (effectiveNamed === null && tplPid) {
+      // The new SDK checks the template and reseeds each fork. Older SDKs
+      // need a named checkpoint to perform the same copy-on-write fork.
+      if (template && typeof kernelSession.warmTemplate !== 'function') {
         const tplProc = (await read(mode, tplPid)).proc ?? null;
         if (isCleanTemplateProc(tplProc, program.descriptorRef)) {
           const readyFrame = parseKernelFrames(tplProc.stdout ?? tplProc.stdoutDelta).find(f => f.type === 'ready');
@@ -626,12 +650,6 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           };
         }
       }
-      const session = (window, newId) => createKernelSession({
-        transport: transport(mode, runs, progress), window, descriptorRef: program.descriptorRef, topic,
-        ...(mode === 'shared' && { permissions: granted }),
-        ...(tplPid && { templatePid: tplPid }),
-        ...(newId && { newId }),
-      });
       if (request.op === 'execute-as-of') {
         // A fork of the kernel as it was then, in a window of its own: the present kernel and
         // the notebook's record stay as they are.
@@ -663,7 +681,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       }
       let result;
       try {
-        result = await session(win.id).execute({
+        result = await kernelSession.execute({
           named: effectiveNamed, cell, source, intent, signal, onProgress: progress,
           ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
           ...(stream === true && { stream: true }),
@@ -676,7 +694,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       }
       const ran = runs.at(-1);
       return {
-        kernel: result.kernel, reply: await stored(mode, result.reply), decision: result.decision, requeued: result.requeued,
+        kernel: result.kernel, reply: await stored(mode, result.reply), decision: result.decision === 'spawn' && result.kernel?.forkedFromTemplate ? 'fork' : result.decision, requeued: result.requeued,
         ...(result.fetches && { fetches: result.fetches }),
         ...(ran && { run: { by: (await who(mode)) ?? 'someone', at: ran.at, operationId: ran.operationId } }),
       };

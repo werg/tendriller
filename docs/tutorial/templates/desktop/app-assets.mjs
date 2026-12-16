@@ -79,3 +79,39 @@ export async function builtin(id = 'fifteen', report = () => {}) {
   try { return await job.promise; }
   finally { job.listeners.delete(report); }
 }
+
+// A link explicitly requests one app. Overlap its static data with opening
+// the replica. Permissions, the shared window and seats still wait for it.
+export async function warmLinkedApp(link) {
+  if (link?.kind !== 'app') return;
+  const spec = catalog.find(item => item.id === link.id);
+  if (!spec) return;
+  if (spec.runtime === 'fixed') await Promise.all([builtin(spec.id), simulationData(spec)]);
+  else await builtin(spec.id);
+}
+
+// Keep only the most recent simulation payload across window mounts and
+// recordings. Each window must match its own manifest before using it.
+let recent;
+export async function simulationData(app, report = () => {}) {
+  let job = recent;
+  if (!job || job.id !== app.id || job.parts !== app.parts) {
+    job = {id:app.id, parts:app.parts, listeners:new Set()};
+    recent = job;
+    job.promise = unpackAsset(app.id, app.parts, text => {
+      for (const listener of job.listeners) listener(text);
+    }).catch(error => {
+      if (recent === job) recent = null;
+      throw error;
+    });
+  }
+  job.listeners.add(report);
+  try {
+    const data = await job.promise;
+    if (app.digest != null && data.digest !== app.digest) {
+      if (recent === job) recent = null;
+      throw Error('Application data changed');
+    }
+    return data;
+  } finally { job.listeners.delete(report); }
+}

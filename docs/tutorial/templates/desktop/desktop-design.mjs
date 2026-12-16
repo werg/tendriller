@@ -221,11 +221,16 @@ ${TONES.map(t => `.os-badge[data-tone=${t}] { color: var(--os-${t}); background:
 .os-toasts { position: fixed; z-index: var(--os-z-toast); left: 50%; bottom: calc(var(--tb-h, 0px) + 12px); transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; gap: var(--os-space-2); pointer-events: none; width: min(26rem, calc(100vw - 24px)); }
 .os-toast { pointer-events: auto; display: flex; align-items: center; gap: var(--os-space-3); width: 100%; padding: 10px 12px 10px 14px;
-  border-radius: var(--os-r-md); background: var(--os-ink); color: var(--os-surface); box-shadow: var(--os-shadow-lg);
+  border: 1px solid var(--os-line-strong); border-radius: var(--os-r-md); background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-lg);
   font: var(--os-weight-medium) var(--os-text-sm)/1.4 var(--os-font-sans); animation: os-toast-in var(--os-motion-base) var(--os-motion-ease); }
 .os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger-soft); }
+.os-join { position: fixed; z-index: var(--os-z-toast); right: 18px; bottom: calc(var(--tb-h, 60px) + 16px);
+  display: flex; align-items: center; gap: 8px; max-width: min(250px, 80vw); padding: 7px 12px; border-radius: 99px;
+  pointer-events: none; user-select: none; background: var(--os-surface); color: var(--os-ink); border: 1px solid var(--os-line);
+  font: 600 13px/1.35 var(--os-font-sans); box-shadow: var(--os-shadow-lg); overflow-wrap: anywhere; }
+.os-join::before { content: ""; flex: none; width: 7px; height: 7px; background: var(--os-accent); border-radius: 50%; }
 .os-toast span { flex: 1; min-width: 0; }
-.os-toast .os-btn { background: transparent; border-color: color-mix(in srgb, var(--os-surface) 40%, transparent); color: var(--os-surface); }
+.os-toast .os-btn { background: transparent; border-color: var(--os-line-strong); color: var(--os-ink); }
 .os-kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: var(--os-r-xs); border: 1px solid var(--os-line-strong); border-bottom-width: 2px;
   background: var(--os-surface-2); color: var(--os-ink); font: var(--os-weight-strong) var(--os-text-xs)/1.5 var(--os-font-sans); text-align: center; }
 .os-dialog:has(.os-keys) { width: min(34rem, calc(100vw - 32px)); }
@@ -382,6 +387,28 @@ export function announce(text, { assertive = false, doc = document } = {}) {
   // Clearing first makes a repeated message speak again.
   node.textContent = '';
   setTimeout(() => { node.textContent = String(text); }, 30);
+}
+
+// Only one ambient notice can be visible, even during a wave of reconnects.
+// Keep it out of the action stack and never add controls to the tab order.
+export function joinNotice(labels, doc = document) {
+  if (!labels.length) return;
+  const previous = doc.querySelector('.os-join');
+  const count = Number(previous?.dataset.count ?? 0) + labels.length;
+  previous?.remove();
+  const text = count === 1 ? (labels[0] || 'Someone') + ' joined' : count + ' people joined';
+  const chip = make(doc, 'div', 'os-join', text);
+  chip.dataset.count = String(count);
+  chip.setAttribute('aria-hidden', 'true');
+  doc.body.append(chip);
+  if (!reducedMotion(doc)) chip.animate([
+    { opacity:0, transform:'translate(0, 6px)' },
+    { opacity:1, transform:'translate(-2px, -6px)', offset:0.1 },
+    { opacity:1, transform:'translate(-7px, -32px)', offset:0.68 },
+    { opacity:0, transform:'translate(-2px, -72px)' },
+  ], { duration:2600, fill:'forwards' });
+  setTimeout(() => { if (chip.isConnected) announce(text, { doc }); }, 300);
+  setTimeout(() => chip.remove(), 2600);
 }
 
 /**

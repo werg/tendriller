@@ -4,13 +4,13 @@ import {
   createLiveLink, decodeRuns, encodeRuns, foldSegments, simulationLedger, simulationProfile,
 } from '@tendriller/kit/helpers/simulation-runtime';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
-import { unpackAsset } from './app-assets.mjs';
+import { unpackAsset, simulationData } from './app-assets.mjs';
 import { desktopLinkPath } from './desktop-links.mjs';
 import { showInvite } from './invite.mjs';
 import { onSeatOffer, takeSeatOffer } from './seat-invites.mjs';
 import {
   LIFE_SPEEDS, LIFE_STAMPS, WATCHER_COLOUR, clockHeld, lifeActivity, lobbyView, matchStarted, netStats, seatChanges,
-  seatColour, stampCells, stampInput, touchVector,
+  seatColour, stampCells, stampInput, touchVector, quickPlaySeat, sampledKeys, needsStep,
 } from './sim-lobby.mjs';
 import { decodePoint, encode, fingerprint } from './app-saves.mjs';
 import { readChunks, writeChunked } from './shared-points.mjs';
@@ -69,18 +69,18 @@ function paint(canvas, frame) {
 // registered with the Desktop's shortcuts (desktop-keys.mjs) for the focused view, so its help
 // lists them; a key's repeats and its release still reach the view itself.
 function keyControls(canvas, app, register) {
-  const pressed = new Set();
+  const pressed = sampledKeys();
   let touch = { stick: [0, 0], held: [] };
   const keys = new Set((app.keys ?? []).flatMap(([, , a, b]) => [...a, ...b]));
   const index = new Map(app.fields.map(([name], i) => [name, i]));
   const clear = () => pressed.clear();
-  canvas.onkeydown = e => { if (keys.has(e.code)) { e.preventDefault(); pressed.add(e.code); } };
+  canvas.onkeydown = e => { if (keys.has(e.code)) { e.preventDefault(); pressed.down(e.code); } };
   for (const [field, , negative, positive, negativeLabel, positiveLabel] of app.keys ?? []) {
     for (const [codes, label, side] of [[negative, negativeLabel, 'minus'], [positive, positiveLabel, 'plus']]) {
-      if (codes.length) register({ id: field + '.' + side, keys: codes, label: label ?? field, run: e => pressed.add(e.code) });
+      if (codes.length) register({ id: field + '.' + side, keys: codes, label: label ?? field, run: e => pressed.down(e.code) });
     }
   }
-  canvas.onkeyup = e => { if (pressed.delete(e.code)) e.preventDefault(); };
+  canvas.onkeyup = e => { if (pressed.up(e.code)) e.preventDefault(); };
   canvas.onblur = clear;
   window.addEventListener('blur', clear);
   document.addEventListener('visibilitychange', clear);
@@ -89,6 +89,7 @@ function keyControls(canvas, app, register) {
       const vector = app.fields.map(() => 0);
       for (const [field, scale, negative, positive] of app.keys ?? [])
         vector[index.get(field)] = scale * (Number(positive.some(k => pressed.has(k))) - Number(negative.some(k => pressed.has(k))));
+      pressed.sampled();
       if (!app.touch) return vector;
       const extra = touchVector(app.fields, app.touch, touch);
       return vector.map((v, i) => Math.max(app.fields[i][1], Math.min(app.fields[i][2], v + extra[i])));
@@ -427,10 +428,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // What has arrived of the app's data, out of its size (download-progress.mjs), while a match loads
   let loadingReport = null;
   async function data() {
-    asset ??= unpackAsset(app.id, app.parts, text => loadingReport?.(text)).then(a => {
-      if (a.digest !== app.digest) throw Error('Application data changed');
-      return a;
-    });
+    asset ??= simulationData(app, text => loadingReport?.(text));
     asset.catch(() => { asset = null; });
     return (await asset).bytes;
   }
@@ -489,12 +487,68 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id: current.id, ...(slot != null && { seat: slot }) }), { branch, defaultPath: '/' });
     return url.href;
   }
+  // Joining a specific seat from Players keeps the coordinated ready-up flow.
+  // Play now combines a free seat with the existing local Start now choice.
+  const quick = button('Play now', { variant: 'primary' });
+  let joining = false, focusOnBoot = false;
+  const players = button('Players', { size: 'sm' });
+  const options = button('More', { size: 'sm' });
+  const extra = document.createElement('div');
+  extra.className = 'sim-bar sim-extra';
+  function panel(toggle, area, open) {
+    area.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+  if (gated) {
+    root.classList.add('sim-compact');
+    const bar = el('.sim-bar'), seats = el('.sim-lobby');
+    bar.append(btn('start'));
+    bar.querySelector('strong').hidden = true;
+    bar.prepend(quick);
+    extra.append(btn('verify'), el('.sim-net'));
+    bar.after(extra);
+    bar.append(players, options);
+    panel(players, seats, offered !== null);
+    panel(options, extra, false);
+    players.onclick = () => panel(players, seats, seats.hidden);
+    options.onclick = () => panel(options, extra, extra.hidden);
+    quick.onclick = async () => {
+      const slot = quickPlaySeat(lobby(), offered);
+      if (joining || slot < 0) return;
+      joining = joined = startOverride = focusOnBoot = true;
+      renderLobby();
+      try {
+        await setSeat({ id: current.id, slot, client: tabId, join: true, epoch: current.epoch });
+      } catch (e) {
+        joined = startOverride = focusOnBoot = false;
+        report(e);
+      } finally {
+        joining = false;
+        renderLobby();
+      }
+    };
+  }
   function renderLobby() {
     refreshLabels();
     const view = lobby();
+    if (gated) {
+      const slot = quickPlaySeat(view, offered);
+      const watching = view.role === 'spectator';
+      const waiting = !watching && !view.started && !view.allReady && !startOverride;
+      quick.hidden = !joining && slot < 0;
+      quick.disabled = joining;
+      const previous = view.cards[slot]?.action === 'reclaim';
+      quick.textContent = joining ? 'Joining…' : previous ? 'Resume P' + (slot + 1) : 'Play now';
+      if (offered !== null && !offerFocused) panel(players, el('.sim-lobby'), true);
+      btn('touch').hidden = !app.touch || watching;
+      el('.sim-help span').textContent = watching
+        ? previous ? 'Resume here to move control from your other tab.' : slot >= 0 ? 'Choose Play now to join immediately, or Players to pick a seat.' : view.headline
+        : waiting ? 'Start now to play immediately, or mark yourself ready to wait for friends.'
+        : 'Click the view for controls · ' + app.help;
+    }
     root.dataset.role = view.role;
     root.dataset.started = String(view.started);
-    el('.sim-role').replaceChildren(badge(view.headline, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
+    el('.sim-role').replaceChildren(badge(startOverride && view.seat >= 0 ? 'Playing as P' + (view.seat + 1) : view.headline, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
     el('.sim-watching').hidden = view.role !== 'spectator' || canvas.hidden;
     el('.sim-seats').replaceChildren(...view.cards.map(card => {
       const li = document.createElement('li');
@@ -514,10 +568,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       const b = button(card.button, { size: 'sm', variant: card.action === 'leave' ? 'secondary' : 'primary',
         disabled: card.disabled, title: card.title || undefined });
       b.dataset.seat = String(card.slot);
+      if (joining) b.disabled = true;
       b.onclick = async () => {
         b.disabled = true;
         try {
           joined = card.action !== 'leave';
+          startOverride = false;
           await setSeat({ id: current.id, slot: card.slot, client: tabId, join: joined, epoch: current.epoch });
         } catch (e) { report(e); renderLobby(); }
       };
@@ -556,7 +612,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     // Ready and Start now, before a gated match has begun
     const ready = btn('ready'), start = btn('start');
     const mineReady = view.seat >= 0 && view.cards[view.seat].ready;
-    ready.hidden = !gated || view.seat < 0 || view.started;
+    ready.hidden = !gated || view.seat < 0 || view.started || startOverride;
     ready.textContent = mineReady ? 'Not ready' : "I'm ready";
     ready.setAttribute('aria-pressed', String(mineReady));
     ready.onclick = async () => {
@@ -564,7 +620,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       try { await setSeat({ id: current.id, slot: view.seat, ready: !mineReady }); } catch (e) { report(e); } finally { ready.disabled = false; }
     };
     start.hidden = ready.hidden || view.allReady || startOverride;
-    start.onclick = () => { startOverride = true; renderLobby(); };
+    start.onclick = () => { startOverride = true; renderLobby(); canvas.focus({ preventScroll: true }); };
     showTouch();
   }
 
@@ -654,13 +710,19 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     let committed = seat >= 0 ? Math.floor((committedEnd + profile.delay) / S) : Infinity, lastMark = 0;
     let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false;
     canvas.dataset.input = seat >= 0 ? 'on' : 'off';
+    if (focusOnBoot && seat >= 0) {
+      focusOnBoot = false;
+      if (root.contains(document.activeElement) || document.activeElement === document.body)
+        canvas.focus({ preventScroll: true });
+    }
     live.update = w => {
       const sim = w.sim;
       // Queued after anything not yet sent (the boot's tape); a later copy of a segment wins
-      pendingDurable = { sealed: sim.sealed * S, segments: [...(pendingDurable?.segments ?? []), ...foldSegments(sim)] };
+      const segments = foldSegments(sim);
+      pendingDurable = { sealed: sim.sealed * S, segments: [...(pendingDurable?.segments ?? []), ...segments] };
       vacant = w.seats.flatMap((s, i) => s ? [] : [i]);
       lastSnapTick = Math.max(lastSnapTick, sim.snaps.at(-1)?.tick ?? 0);
-      addDurable(foldSegments(sim));
+      addDurable(segments);
     };
     // The connection readout: honest numbers from the live link and the engine's corrections
     const rollbacks = [];
@@ -764,8 +826,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           if (activity?.add(sampledNow)) renderFeed();
         }
         sampled = target;
-        const step = await worker.call('step', { live: queue.splice(0), durable: pendingDurable, vacant, target });
-        pendingDurable = null;
+        // No tick, input, correction or connection readout due. Avoid a worker round trip.
+        if (!needsStep(target, lastTarget, queue.length, pendingDurable, performance.now() - netAt)) return;
+        // A log update can arrive while the worker is busy. Keep it for the next step.
+        const submitted = pendingDurable;
+        const step = await worker.call('step', { live: queue.splice(0), durable: submitted, vacant, target });
+        if (pendingDurable === submitted) pendingDurable = null;
         if (!valid()) return;
         if (step.lost) { void play(); return; }
         lastTarget = step.tick;
@@ -909,7 +975,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt,
     people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });
-  el('.sim-bar').append(recordings.list);
+  (gated ? extra : el('.sim-bar')).append(recordings.list);
   btn('takeover').after(recordings.save);
 
   // Verify: rebuild from the snapshot before the newest one (or the match's base) to the sealed

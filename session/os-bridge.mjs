@@ -116,16 +116,21 @@ export function createOsBridge(session, {
     }
   };
 
+  // A single lookup can stay in the worker. A bound route can shadow
+  // a topic name, in which case only the pinned view reads that topic.
+  const canQueryTopic = name => typeof session.query === 'function' && !Object.hasOwn(session.definition?.queries ?? {}, name);
+  const singleQuery = (name, input) => canQueryTopic(name) ? session.query(name, input) : queryWithView(name, input);
+
   const acceptedWrite = done => {
     if (done?.outcome !== 'accepted') throw Error('vfs_write_rejected:' + (done?.rejectionCode ?? done?.outcome ?? 'unknown'));
     return done;
   };
-  const guard = ({expectedVersion, expectedPageRoot}) => {
+  const guard = ({expectedVersion, expectedPageRoot, expectedOpId}) => {
     if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw Error('vfs:invalid_version');
-    return {expectedVersion, onConflict:'reject', ...(expectedPageRoot === undefined ? {} : {expectedPageRoot})};
+    return {expectedVersion, ...(expectedOpId === undefined ? {} : {expectedOpId}), onConflict:'reject', ...(expectedPageRoot === undefined ? {} : {expectedPageRoot})};
   };
   const revision = entry => guard(entry === null ? {expectedVersion:0} :
-    {expectedVersion:entry.version, expectedPageRoot:entry.pageRoot});
+    {expectedVersion:entry.version, expectedPageRoot:entry.pageRoot, expectedOpId:entry.opId});
 
   const ensureParentDirs = async vfsPaths => {
     const list = Array.isArray(vfsPaths) ? vfsPaths : [vfsPaths];
@@ -289,14 +294,29 @@ export function createOsBridge(session, {
 
   const file = rawPath => {
     const path = normalizeVfsPath(rawPath);
-    const stat = () => queryWithView(vfsTopic, {query:'stat', arguments:{path}});
-    const read = async encoding => {
+    const stat = () => singleQuery(vfsTopic, {query:'stat', arguments:{path}});
+    const read = async (encoding, snapshot = false) => {
+      const range = {query:'readRange', arguments:{path,encoding}};
+      const readable = res => typeof res?.text === 'string' || (encoding === 'base64' && typeof res?.base64 === 'string');
+      if (!snapshot && canQueryTopic(vfsTopic)) {
+        const result = await session.query(vfsTopic, range);
+        if (readable(result)) return result;
+        // A null range can also mean unreadable content. Recheck both
+        // range and existence at one cut before reporting absence.
+        if (result !== null) throw Error('vfs:unreadable_file:' + path);
+      }
       const view = await session.readView();
       try {
-        const res = await view.query(vfsTopic, {query:'readRange', arguments:{path,encoding}});
+        const res = await view.query(vfsTopic, range);
         if (res === null && await view.query(vfsTopic, {query:'stat', arguments:{path}}) === null) return null;
-        if (typeof res?.text !== 'string' && !(encoding === 'base64' && typeof res?.base64 === 'string'))
+        if (!readable(res))
           throw Error('vfs:unreadable_file:' + path);
+        // readRange omits the writing operation. Use this same read view
+        // so a delete and recreate cannot silently change the snapshot.
+        if (snapshot) {
+          const metadata = await view.query(vfsTopic, {query:'stat', arguments:{path}});
+          return {...res, opId:metadata?.opId};
+        }
         return res;
       } finally { view.release?.(); }
     };
@@ -311,7 +331,7 @@ export function createOsBridge(session, {
     return {
       path, stat,
       async readSnapshot() {
-        const entry = await read('utf8');
+        const entry = await read('utf8', true);
         return {text:entry?.text ?? null, ...revision(entry)};
       },
       async readText() { return (await read('utf8'))?.text ?? null; },
@@ -327,7 +347,10 @@ export function createOsBridge(session, {
         return write({base64:bytesToBase64(new Uint8Array(bytes)),mediaType:options.mediaType ?? 'application/octet-stream'}, options);
       },
       async remove(options = {}) {
-        const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path}});
+        const check = options.expectedVersion === undefined ? revision(await stat()) : guard(options);
+        const {expectedVersion:version, expectedPageRoot:pageRoot, expectedOpId:opId} = check;
+        const expected = version === 0 ? null : {version, ...(pageRoot != null && {pageRoot}), ...(opId != null && {opId})};
+        const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path, basedOnReads:{[path]:expected}}});
         return acceptedWrite(await op.materialized());
       },
     };
@@ -485,8 +508,14 @@ export function createOsBridge(session, {
       try {
         done = await op.materialized();
         if (done.outcome === 'accepted') {
-          matched = await queryWithView(topic, {query:'result', operationId});
-          if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== operationId)
+          // A single lookup by operation ID needs no pinned multi-topic snapshot.
+          // Remote readView.open copies every topic's state from the worker into the tab.
+          // Native owners scope writes by attachment. Only the receipt uses
+          // this ID. Keep the caller's ID for submission and retries.
+          const receiptId = session.scopeOperationId?.(operationId) ?? operationId;
+          const lookup = { query: 'result', operationId: receiptId };
+          matched = await singleQuery(topic, lookup);
+          if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== receiptId)
             throw Error('Committed OS result no longer retained.');
         }
       } catch (cause) {

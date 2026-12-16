@@ -4,14 +4,17 @@
  *
  * Bridges `chronolog-virtual-http/v1` requests emitted by deterministic POSIX processes (such as
  * `pi.rs`) to:
- *  1. `webgpu`: Local in-browser WebGPU inference running `onnx-community/LFM3-1.7B-ONNX` (`q4f16`)
+ *  1. `webgpu`: Local in-browser GPU inference running `onnx-community/LFM3-1.7B-ONNX` (`q4f16`)
  *     via `@huggingface/transformers` inside a dedicated module Web Worker (zero backend compute!).
- *  2. `endpoint`: Any user-configured OpenAI-compatible URL (Ollama `http://127.0.0.1:11434/v1`,
+ *  2. `cpu`: Liquid AI Q4_K_M GGUF via llama.cpp WebAssembly (wllama).
+ *  3. `endpoint`: Any user-configured OpenAI-compatible URL (Ollama `http://127.0.0.1:11434/v1`,
  *     LM Studio, OpenRouter, OpenAI) using credentials that stay strictly private in the user's tab.
- * Without WebGPU or a configured endpoint there is no model: requests fail with a clear error.
+ * A missing GPU never routes prompts to a network provider.
  */
 
 const DEFAULT_HF_MODEL = 'onnx-community/LFM3-1.7B-ONNX';
+const CPU_MODEL = 'https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf';
+const WLLAMA_CDN = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm';
 const TRANSFORMERS_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 const MAX_RESPONSE_BYTES = 32 * 1024;
 
@@ -35,7 +38,7 @@ async function endpointText(response) {
   } finally { reader.releaseLock(); }
 }
 
-const WEBGPU_WORKER_SOURCE = `
+const LOCAL_WORKER_SOURCE = `
 let generator = null;
 let loadedModel = null;
 
@@ -107,9 +110,34 @@ function parseLfmToolCalls(rawText) {
   return calls;
 }
 
-async function ensureModel(modelId) {
+// The ONNX export uses GatherBlockQuantized, unavailable in ORT's WASM build.
+// Keep llama.cpp and the GPU runtime lazy and mutually exclusive per worker.
+async function loadCpu() {
+  self.postMessage({ type: 'status', phase: 'loading', detail: 'Loading LFM3 on CPU · 1.1 GB on first use' });
+  const { Wllama } = await import(${JSON.stringify(WLLAMA_CDN + '/index.min.js')});
+  const llama = new Wllama({ default: ${JSON.stringify(WLLAMA_CDN + '/wasm/wllama.wasm')} });
+  let last = -1;
+  await llama.loadModelFromUrl(${JSON.stringify(CPU_MODEL)}, {
+    n_ctx: 8192, n_gpu_layers: 0, n_parallel: 1, reasoning: false,
+    n_threads: self.crossOriginIsolated ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1,
+    progressCallback: ({ loaded, total }) => {
+      const progress = total ? Math.floor(100 * loaded / total) : null;
+      if (last === progress) return;
+      last = progress;
+      self.postMessage({ type: 'progress', file: 'LFM3 CPU', progress });
+    },
+  });
+  return llama;
+}
+
+async function ensureModel(modelId, mode) {
   if (generator && loadedModel === modelId) return generator;
-  self.postMessage({ type: 'status', phase: 'loading', detail: 'Importing Transformers.js WebGPU runtime…' });
+  if (mode === 'cpu') {
+    generator = await loadCpu();
+    loadedModel = modelId;
+    return generator;
+  }
+  self.postMessage({ type: 'status', phase: 'loading', detail: 'Importing Transformers.js runtime…' });
   const tf = await import(${JSON.stringify(TRANSFORMERS_CDN)});
   if (tf.env) {
     tf.env.allowLocalModels = false;
@@ -129,7 +157,6 @@ async function ensureModel(modelId) {
     },
   });
   loadedModel = modelId;
-  self.postMessage({ type: 'status', phase: 'ready', detail: modelId + ' ready on WebGPU' });
   return generator;
 }
 
@@ -137,7 +164,7 @@ self.onmessage = async ev => {
   const msg = ev.data || {};
   if (msg.type === 'preload') {
     try {
-      await ensureModel(msg.modelId || ${JSON.stringify(DEFAULT_HF_MODEL)});
+      await ensureModel(msg.modelId || ${JSON.stringify(DEFAULT_HF_MODEL)}, msg.mode);
       self.postMessage({ type: 'preloaded', id: msg.id });
     } catch (err) {
       self.postMessage({ type: 'error', id: msg.id, error: err?.message ?? String(err) });
@@ -146,17 +173,33 @@ self.onmessage = async ev => {
   }
   if (msg.type === 'chat') {
     try {
-      const pipe = await ensureModel(msg.modelId || ${JSON.stringify(DEFAULT_HF_MODEL)});
-      const tf = await import(${JSON.stringify(TRANSFORMERS_CDN)});
+      const pipe = await ensureModel(msg.modelId || ${JSON.stringify(DEFAULT_HF_MODEL)}, msg.mode);
       const body = msg.body || {};
       const messages = Array.isArray(body.messages) ? body.messages : [];
       const tools = Array.isArray(body.tools) ? body.tools : [];
 
+      if (msg.mode === 'cpu') {
+        self.postMessage({ type: 'status', phase: 'busy', detail: 'Generating with LFM3 on CPU…' });
+        const response = await pipe.createChatCompletion({
+          messages, ...(tools.length ? { tools } : {}),
+          temperature: typeof body.temperature === 'number' ? body.temperature : 0.2,
+          max_tokens: Math.min(512, Number(body.max_tokens) || 384),
+          chat_template_kwargs: { enable_thinking: false },
+          stream: false,
+        });
+        // Keep local timings and backend diagnostics out of shared receipts.
+        self.postMessage({ type: 'result', id: msg.id, response: {
+          id: 'chatcmpl-' + msg.id, object: 'chat.completion', model: 'lfm3-1.7b', choices: response.choices,
+        } });
+        return;
+      }
+      const tf = await import(${JSON.stringify(TRANSFORMERS_CDN)});
       let promptInput = messages;
       try {
         if (typeof pipe.tokenizer?.apply_chat_template === 'function') {
           promptInput = pipe.tokenizer.apply_chat_template(messages, {
             ...(tools.length ? { tools } : {}),
+            enable_thinking: false,
             tokenize: false,
             add_generation_prompt: true,
           });
@@ -230,9 +273,12 @@ export function createLocalLlmServer({
   onStatus = () => {},
   onToken = () => {},
 } = {}) {
-  const webgpuSupported = typeof navigator !== 'undefined' && Boolean(navigator.gpu);
+  let webgpuSupported = typeof globalThis.navigator?.gpu?.requestAdapter === 'function';
+  const label = () => config.mode === 'cpu' ? 'CPU' : 'WebGPU';
+  const hint = () => label() + ' · First download 1.1 GB';
+  const displayName = () => config.mode === 'cpu' ? 'LFM3-1.7B' : config.hfModelId;
   const config = {
-    mode: webgpuSupported ? 'webgpu' : 'endpoint',
+    mode: webgpuSupported ? 'webgpu' : 'cpu',
     hfModelId: DEFAULT_HF_MODEL,
     baseUrl: 'http://127.0.0.1:11434/v1',
     apiKey: '',
@@ -242,7 +288,7 @@ export function createLocalLlmServer({
     mode: config.mode,
     webgpuSupported,
     phase: 'idle', // idle | loading | ready | busy | error
-    detail: webgpuSupported ? 'Downloads on first prompt' : 'No WebGPU here: set an OpenAI-compatible URL',
+    detail: hint(),
     progress: null,
   };
 
@@ -255,9 +301,30 @@ export function createLocalLlmServer({
     onStatus(status);
   };
 
-  const ensureWorker = () => {
+  function releaseWorker() {
+    worker?.terminate();
+    worker = null;
+    if (workerUrl) { URL.revokeObjectURL(workerUrl); workerUrl = null; }
+  }
+
+  let checkedGpu = false;
+  let closed = false;
+  const localWorker = async () => {
+    if (config.mode === 'webgpu' && !checkedGpu) {
+      let adapter;
+      try { adapter = await globalThis.navigator?.gpu?.requestAdapter(); } catch {}
+      webgpuSupported = Boolean(adapter?.features?.has('shader-f16'));
+      checkedGpu = true;
+      if (!webgpuSupported && config.mode === 'webgpu') {
+        config.mode = 'cpu';
+        emitStatus({ phase: 'loading', detail: hint() });
+      }
+    }
+    if (closed) throw Error('LLM server closed');
+    if (!['webgpu','cpu'].includes(config.mode)) throw Error('Choose a local model.');
+
     if (worker) return worker;
-    const blob = new Blob([WEBGPU_WORKER_SOURCE], { type: 'text/javascript' });
+    const blob = new Blob([LOCAL_WORKER_SOURCE], { type: 'text/javascript' });
     workerUrl = URL.createObjectURL(blob);
     worker = new Worker(workerUrl, { type: 'module' });
     worker.onmessage = ev => {
@@ -275,7 +342,11 @@ export function createLocalLlmServer({
         onToken(msg.text, msg.id);
       } else if (msg.type === 'preloaded') {
         const p = pending.get(msg.id);
-        if (p) { pending.delete(msg.id); p.resolve(true); }
+        if (p) {
+          pending.delete(msg.id);
+          emitStatus({ phase: 'ready', detail: `${displayName()} ready on ${label()}` });
+          p.resolve(true);
+        }
       } else if (msg.type === 'result') {
         const p = pending.get(msg.id);
         if (p) { pending.delete(msg.id); p.resolve(msg.response); }
@@ -286,7 +357,8 @@ export function createLocalLlmServer({
       }
     };
     worker.onerror = err => {
-      const message = err?.message || 'WebGPU worker crashed';
+      releaseWorker();
+      const message = err?.message || 'Local model worker crashed';
       emitStatus({ phase: 'error', detail: message });
       for (const [id, p] of pending.entries()) {
         pending.delete(id);
@@ -296,16 +368,27 @@ export function createLocalLlmServer({
     return worker;
   };
 
+  let loading;
   const preload = () => {
-    if (config.mode !== 'webgpu') return Promise.resolve(true);
-    if (!webgpuSupported) return Promise.reject(new Error('WebGPU is not available in this browser'));
+    loading ??= load().finally(() => { loading = null; });
+    return loading;
+  };
+  const load = async () => {
+    if (config.mode === 'endpoint') return true;
+    emitStatus({ phase: 'loading', detail: hint() });
     const id = `preload-${crypto.randomUUID().slice(0, 8)}`;
-    const w = ensureWorker();
-    emitStatus({ phase: 'loading', detail: `Loading ${config.hfModelId} on WebGPU…` });
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      w.postMessage({ type: 'preload', id, modelId: config.hfModelId });
-    });
+    try {
+      const w = await localWorker();
+      await new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        w.postMessage({ type: 'preload', id, mode: config.mode, modelId: config.hfModelId });
+      });
+      return true;
+    } catch (error) {
+      pending.delete(id);
+      emitStatus({ phase: 'error', detail: error.message });
+      throw error;
+    }
   };
 
   const handleVirtualHttpRequest = async req => {
@@ -332,18 +415,19 @@ export function createLocalLlmServer({
         return { type: 'http_response', id, status: res.status, body: text };
       }
 
-      // Default: WebGPU LFM3-1.7B in private browser worker
-      if (config.mode !== 'webgpu') throw new Error(`Unknown model provider: ${config.mode}`);
-      if (!webgpuSupported) throw new Error('WebGPU is not available in this browser. Choose an Ollama / OpenAI URL.');
-      const w = ensureWorker();
-      emitStatus({ phase: 'busy', detail: `Generating with ${config.hfModelId} (WebGPU)…` });
+      // A prompt can arrive while the user-initiated download is still running.
+      if (loading) await loading;
+      emitStatus({ phase: 'busy', detail: 'Preparing local model…' });
+      const w = await localWorker();
+      emitStatus({ phase: 'busy', detail: `Generating with ${displayName()} (${label()})…` });
       const response = await new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        w.postMessage({ type: 'chat', id, modelId: config.hfModelId, body });
+        w.postMessage({ type: 'chat', id, mode: config.mode, modelId: config.hfModelId, body });
       });
-      emitStatus({ phase: 'ready', detail: `${config.hfModelId} ready on WebGPU` });
+      emitStatus({ phase: 'ready', detail: `${displayName()} ready on ${label()}` });
       return { type: 'http_response', id, status: 200, body: JSON.stringify(response) };
     } catch (err) {
+      pending.delete(id);
       const error = err?.message ?? String(err);
       emitStatus({ phase: 'error', detail: error });
       return { type: 'http_response', id, status: 500, body: '', error };
@@ -354,13 +438,12 @@ export function createLocalLlmServer({
     getStatus: () => status,
     getConfig: () => ({ ...config }),
     setConfig(patch) {
+      if (pending.size || ['loading', 'busy'].includes(status.phase)) throw Error('Wait for the current model request.');
+      if (patch?.mode === 'webgpu' && !webgpuSupported) patch = { ...patch, mode: 'cpu' };
+      if ((patch?.mode !== undefined && patch.mode !== config.mode)
+          || (patch?.hfModelId && patch.hfModelId !== config.hfModelId)) releaseWorker();
       Object.assign(config, patch ?? {});
-      emitStatus({
-        phase: status.phase,
-        detail: config.mode === 'endpoint'
-            ? `OpenAI endpoint: ${config.baseUrl}`
-            : (webgpuSupported ? `${config.hfModelId} (WebGPU)` : 'WebGPU unavailable in this browser'),
-      });
+      emitStatus({ phase: 'idle', progress: null, detail: config.mode === 'endpoint' ? 'Using configured endpoint' : hint() });
     },
     preload,
     handleVirtualHttpRequest,
@@ -369,9 +452,8 @@ export function createLocalLlmServer({
         pending.delete(id);
         p.reject(new Error('LLM server closed'));
       }
-      worker?.terminate();
-      worker = null;
-      if (workerUrl) { URL.revokeObjectURL(workerUrl); workerUrl = null; }
+      closed = true;
+      releaseWorker();
     },
   };
 }

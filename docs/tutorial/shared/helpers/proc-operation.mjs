@@ -5,7 +5,12 @@ export const procBasis = proc => ({
   step: proc?.step ?? null,
   checkpointRoot: proc?.checkpointRoot ?? null,
   stateRoot: proc?.stateRoot ?? null,
+  lastInput: proc?.lastInput ?? null,
 });
+
+// Only a draft anchored to the displayed process needs this condition.
+// Ordinary stream input stays appendable across other process activity.
+export const expectedProcess = ({stateRoot,incarnation}) => ({stateRoot,incarnation});
 
 export const sameProcBasis = (left, right) => Object.keys(left).every(key => left[key] === right[key]);
 const success = result => result?.outcome === 'accepted';
@@ -18,26 +23,95 @@ export function processNotSent(error) {
   return Object.assign(new Error(error?.message ?? 'Process input was not sent.', { cause: error }), { unsent: true });
 }
 
+const canonical = path => typeof path === 'string' && path.startsWith('/') && !/[\\\0]/.test(path) &&
+  path.slice(1).split('/').every(part => part && part !== '.' && part !== '..' && part.length <= 255);
+const guardedCommands = new Set(['writeFile', 'writeRange', 'truncate', 'append', 'mkdir', 'symlink', 'chmod', 'delete']);
+
+function fileGuard(entry) {
+  if (entry == null) return null;
+  const { version, opId, pageRoot } = entry;
+  if (!Number.isSafeInteger(version) || version < 1) throw processRefusal('vfs:stale_read');
+  return { version, ...(opId != null && { opId }), ...(pageRoot != null && { pageRoot }) };
+}
+
+// applyFrom consumes the process's actual writes and ignores its own basedOnReads.
+// Guard those paths (including missing files) in the same atomic operation.
+function guardSave(submission, commands, expected, { reads, vfsLastOpId }, supportsAssertReads) {
+  if (!expected || !reads) throw processRefusal('vfs:stale_read');
+  const basedOnReads = {};
+  let directory;
+  for (const { command, arguments: args } of commands) {
+    const paths = command === 'move' ? [args.from, args.to] : guardedCommands.has(command) ? [args.path] : [];
+    if (!paths.length) throw processRefusal('vfs:unsupported_draft_write');
+    for (let path of paths) {
+      if (!canonical(path) || (['delete', 'move'].includes(command) && expected[path]?.kind === 'dir')) {
+        throw processRefusal('vfs:unsupported_draft_write');
+      }
+      for (; path; path = path.slice(0, path.lastIndexOf('/'))) {
+        const entry = expected[path];
+        const guard = fileGuard(entry);
+        if (entry?.kind !== reads[path]?.kind || JSON.stringify(guard) !== JSON.stringify(fileGuard(reads[path]))) {
+          throw processRefusal('vfs:stale_read');
+        }
+        basedOnReads[path] = guard;
+        if (entry?.kind === 'dir') directory ??= path;
+      }
+    }
+  }
+  // Existing bindings return the identical state for mkdir of a directory.
+  // Its own non-null guard makes deletion a refusal, never a creation.
+  if (supportsAssertReads || directory) {
+    const command = supportsAssertReads ? 'assertReads' : 'mkdir';
+    const args = supportsAssertReads ? { basedOnReads } : { path: directory, basedOnReads };
+    return [{ topic: 'vfs', command, input: { command, arguments: args } }];
+  }
+  // Legacy mkdir rejects '/'. For paths without a named parent, fence only
+  // the short interval from the just-checked view to this write.
+  if (vfsLastOpId !== null && typeof vfsLastOpId !== 'string') throw processRefusal('vfs:stale_read');
+  submission.assumes.push({ topic: 'vfs', lastOpId: vfsLastOpId });
+  return [];
+}
+
 export async function planProcOperation({
   id, scope, pid, topic = 'procs', expected, updates, authorTimeMs,
-  ordered, read, simulate, dependsOn = [], effectFree = false,
+  ordered, read, simulate, dependsOn = [], effectFree = false, includePreview = false,
+  conditional = false, expectedReads, supportsAssertReads = false, supportsExpectedProcess = false,
 }) {
-  const { proc } = await read();
+  const snapshot = await read();
+  const { proc } = snapshot;
   const basis = procBasis(proc);
-  if (!proc || (ordered && !sameProcBasis(expected, basis))) {
+  if (!proc || ((ordered || conditional) && (!expected || !sameProcBasis(basis, expected)))) {
     throw processRefusal('proc:prompt_changed');
   }
-  // Typed input is an append to its process's input stream, ordered by the log: it assumes no
-  // topic's last write, so another tab's resize or step, another process's write or someone else
-  // typing into the same terminal never refuses it (Chronolog TerminalInput.tla, AppendsLand). Before,
-  // it assumed the procs and vfs topics, and the host refused input any unseen earlier procs write
-  // had moved, after this device had shown it. A step's execution claim still names the state it
-  // ran on: a moved state fails the claim, the input lands, and the next stepper derives it again.
+  // Plain input appends in log order (TerminalInput.tla, AppendsLand). A
+  // speculative answer belongs after this PID's last input. Later deliveries
+  // in the same atomic operation follow the first, not the original position.
+  if (conditional) {
+    if (!simulate || topic !== 'procs') throw processRefusal('proc:prompt_changed');
+    const first = updates.findIndex(u => u.command === 'deliver');
+    if (first < 0 && !supportsExpectedProcess && updates.some(u => u.command !== 'resize')) {
+      throw processRefusal('proc:prompt_changed');
+    }
+    updates = updates.map((u, i) => {
+      const args = u.input.arguments;
+      if (u.topic !== topic || args.pid !== pid || args.kind === 'http') throw processRefusal('proc:prompt_changed');
+      if (i !== first && !(i === 0 && supportsExpectedProcess)) return u;
+      const guarded = { ...args };
+      if (i === first) guarded.inputAfter = proc.lastInput ?? null;
+      if (i === 0 && supportsExpectedProcess) {
+        guarded.expectedProcess = expectedProcess(proc);
+      }
+      return { ...u, input: { ...u.input, arguments: guarded } };
+    });
+  }
   const submission = { updates, operationId: id, authorTimeMs, assumes: [] };
   if (effectFree && (!simulate || proc.httpRequest || proc.frame?.request)) throw processRefusal('proc:effect_boundary');
-  let projection = null;
+  let next = null;
   if (simulate) {
-    let preview = await simulate(submission);
+    // Limit replies from the sandbox worker. This option and the display
+    // frame are transient, outside the signed submission and retry journal.
+    const run = () => simulate(includePreview ? { ...submission, selectProcess: { topic, pid } } : submission);
+    let preview = await run();
     assertPreview(preview, updates.length);
     if(effectFree){
       const state=preview.states?.[topic], next=state?.procs?.[pid];
@@ -46,18 +120,24 @@ export async function planProcOperation({
     }
     if (preview.states?.[topic]?.driveOutput?.commands?.length) {
       const apply = { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } };
-      submission.updates = [...updates, apply];
-      preview = await simulate(submission);
+      const commands = preview.states[topic].driveOutput.commands;
+      const guards = conditional ? guardSave(submission, commands, expectedReads, snapshot, supportsAssertReads) : [];
+      submission.updates = [...updates, ...guards, apply];
+      preview = await run();
       assertPreview(preview, submission.updates.length);
+      if (conditional && JSON.stringify(commands) !== JSON.stringify(preview.states?.[topic]?.driveOutput?.commands)) {
+        throw processRefusal('vfs:stale_read');
+      }
     }
-    const next = preview.states?.[topic]?.procs?.[pid];
-    if (next) projection = procBasis(next);
+    next = preview.states?.[topic]?.procs?.[pid] ?? null;
   }
-  return operation({
+  const projection = next ? procBasis(next) : null;
+  const task = operation({
     id, scope, basis, dependsOn,
     writes: [...new Set(submission.updates.map(update => update.topic))],
     intent: { pid, ordered, projection, submission },
   });
+  return includePreview ? { task, preview: next } : task;
 }
 
 function assertPreview(result, count) {
@@ -281,7 +361,13 @@ function validSubmission(task) {
     submission.updates.every(({ topic, command, input }, index) => {
       if (input?.command !== command) return false;
       if (topic === 'vfs') {
-        return index === submission.updates.length - 1 && command === 'applyFrom' && input.arguments?.topic === 'procs';
+        if (command === 'applyFrom') return index === submission.updates.length - 1 && input.arguments?.topic === 'procs';
+        const { path, basedOnReads } = input.arguments ?? {};
+        if (index < 1 || index !== submission.updates.length - 2 || submission.updates.at(-1)?.command !== 'applyFrom' ||
+            !basedOnReads || !Object.keys(basedOnReads).length || !Object.keys(basedOnReads).every(canonical)) return false;
+        if (command === 'assertReads') return true;
+        return command === 'mkdir' && canonical(path) && Object.hasOwn(basedOnReads, path) &&
+          Number.isSafeInteger(basedOnReads[path]?.version) && basedOnReads[path].version > 0;
       }
       return topic === 'procs' && input.arguments?.pid === pid && ['deliver', 'resize', 'signal'].includes(command);
     });
@@ -320,3 +406,7 @@ export async function submitProcessWindow(session, proc, window, operationId) {
   }
   return result;
 }
+
+// A newer template can run against an older installed kit. Never let a
+// planner that ignores the conditional option sign a staged interaction.
+planProcOperation.supportsConditional = true;

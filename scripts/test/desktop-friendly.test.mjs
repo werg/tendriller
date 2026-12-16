@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
+  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, jobFailure, procFailureReason, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
 } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 import { createOfflineGrace } from '../../docs/tutorial/templates/desktop/offline-grace.mjs';
 
@@ -119,4 +119,25 @@ test('cold content shows the bytes that really arrived, and nothing when none di
   assert.equal(formatBytes(512), '512 B');
   assert.equal(await receivedSince(() => { throw new Error('no worker'); })(), null);
   assert.equal(await receivedSince(() => undefined)(), null);
+});
+
+test('job startup explains a nested WASI failure and preserves its original code', () => {
+  const code = 'proc:wasi:run_failed';
+  assert.equal(friendlyError(code).kind, 'internal');
+  assert.equal(friendlyError(code).code, code);
+  const rollback = { outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' };
+  const failed = { outcome: 'rejected', reason: code };
+  assert.equal(procFailureReason([rollback, failed]), code);
+  assert.equal(procFailureReason([rollback]), rollback.reason);
+  assert.equal(procFailureReason([]), 'local_proc_refused');
+  const error = jobFailure(code);
+  assert.equal(error.code, code);
+  assert.match(error.message, /program stopped.*\nproc:wasi:run_failed/u);
+  assert.equal(jobFailure('odd').message, 'odd');
+});
+
+test('seat conflicts explain a recovery instead of a generic window failure', () => {
+  assert.match(friendlyError('wm:already_seated').next, /Resume/);
+  assert.match(friendlyError('wm:seat_changed').next, /Players/);
+  assert.match(friendlyError('wm:seat_taken').title, /seat/);
 });

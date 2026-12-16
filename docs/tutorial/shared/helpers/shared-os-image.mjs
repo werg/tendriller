@@ -55,15 +55,19 @@ export const SHARED_IMAGE_WAIT_MS = 5 * 60_000;
  * should pin its image in the page as before: no host, an older wasm-os or host, or an image the
  * host's release does not admit.
  */
-export async function sharedOsImage(app, os, host, { exceptions, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
+export async function sharedOsImage(app, os, host, { exceptions, preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
   if (host === null || typeof os.osImageRoot !== 'function') return null;
   const list = async () => (await host.request('/shared-images')).images;
   let images;
   try { images = await list(); } catch { return null; }
   if (!Array.isArray(images)) return null;
   let local = null;
-  try { local = await os.osImageRoot(app.cas, { exceptions }); }
-  catch (error) { if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
+  // A managed local fixture already filled its own release's image. Ancestor
+  // node_modules must not cause another image to be installed in the page.
+  if (!preferHost) {
+    try { local = await os.osImageRoot(app.cas, { exceptions }); }
+    catch (error) { if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
+  }
   if (local !== null) {
     const entry = images.find(image => `cas:sha256-${image.root}` === local.ref);
     if (entry === undefined) return null;

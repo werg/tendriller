@@ -90,6 +90,8 @@ test('a write refused as it folds is told in the OS\'s words without following i
 });
 
 test('a write names its window, or its commands; an unknown code still reads in plain words', () => {
+  assert.equal(describeWrite({ updates: [{ topic: 'os/desktop', command: 'exec' },
+    update('procs', 'applyFrom', {}), update('wm', 'openWindow', { title: 'Terminal' })] }), 'Start program');
   assert.equal(describeWrite({ updates: [update('wm', 'openWindow', { title: 'Chess' })] }), 'Open “Chess”');
   assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Change (closeWindow)');
   assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: 'wm:something_new' });

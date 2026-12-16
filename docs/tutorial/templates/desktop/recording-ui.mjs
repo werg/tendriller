@@ -4,7 +4,7 @@
 // "Take over from here" to continue the match in a new shared window. The player always says it is
 // a recording; nothing in it is live and nobody in it is here now (sim-recording.mjs).
 import { simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
-import { unpackAsset } from './app-assets.mjs';
+import { simulationData } from './app-assets.mjs';
 import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
 import { simulations } from './simulation-catalog.mjs';
 import { adoptRecording, recordMatch, simTape } from './sim-tape.mjs';
@@ -193,7 +193,7 @@ export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
   void (async () => {
     try {
       const spec = simulations.find(s => s.id === app.id);
-      const { bytes } = await unpackAsset(app.id, app.parts, text => { if (!closed) status.textContent = text; });
+      const { bytes } = await simulationData(app, text => { if (!closed) status.textContent = text; });
       const state = recording.base.point ? await simTape(os, S).snapshotBytes(recording.base.point) : null;
       if (closed) return;
       playback = workerPlayback({ call, spec, bytes, recording, state });

@@ -49,6 +49,7 @@ export function lobbyView({ seats = [], sim = null, me, canWrite = false, stale 
   gated = true }) {
   const mine = holder => Boolean(holder) && holder.author === me?.author && holder.client === me?.client;
   const seat = seats.findIndex(mine);
+  const held = seats.findIndex(h => h && h.author === me?.author);
   const started = !gated || matchStarted(sim);
   const cards = seats.map((holder, slot) => {
     const colour = seatColour(slot), label = seatLabel(slot);
@@ -58,11 +59,12 @@ export function lobbyView({ seats = [], sim = null, me, canWrite = false, stale 
     const state = !holder ? 'free' : here ? 'mine' : reclaim ? 'reclaim' : idle ? 'idle' : 'taken';
     const action = { free: 'join', mine: 'leave', reclaim: 'reclaim', idle: 'take', taken: null }[state];
     const verb = { join: 'Join', leave: 'Leave', reclaim: 'Reclaim', take: 'Take' }[action];
-    const disabled = !canWrite || !action || (action !== 'leave' && seat >= 0);
+    const disabled = !canWrite || !action || (held >= 0 && held !== slot);
     const name = holder ? personName(holder.author, labels) : null;
     const title = state === 'idle' ? `${name} has been idle; anyone may take ${label}`
       : state === 'reclaim' ? `You hold ${label} in another tab; take it here`
       : state === 'free' && !canWrite ? 'Only people who may change this page can play'
+      : held >= 0 && held !== slot && seat < 0 ? 'Resume ' + seatLabel(held) + ' first'
       : state === 'free' && seat >= 0 ? `Leave ${seatLabel(seat)} first` : '';
     return Object.freeze({
       slot, label, colour: colour.hex, colourName: colour.name, state, action, disabled, title, name,
@@ -239,4 +241,30 @@ export function stampCells(name, x, y, facing, width, height) {
   const [, ox, oy, a] = stampInput(name, x, y, facing, width, height);
   if (!stamp.cells) return null;
   return stamp.cells.map(([dx, dy]) => [(ox + (a & 1 ? stamp.w - 1 - dx : dx)) % width, (oy + (a & 2 ? stamp.h - 1 - dy : dy)) % height]);
+}
+
+// Quick play never takes over another player's seat, even an idle one.
+export function quickPlaySeat(view, offered = null) {
+  const previous = view.cards.find(card => card.action === 'reclaim' && !card.disabled);
+  if (previous) return previous.slot;
+  const available = card => card?.action === 'join' && !card.disabled;
+  if (offered !== null) return available(view.cards[offered]) ? offered : -1;
+  return view.cards.findIndex(available);
+}
+
+// Keep a short press through the next sample. Releasing a key already sampled
+// drops it immediately; auto-repeat never synthesizes another tap.
+export function sampledKeys() {
+  const held = new Set(), pending = new Set();
+  return {
+    down(code) { if (!held.has(code)) pending.add(code); held.add(code); },
+    up(code) { return held.delete(code); },
+    has(code) { return held.has(code) || pending.has(code); },
+    sampled() { pending.clear(); },
+    clear() { held.clear(); pending.clear(); },
+  };
+}
+
+export function needsStep(target, last, queued, durable, sinceStats) {
+  return target !== last || queued > 0 || Boolean(durable) || sinceStats >= 250;
 }

@@ -12,7 +12,7 @@
 // lists the other as a person and live cursors do not pass between them (Chronolog never relays a
 // device's own signals back to it). The invitation says "another browser or a private window"
 // for that reason.
-import { badge, button, toast } from './desktop-design.mjs';
+import { badge, button, joinNotice, toast } from './desktop-design.mjs';
 import { showInvite } from './invite.mjs';
 import { mountWindowPresence, renderWindowAvatars } from './presence-ui.mjs';
 import { startTour, waitForState } from './tour.mjs';
@@ -140,9 +140,8 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     const now = people();
     const current = new Set(now.map(person => person.device));
     if (primed) {
-      for (const person of now) if (!known.has(person.device) && person.kind !== 'agent') {
-        toast(`${person.label ?? 'Someone'} joined`, { tone: 'ok' });
-      }
+      joinNotice(now.filter(person => !known.has(person.device) && person.kind !== 'agent')
+        .map(person => person.label));
     }
     known.clear();
     for (const person of now) known.set(person.device, person.label);

@@ -82,3 +82,52 @@ test('Freedoom: four marines with late inputs converge, and a joiner resumes fro
   } });
   console.log('freedoom', JSON.stringify(result));
 });
+
+test('Freedoom lobby shows the initialized camera while the first real input still owns tick zero',async t=>{
+  const spec = simulations.find(s => s.id === 'freedoom');
+  const bytes = await appData(spec);
+  const { createEngine } = await import(new URL(spec.engine + '.mjs', desktop));
+  const baseline = await createEngine({ wad: bytes, seats: spec.seats, seat: 0 });
+  const fresh = baseline.save();
+  const players = baseline.players();
+  const digest = baseline.stateDigest();
+  baseline.tick({ inputs: Array.from({ length: spec.seats }, () => ({})) });
+  const expected = baseline.frame();
+  baseline.restore(fresh);
+
+  // Resolve the kit import to the same source runtime used by the reference above.
+  const { registerHooks } = await import('node:module');
+  const hooks = registerHooks({ resolve(name, ctx, next) {
+    if (name === '@tendriller/kit/helpers/simulation-runtime')
+      return next(new URL('../../shared/helpers/simulation-runtime.mjs',desktop).href,ctx);
+    return next(name,ctx);
+  } });
+  t.after(() => hooks.deregister());
+  let reply;
+  const previous = globalThis.self;
+  globalThis.self = { postMessage: (msg, transfer) => { reply = structuredClone(msg, { transfer }); } };
+  t.after(() => { if (previous === undefined) delete globalThis.self; else globalThis.self = previous; });
+  await import(new URL('sim/simulation-worker.mjs',desktop));
+  async function send(op,args) {
+    reply = null;
+    await self.onmessage({ data: { id: 1, op, ...args } });
+    assert.equal(reply.error,undefined);
+    return reply.result;
+  }
+  const boot = await send('boot',{spec,seat:-1,bytes,tick:0});
+  assert.equal(boot.tick,0);
+  assert.equal(boot.digest,digest);
+  assert.deepEqual(boot.frame.players,players);
+  assert.ok(Buffer.from(boot.frame.rgba).equals(Buffer.from(expected.rgba)),'initialized lobby frame');
+  const idle = await send('step',{target:0});
+  assert.deepEqual(idle.finals,[]);
+  assert.equal(idle.sounds,undefined);
+  const state = await send('final',{tick:0});
+  assert.ok(Buffer.from(state.bytes).equals(fresh),'unaltered tick-zero checkpoint');
+  baseline.tick({inputs:[{forward:25},{},{},{}]});
+  const first = await send('step',{target:1,live:[[0,0,[25,0,0,0,0]]]});
+  assert.equal(first.tick,1);
+  assert.equal(first.digest,baseline.stateDigest());
+  assert.deepEqual(first.sounds ?? [],baseline.sounds());
+  assert.ok(Buffer.from(first.frame.rgba).equals(Buffer.from(baseline.frame().rgba)),'first actual frame');
+});

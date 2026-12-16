@@ -815,3 +815,35 @@ test('browser creator uses the page clock and keys its device without separate p
   assert.equal(next.created, false);
   assert.ok(registersOf(next.app).wrapKeys.has(next.app.publicKeyHex));
 });
+
+test('Desktop readers follow shared writes without publishing and can subsequently author a signed operation',async t=>{
+  const {desktopReplication}=await import('../../docs/tutorial/templates/desktop/replication.mjs');
+  assert.deepEqual(desktopReplication.policy,pageDerive('submitters').policy);
+  assert.equal(desktopReplication.attest,false);
+  const host=pageHost();
+  const options={base:BASE,imports,topics,privateLog:false,builtins:createBuiltinRuntime(),syncIntervalMs:0};
+  const {app:owner,background}=await openLogPage({...options,store:new MemoryBytesStore(),fetch:host.fetchAs('acct:owner')});
+  t.after(()=>owner.close());
+  await background;
+  const guest=host.fetchAs('acct:second'), writes=[];
+  const fetch=(url,init)=>{
+    const method=new URL(url).pathname.split('/').at(-1);
+    if(['putContent','submitEntry','submitEntries'].includes(method)) writes.push(method);
+    return guest(url,init);
+  };
+  const {app:reader}=await openLogPage({...options,store:new MemoryBytesStore(),fetch,derive:desktopReplication});
+  t.after(()=>reader.close());
+  const write=async(app,text)=>{
+    const op=await app.write('notes','add',{command:'add',arguments:{text}},{attest:true});
+    assert.equal((await op.materialized()).outcome,'accepted');
+    await app.caughtUp();
+  };
+  await write(owner,'first');
+  await reader.caughtUp();
+  assert.deepEqual(reader.topic('notes').map(n=>n.text),['first']);
+  assert.deepEqual(writes,[]);
+  await write(reader,'second');
+  assert.ok(writes.some(m=>m.startsWith('submitEntr')));
+  await owner.caughtUp();
+  assert.deepEqual(owner.topic('notes').map(n=>n.text),['first','second']);
+});

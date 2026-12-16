@@ -33,8 +33,31 @@ const strip = text => String(text ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/gu, '')
 export function friendlyError(error) {
   let text = typeof error === 'string' ? error : error?.code ?? error?.rejectionCode ?? error?.message ?? '';
   for (const [pattern, map] of PAGE_CODES) { const m = pattern.exec(String(text)); if (m) text = map(m); }
+  if (text === 'wm:already_seated') return { title: 'You already have a seat.', next: 'Choose Resume to play here.', code: text, kind: 'conflict' };
+  if (text === 'wm:seat_changed' || text === 'wm:seat_taken') return {
+    title: 'The seat selection changed.', next: 'Open Players and choose an available seat.', code: text, kind: 'conflict',
+  };
+  // The process tree prefixes the runner's failure. Keep the complete code for reports.
+  if (typeof text === 'string' && text.startsWith('proc:wasi:')) {
+    const cause = explainFailure(text.slice(5));
+    if (cause) return { title: cause.title, next: cause.next, code: text, kind: cause.kind };
+  }
   const explained = explainFailure(typeof error === 'object' && error ? { ...error, code: text } : text);
   return explained ? { title: explained.title, next: explained.next, code: explained.details, kind: explained.kind } : null;
+}
+
+// A rejected exec can roll back its sibling updates. Show the cause even when it came last.
+export function procFailureReason(outcomes = []) {
+  const reasons = outcomes.filter(o => o.outcome !== 'accepted' && o.reason).map(o => o.reason);
+  return reasons.find(reason => !String(reason).startsWith('ATOMIC_FACT_')) ?? reasons[0] ?? 'local_proc_refused';
+}
+
+// A thrown job failure goes straight to the terminal widget. Preserve both the explanation
+// in the transcript and the original code for the progress indicator.
+export function jobFailure(code) {
+  const explanation = friendlyError(code);
+  const message = explanation ? `${explanation.title} ${explanation.next}\n${code}` : code;
+  return Object.assign(new Error(message), { code, outcome: 'rejected' });
 }
 
 /**
