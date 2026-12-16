@@ -214,3 +214,34 @@ test('first deployment, retry, registry confirmation, host-only upgrade and owne
   assert.throws(() => step('deploy-host',next,upgrade),/Plan changed/);
   assert.equal(state.live,plan);
 });
+
+test('owner-approved installation validates every target before creation and resumes without replacing any pin',async()=>{
+  const {installChannels}=await import('../install-release-channels.mjs');
+  const {policy}=await import('../../contract/release-plan.mjs');
+  const pins={chronolog:'a'.repeat(64),'chronolog-os':'b'.repeat(64),tendriller:'c'.repeat(64)};
+  const result={base:'https://tendriller.dev/team/releases/aaaaaaaaaaaa',pins};
+  const receipt={action:'setup-releases',slug:'example',state:'completed',result};
+  const active=async()=>({policy,enabled:true,pins});
+  const data=new Map();
+  let interrupt=true;
+  const store={read:path=>data.get(path),create(path,value){
+    if(interrupt&&data.size===2)throw Error('interrupted');
+    assert(!data.has(path));data.set(path,value);
+  }};
+  const run=()=>installChannels(receipt,'example',store,active);
+  await assert.rejects(installChannels({...receipt,state:'pending'},'example',store,active),/completed/);
+  await assert.rejects(installChannels(receipt,'another',store,active),/completed/);
+  await assert.rejects(installChannels(receipt,'example',store,async()=>({policy,enabled:false,pins})),/active team/);
+  assert.equal(data.size,0);
+  const production='repos/werg/tendriller/environments/production/variables';
+  data.set(production,JSON.stringify({...result,pins:{...pins,chronolog:'d'.repeat(64)}}));
+  await assert.rejects(run(),/differs/);
+  assert.equal(data.size,1);
+  data.clear();
+  await assert.rejects(run(),/interrupted/);
+  interrupt=false;
+  assert.equal((await run()).created,2);
+  assert.equal((await run()).created,0);
+  assert.equal(data.size,4);
+  assert.deepEqual(JSON.parse(data.get(production)),result);
+});

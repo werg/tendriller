@@ -1723,6 +1723,7 @@ function renderAccountTab() {
       addAgentBtn,
     ),
     agentList,
+    origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/review-agent/permissions`, target: '_blank', rel: 'noopener' }, 'Review or revoke repeat permissions') : null,
     joinOut,
   );
 

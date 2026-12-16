@@ -17,7 +17,32 @@ changes. A compromised server can control recovery too.
 
 ## First installation
 
-An account-linked agent can [prepare the team and release setup](AGENT_DELEGATION.md) for step 3. The owner reviews the exact request once.
+### Install channels outside the release jobs
+
+Use the [agent review flow](AGENT_DELEGATION.md) on an installed service.
+From a Tendriller checkout with its tools installed and GitHub environment
+administration available, use the same production workspace throughout.
+
+```sh
+node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendriller-team --check
+node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendriller-team
+```
+
+Give the returned review link to the owner. After approval, use the ID
+from that request to finish setup. The owner never needs to copy log IDs
+between services.
+
+```sh
+node scripts/install-release-channels.mjs --workspace "$WORKSPACE" --team tendriller-team --request "$REQUEST_ID"
+```
+
+The installer verifies the active policy and all three public log IDs.
+It checks all four environments before creating missing variables. If
+interrupted, rerun with the same ID. A changed pin requires an explicit
+owner decision. Keep this command outside CI. Release jobs only consume
+the installed settings and cannot authorize their own installation.
+
+### Host requirements and manual administration
 
 1. Install a separately reviewed host build containing the team release routes
    and the matching Team Home bundle. Keep the prior build available for
