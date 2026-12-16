@@ -10,7 +10,7 @@ import { computeGenesisLogId, createLogIdentity, LogApplicationSession, MemoryBy
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { connectReleaseChannel } from '../session/release-channel.mjs';
 import { bootstrapAuthority, releasePolicy } from './release-authority.mjs';
-import { promoteQualified, stageQualified } from './owner-ci.mjs';
+import { promoteOS, promoteQualified, stageQualified } from './owner-ci.mjs';
 import { npmFromChannel } from './chronolog-npm.mjs';
 
 const seeds = () => ({ signingSeed: randomBytes(32).toString('hex'), wrapSeed: randomBytes(64).toString('hex') });
@@ -19,7 +19,7 @@ const save = (path, data) => writeFile(path, JSON.stringify(data) + '\n', { flag
 
 export async function enroll(directory, { product, logUrl, mergeServer, mergeRecovery }, connect = connectReleaseChannel) {
   const url = new URL(logUrl);
-  if (!['chronolog', 'tendriller'].includes(product) || url.protocol !== 'https:' || url.username || url.password ||
+  if (!['chronolog', 'tendriller', 'chronolog-os'].includes(product) || url.protocol !== 'https:' || url.username || url.password ||
       url.search || url.hash || !url.pathname.endsWith('/_tendril/log')) throw Error('Check product and release service URL');
   const owner = seeds(), executor = seeds();
   const policy = { mode: 'owner-ci', owner: identity(owner).publicKeyHex, executor: identity(executor).publicKeyHex,
@@ -67,20 +67,24 @@ async function main([command, file, directory]) {
     return;
   }
   const env = process.env;
-  const open = prefix => openExecutor(env[prefix + '_RELEASE_EXECUTOR'], prefix === 'TENDRIL' ? 'tendriller' : 'chronolog',
+  const open = prefix => openExecutor(env[prefix + '_RELEASE_EXECUTOR'], prefix === 'TENDRIL' ? 'tendriller' : prefix === 'OS' ? 'chronolog-os' : 'chronolog',
     { logId: env[prefix + '_RELEASE_CHANNEL_LOG_ID'], logUrl: env[prefix + '_RELEASE_CHANNEL_URL'] });
   const packages = command === 'stage-chronolog';
-  const product = packages ? 'chronolog' : 'tendriller';
+  const os = command === 'stage-os' || command === 'promote-os';
+  const product = os ? 'chronolog-os' : packages ? 'chronolog' : 'tendriller';
   const bytes = await readFile(file), manifest = JSON.parse(bytes);
-  if (!['stage-chronolog', 'stage-tendriller', 'promote'].includes(command) ||
+  if ((!os && !['stage-chronolog', 'stage-tendriller', 'promote'].includes(command)) ||
       env.GITHUB_REPOSITORY !== 'werg/' + product || env.GITHUB_REF !== 'refs/heads/main' ||
       !['workflow_dispatch', 'push'].includes(env.GITHUB_EVENT_NAME) || manifest.source_commit !== env.GITHUB_SHA ||
-      manifest.format !== (packages ? 'chronolog-npm-release/v1' : 'tendriller-core-release')) throw Error('Wrong release job');
-  const ctx = await open(packages ? 'CHRONOLOG' : 'TENDRIL');
+      manifest.format !== (os ? 'chronolog-os-release/v1' : packages ? 'chronolog-npm-release/v1' : 'tendriller-core-release')) throw Error('Wrong release job');
+  const ctx = await open(os ? 'OS' : packages ? 'CHRONOLOG' : 'TENDRIL');
   try {
     ctx.bytes = bytes;
+    if (command === 'promote-os') return await promoteOS(ctx, env.STAGED_OS_SHA256,
+      'https://github.com/werg/chronolog-os/actions/runs/' + env.GITHUB_RUN_ID);
     if (command !== 'promote') return await stageQualified(ctx);
     if (!/^[a-f0-9]{64}$/u.test(env.STAGED_PAIR ?? '')) throw Error('Missing staging receipt');
+    ctx.osPin = { logId: env.OS_RELEASE_CHANNEL_LOG_ID, logUrl: env.OS_RELEASE_CHANNEL_URL };
     const other = await open('CHRONOLOG');
     try {
       other.bytes = Buffer.from(JSON.stringify(npmFromChannel(new Map(await other.client.streamEntries('channel/staging')))));

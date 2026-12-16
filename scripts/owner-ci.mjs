@@ -32,6 +32,8 @@ export async function stageQualified(ctx) {
   const rows = await client.streamEntries('channel/staging');
   const previous = new Map(rows.map(([key, { seq, publishedAtMs, security, revoked, ...value }]) => [key, { key, ...value }]));
   if (!items.every(item => isDeepStrictEqual(item, previous.get(item.key)))) {
+    if (JSON.parse(ctx.bytes).format === 'chronolog-os-release/v1' && previous.has(items[0].key))
+      throw Error('OS set already bound to another source');
     if (rows.some(([, entry]) => entry.commitSha === items[0].commitSha))
       throw Error('A different build of this commit is already staged');
     if (home) await publishHomeTree(client.session, home, homeFolder);
@@ -64,9 +66,16 @@ async function promote(ctx, traceRef) {
   return publish(ctx, review, 'production');
 }
 
+export async function promoteOS(ctx, stagedDigest, traceRef) {
+  if (JSON.parse(ctx.bytes).format !== 'chronolog-os-release/v1') throw Error('Expected OS catalog');
+  const staged = await verifyDeployment(ctx.bytes, 'staging', ctx.pin, ctx.transport);
+  if (staged.sha256 !== stagedDigest) throw Error('OS release differs from staging');
+  return promote(ctx, traceRef);
+}
+
 export async function promoteQualified(host, packages, receipt, traceRef, fetcher) {
   if (!/^[a-f0-9]{64}$/u.test(receipt ?? '')) throw Error('Missing staging receipt');
-  const pins = { host: host.pin, packages: packages.pin };
+  const pins = { host: host.pin, packages: packages.pin, os: host.osPin };
   await verifyPair(host.bytes, 'staging', pins, { expected: receipt, npm: JSON.parse(packages.bytes), fetcher });
   await inspect(host);
   // A host-only release can reuse an already signed package set even after

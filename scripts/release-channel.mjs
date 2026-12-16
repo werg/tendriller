@@ -1,5 +1,6 @@
 // The deployment, the kit and the binaries are one reviewed candidate.
 // Hash the actual manifest bytes, including the graph of assets it commits.
+import { osBytes, osCatalog, osEntry } from './os-release.mjs';
 import { npmEntries } from './chronolog-npm.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -15,6 +16,11 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function releaseEntries(bytes) {
   const manifest = JSON.parse(bytes);
+  if (manifest.format === 'chronolog-os-release/v1') {
+    const catalog = osCatalog(manifest.archives, manifest.source_commit);
+    if (!Buffer.from(bytes).equals(Buffer.from(osBytes(catalog)))) throw Error('OS catalog is not canonical');
+    return [osEntry(catalog)];
+  }
   if (manifest.format === 'chronolog-npm-release/v1') return npmEntries(manifest);
   const { format, source_commit: commitSha, version, artifacts, home } = manifest;
   if (format !== 'tendriller-core-release' || !/^[a-f0-9]{40}$/u.test(commitSha) ||

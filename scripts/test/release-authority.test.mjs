@@ -153,19 +153,29 @@ test('CI executes a paired release only after the same staging receipt passes', 
     const f = await releaseFixture(t, { ownerCI: true });
     return { ...f, pin: { ...f.pin, policy: f.roster }, signer: members[1], client: f.second, homeFolder: f.dir };
   };
-  const host = await open(), packages = await open();
+  const { osNames, osCatalog, osBytes, osEntry } = await import('../os-release.mjs');
+  const { promoteOS } = await import('../owner-ci.mjs');
+  const host = await open(), packages = await open(), os = await open();
+  os.pin.logUrl = 'https://system.example/_tendril/log';
+  host.osPin = os.pin;
+  const archives = osNames.map((name, i) => ({ name, version: '1.0.' + i, integrity: 'sha512-' + 'A'.repeat(86) + '==' }));
+  const catalog = osCatalog(archives, os.commitSha);
+  os.bytes = Buffer.from(osBytes(catalog));
+  await stageQualified(os);
+  await assert.rejects(promoteOS(os, '0'.repeat(64), 'run'), /differs from staging/);
+  await promoteOS(os, osEntry(catalog).sha256, 'run');
   packages.pin.logUrl = 'https://packages.example/_tendril/log';
-  const fetcher = (url, init) => (String(url.url ?? url).startsWith('https://packages.example/') ? packages : host).transport.fetcher(url, init);
+  const fetcher = (url, init) => (String(url.url ?? url).startsWith('https://system.example/') ? os : String(url.url ?? url).startsWith('https://packages.example/') ? packages : host).transport.fetcher(url, init);
   const npm = { format: 'chronolog-npm-release/v1', source_commit: packages.commitSha, version: '2.0.0',
     artifacts: ['peer-session', 'pack', 'protocol', 'crypto', 'records', 'prolly', 'datalog', 'kernel', 'chronolog-db', 'materializer', 'derivations']
       .map(id => ({ name: id === 'chronolog-db' ? id : '@chronolog/' + id, sha256: '1'.repeat(64) })) };
   packages.bytes = Buffer.from(JSON.stringify(npm));
-  host.bytes = Buffer.from(JSON.stringify({ ...JSON.parse(host.bytes),
+  host.bytes = Buffer.from(JSON.stringify({ ...JSON.parse(host.bytes), os: { archives },
     chronolog: { source: packages.commitSha, packSha256: '1'.repeat(64) } }));
   await stageQualified(packages);
   await stageQualified(host);
   await stageQualified(host);
-  const pins = { host: host.pin, packages: packages.pin };
+  const pins = { host: host.pin, packages: packages.pin, os: os.pin };
   const { pair } = await verifyPair(host.bytes, 'staging', pins, { npm, fetcher });
   await assert.rejects(promoteQualified(host, packages, undefined, 'run', fetcher), /Missing staging receipt/);
   await assert.rejects(promoteQualified(host, packages, '0'.repeat(64), 'run', fetcher), /differs from staging/);

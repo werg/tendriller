@@ -3,9 +3,8 @@
 ## What the current code does
 
 The service workflow builds a candidate from the exact sealed deployment manifest.
-GitHub Releases distributes the bytes. The Tendriller and Chronolog release logs jointly authorize their
-use. Before either host runs migrations or uploads runtime assets, the workflow
-checks the target stream on both logs. A missing pin or missing approval stops deployment.
+GitHub Releases distributes the bytes. Tendriller, Chronolog and Chronolog OS each authorize their own releases. Before either host runs migrations or uploads runtime assets, the workflow
+checks the target host and package streams plus the approved OS catalog. A missing pin or missing approval stops deployment.
 A GitHub upload therefore does not imply a deployed release.
 
 This is a rollout procedure. A checkout, an npm publication, a GitHub tag, or a
@@ -19,6 +18,7 @@ both streams and the real verification client. Never reuse test identities.
 | Host deployment | Matching quorum cuts for the host and Chronolog packages, plus registry verification before production |
 | Online binary or workspace upgrade | A locally pinned channel, the signed entry and the downloaded digest. The kit also checks its composition and source commit. |
 | First install or explicit local kit | The operator selects a trusted bootstrap artifact. Provision an independently verified pin before online upgrades. |
+| OS packages | An independently approved catalog binds all four package versions and integrity hashes. Both host environments require the catalog on OS production. |
 | Chronolog npm packages | Chronolog CI checks the live staging composition and both logs against all 11 archives before npm publication. |
 | Page UI | A publish operation on that page log. Its encrypted branches retain their own membership rules. |
 | Reducers | A rule authorized by the page owner and a running follower for the applicable package keys, or explicit local administration. |
@@ -31,14 +31,30 @@ Verify the follower and migration policy before promising automatic updates.
 
 ## Choose the release policy
 
-Use two source logs under the same team, one for each repository. Each has
+Use three distinct logs under the same team, one per repository. Each has
 `channel/staging` and `channel/production`. Personal Home setup does not create
-either log. Repeat enrollment below for both repositories. Use a separate device
-configuration and store per log. Set the public `TENDRIL_RELEASE_CHANNEL_LOG_ID`,
-`TENDRIL_RELEASE_CHANNEL_URL`, `CHRONOLOG_RELEASE_CHANNEL_LOG_ID` and
-`CHRONOLOG_RELEASE_CHANNEL_URL` in both Tendriller environments and in the
-Chronolog repository. Keep the two log IDs distinct and consistent across CI.
-Each log has an owner and its own signing policy. Choose the policy at enrollment.
+these logs. Keep separate device configurations and stores. For each of the
+prefixes `TENDRIL`, `CHRONOLOG` and `OS`, set the verified public variables
+`<PREFIX>_RELEASE_CHANNEL_LOG_ID` and `<PREFIX>_RELEASE_CHANNEL_URL` in both
+Tendriller environments and Chronolog's release environment. The OS release
+environment only needs its own two public variables. Choose the signing
+policy at enrollment.
+
+## Independent Chronolog OS releases
+
+Publish the OS set first. The OS workflow uses a pinned Tendriller verifier
+and its own executor. It uses no Tendriller or Chronolog npm signing keys.
+It signs a catalog containing the OS source commit and the name, version and
+SHA-512 integrity of each package. The catalog key is derived from the ordered
+package pins. A later OS publication retains previous keys. Revoking a key
+prevents further host deployments using that set.
+
+The OS job verifies published archives and the npm installation before
+promotion. Tendriller checks the signed production catalog against its
+lockfile-derived inventory at staging and production. The staging receipt
+covers the OS log ID, source and catalog digest. It stays valid if an unrelated
+set is added. A host deployment never advances the OS channel. Page image
+updates and the optional Core preset registry remain separate.
 
 ## Owner-controlled CI
 
@@ -46,8 +62,7 @@ Use this option to let protected jobs stage, review, approve and sign releases.
 The owner controls source approval and enrollment. Once the source is approved,
 no owner process needs to stay online. CI is trusted to sign artifacts. A stolen
 executor can sign releases for its log. Staging and production use the same
-executor for that log. The two logs give separate histories, but a production
-job holding both executors is a common point of trust. Use the independent
+executor for that log. The Tendriller production job holding both host and Chronolog npm executors is a common point of trust. Use the independent
 maintainer option below if that tradeoff is unacceptable.
 
 1. Provision a durable HTTPS Chronolog log service supporting delegated exports
@@ -55,26 +70,28 @@ maintainer option below if that tradeoff is unacceptable.
    Obtain the public keys of the [approval service and offline recovery device](PROTECTED_MERGES.md).
    Use distinct identities. Keep the recovery key offline.
 2. On the owner device create a JSON file for each product with fields
-   `product` (`tendriller` or `chronolog`), `logUrl` (ending in `/_tendril/log`),
+   `product` (`tendriller`, `chronolog` or `chronolog-os`), `logUrl` (ending in `/_tendril/log`),
    `mergeServer` and `mergeRecovery`. Run each enrollment once, outside CI,
    with Node 24 and a fresh directory outside the checkout.
 
    ```sh
+   node scripts/owner-release.mjs enroll chronolog-os.json "$PRIVATE/chronolog-os"
    node scripts/owner-release.mjs enroll tendriller.json "$PRIVATE/tendriller"
    node scripts/owner-release.mjs enroll chronolog.json "$PRIVATE/chronolog"
    ```
 
 3. Back up the entire private directories securely. Only `public.json` is public.
-   Verify each log ID and URL independently before recording the four variables
+   Verify each log ID and URL independently before recording the variables
    above. Keep `owner.json`, `owner.sqlite` and `enrollment.json` off CI.
    An interrupted enrollment may have created a log. Inspect it before retrying.
 4. Restrict changes to main, the workflows and environment settings. Allow
    deployments from protected main only. Set `RELEASE_MODE=owner-ci` and the
-   four verified variables in all three environments. Install the respective
+   verified variables in the environments listed above. Install the respective
    `executor.b64` files as environment secrets using the following scope.
 
    | Repository | Environment | Secrets |
    | --- | --- | --- |
+   | chronolog-os | release | `OS_RELEASE_EXECUTOR` |
    | chronolog | release | `CHRONOLOG_RELEASE_EXECUTOR` |
    | tendriller | staging | `TENDRIL_RELEASE_EXECUTOR` |
    | tendriller | production | `TENDRIL_RELEASE_EXECUTOR`, `CHRONOLOG_RELEASE_EXECUTOR` |
@@ -90,8 +107,7 @@ maintainer option below if that tradeoff is unacceptable.
 6. For a host-only update leave the package streams unchanged. No npm publish
    is needed. The host manifest also records OS archive names, individual versions,
    npm integrity hashes, image roots and build hashes. Restoration compares them
-   with the lockfile and deployed runtime. OS archives do not have their own
-   publication stream here. Existing pages retain their bound images.
+   with the lockfile and deployed runtime. Existing pages retain their bound images.
 
 To replace a delegated executor, revoke the compromised identity, stop its
 jobs, and enroll a new authority with independently distributed pins. This
@@ -100,7 +116,7 @@ convert a multi-maintainer log into a delegated log.
 
 ## Independent maintainer workflow
 
-Leave `RELEASE_MODE` unset. CI verifies the public proofs. The enrolled
+For the host and Chronolog npm logs, leave `RELEASE_MODE` unset. The independent OS workflow uses owner-delegated CI. CI verifies the public proofs. The enrolled
 maintainers, builders and reviewers below supply the signed decisions.
 
 1. Choose a new npm version. Build from the approved Chronolog main in a clean
