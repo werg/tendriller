@@ -22,7 +22,7 @@ changes. A compromised server can control recovery too.
    recovery. A fresh installation cannot authorize its own installation.
 2. Protect main in werg/tendriller, werg/chronolog and werg/chronolog-os.
    Limit the GitHub environments below to main. Check that the release jobs
-   in [the policy](../contract/release-plan.mjs) match the workflows.
+   in [the policy](https://github.com/werg/tendriller/blob/main/contract/release-plan.mjs) match the workflows.
 3. Sign in with the repository owner's GitHub account, open the team's Home
    and select **Enable automated releases**. Review the three public log IDs
    under **GitHub configuration and key management**. Retain a trusted copy.
