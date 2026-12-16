@@ -14,9 +14,16 @@ export async function checkNotebook(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
   const windows = page => page.locator('.wm-window.shared[data-app-name="notebook"]');
-  let pid;
-  const original = page => windows(page).and(page.locator(`[data-pid="${pid}"]`));
-  const forked = page => page.locator(`.wm-window.shared[data-app-name="notebook"]:not([data-pid="${pid}"])`).first();
+  let winId;
+  const original = page => windows(page).and(page.locator(`[data-win-id="${winId}"]`));
+  const forked = page => page.locator(`.wm-window.shared[data-app-name="notebook"]:not([data-win-id="${winId}"])`).first();
+  const ensureOpen = async window => {
+    const openBtn = window.locator('[data-action="open-observed"]');
+    const forkBtn = window.locator('.wm-titlebar [data-action=fork]:enabled');
+    await openBtn.or(forkBtn).waitFor({ timeout: 60_000 });
+    if (await openBtn.isVisible().catch(() => false)) await openBtn.click();
+    await forkBtn.waitFor({ timeout: 60_000 });
+  };
   const book = window => window.frameLocator('iframe[title="Notebook"]:not([inert])').first();
   const cell = (window, id) => book(window).locator(`.cell[data-id="${id}"]`);
   const described = (window, text) => window.locator('.local-detail').filter({ hasText: text }).waitFor({ timeout: 60_000 });
@@ -37,10 +44,11 @@ export async function checkNotebook(a, b, { launch }) {
 
   await launch(a, '#open-notebook');
   await windows(a).first().waitFor({ timeout: 60_000 });
-  pid = await windows(a).first().getAttribute('data-pid');
+  winId = await windows(a).first().getAttribute('data-win-id');
+  expect(winId).toBeTruthy();
   for (const page of [a, b]) {
-    await original(page).locator('.wm-titlebar [data-action=fork]:enabled').waitFor({ timeout: 60_000 });
-    await expect(book(original(page)).locator('h1')).toHaveText('Explore the sales log');
+    await ensureOpen(original(page));
+    await expect(book(original(page)).locator('h1')).toHaveText('Explore the sales log', { timeout: 60_000 });
     await expect(book(original(page)).locator('#kernel')).toContainText('none yet');
   }
 
@@ -116,7 +124,10 @@ export async function checkNotebook(a, b, { launch }) {
 
   // Fork the window: its first run forks the kernel, variables and all.
   await original(a).locator('.wm-titlebar [data-action="fork"]').click();
-  for (const page of [a, b]) await expect(windows(page)).toHaveCount(2, { timeout: 45_000 });
+  for (const page of [a, b]) {
+    await expect(windows(page)).toHaveCount(2, { timeout: 45_000 });
+    await ensureOpen(forked(page));
+  }
   await expect(output(forked(a), 'walk')).toContainText('50 steps', { timeout: 45_000 });
   await book(forked(a)).getByRole('button', { name: '+ Code' }).click();
   await book(forked(a)).locator('.cell.selected .cm-content').pressSequentially('drift = 0.4');
