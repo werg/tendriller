@@ -1,0 +1,361 @@
+name: One-time owner-approved GitHub verifier repair
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: one-time-verifier-repair
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.repository == 'werg/tendriller' && github.ref == 'refs/heads/main' && github.actor_id == '603348' && vars.REPAIR_VERIFIER_SHA == github.sha
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require exact protected main run and all publication checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/werg/tendriller/branches/main --jq 'select(.protected).commit.sha')" = "$GITHUB_SHA"
+          gh api repos/werg/tendriller/actions/runs/49859689025 > run.json
+          gh api 'repos/werg/tendriller/actions/runs/49859689025/jobs?per_page=100' > jobs.json
+          node <<'JS'
+          const r=require('./run.json'), {jobs,total_count}=require('./jobs.json')
+          if (r.head_sha!=='c721af8daa5433a3202da25e24ae12fc595ca47b' || r.path!=='.github/workflows/service.yml' || r.head_branch!=='main' || r.event!=='push' || total_count!==jobs.length) throw Error('Wrong source')
+          for (const name of ["Tests (shard 1/4)", "Tests (shard 2/4)", "Tests (shard 3/4)", "Tests (shard 4/4)", "Build and static checks", "Check", "Build cache audit", "Performance and regression gate", "Public package artifacts", "Native owner attachment and crash recovery", "browser", "Resident publication, recovery and signal freshness", "network-qualification / network-first-app", "sql-starter / Guarded SQL starter from public artifacts", "speech-qualification / real-model", "publish / publish"]) {
+            const found=jobs.filter(j=>j.name===name)
+            if(found.length!==1 || found[0].head_sha!==r.head_sha || found[0].conclusion!=='success') throw Error(name)
+          }
+          JS
+
+  staging:
+    needs: qualify
+    if: vars.STAGING_READY == 'true' && vars.STAGING_STORAGE_SCHEMA == '23' && vars.REPAIR_VERIFIER_SHA == github.sha
+    runs-on: ubuntu-latest
+    # The image fill below is bounded on its own; the rest of the job takes minutes
+    timeout-minutes: 150
+    environment: staging
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_CHANNELS: ${{ vars.RELEASE_CHANNELS }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      TENDRILLER_EXPECTED_SOURCE_COMMIT: c721af8daa5433a3202da25e24ae12fc595ca47b
+      TENDRILLER_EXPECTED_COMPOSITION_ID: 83ff43fdb6e6100f26f5f7c17e134f6223955ceb3acca7a7764eef3aee739fd2
+      TENDRILLER_EXPECTED_MANIFEST_SHA256: 9397d1aba7f102e89b41888ac8c1e3f57d3e762302a7e50aeaff488f5deb244b
+      TENDRILLER_EXPECTED_CORE_RELEASE: 0.3.0-rc.17
+      TENDRILLER_EXPECTED_RUNTIME_ID: 37ed0318d8d9ec11b29cb29a63c334f007745d9e96470cb6da120d3633430395
+      TENDRILLER_EXPECTED_ENGINE_SHA256: 7356d8d2aedc791873771a6f7e3bb4338eb427a159371bcf08486c3063b5d06d
+      TENDRILLER_EXPECTED_STARTER_SHA256: 201dfbac504a9fb221aa572740a4db41872c49d1a1176fb724d85ba32d02b868
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c721af8daa5433a3202da25e24ae12fc595ca47b
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+      # A normal deployed host advertises these public versioned downloads.
+      # Keep intentional unpublished branch previews in their separate workflow.
+      - name: Require the exact public release before deployment
+        run: node scripts/check-published-release.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-packages
+          run-id: 49859689025
+          github-token: ${{ github.token }}
+          path: dist
+      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/check-deployment-artifacts.mjs
+      - run: node scripts/check-legal.mjs
+      - name: Verify the predecessor and installation authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALL_SHA: ${{ vars.REPAIR_VERIFIER_SHA }}
+        run: |
+          set -euo pipefail
+          test "$INSTALL_SHA" = "$GITHUB_SHA"
+          test -n "$RELEASE_CHANNELS"
+          base=$(jq -er .base <<< "$RELEASE_CHANNELS")
+          test "$base" = https://tendriller.dev/team/releases/zuwevqvmrqzl
+          curl -fsS --max-time 20 "$base/status" | jq -e --argjson expected "$RELEASE_CHANNELS" '.enabled and .revision==1 and .pins==$expected.pins and .policy=="2becdd6b7daa8d854a2ea46d7a67cf8aa64edc4775318167a063a8c92834c3d2" and .production=={}'
+          test "$(gh api repos/werg/tendriller/branches/main --jq 'select(.protected).commit.sha')" = "$GITHUB_SHA"
+          current=$(curl -fsS --max-time 20 https://staging.tendriller.dev/api/readiness | jq -er .build.sourceCommit)
+          test "$current" = "737de00f1c6785a2e5effef95cbdfb3c343aef6a" || test "$current" = "c721af8daa5433a3202da25e24ae12fc595ca47b"
+      - run: node scripts/publish-runtime.mjs --config server/wrangler.staging.jsonc
+      - run: >-
+          node --input-type=module -e "import {writeDeployConfig} from './scripts/deploy-config.mjs';
+          writeDeployConfig('server/wrangler.staging.jsonc',{expectedRuntimeId:process.env.TENDRILLER_EXPECTED_RUNTIME_ID,
+          expectedIdentity:{sourceCommit:process.env.TENDRILLER_EXPECTED_SOURCE_COMMIT,compositionId:process.env.TENDRILLER_EXPECTED_COMPOSITION_ID}})"
+          && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # Resumable: a re-run asks the host what it still lacks and sends only that
+      - timeout-minutes: 120
+        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev
+      - name: Confirm owner review and agent requests are installed and require sign-in
+        run: |
+          set -euo pipefail
+          origin=https://staging.tendriller.dev
+          test "$(curl -sS --max-time 30 "$origin/review-agent/00000000-0000-4000-8000-000000000000" -o review.html -w '%{http_code}')" = 401
+          grep -q 'Sign in as the agent owner' review.html
+          test "$(curl -sS --max-time 30 "$origin/api/agent/requests" -o requests.json -w '%{http_code}')" = 401
+          jq -e '.error.code == "unauthorized"' requests.json
+          test "$(curl -sS --max-time 30 "$origin/review-agent/permissions" -o permissions.html -w '%{http_code}')" = 401
+          grep -q 'Sign in as the agent owner' permissions.html
+      - id: smoke
+        run: |
+          node scripts/check-deployment.mjs https://staging.tendriller.dev --assistant \
+            --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID" \
+            --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+      # A fresh accounts database starts with creation paused; once the checks pass, open it for
+      # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.mjs)
+      - name: Verify the assistant guide
+        run: >-
+          node scripts/check-deployment.mjs https://staging.tendriller.dev --assistant
+          --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
+          --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
+
+  readiness:
+    needs: staging
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c721af8daa5433a3202da25e24ae12fc595ca47b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/external-artifacts
+      - run: npm ci --ignore-scripts
+      # The deploy's fill may still be storing what a retried or cut-short call sent: no Desktop or
+      # Commons opens before the host holds every image root of its release whole
+      - name: Wait until staging holds every release OS image whole
+        timeout-minutes: 32
+        run: node scripts/fill-shared-images.mjs https://staging.tendriller.dev --wait --bound 1800
+      - name: Verify selected live source and open readiness before fixture work
+        run: node scripts/review/preflight.mjs --source-only --origin https://staging.tendriller.dev
+
+  acceptance:
+    needs: [readiness]
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    timeout-minutes: 15
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c721af8daa5433a3202da25e24ae12fc595ca47b
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install native build tools
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential python3
+      - uses: ./.github/actions/external-artifacts
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-packages
+          run-id: 49859689025
+          github-token: ${{ github.token }}
+          path: dist
+      - run: node scripts/deployment-bundle.mjs
+        env:
+          TENDRILLER_EXPECTED_MANIFEST_SHA256: 9397d1aba7f102e89b41888ac8c1e3f57d3e762302a7e50aeaff488f5deb244b
+      - name: Install the pinned Chronolog session consumer from the verified release graph
+        run: |
+          SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
+          npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"
+      - name: Qualify the SQL tutorial against the restored engine
+        run: |
+          export E2E_CHRONOLOG_CONSUMER="$RUNNER_TEMP/consumer"
+          node node_modules/@playwright/test/cli.js test --config test/e2e/browser-sql-opening.playwright.config.ts
+      - name: Smoke and exercise staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          E2E_MOBILE_MATRIX: '1'
+        run: |
+          export E2E_CHRONOLOG_CONSUMER="$RUNNER_TEMP/consumer"
+          node scripts/check-deployment.mjs https://staging.tendriller.dev
+          node scripts/run-staging-acceptance.mjs
+
+  mcp:
+    needs: acceptance
+    strategy:
+      matrix:
+        environment: [staging]
+    environment: ${{ matrix.environment }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: tendriller-live-${{ matrix.environment }}-acceptance
+      cancel-in-progress: false
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      REVIEW_ACCESS_PATH: /tmp/tendriller-review-access.json
+      REVIEW_ORIGIN: ${{ matrix.environment == 'staging' && 'https://staging.tendriller.dev' || 'https://tendriller.dev' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c721af8daa5433a3202da25e24ae12fc595ca47b
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install native build tools
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential python3
+      - uses: ./.github/actions/external-artifacts
+      - run: npm ci
+      - name: Check selected host source and readiness before restoring the release
+        run: node scripts/review/preflight.mjs --source-only --origin "$REVIEW_ORIGIN"
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-packages
+          run-id: 49859689025
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Restore the promoted graph
+        env:
+          TENDRILLER_EXPECTED_MANIFEST_SHA256: 9397d1aba7f102e89b41888ac8c1e3f57d3e762302a7e50aeaff488f5deb244b
+        run: |
+          if [ -z "$TENDRILLER_EXPECTED_MANIFEST_SHA256" ]; then
+            export TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -d' ' -f1)
+          fi
+          node scripts/deployment-bundle.mjs
+      - name: Load private reviewer credentials
+        env:
+          REVIEW_ACCESS_JSON: ${{ secrets.TENDRILLER_REVIEW_ACCESS_JSON }}
+        run: |
+          node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            if (!process.env.REVIEW_ACCESS_JSON) throw Error("Configure the environment secret TENDRILLER_REVIEW_ACCESS_JSON");
+            JSON.parse(process.env.REVIEW_ACCESS_JSON);
+            writeFileSync(process.env.REVIEW_ACCESS_PATH, process.env.REVIEW_ACCESS_JSON, { mode: 0o600 });'
+      - name: Verify the exact live composition before renewing credentials
+        run: node scripts/review/preflight.mjs --config server/wrangler.${{ matrix.environment }}.jsonc --access "$REVIEW_ACCESS_PATH"
+      - run: npm install --global @openai/codex@0.170.0
+      - name: Renew the same dedicated account without rotating its credentials
+        run: node scripts/provision-test-access.mjs --config server/wrangler.${{ matrix.environment }}.jsonc --output "$REVIEW_ACCESS_PATH" --days 90 --renew
+      - name: Exercise real native MCP tools and record all packaged cases
+        run: npm run test:plugin:live -- --access "$REVIEW_ACCESS_PATH" --config server/wrangler.${{ matrix.environment }}.jsonc --output .results/plugin-review
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-mcp-${{ matrix.environment }}-evidence
+          # Explicit allowlist: never upload private handles, access records or raw host diagnostics.
+          path: |
+            .results/plugin-review/preflight.json
+            .results/plugin-review/report.json
+            .results/plugin-review/fixture-failure.json
+            .results/plugin-review/walkthrough.webm
+            .results/plugin-review/verified-page.png
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Remove runner credentials
+        if: always()
+        run: rm -f "$REVIEW_ACCESS_PATH"
+
+  production:
+    needs: mcp
+    if: vars.PRODUCTION_READY == 'true' && vars.PRODUCTION_STORAGE_SCHEMA == '23' && vars.REPAIR_VERIFIER_SHA == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RELEASE_CHANNELS: ${{ vars.RELEASE_CHANNELS }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      TENDRILLER_EXPECTED_SOURCE_COMMIT: c721af8daa5433a3202da25e24ae12fc595ca47b
+      TENDRILLER_EXPECTED_COMPOSITION_ID: 83ff43fdb6e6100f26f5f7c17e134f6223955ceb3acca7a7764eef3aee739fd2
+      TENDRILLER_EXPECTED_MANIFEST_SHA256: 9397d1aba7f102e89b41888ac8c1e3f57d3e762302a7e50aeaff488f5deb244b
+      TENDRILLER_EXPECTED_CORE_RELEASE: 0.3.0-rc.17
+      TENDRILLER_EXPECTED_RUNTIME_ID: 37ed0318d8d9ec11b29cb29a63c334f007745d9e96470cb6da120d3633430395
+      TENDRILLER_EXPECTED_ENGINE_SHA256: 7356d8d2aedc791873771a6f7e3bb4338eb427a159371bcf08486c3063b5d06d
+      TENDRILLER_EXPECTED_STARTER_SHA256: 201dfbac504a9fb221aa572740a4db41872c49d1a1176fb724d85ba32d02b868
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c721af8daa5433a3202da25e24ae12fc595ca47b
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+      - name: Require the exact public release before deployment
+        run: node scripts/check-published-release.mjs
+      - uses: actions/download-artifact@v4
+        with:
+          name: public-packages
+          run-id: 49859689025
+          github-token: ${{ github.token }}
+          path: dist
+      - run: node scripts/deployment-bundle.mjs
+      - run: node scripts/check-deployment-artifacts.mjs
+      - run: node scripts/check-legal.mjs
+      - name: Verify the predecessor and installation authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALL_SHA: ${{ vars.REPAIR_VERIFIER_SHA }}
+        run: |
+          set -euo pipefail
+          test "$INSTALL_SHA" = "$GITHUB_SHA"
+          test -n "$RELEASE_CHANNELS"
+          base=$(jq -er .base <<< "$RELEASE_CHANNELS")
+          test "$base" = https://tendriller.dev/team/releases/zuwevqvmrqzl
+          curl -fsS --max-time 20 "$base/status" | jq -e --argjson expected "$RELEASE_CHANNELS" '.enabled and .revision==1 and .pins==$expected.pins and .policy=="2becdd6b7daa8d854a2ea46d7a67cf8aa64edc4775318167a063a8c92834c3d2" and .production=={}'
+          test "$(gh api repos/werg/tendriller/branches/main --jq 'select(.protected).commit.sha')" = "$GITHUB_SHA"
+          current=$(curl -fsS --max-time 20 https://tendriller.dev/api/readiness | jq -er .build.sourceCommit)
+          test "$current" = "737de00f1c6785a2e5effef95cbdfb3c343aef6a" || test "$current" = "c721af8daa5433a3202da25e24ae12fc595ca47b"
+      - run: node scripts/publish-runtime.mjs --config server/wrangler.production.jsonc
+      - run: >-
+          node --input-type=module -e "import {writeDeployConfig} from './scripts/deploy-config.mjs';
+          writeDeployConfig('server/wrangler.production.jsonc',{expectedRuntimeId:process.env.TENDRILLER_EXPECTED_RUNTIME_ID,
+          expectedIdentity:{sourceCommit:process.env.TENDRILLER_EXPECTED_SOURCE_COMMIT,compositionId:process.env.TENDRILLER_EXPECTED_COMPOSITION_ID}})"
+          && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
+      # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
+      # Resumable: a re-run asks the host what it still lacks and sends only that
+      - timeout-minutes: 120
+        run: node scripts/fill-shared-images.mjs https://tendriller.dev
+      - name: Confirm owner review and agent requests are installed and require sign-in
+        run: |
+          set -euo pipefail
+          origin=https://tendriller.dev
+          test "$(curl -sS --max-time 30 "$origin/review-agent/00000000-0000-4000-8000-000000000000" -o review.html -w '%{http_code}')" = 401
+          grep -q 'Sign in as the agent owner' review.html
+          test "$(curl -sS --max-time 30 "$origin/api/agent/requests" -o requests.json -w '%{http_code}')" = 401
+          jq -e '.error.code == "unauthorized"' requests.json
+          test "$(curl -sS --max-time 30 "$origin/review-agent/permissions" -o permissions.html -w '%{http_code}')" = 401
+          grep -q 'Sign in as the agent owner' permissions.html
+      - run: >-
+          node scripts/check-deployment.mjs https://tendriller.dev --assistant
+          --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
+          --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
+      # After staging's acceptance and MCP qualification of this build: open a fresh accounts
+      # database once its checks pass; a pause made since stays (scripts/open-creation.mjs)
+      - name: Verify the assistant guide
+        run: >-
+          node scripts/check-deployment.mjs https://tendriller.dev --assistant
+          --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
+          --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
