@@ -127,6 +127,8 @@ test('a credential renewal must keep the build the host reports: a version witho
 test('Team Home public configuration selects the distinct signed host channel', () => {
   const base = 'https://tendriller.dev/team/releases/aaaaaaaaaaaa';
   const pins = { tendriller:'1'.repeat(64), chronolog:'2'.repeat(64), 'chronolog-os':'3'.repeat(64) };
+  assert.throws(() => releasePins(undefined), /install-release-channels.mjs/);
+  for (const raw of ["null", "{"]) assert.throws(() => releasePins(raw), /Invalid RELEASE_CHANNELS/);
   assert.deepEqual(releasePins(JSON.stringify({base,pins})).sources.host, {logId:pins.tendriller,logUrl:base+'/_tendril/log'});
   assert.throws(() => releasePins(JSON.stringify({base,pins:{...pins,chronolog:pins.tendriller}})),/RELEASE_CHANNELS/);
   assert.throws(() => releasePins(JSON.stringify({base:base.replace('.dev','.example'),pins})),/RELEASE_CHANNELS/);
