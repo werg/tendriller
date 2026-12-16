@@ -4,7 +4,7 @@
 // Peers see the recorded outputs in the shared notebook and may re-execute the
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
-import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
+import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import { downloadProgress } from './download-progress.mjs';
 
@@ -165,7 +165,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     }
     return {
       state, pid: basis?.pid ?? pid, step: basis?.step ?? null, checkpointRoot: basis?.checkpointRoot ?? null,
-      incarnation: basis?.incarnation ?? null, ownerKey, canContinue: isYielded, waitingForOtherOwner, waiting,
+      incarnation: basis?.incarnation ?? null, ownerKey, canContinue: isYielded && !kernelPending(proc), waitingForOtherOwner, waiting,
       running: currentRunner(pid),
     };
   }
@@ -374,25 +374,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const session = createKernelSession({
           transport: tx, window: win.id, descriptorRef: programs()?.[KERNEL_PROGRAM]?.descriptorRef ?? null, topic,
         });
-        let result;
-        if (typeof session.continueRun === 'function') {
-          result = await session.continueRun({
-            pid: request.pid, requestId: request.requestId ?? null, cell: request.cell ?? '',
-            maxQuanta: request.maxQuanta, signal, onProgress: progress,
-          });
-        } else {
-          // Graceful step fallback when running against an older @chronolog/wasm-os build
-          let proc = await tx.get(request.pid);
-          let steps = 0;
-          while (proc?.status === 'yielded' && steps < request.maxQuanta) {
-            if (signal?.aborted) throw interrupted();
-            const procs = await tx.apply(kernelUpdates.step({ topic, pid: request.pid }), { expected: kernelBasis(proc, request.pid), signal, check: () => {} });
-            proc = procs?.[request.pid] ?? await tx.get(request.pid);
-            steps += 1;
-            progress?.({ event: 'quantum', pid: request.pid, step: proc?.step ?? null, steps, maxQuanta: request.maxQuanta });
-          }
-          result = { kernel: { ...kernelBasis(proc, request.pid), window: win.id }, reply: null, steps };
-        }
+        const result = await session.continueRun({
+          pid: request.pid, requestId: request.requestId ?? null, cell: request.cell ?? '',
+          maxQuanta: request.maxQuanta, signal, onProgress: progress,
+        });
         const ran = runs.at(-1);
         return {
           kernel: result.kernel,
