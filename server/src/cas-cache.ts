@@ -18,15 +18,39 @@ import { PUBLIC_CORS_HEADERS } from './upstream-hints';
 const CAS_HEX_RE = /^[0-9a-f]{64}$/u;
 const CAS_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const MAX_CAS_CHUNK_BYTES = 16 * 1024 * 1024;
+const GZIP_MIN_BYTES = 1024;
 const CAS_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_CORS_HEADERS,
   'Access-Control-Allow-Methods': 'GET, HEAD, PUT, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, If-None-Match, If-Modified-Since',
 };
 
+function acceptsGzip(req: Request): boolean {
+  const accept = req.headers.get('Accept-Encoding') ?? '';
+  return accept.split(',').some(item => {
+    const coding = /^gzip(?:\s*;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/iu.exec(item.trim());
+    return coding !== null && Number(coding[1] ?? 1) > 0;
+  });
+}
+
+// Negotiate before conditional reads so HEAD and 304 describe the same
+// representation as GET. Range offsets always address the original bytes.
+function casRepresentation(req: Request, response: Response, hex: string): Response {
+  const size = response.headers.get('Content-Length');
+  if (req.headers.has('Range') || !acceptsGzip(req) || response.headers.has('Content-Encoding') ||
+      typeof CompressionStream !== 'function' || (size !== null && Number(size) < GZIP_MIN_BYTES)) return response;
+  const headers = new Headers(response.headers);
+  headers.set('Content-Encoding', 'gzip');
+  headers.set('ETag', `W/"sha256-${hex}"`);
+  headers.delete('Content-Length');
+  headers.delete('Accept-Ranges');
+  return new Response(response.body, { headers });
+}
+
 function withCasHeaders(response: Response, hex: string): Response {
   const headers = new Headers(response.headers);
   headers.set('Cache-Control', CAS_CACHE_CONTROL);
+  headers.append('Vary', 'Accept-Encoding');
   headers.set('ETag', `"sha256-${hex}"`);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('X-Chronolog-Cas', `cas:sha256-${hex}`);
@@ -68,9 +92,11 @@ export async function handlePublicCasChunk(
         'Cache-Control': 'no-store',
       });
     }
-    const prepared = withCasHeaders(object, hex);
+    const prepared = casRepresentation(req, withCasHeaders(object, hex), hex);
     const response = await assetResponse(req, prepared);
-    return withCasHeaders(response, hex);
+    if (!response.body || response.status !== 200 || response.headers.get('Content-Encoding') !== 'gzip') return response;
+    const compressed = response.body.pipeThrough(new CompressionStream('gzip'));
+    return new Response(compressed, { headers: response.headers, encodeBody: 'manual' });
   }
 
   if (req.method === 'PUT') {

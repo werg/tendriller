@@ -10,6 +10,8 @@ import { guiCheckpointFormat, guiSameCheckpoint } from '@tendriller/kit/helpers/
 
 export function mountLocalApp(body, win, focus) {
   const { app, saves, refresh, fork, source } = win;
+  const previewMode = win.previewUntilDone === true;
+  let staged = false, staging = false, background = false;
   let branch = win.branch;
   let onReady = win.onReady;
   let current = null, candidate = null, selected = branch.entries.length - 1;
@@ -41,7 +43,8 @@ export function mountLocalApp(body, win, focus) {
   const range = el('input'), counter = el('output');
   const action = name => el('[data-step="' + name + '"]');
   if (win.shared) {
-    action('save').title='Commit to the shared workspace';
+    if (previewMode) action('save').textContent = 'Done';
+    action('save').title = previewMode ? 'Share this preview as one checkpoint' : 'Commit to the shared workspace';
     range.setAttribute('aria-label','Shared history');
   }
   let playing = false, tour = !!win.tour, sequence = 0, checking;
@@ -98,15 +101,16 @@ export function mountLocalApp(body, win, focus) {
     const count = branch.entries.length;
     const position = previewIndex < 0 ? selected : previewIndex;
     const entry = branch.entries[position];
-    const locked = busy || !!candidate || playing || seeding;
+    const blocked = busy || !!candidate || playing || seeding;
+    const locked = blocked || staged;
     journal.render(branch.entries, position, locked, playing);
     // A shared app hears who signed each step up to the point it shows (frame-history.mjs)
     if (win.shared) current?.history?.(frameHistory(branch.entries.slice(0, position + 1), keyName));
     tellSeats();
     bar.hidden = !ready && !count;
     const readOnly = win.shared && !win.canWrite();
-    if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || busy;
-    action('save').disabled = locked || !ready || readOnly;
+    if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || (busy && !staging && !background);
+    action('save').disabled = blocked || !ready || readOnly;
     action('back').textContent = playing ? 'Stop' : '↶';
     action('back').setAttribute('aria-label', playing ? 'Stop playback' : 'Previous checkpoint');
     const forkEntry = branch.entries[selected];
@@ -132,8 +136,11 @@ export function mountLocalApp(body, win, focus) {
     detail.textContent = warning || (seeding ? 'Recording the first steps…' : playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
       !ready && !candidate ? 'Waiting for the app' :
       candidate ? 'Restoring into a fresh window…' :
+      background ? (waiting ? 'Sharing · changes queued' : 'Sharing · keep editing') :
+      staging ? 'Saving local preview…' :
+      staged && !busy ? 'Local preview saved on this device · Done to share' :
       busy ? (win.shared ? 'Sharing checkpoint…' : 'Saving on this device…') :
-      advice || recovery?.text || [mode, label || (manual ? (win.shared ? 'Finish the prompts to begin' : 'Save at an idle turn') : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));
+      advice || recovery?.text || (previewMode && !readOnly ? 'Preview locally · Done to share' : '') || [mode, label || (manual ? (win.shared ? 'Finish the prompts to begin' : 'Save at an idle turn') : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));
     detail.title = detail.textContent;
   }
   function applySave(result) {
@@ -150,37 +157,75 @@ export function mountLocalApp(body, win, focus) {
       start(next, next.entries.at(-1), new Uint8Array(result.reopen));
     }
   }
-  async function capture(explicit = false, snapshot) {
+  async function capture(explicit = false, snapshot, publish = false, coalesced = false) {
     if ((win.shared && !win.canWrite()) || disposed || !ready || candidate || (manual && !explicit)) return;
-    if (busy) { waiting = true; return; }
+    if (busy) {
+      if (!waiting) {
+        waiting = true;
+        if (background) render();
+      }
+      return;
+    }
     busy = true;
     warning = '';
     advice = '';
     const epoch = version;
     const view = current;
+    const previous = branch.entries[selected];
+    const local = previewMode && !!previous && !seeding && !playing;
+    staging = local && !publish;
+    // Keep auto-saving editors interactive while the previous write settles.
+    // History and explicit operations still lock against the in-flight head.
+    const editable = win.shared && !!previous && !explicit && !local && !win.seats && !seeding && !playing;
+    background = editable;
     render();
     try {
       const {bytes, label, action: info, preview} = snapshot ?? await view.request('save');
       if (disposed || epoch !== version || view !== current) return;
-      const previous = branch.entries[selected];
-      if (manual && win.shared && info?.observed && info.observed === previous?.action?.observed && !info.command) {
+      if (manual && win.shared && !staged && info?.observed && info.observed === previous?.action?.observed && !info.command) {
         unsaved = false;
         return;
       }
       const samePage = previous?.path === view.path;
-      const plan = await planAction(app, info, label, bytes, samePage && previous, () => saves.load(branch, previous, app));
+      // A sequence of local edits is one complete snapshot. Its last input
+      // alone would be incorrect to replay against the original shared head.
+      const plan = local || coalesced
+        ? { kind:'snapshot', summary:label, scope:info?.scope, observed:info?.observed, verdict:'saved', command:null }
+        : await planAction(app, info, label, bytes, samePage && previous, () => saves.load(branch, previous, app));
       if (disposed || epoch !== version || view !== current) return;
       // An app may hand back a small picture of itself, which others see before they open it
-      applySave(await saves.save(branch, bytes, label, previous?.id, view.path, plan, false, { preview: validPreview(preview) }));
+      const result = await saves.save(branch, bytes, label, previous?.id, view.path, plan, false, {
+        preview: validPreview(preview), stage:staging, done:local && publish,
+        // A conflict may replace this frame. Include even the changes whose
+        // debounced notification has not arrived before permitting a restore.
+        beforeRecovery: background ? async () => {
+          background = false;
+          if (disposed) return;
+          render();
+          const latest = await view.request('save');
+          if (epoch !== version || view !== current) throw Error('The open page changed.');
+          if (latest.action?.observed && info?.observed
+            ? latest.action.observed === info.observed
+            : (bytes.length === latest.bytes.length && bytes.every((byte,i) => byte === latest.bytes[i])) ||
+              await guiSameCheckpoint(bytes, latest.bytes)) return;
+          return latest;
+        } : null,
+      });
+      staged = Boolean(result.staged);
+      if (staged) unsaved = false;
+      else applySave(result);
     } catch (error) {
       if (!disposed && epoch === version) {
         warning = error.message;
         unsaved = true;
       }
     } finally {
-      busy = false;
+      // Reconciliation captured the final frame after locking it. A delayed
+      // change notification cannot be retried against the replacement head.
+      if (editable && (!background || warning)) waiting = false;
+      busy = staging = background = false;
       render();
-      if (waiting) { waiting = false; void capture(manual && win.shared); }
+      if (waiting) { waiting = false; void capture(manual && win.shared, undefined, false, editable); }
       else if (tour && !playing && !disposed && selected === 0 && !warning) void play();
       else if (seed && !playing && !disposed && selected === 0 && !warning) void applySeed();
     }
@@ -215,6 +260,7 @@ export function mountLocalApp(body, win, focus) {
         if (disposed || (view !== current && view !== candidate)) throw Error('This window changed.');
         return win.kernel(request, options);
       } : undefined,
+      onKernelPid: win.onKernelPid,
       navigate() {
         if (view === current) { version++; ready = false; render(); }
       },
@@ -422,7 +468,7 @@ export function mountLocalApp(body, win, focus) {
   range.onchange = () => void seek(branch, Number(range.value));
   action('back').onclick = () => playing ? void play() : void seek(branch, selected - 1);
   action('latest').onclick = () => void seek(branch, branch.entries.length - 1);
-  action('save').onclick = () => void capture(true);
+  action('save').onclick = () => void capture(true, undefined, true);
   action('recover').onclick = () => win.recovery?.()?.open().catch(error => { warning = error.message; render(); });
   action('undo').onclick = async () => {
     if (!saves.undo || busy || !ready || !win.canWrite() || selected !== branch.entries.length - 1) return;
@@ -491,7 +537,7 @@ export function mountLocalApp(body, win, focus) {
     settling: () => busy || playing || !!candidate,
     validateCheckpoint,
     async mergeRecovery(recovered) {
-      if (!saves.mergeRecovered || !ready || !current || disposed || busy || playing || candidate || selected !== branch.entries.length - 1)
+      if (staged || !saves.mergeRecovered || !ready || !current || disposed || busy || playing || candidate || selected !== branch.entries.length - 1)
         throw Error('Wait for the latest shared checkpoint to open before merging.');
       const active = interacted || document.activeElement === current.frame;
       const epoch = version;
@@ -571,10 +617,19 @@ export function mountLocalApp(body, win, focus) {
       wantCell?.resolve(false);
       return new Promise(resolve => { wantCell = { cell, resolve }; });
     },
-    async flush() {
+    kernelStatus(status) {
+      if (!disposed) current?.kernelStatus?.(status);
+    },
+    async flush({ requireSaved = false } = {}) {
       if (!win.shared || !win.canWrite()) return;
-      if (!busy && !manual && ready && !candidate && !playing && unsaved) await capture();
       while (busy && !disposed) await delay(20);
+      if (!manual && ready && !candidate && !playing && !disposed) {
+        // Closing can beat the app's debounced change notice.
+        if (previewMode && requireSaved && (interacted || staged)) await capture(true);
+        else if (unsaved) await capture();
+      }
+      while (busy && !disposed) await delay(20);
+      if (previewMode && requireSaved && unsaved) throw Error(warning || 'Finish saving the local preview before closing.');
     },
     destroy() {
       disposed = true;

@@ -95,7 +95,7 @@ function mountLazyController(body, loader, label = 'Loading…') {
       else pendingPath = path;
     },
     fit() { inner?.fit?.(); },
-    flush() { return inner?.flush?.() ?? Promise.resolve(); },
+    flush(options) { return inner?.flush?.(options) ?? Promise.resolve(); },
     destroy() {
       destroyed = true;
       inner?.destroy?.();
@@ -2108,7 +2108,7 @@ const boot = async () => {
     }, 120);
   });
   const flushAllProvisional = () => {
-    for (const entry of mounted.values()) void entry.controller?.flush?.().catch(() => {});
+    for (const entry of mounted.values()) void entry.controller?.flush?.({ background: true }).catch(() => {});
   };
   window.addEventListener('pagehide', flushAllProvisional);
   document.addEventListener('visibilitychange', () => {
@@ -2302,6 +2302,7 @@ const boot = async () => {
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       signals: session.signals ?? null,
+      autoCoprocess: () => canWrite(),
       // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked.
       async trust(mode, { by, mine }) {
         const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(() => null) : null;
@@ -2318,7 +2319,7 @@ const boot = async () => {
       onError: error => console.warn('Network access:', error) });
     window.addEventListener('pagehide', () => egress.stop());
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       resumeRecovery: record => localApps.resume(record),
@@ -2407,8 +2408,21 @@ const boot = async () => {
         revision = snap.revision;
         index.record(snapshot.wm?.list);
         together?.changed();
+        notebookKernel?.notifyProcessChange?.();
         if (!workspaceReady) {
           workspaceReady = true;
+          // Warm the OS shell reducer & Wasm module during browser idle time so the first shell command has 0 cold-compile latency.
+          if (!savesData()) {
+            const scheduleIdle = globalThis.requestIdleCallback ?? (fn => setTimeout(fn, 150));
+            scheduleIdle(() => {
+              void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(() => {});
+              // Tier 1 semi-automatic idle pre-warm: if this room has a CPython kernel program and we can author,
+              // ensure its clean write-protected template exists so new notebooks O(1) CoW fork with 0 boot fuel.
+              if (canWrite() && snapshot.wm?.apps?.['python-kernel']?.descriptorRef) {
+                void notebookKernel?.warmTemplate?.('shared').catch(() => {});
+              }
+            });
+          }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
             localFocusedId = restoreFocus;
           localApps.setMergeRecovery(record => gui.reconcileRecovery(record));

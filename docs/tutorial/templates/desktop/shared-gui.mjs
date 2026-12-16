@@ -28,8 +28,10 @@ export function sharedGui({
   resumeRecovery,
   processStorage,
   allowOrdered=()=>false,
+  previewUntilDone=()=>false,
   loadApp = builtin,
   kernelFor = null,
+  subscribeKernelStatus = null,
   // Sign a picture of the window into each save. Chronolog takes one on a public domain only:
   // anyone may read a preview, so a private page's saves carry none (PREVIEW_PRIVATE_DOMAIN).
   pictures = true,
@@ -60,6 +62,10 @@ export function sharedGui({
     }
   }
   function mount(body, win, status, setFork = () => {}, { visible = true, demand = null, link = null } = {}) {
+    // A window keeps the sharing mode it opened with. Simulations, packages
+    // and turn-based games have their own operation boundaries.
+    const previewMode = !win.pkg && !win.sim && !win.seats && previewUntilDone();
+    let draft = null;
     let wantCell = null; // a cell link that came before the app mounted
     const lifetime=new AbortController();
     let simulation,
@@ -99,15 +105,25 @@ export function sharedGui({
         const operation = await session.operations?.get(copy.recovery.pending);
         if (operation && !closed) await operation.finalized().then(final => settledHeld(copy, final));
       }))).catch(() => {});
+    function recoverDraft(copy, message) {
+      draft = null;
+      recovery = { record:copy, text:message + ' Your edit is saved on this device.',
+        phase:'conflict', open:() => resumeRecovery(copy) };
+      error = true;
+      status({ phase:'conflict', text:'Edit kept in Apps → Resume' });
+    }
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
       load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
-      async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null } = {}) {
+      async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null, stage = false, done = false, beforeRecovery } = {}) {
         writing = true;
         hold = false;
-        status({ phase: 'provisional', text: 'Sharing…' });
+        if (!stage) status({ phase: 'provisional', text: 'Sharing…' });
         const term = latest.epoch;
-        const id = crypto.randomUUID();
+        // Reuse a single recovery branch and its still-unsent operation ID
+        // through all local steps. A retry after submission gets a separate copy.
+        const prior = stage || done ? draft : null;
+        const id = prior ? prior.id : crypto.randomUUID();
         let held, captured, failure, format;
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
@@ -130,21 +146,34 @@ export function sharedGui({
           await refresh().catch(() => {});
           return { ...record, head:point.id, entries:[...record.entries.slice(-47),point] };
         }
+        function keepCopy(bytes,label,action,captured,format,head,taskId) {
+          const key = 'gui:' + win.id;
+          const task = operation({ id:'gui.' + taskId, scope:page, basis:{ build:win.build, point:parent ?? null },
+            intent:{ checkpoint:captured.digest, route, label }, reads:{[key]:parent ?? null}, writes:[key] });
+          return deviceSaves.save({ id:'recovery-' + id, head, app:app.id, build:app.build,
+            title:app.title + ' · recovered edit', entries:[], recovery:{task, window:win.id, format} },
+          bytes,label,parent,route,{ ...action, kind:'snapshot', verdict:'saved', command:null },false,{ packed:captured });
+        }
         try {
           captured = await encode(bytes);
+          if (stage && branch.entries.at(-1)?.digest === captured.digest) {
+            if (prior) await deviceSaves.remove(prior.copy);
+            draft = null;
+            return branch;
+          }
           const recoverable = app && app.runtime !== 'fixed' && !win.pkg;
           if (recoverable) {
             format = guiCheckpointFormat(bytes);
             if (format) action = {...action,reconcile:format};
-            const key = 'gui:' + win.id;
-            const task = operation({ id:'gui.' + id, scope:page, basis:{ build:win.build, point:parent ?? null },
-              intent:{ checkpoint:captured.digest, route, label }, reads:{[key]:parent ?? null}, writes:[key] });
-            held = await deviceSaves.save({ id:'recovery-' + id, app:app.id, build:app.build,
-              title:app.title + ' · recovered edit', entries:[], recovery:{task, window:win.id, format} },
-            bytes,label,parent,route,{ ...action, kind:'snapshot', verdict:'saved', command:null },false,{ packed:captured });
+            held = await keepCopy(bytes,label,action,captured,format,prior?.copy.head,id);
           }
+          if (stage) {
+            draft = { id, copy:held };
+            return { staged:true };
+          }
+          if (done) draft = null;
           if (!canWrite()) throw Error('Shared writing is unavailable.');
-          if (held && (parent ?? null) !== branch.head)
+          if (held && ((parent ?? null) !== branch.head || (done && (latest.points.at(-1)?.id ?? null) !== branch.head)))
             throw Object.assign(Error('The edit was made at an earlier checkpoint.'), {code:'wm:gui_stale',rejected:true});
           const point = await savePoint(branch,bytes,label,parent,action,id,captured);
           const saved = await accepted(branch,point);
@@ -157,6 +186,25 @@ export function sharedGui({
             throw cause;
           }
           await refresh().catch(() => {});
+          if (beforeRecovery && !closed) {
+            // A replay of the first edit alone would discard subsequent input.
+            // Replace the recovery atomically with the complete newer snapshot.
+            let newer;
+            try {
+              newer = await beforeRecovery();
+              if (newer) {
+                held = await keepCopy(newer.bytes,newer.label,{observed:newer.action?.observed,scope:newer.action?.scope,
+                  summary:newer.label},await encode(newer.bytes),guiCheckpointFormat(newer.bytes),held.head,crypto.randomUUID());
+              }
+            } catch (reason) {
+              hold = true;
+              throw reason;
+            }
+            if (newer) {
+              recoverDraft(held, 'Could not share the queued edits.');
+              throw Error(recovery.text);
+            }
+          }
           const current = record(latest);
           const base = branch.entries.find(point => point.id === parent && point.path === route);
           const head = current.entries.at(-1);
@@ -171,7 +219,7 @@ export function sharedGui({
             latest.build===win.build && latest.epoch===term && action.kind==='input' && action.command &&
             rebasePlan(app?.profile,app?.build,path.map(p=>p.action?.command),action.command).decision==='skip';
           const replay=(ordered || commutes) && action.kind==='input' && action.command;
-          if (!inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
+          if (!done && !inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
               (format || replay) && base && head?.path===route && head.id!==base.id) {
             try {
               const theirs=await saves.load(current,head);
@@ -197,13 +245,11 @@ export function sharedGui({
             } catch(reason){failure=reason}
           }
           const text = failure.code === 'wm:gui_stale' ? 'The shared checkpoint changed.' : failure.message;
-          recovery = { record:held, text:`${text} Your edit is saved on this device.`,
-            phase:'conflict', open:() => resumeRecovery(held) };
-          error = true;
+          recoverDraft(held, text);
           throw Error(recovery.text);
         } finally {
           writing = false;
-          status(recovery && failure ? {phase:recovery.phase, text:'Edit kept in Apps → Resume'} : hold ?
+          status(draft && !hold ? {phase:'provisional',text:'Local preview · Done to share'} : recovery && failure ? {phase:recovery.phase, text:'Edit kept in Apps → Resume'} : hold ?
             {phase:'conflict',text:'Recovery storage unavailable · edit still open'} : null);
           setTimeout(sync, 0);
         }
@@ -249,6 +295,7 @@ export function sharedGui({
       },
     };
     let waitingForStart, loading = false;
+    let kernelStatusUnsub = null, kernelStatusPid = null;
     function sync() {
       if (closed) return;
       if (!app) return shown ? ensureApp() : undefined;
@@ -279,6 +326,19 @@ export function sharedGui({
       if (awaitingBase !== undefined && head === awaitingBase && head !== applied) return;
       awaitingBase = undefined;
       if (controller?.settling?.()) { retrySync(); return; }
+      if (draft && head !== applied) {
+        // Save once more before switching. The frame may have newer input
+        // than its last debounced change notification.
+        advancing = true;
+        controller.flush({ requireSaved:true }).then(() => {
+          if (!closed && draft && (latest.points.at(-1)?.id ?? null) !== applied)
+            recoverDraft(draft.copy, 'Someone else saved a newer version.');
+        }, () => {
+          hold = true;
+          status({ phase:'conflict', text:'Recovery storage unavailable · edit still open' });
+        }).finally(() => { advancing = false; sync(); });
+        return;
+      }
       if (!controller || !head || error) return restore();
       if (head === applied) return;
       const replica = controller;
@@ -317,7 +377,7 @@ export function sharedGui({
         );
       controller = mountLocalApp(
         body,
-        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, recovery:() => recovery, demand, link,
+        { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, previewUntilDone:previewMode, recovery:() => recovery, demand, link,
           tour: !head && opening?.tour, seed: !head && opening?.seed,
           // White and Black in a turn-based window (Chess): told to the app, claimed by setSeat
           ...(latest.seats && !latest.sim && {
@@ -325,7 +385,13 @@ export function sharedGui({
             takeSeat: (slot, join) => setSeat({ id: latest.id, slot, client: tabId, join, epoch: latest.epoch }),
           }),
           // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
-          kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined },
+          kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined,
+          onKernelPid: app.kernel && typeof subscribeKernelStatus === 'function' ? pid => {
+            if (closed || !pid || pid === kernelStatusPid) return;
+            kernelStatusUnsub?.();
+            kernelStatusPid = pid;
+            kernelStatusUnsub = subscribeKernelStatus('shared', pid, status => controller?.kernelStatus?.(status));
+          } : undefined },
         () => focus(latest)
       );
       if (wantCell) { const want = wantCell; wantCell = null; void controller.reveal(want.cell).then(want.resolve); }
@@ -426,11 +492,14 @@ export function sharedGui({
         wantCell?.resolve(false);
         return new Promise(resolve => { wantCell = { cell, resolve }; });
       },
-      flush: () => controller?.flush?.() || Promise.resolve(),
+      flush: options => controller?.flush?.(options) || Promise.resolve(),
       destroy() {
         lifetime.abort();
         closed = true;
         clearTimeout(retryTimer);
+        kernelStatusUnsub?.();
+        kernelStatusUnsub = null;
+        kernelStatusPid = null;
         if (reconcilers.get(win.id) === reconcile) reconcilers.delete(win.id);
         controller?.destroy();
       },

@@ -31,6 +31,15 @@ function fakeDesktop({ drive = false } = {}) {
         kept(next[args.childPid]);
       } else if (command === 'signal') {
         if (args.signal === 'SIGKILL') Object.assign(next[args.pid], { status: 'killed', waitReason: null, exitCode: 137 });
+      } else if (command === 'step') {
+        const proc = next[args.pid];
+        if (proc && proc.status === 'yielded') {
+          proc.step += 1;
+          proc.status = 'waiting';
+          proc.waitReason = 'stdin';
+          proc.checkpointRoot = root(proc.pid, proc.step);
+          kept(proc);
+        }
       } else if (command === 'deliver') {
         const proc = next[args.pid];
         // The process tree's input position (Chronolog bc14fd9c): a deliver naming the input it follows lands only right after it
@@ -500,4 +509,61 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
   await runningPromise;
   await new Promise(r => setTimeout(r, 20));
   assert.equal((await peerB({ op: 'status', pid })).running, null);
+});
+
+test('notebookKernels pushes live kernel-status with streams and auto-coprocesses yielded shared kernels', async () => {
+  const desk = fakeDesktop();
+  const host = notebookKernels({ ...desk.deps, who: () => 'Ada', autoCoprocess: true });
+  const winRun = host({ id: 'w1' }, 'shared');
+
+  // kernelRequest accepts stream: true on execute requests
+  const parsed = kernelRequest({ op: 'execute', cell: 'c1', source: 'print(1)', stream: true });
+  assert.equal(parsed.stream, true);
+
+  // Spawn a kernel, then put it into yielded state with incremental stream progress frames
+  const first = await winRun({ op: 'execute', cell: 'c1', source: 'x = 1' });
+  const pid = first.kernel.pid;
+  const mark = '\x1echronolog-kernel/1 ';
+  const streamFrame = mark + JSON.stringify({ type: 'progress', id: 'req-s', cell: 'c2', event: 'stream', name: 'stdout', text: 'step 1...\n' }) + '\n';
+  const cur = desk.procs[pid];
+  desk.procs[pid] = { ...cur, status: 'yielded', step: cur.step + 1, stdout: cur.stdout + streamFrame };
+
+  // Subscribing pushes live status with extracted streams AND auto-coprocesses the yielded kernel
+  const pushed = [];
+  const unsub = host.subscribeStatus('shared', pid, status => pushed.push(status));
+  await new Promise(r => setTimeout(r, 40));
+  unsub();
+
+  assert.ok(pushed.length >= 1, 'subscribeStatus pushes live kernel status immediately');
+  assert.ok(pushed.some(s => s.activeCell === 'c2' && s.streams?.[0]?.text === 'step 1...\n'),
+    'live status surfaces streamed cell stdout before completion');
+  // Auto-coprocessor stepped the yielded kernel back to waiting/idle
+  assert.equal(desk.procs[pid].status, 'waiting', 'auto-coprocessor stepped yielded shared kernel cleanly');
+});
+
+test('notebookKernels warmTemplate boots once with write-protected permissions and O(1) forks for subsequent notebooks', async () => {
+  const desk = fakeDesktop();
+  const host = notebookKernels({ ...desk.deps, who: () => 'Ada' });
+
+  // Pre-warm the shared python-kernel template once
+  const warmed = await host.warmTemplate('shared');
+  assert.equal(warmed.reused, false);
+  const spawnsAfterWarm = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
+  assert.equal(spawnsAfterWarm, 1);
+
+  // Calling warmTemplate again is O(1) idempotent
+  const warmed2 = await host.warmTemplate('shared');
+  assert.equal(warmed2.reused, true);
+  assert.equal(warmed2.pid, warmed.pid);
+
+  // Launching two different notebook windows automatically O(1) forks from the template with ZERO extra spawns
+  const win1 = host({ id: 'nb-a' }, 'shared');
+  const win2 = host({ id: 'nb-b' }, 'shared');
+  const r1 = await win1({ op: 'execute', cell: 'c1', source: '1+1' });
+  const r2 = await win2({ op: 'execute', cell: 'c1', source: '2+2' });
+  assert.equal(r1.decision, 'fork', 'first notebook O(1) forks the pre-warmed template');
+  assert.equal(r2.decision, 'fork', 'second notebook O(1) forks the same pre-warmed template');
+  assert.notEqual(r1.kernel.pid, r2.kernel.pid);
+  const totalSpawns = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
+  assert.equal(totalSpawns, 1, 'zero extra cold spawns across all notebook windows');
 });

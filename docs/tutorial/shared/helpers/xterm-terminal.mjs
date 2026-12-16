@@ -11,6 +11,7 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
+import { createPredictiveEcho } from './predictive-echo.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -82,6 +83,7 @@ function ensureXtermStyles(doc) {
 .xt-host .xterm-viewport{scrollbar-width:thin;scrollbar-color:rgba(110,211,159,.28) transparent}
 :root[data-theme=light] .xt-host .xterm-viewport{scrollbar-color:rgba(22,92,67,.28) transparent}
 .xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}
+.xt-key{position:absolute;top:6px;right:10px;z-index:3;pointer-events:none;padding:3px 7px;border-radius:5px;font:600 12px/1.3 ui-monospace,monospace;color:#08100d;background:#9ce7be}
 .xt-hint{padding:.28rem .75rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#6ed39f;background:#0d1914;border-top:1px solid rgba(110,211,159,.16)}
 :root[data-theme=light] .xt-hint{color:#165c43;background:#f2ece0;border-top-color:rgba(22,92,67,.18)}`;
   doc.head.appendChild(style);
@@ -109,7 +111,10 @@ export function createXtermTerminal(container, {
   onOpenPath = null,
   onDropFiles = null,
   predictMinCol = 0,
+  predictStyled = false,
   frameLayout = 'grid',
+  getSharedGrid = null,
+  getLineTty = null,
 } = {}) {
   const doc = container.ownerDocument ?? document;
   ensureXtermStyles(doc);
@@ -124,7 +129,7 @@ export function createXtermTerminal(container, {
   let plainLog = '';
   let plainMirror = '';
   let lastTuiText = '';
-  let hasUnreconciledEcho = false;
+  const predictor = createPredictiveEcho({ styled: predictStyled });
   const MAX_SR_CHARS = 16_384;
 
   // Inline xterm shell line-buffer state (used when mode === 'shell' && !rawKeys)
@@ -162,6 +167,25 @@ export function createXtermTerminal(container, {
   host.append(srScreen, srLog);
   wrap.append(host, hintEl);
   container.replaceChildren(wrap);
+
+  // Echo the key outside the transcript. A request to interrupt does not imply
+  // SIGINT was enabled, delivered or acted on by the guest.
+  const keyEl = doc.createElement('span');
+  keyEl.className = 'xt-key';
+  keyEl.hidden = true;
+  if (getLineTty) wrap.append(keyEl);
+  let keyTimer;
+  const feedbackRawInput = data => {
+    if (!getLineTty || !rawKeys) return;
+    const label = data === '\x03' ? 'Ctrl+C' : data === '\x04' ? 'Ctrl+D' :
+      data === '\r' || data === '\n' ? 'Enter' : '';
+    if (!label) return;
+    predictor.markLineBoundary();
+    keyEl.textContent = label;
+    keyEl.hidden = false;
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(() => { keyEl.hidden = true; }, 540);
+  };
 
   const term = new Terminal({
     convertEol: !rawKeys,
@@ -318,15 +342,37 @@ export function createXtermTerminal(container, {
       if (term.options.fontSize !== targetFontSize) {
         term.options.fontSize = targetFontSize;
       }
-      fitAddon.fit();
-      if (rawKeys && lastTuiText && (term.cols !== prevCols || term.rows !== prevRows)) {
-        const snapshot = lastTuiText;
-        lastTuiText = '';
-        setAnsiText(snapshot, { force: true });
+      // Cursor addresses belong to the program's tty. A viewer changing
+      // pane size must not reflow those bytes or resize another user's tty.
+      if (getSharedGrid) {
+        const grid = getSharedGrid();
+        if (!Number.isInteger(grid?.cols) || !Number.isInteger(grid.rows) ||
+            grid.cols < 2 || grid.rows < 1 || grid.cols > 512 || grid.rows > 512) return;
+        if (grid.cols !== prevCols || grid.rows !== prevRows) term.resize(grid.cols, grid.rows);
+        const screen = term.element.querySelector('.xterm-screen');
+        const w = screen.offsetWidth, h = screen.offsetHeight;
+        if (w && h && host.clientWidth && host.clientHeight) {
+          const scale = Math.min(host.clientWidth / w, host.clientHeight / h);
+          Object.assign(term.element.style, {
+            width: w + 'px', height: h + 'px', transformOrigin:'top left',
+            transform:'translateX(' + ((host.clientWidth - w * scale) / 2) + 'px) scale(' + scale + ')',
+          });
+        }
+      } else fitAddon.fit();
+      if (rawKeys && (lastTuiText || predictor.lineEcho) && (term.cols !== prevCols || term.rows !== prevRows)) {
+        if (predictor.lineEcho) {
+          // A layout change is not a guest acknowledgement. Retain the pending
+          // canonical echo and cursor without adding bytes to the transcript.
+          term.write('\x1bc' + lastTuiText + predictor.lineEcho);
+        } else {
+          const snapshot = lastTuiText;
+          lastTuiText = '';
+          setAnsiText(snapshot, { force: true });
+        }
       }
       // A split can return to the original dimensions before the debounce fires.
       clearTimeout(resizeTimer);
-      if (onResize && term.cols > 0 && term.rows > 0 && (term.cols !== lastCols || term.rows !== lastRows)) {
+      if (!getSharedGrid && onResize && term.cols > 0 && term.rows > 0 && (term.cols !== lastCols || term.rows !== lastRows)) {
         const nextCols = term.cols;
         const nextRows = term.rows;
         resizeTimer = setTimeout(() => {
@@ -406,34 +452,16 @@ export function createXtermTerminal(container, {
     const cx = buf.cursorX ?? 0;
     const cy = buf.cursorY ?? 0;
     const rows = term.rows || 24;
-    // Never predict on the bottom 2 status/message rows of a full-screen TUI
-    if (rows >= 4 && cy >= rows - 2 && predictMinCol === 0) return false;
-
-    if (/^[\x20-\x7e]+$/u.test(data)) {
-      if (cx + data.length >= cols) return false;
-      term.write(`\x1b[${data.length}@${data}`);
-      hasUnreconciledEcho = true;
+    if (getLineTty) {
+      const predicted = predictor.predictLine(data, { tty: getLineTty(), isAlternate: buf.type === 'alternate' });
+      if (!predicted) return false;
+      term.write(predicted.displayBytes);
       return true;
     }
-    if (data === '\x7f' || data === '\b') {
-      if (cx <= predictMinCol) return false;
-      term.write('\b\x1b[P');
-      hasUnreconciledEcho = true;
-      return true;
-    }
-    if (data === '\x1b[D') {
-      if (cx <= predictMinCol) return false;
-      term.write('\x1b[D');
-      hasUnreconciledEcho = true;
-      return true;
-    }
-    if (data === '\x1b[C') {
-      if (cx + 1 >= cols) return false;
-      term.write('\x1b[C');
-      hasUnreconciledEcho = true;
-      return true;
-    }
-    return false;
+    const predicted = predictor.predictGrid(data, { cx, cy, cols, rows, predictMinCol });
+    if (!predicted) return false;
+    term.write(predicted.displayBytes);
+    return true;
   };
 
   /**
@@ -537,9 +565,14 @@ export function createXtermTerminal(container, {
 
   const setAnsiText = (text, { force = false } = {}) => {
     const next = String(text ?? '');
-    if (next === lastTuiText && !force && !hasUnreconciledEcho) return;
-    hasUnreconciledEcho = false;
-    if (rawKeys) {
+    if (next === lastTuiText && !force && !predictor.hasUnreconciledEcho) return;
+    // Foreground jobs emit a VT stream. A clear followed by cursor-addressed
+    // writes is not a CRLF-delimited frame. Let xterm interpret the stream,
+    // including after a resize. Rebuild if local echo moved the cursor or
+    // inserted bytes that the authoritative stream has yet to account for.
+    const stream = rawKeys && frameLayout === 'stream';
+    const { extendsStream, matched, replay } = predictor.reconcileStream(lastTuiText, next, { isStream: stream });
+    if (rawKeys && !stream) {
       // Full-screen TUI apps (like pi) redraw entire frames starting with `\x1b[?25l\x1b[2J\x1b[H`
       // or `\x1b[2J\x1b[H`. Always paint only the latest complete frame inside alternate-screen
       // mode wrapped in DEC Mode 2026 Synchronized Output so frames paint atomically with zero flash.
@@ -569,21 +602,27 @@ export function createXtermTerminal(container, {
         return;
       }
     }
-    if (lastTuiText && next.startsWith(lastTuiText)) {
+    if (!replay && (lastTuiText || matched) && (stream ? extendsStream : next.startsWith(lastTuiText))) {
       const delta = next.slice(lastTuiText.length);
       if (delta) {
-        term.write(delta, () => speakAfterWrite(delta));
+        term.write(delta.slice(matched), () => speakAfterWrite(delta));
         appendPlainDelta(delta, { speak: false });
       }
     } else {
-      term.reset();
-      if (next) term.write(next, () => speakAfterWrite(''));
+      if (replay && getLineTty) {
+        // Queue the reset after any still-pending echo writes.
+        term.write('\x1bc' + next, () => speakAfterWrite(''));
+      } else {
+        term.reset();
+        if (next) term.write(next, () => speakAfterWrite(''));
+      }
       setPlainFull(next);
     }
     lastTuiText = next;
   };
 
   const clear = () => {
+    predictor.clear();
     term.clear();
     term.reset();
     lastTuiText = '';
@@ -780,6 +819,7 @@ export function createXtermTerminal(container, {
     appendBlock,
     setAnsiText,
     predictRawInput,
+    feedbackRawInput,
     clear,
     runCommand: cmd => submitLine(cmd, { echoed: false }),
     focus: () => term.focus(),
@@ -788,6 +828,7 @@ export function createXtermTerminal(container, {
     getPlainText: () => plainMirror,
     destroy() {
       clearTimeout(resizeTimer);
+      clearTimeout(keyTimer);
       ro?.disconnect();
       themeObserver?.disconnect();
       linkProvider?.dispose?.();

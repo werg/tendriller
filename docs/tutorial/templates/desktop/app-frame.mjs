@@ -39,6 +39,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
   let manual = false, port, sequence = 0, closed = false, currentPath = path;
   let history = null, historyText = ''; // frame-history.mjs: the last history told to the app
   let seats = null, seatsText = ''; // turn-seats.mjs frameSeats: the window's seats, told to the app
+  let kernelStatusVal = null, kernelStatusText = ''; // live push kernel-status for notebook iframes
   // A link to a part of the app (a notebook cell) asks the app to reveal it: sent once the app's
   // document has a port, answered by `revealed` with whether the app found it (bridge.mjs)
   let reveal = null;
@@ -69,6 +70,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     appearance();
     if (history) active.postMessage({ type: 'history', entries: history });
     if (seats) active.postMessage({ type: 'seats', seats });
+    if (kernelStatusVal) active.postMessage({ type: 'kernel-status', status: kernelStatusVal });
     if (reveal) active.postMessage({ type: 'reveal', cell: reveal.cell });
     active.onmessage = ({ data }) => {
       if (closed || port !== active || !data) return;
@@ -115,7 +117,13 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
     kernelRuns.set(id, stop);
     // What the running cell reports (pip's downloads) reaches the document before the result.
     const progress = value => { if (!closed && port === active) active.postMessage({ type: 'kernel-progress', id, progress: value }); };
-    try { answer({ result: await callbacks.kernel(request, { signal: stop.signal, progress }) }); }
+    const reqPid = typeof request?.pid === 'string' ? request.pid : (typeof request?.named?.pid === 'string' ? request.named.pid : null);
+    if (reqPid) callbacks.onKernelPid?.(reqPid);
+    try {
+      const result = await callbacks.kernel(request, { signal: stop.signal, progress });
+      if (typeof result?.kernel?.pid === 'string') callbacks.onKernelPid?.(result.kernel.pid);
+      answer({ result });
+    }
     catch (error) {
       answer({ error: String(error?.message ?? error).slice(0, 400), code: typeof error?.code === 'string' ? error.code : 'kernel:error',
         ...(error?.head && { head: error.head }) });
@@ -172,6 +180,14 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       historyText = text;
       history = entries;
       port?.postMessage({ type: 'history', entries });
+    },
+    // Push live shared kernel status updates directly into the notebook iframe (zero polling)
+    kernelStatus(status) {
+      const text = JSON.stringify(status ?? null);
+      if (text === kernelStatusText) return;
+      kernelStatusText = text;
+      kernelStatusVal = status ?? null;
+      port?.postMessage({ type: 'kernel-status', status: kernelStatusVal });
     },
     async request(type, bytes, expected, command) {
       if (!port) throw Error('Application is not ready.');
