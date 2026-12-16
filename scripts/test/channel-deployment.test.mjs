@@ -125,3 +125,22 @@ test('the paired jobs can finish in either order without retrying corrupt packag
   await assert.rejects(awaitPublication('production', () => { throw Error('Registry mismatch for pack'); },
     { attempts: 2, pause: assert.fail }), /Registry mismatch/);
 });
+
+test('only qualified main jobs execute delegated releases and the independent check precedes migration', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const workflow = await readFile(new URL('../../.github/workflows/service.yml', import.meta.url), 'utf8');
+  for (const [stream, command] of [['staging', 'stage-tendriller'], ['production', 'promote']]) {
+    const job = workflow.split('\n  ' + stream + ':\n')[1].split(/\n  [a-z_-]+:\n/u)[0];
+    assert.match(job, /github.ref == 'refs\/heads\/main'/u);
+    assert.ok(job.includes('environment: ' + stream));
+    const steps = ['node scripts/check-deployment-artifacts.mjs', "steps.current.outputs.current == 'true' && vars.RELEASE_MODE == 'owner-ci'",
+      'node scripts/owner-release.mjs ' + command, 'node scripts/paired-release.mjs ' + stream, 'npx wrangler d1 migrations apply'];
+    const positions = steps.map(step => job.indexOf(step));
+    assert.ok(positions.every((p, i) => p > (i ? positions[i - 1] : -1)), stream + ' job order');
+    if (stream === 'staging') assert.doesNotMatch(job, /CHRONOLOG_RELEASE_EXECUTOR/u);
+    else {
+      assert.match(job, /needs: .*staging_acceptance.*staging_mcp_qualification/u);
+      assert.equal(job.match(/needs\.staging\.outputs\.pair/gu)?.length, 2);
+    }
+  }
+});
