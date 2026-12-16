@@ -41,6 +41,15 @@ test('only team reads require Home and owner reviews use the linked agent', asyn
     assert.equal(requests[2].path, '/api/agent/requests');
     assert.deepEqual(requests[3].body, { action: 'setup-releases', slug: 'research' });
     assert.equal(requests[4].path, '/api/agent/requests/' + id);
+    await teamCommand(workspace, ['mount', 'research', 'docs', 'aaaaaaaaaaaa'], { check: true });
+    assert.equal(requests[5].path, '/api/agent/requests/check');
+    assert.deepEqual(requests[5].body, {
+      action: 'mount',
+      slug: 'research',
+      path: 'docs',
+      tendrilId: 'aaaaaaaaaaaa',
+      kind: 'page',
+    });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

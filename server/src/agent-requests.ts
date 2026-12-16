@@ -5,15 +5,26 @@ import { servicePage } from './accounts/ui';
 import { renderAuthControls } from './accounts/local-auth';
 import { HttpError, isPlainObject, json, readBody, readJson, toErrorResponse } from './http';
 import { requireWritesOpen } from './service-state';
-import { dispatchTeamsAction, validateTeamSlug } from './teams';
+import { dispatchTeamsAction, validateTeamSlug, normalizeRoutePath } from './teams';
 import { publicBase } from './urls';
 import { TENDRIL_ID_RE } from './ids';
 
+import {
+  type Intent,
+  describeFields,
+  escape,
+  managePath,
+  managePermissions,
+  ownedTeam,
+  permission,
+  remember,
+  repeatable,
+  runPermitted,
+} from './agent-team-permissions';
+
 const ttl = 15 * 60_000;
 const headers = { 'Cache-Control': 'no-store' };
-const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const bad = () => new HttpError(400, 'invalid_request', 'Choose a supported team action and its exact arguments.');
-type Intent = { action: string; slug: string; fields: Record<string, string> };
 type Row = {
   id: string;
   handle: string;
@@ -56,6 +67,7 @@ function parse(input: unknown): Intent {
   if ((action === 'mount' || action === 'unmount') && !fields.path?.trim()) throw bad();
   if (action === 'mount' && !TENDRIL_ID_RE.test(fields.tendrilId ?? '')) throw bad();
   if (action === 'transfer' && !TENDRIL_ID_RE.test(fields.pageId ?? '')) throw bad();
+  if (repeatable(action)) fields.path = normalizeRoutePath(fields.path);
   return { action, slug: validateTeamSlug(input.slug), fields };
 }
 
@@ -73,6 +85,7 @@ export async function agentRequest(env: Env, req: Request, url: URL, agent: Pick
           action,
           fields,
           description: descriptions[action],
+          repeatable: repeatable(action),
         })),
       },
       200,
@@ -84,13 +97,51 @@ export async function agentRequest(env: Env, req: Request, url: URL, agent: Pick
   const db = env.ACCOUNTS;
   const now = Date.now();
   let id = url.pathname.slice('/api/agent/requests/'.length);
-  if (req.method === 'POST' && url.pathname === '/api/agent/requests') {
+  const checking = url.pathname === '/api/agent/requests/check';
+  if (req.method === 'POST' && (checking || url.pathname === '/api/agent/requests')) {
+    const parsed = parse(await readJson(req, 4096));
+    const intent = JSON.stringify(parsed);
+    if (checking && parsed.action === 'setup-releases' && !(await linkedOwner(env, agent.account_id)))
+      return json(
+        {
+          ...parsed,
+          mode: 'blocked',
+          reason: 'release_owner_required',
+          next: 'Connect the repository owner’s GitHub account before requesting setup.',
+        },
+        200,
+        headers,
+      );
+    const grant = await permission(env, agent.id, agent.account_id, parsed);
+    if (checking)
+      return json(
+        {
+          ...parsed,
+          mode: grant ? 'permitted' : 'owner_review',
+          ...(grant && { expires: grant.expires, permission: grant.id }),
+          repeatable: repeatable(parsed.action),
+          managementUrl: publicBase(env) + managePath,
+        },
+        200,
+        headers,
+      );
+    if (url.search) throw bad();
     await requireWritesOpen(env);
-    const intent = JSON.stringify(parse(await readJson(req, 4096)));
+    if (grant) {
+      const requestId = crypto.randomUUID();
+      if (!(await runPermitted(env, requestId, agent.id, agent.account_id, parsed, grant.id)))
+        throw new HttpError(409, 'permission_changed', 'Check permission again before retrying.');
+      return json(
+        { id: requestId, state: 'completed', ...parsed, result: { slug: parsed.slug, permission: grant.id } },
+        200,
+        headers,
+      );
+    }
     if (env.CREATE_RATE && !(await env.CREATE_RATE.limit({ key: 'review:' + agent.account_id })).success)
       throw new HttpError(429, 'rate_limited', 'Too many requests for owner review.');
     id = crypto.randomUUID();
     await db.batch([
+      db.prepare('DELETE FROM agent_team_permissions WHERE expires <= ?').bind(now),
       db.prepare('DELETE FROM agent_requests WHERE expires < ?').bind(now - 86400000),
       db
         .prepare(
@@ -146,6 +197,12 @@ const descriptions: Record<string, string> = {
   transfer: 'Transfer ownership of this page to the team',
 };
 
+async function linkedOwner(env: Env, account: string) {
+  return env.ACCOUNTS.prepare("SELECT 1 FROM identities WHERE account_id=? AND provider='github' AND subject='603348'")
+    .bind(account)
+    .first();
+}
+
 async function execute(env: Env, account: string, { action, slug, fields }: Intent) {
   const team = 'teams/' + slug;
   async function call(path: string, method: string, data?: unknown) {
@@ -184,12 +241,7 @@ async function execute(env: Env, account: string, { action, slug, fields }: Inte
       await call(team + '/transfer', 'POST', fields);
       break;
     case 'setup-releases': {
-      const linked = await env.ACCOUNTS.prepare(
-        "SELECT 1 FROM identities WHERE account_id=? AND provider='github' AND subject='603348'",
-      )
-        .bind(account)
-        .first();
-      if (!linked)
+      if (!(await linkedOwner(env, account)))
         throw new HttpError(403, 'release_owner_required', 'Connect the repository owner’s GitHub account first.');
       if (!(await env.ACCOUNTS.prepare('SELECT id FROM teams WHERE slug=?').bind(slug).first()))
         await call('teams', 'POST', { slug });
@@ -215,7 +267,10 @@ export async function reviewRequest(env: Env, req: Request, url: URL): Promise<R
       '',
       status,
     );
-  if (url.origin !== publicBase(env) || !/^\/review-agent\/[a-f0-9-]{36}$/.test(url.pathname))
+  if (
+    url.origin !== publicBase(env) ||
+    (url.pathname !== managePath && !/^\/review-agent\/[a-f0-9-]{36}$/.test(url.pathname))
+  )
     return page('Request unavailable.', 404);
   if (!['GET', 'POST'].includes(req.method)) return page('Use the review form.', 405);
   const session = await serviceSession(req, env);
@@ -225,24 +280,32 @@ export async function reviewRequest(env: Env, req: Request, url: URL): Promise<R
         renderAuthControls(env, url.pathname, { compact: true }),
       401,
     );
+  if (url.pathname === managePath) return managePermissions(env, req, session.accountId, page);
   const db = env.ACCOUNTS;
   const row = await db.prepare(select).bind(session.accountId, url.pathname.split('/')[2]).first<Row>();
   if (!row) return page('Request unavailable for this account.', 404);
   if (row.state !== 'pending') return page('Request status is ' + escape(row.state) + '.');
   if (row.expires <= Date.now()) return page('Request expired. Ask the agent for a new link.', 410);
   const intent: Intent = JSON.parse(row.intent);
+  const team = await ownedTeam(env, row.agent_id, session.accountId, intent);
   if (req.method === 'GET')
     return page(`<p>Agent @${escape(row.handle)} <code>${escape(row.agent_id)}</code> requests one action for <strong>@${escape(intent.slug)}</strong>.</p>
     <p>${escape(descriptions[intent.action]!)}</p>
-    ${Object.entries(intent.fields)
-      .map(([k, v]) => '<p>' + escape(k) + ' <bdi>' + escape(JSON.stringify(v)) + '</bdi></p>')
-      .join('')}
+    ${describeFields(intent)}
     ${intent.action === 'invite' && !intent.fields.email ? '<p>Anyone with the invitation link can accept it.</p>' : ''}
-    <p>This gives the requesting agent no ongoing access. Expires ${new Date(row.expires).toUTCString()}.</p>
-    <form method="post" class="actions"><button name="decision" value="approve">Approve once</button><button name="decision" value="deny">Decline</button></form>`);
+    <p>Request expires ${new Date(row.expires).toUTCString()}.</p>
+    <form method="post" class="actions"><button name="decision" value="approve">Approve once</button><button name="decision" value="deny">Decline</button></form>
+    ${
+      team
+        ? `<p>You can also allow this same agent to repeat this exact action on this team and path for 7 days. This can replace or remove a later route at the same path. <a href="${managePath}">Review or revoke permissions</a></p>
+    <form method="post"><button name="decision" value="week-${team}">Approve and allow repeats for 7 days</button></form>`
+        : ''
+    }`);
   if (req.headers.get('Origin') !== url.origin) return page('Use the review form.', 403);
   const decision = new TextDecoder().decode(await readBody(req, 64));
-  if (decision !== 'decision=approve' && decision !== 'decision=deny') return page('Choose a decision.', 400);
+  const repeat = team && decision === 'decision=week-' + team;
+  if (!repeat && decision !== 'decision=approve' && decision !== 'decision=deny')
+    return page('Choose a decision.', 400);
   await requireWritesOpen(env);
   const deny = decision === 'decision=deny';
   const claimed = await db
@@ -256,12 +319,18 @@ export async function reviewRequest(env: Env, req: Request, url: URL): Promise<R
   if (deny) return page('Declined. No changes were made.');
   try {
     const { receipt, invitation } = await execute(env, session.accountId, intent);
+    const saved = repeat && team && (await remember(env, row.id, row.agent_id, session.accountId, team, intent));
     await db
       .prepare("UPDATE agent_requests SET state='completed',receipt=? WHERE id=?")
       .bind(JSON.stringify(receipt), row.id)
       .run();
     return page(
       '<p>Completed. Your agent can check the result.</p>' +
+        (saved
+          ? '<p>Allowed for 7 days. <a href="' + managePath + '">Review or revoke permissions</a></p>'
+          : repeat
+            ? '<p>Repeat permission was not saved.</p>'
+            : '') +
         (invitation ? '<p>Copy your invitation link</p><code>' + escape(invitation) + '</code>' : ''),
     );
   } catch (error) {

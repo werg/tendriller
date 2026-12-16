@@ -112,10 +112,104 @@ it('decline, expiry and revocation prevent execution', async () => {
 
 it('rejects review creation when the account creation limiter refuses it', async () => {
   const { agentRequest } = await import('../src/agent-requests');
-  const limited = Object.assign(Object.create(env), { CREATE_RATE: { limit: async () => ({ success: false }) } });
+  const limited = { ...env, CREATE_RATE: { limit: async () => ({ success: false }) } };
   const url = new URL('https://tendriller.dev/api/agent/requests');
   const request = new Request(url, { method: 'POST', body: JSON.stringify({ action: 'create', slug: 'too-many' }) });
   await expect(agentRequest(limited, request, url, { account_id: 'owner', id: 'ag_test' })).rejects.toMatchObject({
     code: 'rate_limited',
   });
+});
+
+it('previews without a request and permits only the exact owner-selected route until revocation or expiry', async () => {
+  const owner = await createAccountSession('repeat@example.org');
+  const stranger = await createAccountSession('elsewhere@example.org');
+  const { token, api, prepare, get, decide, ask, poll } = await fixture(owner);
+  const second = await fixture(owner);
+  const plan = { action: 'create', slug: 'repeat-test' };
+  const preview = async (body: object, credential = token) =>
+    (await agentReq(credential, 'POST', api + '/check', body)).json<{ mode: string }>();
+  expect((await preview({ ...plan, action: 'setup-releases' })).mode).toBe('blocked');
+  expect((await preview(plan)).mode).toBe('owner_review');
+  const creation = await prepare(plan);
+  expect(await (await get(creation.reviewUrl)).text()).not.toContain('allow repeats');
+  expect((await decide(creation.reviewUrl, 'week-aaaaaaaaaaaa')).status).toBe(400);
+  expect((await decide(creation.reviewUrl)).status).toBe(200);
+  const db = env.ACCOUNTS;
+  const team = (await db
+    .prepare('SELECT id,home_tendril_id AS home FROM teams WHERE slug=?')
+    .bind(plan.slug)
+    .first<{ id: string; home: string }>())!;
+  const route = { action: 'mount', slug: plan.slug, path: 'notes', kind: 'page', tendrilId: team.home };
+  const count = () =>
+    db.prepare('SELECT COUNT(*) AS n FROM agent_requests WHERE account_id=?').bind(owner.accountId).first('n');
+  const mounted = () =>
+    db.prepare("SELECT tendril_id FROM team_routes WHERE team_id=? AND path='notes'").bind(team.id).first('tendril_id');
+  expect((await preview(route)).mode).toBe('owner_review');
+  expect(await count()).toBe(1);
+  expect(await mounted()).toBeNull();
+  const first = await prepare(route);
+  expect(await (await get(first.reviewUrl)).text()).toContain('allow repeats for 7 days');
+  const decision = await decide(first.reviewUrl, 'week-' + team.id);
+  expect(await decision.text()).toContain('Allowed for 7 days');
+  expect(await mounted()).toBe(team.home);
+  expect((await preview(route)).mode).toBe('permitted');
+  expect((await preview(route, second.token)).mode).toBe('owner_review');
+  for (const patch of [
+    { path: 'another' },
+    { kind: 'template' },
+    { slug: 'other-team' },
+    { tendrilId: 'aaaaaaaaaaaa' },
+  ])
+    expect((await preview({ ...route, ...patch })).mode).toBe('owner_review');
+  const remove = { action: 'unmount', slug: plan.slug, path: 'notes' };
+  expect((await preview(remove)).mode).toBe('owner_review');
+  const deletion = await prepare(remove);
+  expect((await decide(deletion.reviewUrl, 'week-' + team.id)).status).toBe(200);
+  expect(await mounted()).toBeNull();
+  const again = await ask(route);
+  expect(again.status, await again.clone().text()).toBe(200);
+  const receipt = await again.json<{ id: string }>();
+  expect((await poll(receipt.id)).state).toBe('completed');
+  expect(await mounted()).toBe(team.home);
+  expect((await ask(remove)).status).toBe(200);
+  expect(await mounted()).toBeNull();
+  const manage = '/review-agent/permissions';
+  expect(await (await get(manage)).text()).toContain('repeat-test');
+  expect(await (await get(manage, stranger.cookie)).text()).not.toContain('repeat-test');
+  const revoke = (cookie: string, origin = 'https://tendriller.dev') =>
+    req(manage, {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: origin },
+      body: 'revoke=' + first.id,
+      redirect: 'manual',
+    });
+  expect((await revoke(owner.cookie, 'https://other.example')).status).toBe(403);
+  await revoke(stranger.cookie);
+  expect((await preview(route)).mode).toBe('permitted');
+  await revoke(owner.cookie);
+  expect((await preview(route)).mode).toBe('owner_review');
+  expect((await ask(route)).status).toBe(202);
+  expect(await mounted()).toBeNull();
+  await db.prepare('UPDATE agent_team_permissions SET expires=0 WHERE id=?').bind(deletion.id).run();
+  expect((await preview(remove)).mode).toBe('owner_review');
+  await db
+    .prepare('UPDATE agent_team_permissions SET expires=? WHERE id=?')
+    .bind(Date.now() + 60000, deletion.id)
+    .run();
+  expect((await preview(remove)).mode).toBe('permitted');
+  await db
+    .prepare("INSERT INTO team_members(team_id,account_id,role,joined_at) VALUES (?,?,'owner',?)")
+    .bind(team.id, stranger.accountId, Date.now())
+    .run();
+  await db
+    .prepare("UPDATE team_members SET role='admin' WHERE team_id=? AND account_id=?")
+    .bind(team.id, owner.accountId)
+    .run();
+  expect((await preview(remove)).mode).toBe('owner_review');
+  await db
+    .prepare("UPDATE team_members SET role='owner' WHERE team_id=? AND account_id=?")
+    .bind(team.id, owner.accountId)
+    .run();
+
+  expect((await preview(remove)).mode).toBe('owner_review');
 });

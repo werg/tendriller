@@ -230,6 +230,7 @@ export async function teamCommand(workspace, args, flags, { signal } = {}) {
   if (flags.role !== undefined && !['member','admin','billing','owner'].includes(flags.role)) throw failure('invalid_arguments', 'Team role must be member, admin, billing, or owner.');
   if (flags.kind !== undefined && !['page','template'].includes(flags.kind)) throw failure('invalid_arguments', 'Directory kind must be page or template.');
 
+  if (flags.check && ['actions','request','list','show'].includes(action)) throw failure('invalid_arguments','Use --check with a team change.');
   const readHome = action === 'list' || action === 'show';
   const homeId = readHome && (await resolveWorkspaceHomes(workspace, { signal })).account?.id;
   if (readHome && !homeId) throw failure('home_not_configured', 'Team reads need host:read on Personal Home. Owner review requests work without that grant.');
@@ -254,6 +255,8 @@ export async function teamCommand(workspace, args, flags, { signal } = {}) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (!readHome && res.status===404 && data?.error?.message==='No such API route')
+        throw failure('owner_review_unavailable','This service has not installed owner review yet. No request was created.');
       throw failure(data?.error?.code || 'team_api_failed', data?.error?.message || `Team request failed (${res.status})`, 1);
     }
     return data;
@@ -269,7 +272,7 @@ export async function teamCommand(workspace, args, flags, { signal } = {}) {
   if (action === 'actions') return callTeamApi('requests');
   if (action === 'request') return callTeamApi('requests/' + slug);
   if (!slug) throw failure('invalid_arguments', usage);
-  const review = fields => callTeamApi('requests', { action, slug, ...fields });
+  const review = fields => callTeamApi(flags.check ? 'requests/check' : 'requests', { action, slug, ...fields });
   if (action === 'setup-releases') return review({});
   if (action === 'create') return review({ name: flags.name, description: flags.description });
   if (action === 'invite') return review({ role: flags.role ?? 'member', email: flags.email, label: flags.label });
