@@ -51,6 +51,11 @@ test('two authenticated native clients share one signer, isolate identical local
   ]);
   const [a, b] = await Promise.all([left.materialized(), right.materialized()]).then(() => Promise.all([left.inspect(), right.inspect()]));
   assert.notEqual(a.operationId, b.operationId, 'each binding has its own operation namespace');
+  assert.equal(first.session.scopeOperationId('same-local-id'), a.operationId);
+  assert.equal(second.session.scopeOperationId('same-local-id'), b.operationId);
+  assert.equal(first.session.scopeOperationId(a.operationId), a.operationId);
+  assert.throws(() => first.session.scopeOperationId(b.operationId), { code: 'OPERATION_BINDING_MISMATCH' });
+  assert.equal(Reflect.set(first.session, 'scopeOperationId', id => id), false);
   assert.equal(a.materialized.outcome, 'accepted'); assert.equal(b.materialized.outcome, 'accepted');
   assert.deepEqual((await notes(second.session)).map(n => n.text).sort(), ['planned', 'reviewed']);
   await first.detach();

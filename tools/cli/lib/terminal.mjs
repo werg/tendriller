@@ -1,0 +1,308 @@
+import { desktopReplication } from '../../../docs/tutorial/templates/desktop/replication.mjs';
+import { copyFile, shellEditor } from './terminal-files.mjs';
+import { desktopUrl } from './desktop-project.mjs';
+import { createInterface } from 'node:readline';
+import { stripVTControlCharacters } from 'node:util';
+import { runOnOs } from '@chronolog/wasm-os/browser';
+import { foregroundArgv } from '@chronolog/wasm-os/jobs';
+import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.mjs';
+import { commandJob } from './terminal-job.mjs';
+
+export const terminalHelp = `Chronolog OS · shared Desktop
+
+  tendril up demo --port 8798           Start or reuse a local project (development checkout)
+  tendril bench demo --peers 16         Run real shared workloads in this local project
+  tendril down demo                     Stop that host and keep its data
+  tendril context add work --project demo
+  tendril context use work              Choose a named Desktop for future commands
+  tendril context list                  Show targets without URL access paths
+  tendril cp notes.txt :/mnt/shared/notes.txt    Copy one file, use --force to replace
+  tendril inspect [PID]                 Inspect the workspace or a job
+  tendril logs -f PID                   Follow a job's retained screen or output
+  tendril exec --timings --wait observed -- pwd  Check a second public reader
+  tendril inspect --operation ID        Check a workspace receipt without repeating it
+  tendril retry ID                      Retry the original signed workspace operation
+  tendril shell                         Open a shared window in /mnt/shared
+  tendril shell --timings --wait observed  Reuse one reader to check shell lines
+  tendril shell --close WINDOW          Close an idle shared terminal
+  tendril shell --keep                  Leave the window open on exit
+  tendril ps [--all] [--json]           List windows and processes, including finished jobs with --all
+  tendril shell --attach WINDOW         Rejoin an existing terminal
+  tendril exec -it nano notes.txt       Start a foreground job with a real TTY
+  tendril exec -- ls -la                Run exact arguments and return the guest exit code
+  tendril exec --command 'pwd | head'   Interpret a shell line on the guest
+  tendril exec --stdin -- cat           Forward piped input
+  tendril exec --json -- pwd            Include the operation ID and result
+
+Use --context NAME or --project NAME to override the selected Desktop.
+Use --history off to disable host command history. A leading space skips a line.
+Use --workspace DIR and --page SLUG, or --url HTTPS_PAGE for a public guest.
+The current workspace and its only page are the defaults. Use --cwd /mnt/path
+to start elsewhere. Pass --operation ID to exec for a repeatable operation ID.
+Piped shell input runs one command per line. Type exit or Ctrl+D to leave.
+Ctrl+] detaches a foreground job. Use ps and shell --attach to return.
+Commands and input are shared with the page. Never enter private credentials.`;
+
+const topic = 'os/desktop';
+const update = (topic,command,args) => ({topic,command,input:{command,arguments:args}});
+const clean = value => stripVTControlCharacters(String(value)).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu,'');
+const output = (stream,text) => { if (text) stream.write(stream.isTTY ? clean(text.replaceAll('\r\n','\n')) : text); };
+
+export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
+  const base = new URL(desktopUrl(url));
+  const [{openLogPage},{MemoryBytesStore,createBuiltinRuntime,sqliteProvider,machineProvider}] = await Promise.all([
+    import('@tendriller/core/log-page'),import('@chronolog/peer-session/log-service')]);
+  const options = {signals:globalThis.WebSocket};
+  let dispatcher;
+  if (local) {
+    if (!base.hostname.endsWith('.pages.localhost')) throw Error('--local is limited to loopback Desktop fixtures.');
+    const fixture = new URL('../../../scripts/local-desktop-network.mjs',import.meta.url);
+    const {createLocalDispatcher,localSocket} = await import(fixture.href);
+    dispatcher = createLocalDispatcher();
+    options.fetch = (input,init)=>fetch(input,{...init,dispatcher,redirect:'error'});
+    options.signals = localSocket(dispatcher);
+  }
+  let app;
+  const close = async () => {
+    try { await app?.close(); } finally { await dispatcher?.close(); }
+  };
+  try {
+    ({app} = await openLogPage({base:base.href,signal,store:new MemoryBytesStore(),
+      builtins:createBuiltinRuntime({providers:[sqliteProvider(),machineProvider()]}),
+      derive:desktopReplication,prefetch:false,peers:false,...options}));
+    await app.caughtUp();
+  } catch (error) { await close(); throw error; }
+  return {session:app,detach:async()=>{try {if (!readOnly) await app.sync();} finally {await close();}}};
+}
+
+async function windows(session) {
+  const wm = await session.query('wm',{query:'wm',arguments:{}});
+  const list = (wm?.value ?? wm)?.list;
+  if (!Array.isArray(list)) throw Error('This page is not a Chronolog Desktop. Select one with --page.');
+  return list.filter(w=>w.kind==='terminal');
+}
+
+async function change(session,command,args) {
+  const op = await session.submit({domain:'os',operationId:'terminal.'+crypto.randomUUID(),updates:[update('wm',command,args)]});
+  const done = await op.materialized();
+  if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Window change refused.');
+}
+
+// Keep the ordinary OS runner and its blob readback. The native attachment
+// scopes receipt IDs. Only interactive lines also belong to a window journal.
+export async function runLine(session,options,stream,tracking) {
+  const tracker = tracking && deliveryTracker(tracking);
+  let operation, resultRow, publishing;
+  const operationId = options.operationId ?? (stream || 'exec.')+crypto.randomUUID();
+  const scope = Object.getOwnPropertyDescriptor(session,'scopeOperationId')?.value ?? session.scopeOperationId;
+  const receipt = scope?.(operationId) ?? operationId;
+  const adapter = {
+    sync:()=>session.sync(), caughtUp:async()=>{
+      // A persistent native agent owns the submitted fact after materialization.
+      // Guests must finish their sync before tearing down the in-memory replica.
+      if (scope && (tracking?.wait === 'local' || (stream && tracking?.wait!=='observed'))) return;
+      const sync=async()=>{
+        await (session.caughtUp?.() ?? session.sync());
+        tracker?.synced();
+      };
+      if (tracking?.wait!=='observed') return sync();
+      publishing=sync();
+      publishing.catch(()=>{});
+    },
+    get content(){return session.content;},
+    submit:async spec=>{
+      operation = await session.submit(stream ? {...spec,updates:[...spec.updates,update('os/journals','record',{stream})]} : spec);
+      return tracker ? {materialized:()=>tracker.materialized(operation)} : operation;
+    },
+    query:async (name,request)=>{
+      const row = await session.query(name,{...request,operationId:receipt});
+      if (row && row.operationId !== receipt) throw Error('Unexpected OS receipt.');
+      resultRow = row;
+      return row;
+    },
+  };
+  try {
+    const run = await runOnOs(adapter,{...options,name:'desktop',writes:['mail','sudo'],operationId,ephemeral:'never',attest:true});
+    if (!Number.isInteger(run.result?.exitCode)) throw Error(run.code ?? 'Missing OS result.');
+    tracking?.onResult?.(run.result);
+    const [delivery] = await Promise.all([tracker?.finish(operation,resultRow),publishing]);
+    return {operationId,...run.result,...(delivery ? {delivery} : {})};
+  } catch (error) {
+    throw Object.assign(Error(error.message+' (operation '+operationId+'). Check the receipt before retrying.',{cause:error}),{operation:{operationId}});
+  }
+}
+
+export async function terminalCommand(session,cmd,args,flags,{signal,reader,attachMs,readerSetupMs,input=process.stdin,out=process.stdout,err=process.stderr}={}) {
+  let cwd = flags.cwd ?? '/mnt/shared';
+  const json = value => out.write(JSON.stringify(value,null,flags.pretty?2:0)+'\n');
+  const print = result => {
+    if (flags.json) json(result);
+    else {output(out,result.stdout);output(err,result.stderr);}
+    return result.exitCode;
+  };
+  if (flags.timings && attachMs!==undefined) err.write('Writer attached in '+attachMs+' ms'+
+      (readerSetupMs!==undefined?' · reader ready in another '+readerSetupMs+' ms':'')+'\n');
+  if (cmd==='exec' && !flags.tty) {
+    let stdin=null;
+    if (flags.stdin) {
+      const chunks=[];
+      for await (const chunk of input) {signal?.throwIfAborted(); chunks.push(Buffer.from(chunk));}
+      stdin=Buffer.concat(chunks);
+    }
+    const operationId = flags.operation ?? 'exec.'+crypto.randomUUID();
+    const tracking = flags.wait || flags.json || flags.timings ? {
+      signal, reader, attachMs, readerSetupMs, wait:flags.wait,
+      progress:flags.timings ? (detail,ms)=>err.write(operationId+' · '+ms+' ms · '+detail+'\n') : null,
+    } : undefined;
+    return print(await runLine(session,{cwd,stdin,operationId,
+      ...(args.length?{argv:args}:{cmd:flags.command})},undefined,tracking));
+  }
+  if (cmd==='cp') {
+    const copied = await copyFile(session,args,flags);
+    if (flags.json) json(copied);
+    else err.write('Copied '+copied.bytes+' bytes · SHA-256 '+copied.sha256+'\n');
+    return 0;
+  }
+  if (cmd==='inspect' && flags.operation) {
+    const op = await session.operations.get(flags.operation);
+    if (!op) throw Error('Unknown operation on this device. Check the context and original ID.');
+    const info = await op.inspect();
+    const delivery = receiptState(info);
+    if (reader) {
+      const expected = await session.query(topic,{query:'result',operationId:info.operationId});
+      if (!expected || expected.factId !== info.opId || expected.operationId !== info.operationId) throw Error('The original OS receipt is unavailable. Do not resend the command.');
+      await observeReceipt(reader,expected,signal);
+      delivery.observed = true;
+    }
+    json({operationId:flags.operation,...delivery});
+    return 0;
+  }
+  if (cmd==='logs' || cmd==='inspect' && args.length) {
+    const wake=flags.follow && topicWake(session,'procs',signal);
+    try {
+      let previous='';
+      for (;;) {
+        signal?.throwIfAborted();
+        const p=await session.query('procs',{query:'get',arguments:{pid:args[0]}});
+        if (!p) throw Error('Unknown job. Run tendril ps --all for process IDs.');
+        const {pid,status,step,exitCode,waitReason,fuelUsed,maxFuel,tty,parentPid} = p;
+        if (cmd==='inspect') { json({pid,status,step,exitCode,waitReason,fuelUsed,maxFuel,tty,parentPid});return 0; }
+        const text=p.stdout ?? '';
+        if (text!==previous) {
+          const reset=!text.startsWith(previous);
+          const delta=reset ? text : text.slice(previous.length);
+          if (flags.json) json({pid,step,reset,stdout:delta});
+          else output(out,delta);
+          previous=text;
+        }
+        if (!flags.follow || ['exited','killed'].includes(status)) return 0;
+        await wake.wait(500);
+      }
+    } finally { if (wake) wake.close(); }
+  }
+  if (cmd==='inspect') {
+    const [terminals,tree]=await Promise.all([windows(session),session.query('procs',{query:'tree',arguments:{}})]);
+    json({applicationId:session.applicationId,context:flags.context,project:flags.project,
+      page:flags.page,guest:flags.url !== undefined,terminals:terminals.length,
+      liveJobs:tree.filter(p=>!['exited','killed'].includes(p.status)).length});
+    return 0;
+  }
+  if (cmd==='ps') {
+    const [terminals,tree] = await Promise.all([windows(session),session.query('procs',{query:'tree',arguments:{}})]);
+    const processes = tree.filter(p=>flags.all || !['exited','killed'].includes(p.status))
+      .map(({pid,status,step,exitCode,waitReason})=>({pid,status,step,exitCode,waitReason}));
+    const rows = terminals.map(({id,title,pid})=>({id,title,pid:processes.find(p=>p.pid===pid)?.pid??null}));
+    if (flags.json) json({terminals:rows,processes});
+    else {
+      out.write('WINDOW\tJOB\tTITLE\n');
+      for (const w of rows) out.write([w.id,w.pid??'-',w.title].map(clean).join('\t')+'\n');
+      out.write('PID\tSTATUS\tWAIT\n');
+      for (const p of processes) out.write([p.pid,p.status,p.waitReason??'-'].map(clean).join('\t')+'\n');
+    }
+    return 0;
+  }
+  if (flags.close !== undefined) {
+    const win=(await windows(session)).find(w=>w.id===flags.close);
+    if (!win) throw Error('Unknown terminal. Run tendril ps to list windows.');
+    if (win.pid) {
+      const current=await session.query('procs',{query:'get',arguments:{pid:win.pid}});
+      if (current && !['exited','killed'].includes(current.status)) throw Error('Job still running. Rejoin it with shell --attach '+clean(win.id));
+    }
+    await change(session,'closeWindow',{id:win.id,order:win.order});
+    return 0;
+  }
+  const tty = Boolean(input.isTTY && out.isTTY);
+  if (flags.tty && !tty) throw Error('Interactive mode needs a terminal. For a pipeline use exec --stdin.');
+  const jobs = tty ? await session.query(topic,{query:'jobs'}) : [];
+  if (flags.tty && !jobs.includes(args[0].replace(/^\/pkg\//u,''))) throw Error('Not a foreground job. Use exec without -it, or tendril shell.');
+  const editing=tty && !flags.tty ? await shellEditor(session,flags,()=>cwd,jobs) : null;
+  const id = flags.attach ?? 'cli-'+crypto.randomUUID().slice(0,12);
+  if (flags.attach === undefined) await change(session,'openWindow',{id,title:'Terminal · CLI',kind:'terminal'});
+  const win = (await windows(session)).find(w=>w.id===id);
+  if (!win) throw Error('Unknown terminal '+clean(id)+'. Run tendril ps to list windows.');
+  const stream = 'sh:'+win.order+':'+id+':';
+  let keep = flags.keep || flags.attach !== undefined, status = 0;
+  if (tty) err.write('Shared terminal '+clean(id)+' · input is visible to the room · exit to leave\n');
+  const foreground = async argv => {
+    keep = true;
+    const target = flags.context ? ' --context '+flags.context : flags.project ? ' --project '+flags.project : '';
+    const pending = setTimeout(()=>err.write('Opening '+clean(argv?.[0] ?? win.pid)+' in '+clean(id)+'… Ctrl+] detaches after startup.\n'),350);
+    const result = await commandJob({session,win,argv,cwd,input,out,signal,onReady:()=>clearTimeout(pending)})
+      .finally(()=>clearTimeout(pending));
+    if (result.detached) {err.write('Detached. Resume with tendril shell'+target+' --attach '+clean(id)+'\n');return false;}
+    status=result.exitCode;
+    keep = flags.keep || flags.attach !== undefined;
+    return true;
+  };
+  if (flags.attach !== undefined) {
+    const rows = await session.query('os/journals',{stream});
+    for (const row of rows) {
+      if (tty) output(out,'$ '+row.command.cmd+'\n'+row.result.stdout+row.result.stderr);
+      cwd=row.result.cwd ?? cwd;
+    }
+    if (win.pid && !await foreground(null)) return 0;
+  }
+  let rl;
+  const editor=()=>createInterface({...editing?.options(),input,output:tty?out:undefined,terminal:tty,crlfDelay:Infinity,signal});
+  try {
+    if (flags.tty) { await foreground(args); return status; }
+    let finished=false;
+    while (!finished && !signal?.aborted) {
+      rl=editor();
+      const prompt=()=>{if (tty) {rl.setPrompt(clean(flags.context || flags.project || flags.page || 'shared')+':'+clean(cwd)+'$ ');rl.prompt();}};
+      rl.on('SIGINT',()=>{rl.write(null,{ctrl:true,name:'u'});out.write('^C\n');prompt();});
+      prompt();
+      finished=true;
+      for await (const line of rl) {
+        signal?.throwIfAborted();
+        if (line.trim()==='exit') return 0;
+        try { await editing?.record(line); }
+        catch (error) { err.write('Could not save local history. '+clean(error.message)+'\n'); }
+        const argv=tty && foregroundArgv(line);
+        if (argv && jobs.includes(argv[0].replace(/^\/pkg\//u,''))) {
+          rl.close();
+          if (!await foreground(argv)) return 0;
+          finished=false;
+          break;
+        }
+        if (line.trim()) {
+          const report=result=>{
+            cwd=result.cwd ?? cwd;
+            status=print(result);
+          };
+          const tracking=flags.timings || flags.wait ? {
+            reader,signal,wait:flags.wait,onResult:report,
+            progress:(detail,ms)=>err.write(ms+' ms · '+detail+'\n'),
+          } : undefined;
+          const result=await runLine(session,{cmd:line,cwd},stream,tracking);
+          if (!tracking) report(result);
+        }
+        prompt();
+      }
+    }
+    return status;
+  } finally {
+    rl?.close();
+    if (!keep && !signal?.aborted) await change(session,'closeWindow',{id,order:win.order});
+  }
+}

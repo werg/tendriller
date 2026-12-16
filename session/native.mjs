@@ -548,10 +548,10 @@ export async function attachNativeSession({ directory: path, token, connect = co
     clearTimeout(helloTimer); helloTimer = undefined;
     if (session.applicationId !== applicationId || typeof bindingId !== 'string' || !bindingId)
       throw failure('SUPERVISOR_BINDING_REQUIRED', 'The authenticated attachment must identify its approved operation namespace.');
-    Object.defineProperty(session, 'scopeOperationId', {
-      value: Object.freeze(value => preserveOperationId ? value : scopedOperationId(applicationId, bindingId, value)),
-      writable: false, configurable: false,
-    });
+    // Page and application proxies bind methods. An immutable data property
+    // would require both proxies to return the original, unbound function.
+    const scopeOperationId = Object.freeze(value => preserveOperationId ? value : scopedOperationId(applicationId, bindingId, value));
+    Object.defineProperty(session, 'scopeOperationId', { get: () => scopeOperationId, configurable: false });
     const detach = async () => {
       try { await session.close(); } finally { signal?.removeEventListener('abort', abort); transport.close(); socket.end(); }
     };

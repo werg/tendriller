@@ -15,7 +15,8 @@ import { createAttestationKey } from './attestation-key.mjs';
 import { createWrapKeyPair } from '@chronolog/peer-session';
 import { once } from 'node:events';
 import { connect as connectTls } from 'node:tls';
-import { Agent } from 'undici';
+import { createLocalDispatcher } from './local-desktop-network.mjs';
+export { createLocalDispatcher };
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { unstable_getMiniflareWorkerOptions, unstable_splitSqlQuery } from 'wrangler';
 import { FIRST_APP_WEBSOCKET_PROXY_WORKER } from './first-app-websocket-host.mjs';
@@ -39,27 +40,6 @@ export const FIRST_APP_PAGE_SETTLEMENT = Object.freeze({ slackMs: 30_000, interv
 export const FIRST_APP_SETTLE_WAIT_MS = 3 * FIRST_APP_PAGE_SETTLEMENT.slackMs;
 export const serviceOrigin = (port = DEFAULT_FIXTURE_PORT) => `https://service.localhost:${port}`;
 export const FIXTURE_OWNER = Object.freeze({ account: 'e2e-owner', email: 'owner@example.test', token: 'tendriller-local-e2e-session' });
-
-// Every request, including a followed redirect or literal IP, is restricted to
-// loopback hosts. TLS relaxation never enters the tutorial, packages or page.
-// The same test-only factory is copied into the child-process preload below,
-// so it must stay self-contained (no closure over module state).
-export function createLocalDispatcher() {
-  class LocalAgent extends Agent {
-    dispatch(options, handler) {
-      const hostname = new URL(options.origin).hostname;
-      if (!hostname.endsWith('.localhost') && hostname !== 'localhost' && hostname !== '127.0.0.1')
-        throw Error('The first-app fixture refuses non-loopback network access.');
-      return super.dispatch(options, handler);
-    }
-  }
-  return new LocalAgent({ connect: { rejectUnauthorized: false,
-    lookup(_hostname, options, callback) {
-      if (options?.all) callback(null, [{ address: '127.0.0.1', family: 4 }]);
-      else callback(null, '127.0.0.1', 4);
-    },
-  } });
-}
 
 /** Write the child-process preload that installs the loopback-only dispatcher. */
 export async function writeLocalNetworkPreload(path) {
