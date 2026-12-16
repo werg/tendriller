@@ -6,7 +6,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { normalizeFeedbackReport } from '../../../contract/feedback.mjs';
+import { normalizeFeedbackReport } from '@tendriller/core/feedback';
 
 export function feedbackStorePath(dir = process.env.TENDRILLER_FEEDBACK_DIR) {
   const base = dir && String(dir).trim()
