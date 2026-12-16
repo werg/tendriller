@@ -37,9 +37,76 @@ function scratchpadUpdates(updates) {
 }
 
 
+// Process rows are JSON. Compare their actual contents: permissions, child
+// output and even the last frame can change without advancing a step.
+function sameValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a), other = Object.keys(b);
+  return keys.length === other.length && keys.every((k, i) => k === other[i] && sameValue(a[k], b[k]));
+}
+
+// Send every PID in order, but omit unchanged rows and the retained suffix of
+// each scrubber's previous history. The first reply (also after lost replies,
+// another tab or a reset) contains every row. The originals stay immutable.
+function processRows(procs, previous) {
+  return Object.entries(procs).map(([pid, proc]) => {
+    const prior = previous?.[pid];
+    if (!prior || !proc) return [pid, proc];
+    if (proc.step === prior.step && sameValue(proc, prior)) return [pid];
+    const history = proc.stepHistory, old = prior.stepHistory;
+    if (!Array.isArray(history) || !history.length || !Array.isArray(old)) return [pid, proc];
+    const start = old.findIndex(item => item?.step === history[0]?.step && item?.stepId === history[0]?.stepId);
+    if (start < 0) return [pid, proc];
+    let count = 0;
+    while (count < history.length && start + count < old.length && sameValue(old[start + count], history[count])) count++;
+    return count ? [pid, { ...proc, stepHistory: history.slice(count) }, start, count] : [pid, proc];
+  });
+}
+
+/** Desktop process branch. Only submissions advance the tab's immutable baseline.
+ * Each concurrent preview decodes against the baseline its own request named. */
+export function localProcessBranch(session, domain = 'os') {
+  let baseline = null;
+  const call = (name, args) => session.extensions.call(name, [{ domain, ...args }]);
+  async function request(name, submission) {
+    const prior = baseline;
+    const result = await call(name, { ...submission, processBase: prior?.token ?? null });
+    if (!result.processRows) return result; // Older worker or a rejected submission.
+    const { processRows, processToken, ...reply } = result;
+    const procs = Object.fromEntries(processRows.map(row => {
+      const [pid, proc, start, count] = row;
+      if (row.length === 1) return [pid, prior.procs[pid]];
+      if (!count) return [pid, proc];
+      const retained = prior.procs[pid].stepHistory.slice(start, start + count);
+      return [pid, { ...proc, stepHistory: retained.concat(proc.stepHistory) }];
+    }));
+    if (processToken) baseline = { token: processToken, procs };
+    return { ...reply, states: { procs: { ...reply.states?.procs, procs } } };
+  }
+  // Branch.apply clones before awaiting the fold. Two overlapping writes
+  // would both start from the same head and the last one would erase its
+  // sibling. Order writes per scratchpad. A failed reply never stalls it.
+  let writes = Promise.resolve();
+  return {
+    submit(submission) {
+      const result = writes.then(() => request('sandbox.submit', submission));
+      writes = result.then(() => {}, () => {});
+      return result;
+    },
+    simulate: submission => writes.then(() => request('sandbox.simulate', submission)),
+    query: (topic, input) => writes.then(() => call('sandbox.query', { topic, input })),
+  };
+}
+
 /** A browser's disposable scratchpads. Only an explicit process share exports checkpoint bytes. */
 export function localSandboxExtensions({ app, names }) {
   const sandboxes = new Map();
+  const processBases = new WeakMap();
+  const previous = (branch, token) => {
+    const prior = processBases.get(branch);
+    return prior && prior.token === token ? prior.procs : null;
+  };
   const get = domain => {
     let pending = sandboxes.get(domain);
     if (!pending) {
@@ -81,9 +148,20 @@ export function localSandboxExtensions({ app, names }) {
       }
       return { ok: true };
     },
-    'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes } = {}) =>
-      (await get(domain)).submit({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }),
-    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess } = {}) => {
+    'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes, processBase } = {}) => {
+      const branch = await get(domain);
+      const result = await branch.submit({ updates: scratchpadUpdates(updates), authorTimeMs, assumes });
+      if (processBase === undefined) return result;
+      const { states, ...receipt } = result;
+      if (!result.accepted) return receipt;
+      const procs = states?.procs?.procs ?? branch.topicState?.('procs')?.procs;
+      if (!procs) return result;
+      const rows = processRows(procs, previous(branch, processBase));
+      const token = crypto.randomUUID();
+      processBases.set(branch, { token, procs });
+      return { ...receipt, processRows: rows, processToken: token };
+    },
+    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase } = {}) => {
       // The process planner checks every outcome and any staged drive effects.
       // Other processes and topic states can stay in the worker.
       const reply = result => {
@@ -96,7 +174,11 @@ export function localSandboxExtensions({ app, names }) {
         } } };
       };
       if (mode === 'private') {
-        return reply(await (await get(domain)).simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }));
+        const branch = await get(domain);
+        const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }));
+        if (processBase === undefined || selectProcess?.topic !== 'procs') return result;
+        const { procs, ...effects } = result.states.procs;
+        return { ...result, states: { procs: effects }, processRows: processRows(procs, previous(branch, processBase)) };
       }
       if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
         return reply(await app.simulate({

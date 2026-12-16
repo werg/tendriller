@@ -16,6 +16,22 @@ const PRINTABLE_ASCII_RE = /^[\x20-\x7e]+$/u;
 export const PREDICT_STYLE_ON = '\x1b[2;4m';
 export const PREDICT_STYLE_OFF = '\x1b[22;24m';
 
+// Shared by the browser and the native client. A paste may contain edits.
+// If an erase reaches already-published text, send the whole chunk to the
+// guest. Never consume a prefix of a chunk that needs guest interpretation.
+export function localLineEdit(tty, data, editableChars) {
+  if (tty?.echo !== true || tty.raw || tty.blockingStdin === false ||
+      typeof data !== 'string' || !/^[\x20-\x7f]+$/u.test(data)) return null;
+  if (!data.includes('\x7f')) return { remove: 0, append: data };
+  let remove = 0, append = '';
+  for (const key of data) {
+    if (key !== '\x7f') append += key;
+    else if (append) append = append.slice(0, -1);
+    else if (++remove > editableChars) return null;
+  }
+  return { remove, append };
+}
+
 export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {}) {
   let lineEcho = '';
   let editableChars = 0;
@@ -28,21 +44,15 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
   }
 
   function predictLine(data, { tty = null, isAlternate = false } = {}) {
-    if (!data || typeof data !== 'string') return null;
-    if (!tty?.echo || tty.raw || waitingForLine || isAlternate || isSuppressed()) return null;
-    let rawBytes;
-    let displayBytes;
-    if (PRINTABLE_ASCII_RE.test(data)) {
-      rawBytes = data;
-      displayBytes = styled ? `${PREDICT_STYLE_ON}${data}${PREDICT_STYLE_OFF}` : data;
-      editableChars += data.length;
-    } else if (data === '\x7f' && editableChars > 0) {
-      rawBytes = '\b \b';
-      displayBytes = '\b \b';
-      editableChars--;
-    } else {
-      return null;
-    }
+    if (waitingForLine || isAlternate || isSuppressed()) return null;
+    const edit = localLineEdit(tty, data, editableChars);
+    if (!edit) return null;
+    editableChars += edit.append.length - edit.remove;
+    // Keep the exact echo sequence for comparison with the guest stream.
+    const rawBytes = data.replaceAll('\x7f', '\b \b');
+    const displayBytes = styled && edit.append
+      ? '\b \b'.repeat(edit.remove) + PREDICT_STYLE_ON + edit.append + PREDICT_STYLE_OFF
+      : rawBytes;
     lineEcho += rawBytes;
     hasUnreconciledEcho = true;
     return { rawBytes, displayBytes };
@@ -91,7 +101,7 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
       : 0;
     // When styled prediction was painted, a matched echo still needs a crisp unstyled overwrite.
     const replay = isStream && hadPending && (!matched || styled);
-    if (hadPending && isStream) {
+    if (pendingRaw && isStream) {
       if (matched > 0) {
         consecutiveMismatches = 0;
       } else {
@@ -133,4 +143,20 @@ export function createPredictiveEcho({ styled = false, maxMismatches = 2 } = {})
     get suppressed() { return isSuppressed(); },
     get consecutiveMismatches() { return consecutiveMismatches; },
   };
+}
+
+
+// Both xterm front ends use the same cursor limits and display sequences.
+// offset accounts for edits already drawn on a native terminal while its
+// headless buffer still describes the last authoritative frame.
+export function predictTerminalInput(predictor, term, data, {getLineTty, predictMinCol=0, offset=0}={}) {
+  const buf=term.buffer?.active;
+  if (!buf) return null;
+  if (getLineTty) return predictor.predictLine(data,{tty:getLineTty(),isAlternate:buf.type==='alternate'});
+  const edit=predictor.predictGrid(data,{
+    cx:(buf.cursorX??0)+offset,cy:buf.cursorY??0,cols:term.cols||80,rows:term.rows||24,predictMinCol,
+  });
+  if (!edit) return null;
+  const delta=data==='\x1b[C'?1:PRINTABLE_ASCII_RE.test(data)?data.length:-1;
+  return {...edit,delta};
 }

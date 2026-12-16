@@ -42,7 +42,7 @@ export function canWarm({size,visible,connection}) {
 
 // The shell needs packages and job names, never the OS command/result history.
 // Reading the database for a closed inspector can load SQLite on the first frame.
-export async function desktopSnapshot(view, osTopic, procsTopic, inspect, draftCache = null) {
+export async function desktopSnapshot(view, osTopic, procsTopic, inspect, draftCache = null, session) {
   const [wmRaw, osState, procState, db, journals, jobs] = await Promise.all([
     view.query('wm', { query: 'wm', arguments: {} }),
     view.query(osTopic, { query: 'environment' }),
@@ -52,7 +52,7 @@ export async function desktopSnapshot(view, osTopic, procsTopic, inspect, draftC
     view.query(osTopic, { query: 'jobs' }).catch(() => []),
   ]);
   const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
-  const processReads = draftCache ? await fileVersions(view, draftCache) : null;
+  const processReads = draftCache ? await fileVersions(view, draftCache, session) : null;
   return { wm, journals, processReads, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, dbRoot: db?.dbRoot ?? null };
 }
 
@@ -67,11 +67,15 @@ export function shouldFocusJob(initiatedPid, mountedPid, shellFocused) {
 }
 
 // Keep metadata only. The tree root is a cache key, never a draft guard.
-async function fileVersions(view, cache) {
+async function fileVersions(view, cache, session) {
   const root = await view.query('vfs', {query:'treeRoot', arguments:{}});
   if (cache.reads && root === cache.root) return cache.reads;
-  const tree = await view.query('vfs', {query:'tree', arguments:{}});
-  if (!Array.isArray(tree?.entries)) throw Error('File versions unavailable');
+  // A direct worker query can hydrate cold content without copying the
+  // captured domain. Only reuse its answer for this exact filesystem root.
+  const request = {query:'tree', arguments:{}};
+  const current = await session.query('vfs', request);
+  const tree = (current?.treeRoot ?? null) === root ? current : await view.query('vfs', request);
+  if (!Array.isArray(tree?.entries) || (tree.treeRoot ?? null) !== root) throw Error('File versions unavailable');
   const reads = Object.fromEntries(tree.entries.map(({path,kind,version,opId,pageRoot}) => [
     path, {kind,version,...(opId != null && {opId}),...(pageRoot != null && {pageRoot})},
   ]));
@@ -83,7 +87,19 @@ export async function readDesktopProcessBasis(session, pid, cache = {}) {
   const view = await session.readView();
   try {
     const proc = await readDesktopProcess(view, pid);
-    const reads = await fileVersions(view,cache);
-    return { proc, reads, vfsLastOpId:view.topicLastOpId('vfs') };
+    const reads = await fileVersions(view,cache,session);
+    return { proc, reads };
   } finally { await view.release(); }
+}
+
+// A cold owner can attach before the first pull has delivered the room's
+// window manager. Reuse an existing snapshot and retry only that missing binding.
+export async function initialDesktopSnapshot(live, session) {
+  try {
+    return await live.ready();
+  } catch (error) {
+    if (error?.message !== 'UNKNOWN_TOPIC:wm') throw error;
+    await session.sync();
+    return live.refresh();
+  }
 }
