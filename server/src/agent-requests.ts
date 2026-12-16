@@ -1,3 +1,4 @@
+import { missingIdentity } from './accounts/required-identity';
 import type { Env } from './env';
 import type { GrantedAgent } from './agents';
 import { serviceSession } from './accounts/auth';
@@ -101,13 +102,14 @@ export async function agentRequest(env: Env, req: Request, url: URL, agent: Pick
   if (req.method === 'POST' && (checking || url.pathname === '/api/agent/requests')) {
     const parsed = parse(await readJson(req, 4096));
     const intent = JSON.stringify(parsed);
-    if (checking && parsed.action === 'setup-releases' && !(await linkedOwner(env, agent.account_id)))
+    const required = checking && await missingIdentity(env, agent.account_id, parsed.action);
+    if (required)
       return json(
         {
           ...parsed,
           mode: 'blocked',
           reason: 'release_owner_required',
-          next: 'Connect the repository owner’s GitHub account before requesting setup.',
+          next: `Send the owner the setup review link to link ${required.label} and then approve.`,
         },
         200,
         headers,
@@ -197,12 +199,6 @@ const descriptions: Record<string, string> = {
   transfer: 'Transfer ownership of this page to the team',
 };
 
-async function linkedOwner(env: Env, account: string) {
-  return env.ACCOUNTS.prepare("SELECT 1 FROM identities WHERE account_id=? AND provider='github' AND subject='603348'")
-    .bind(account)
-    .first();
-}
-
 async function execute(env: Env, account: string, { action, slug, fields }: Intent) {
   const team = 'teams/' + slug;
   async function call(path: string, method: string, data?: unknown) {
@@ -241,7 +237,7 @@ async function execute(env: Env, account: string, { action, slug, fields }: Inte
       await call(team + '/transfer', 'POST', fields);
       break;
     case 'setup-releases': {
-      if (!(await linkedOwner(env, account)))
+      if (await missingIdentity(env, account, action))
         throw new HttpError(403, 'release_owner_required', 'Connect the repository owner’s GitHub account first.');
       if (!(await env.ACCOUNTS.prepare('SELECT id FROM teams WHERE slug=?').bind(slug).first()))
         await call('teams', 'POST', { slug });
@@ -288,13 +284,17 @@ export async function reviewRequest(env: Env, req: Request, url: URL): Promise<R
   if (row.expires <= Date.now()) return page('Request expired. Ask the agent for a new link.', 410);
   const intent: Intent = JSON.parse(row.intent);
   const team = await ownedTeam(env, row.agent_id, session.accountId, intent);
+  const required = await missingIdentity(env, session.accountId, intent.action);
+  const link = required && '/auth/link/' + required.provider + '?return_to=' + encodeURIComponent(url.pathname);
   if (req.method === 'GET')
     return page(`<p>Agent @${escape(row.handle)} <code>${escape(row.agent_id)}</code> requests one action for <strong>@${escape(intent.slug)}</strong>.</p>
     <p>${escape(descriptions[intent.action]!)}</p>
     ${describeFields(intent)}
     ${intent.action === 'invite' && !intent.fields.email ? '<p>Anyone with the invitation link can accept it.</p>' : ''}
     <p>Request expires ${new Date(row.expires).toUTCString()}.</p>
-    <form method="post" class="actions"><button name="decision" value="approve">Approve once</button><button name="decision" value="deny">Decline</button></form>
+    ${required ? `<p>Only ${required.label} can authorize releases for these repositories. Stay signed in to this Tendriller account. Linking adds a sign-in method and returns you here for a separate decision.</p>
+    <a class="button" href="${link}">Link ${required.label}</a>` : ''}
+    <form method="post" class="actions">${required ? '' : '<button name="decision" value="approve">Approve once</button>'}<button name="decision" value="deny">Decline</button></form>
     ${
       team
         ? `<p>You can also allow this same agent to repeat this exact action on this team and path for 7 days. This can replace or remove a later route at the same path. <a href="${managePath}">Review or revoke permissions</a></p>
@@ -308,6 +308,7 @@ export async function reviewRequest(env: Env, req: Request, url: URL): Promise<R
     return page('Choose a decision.', 400);
   await requireWritesOpen(env);
   const deny = decision === 'decision=deny';
+  if (required && !deny) return page('Link ' + required.label + ' before approving. The request is still pending.', 403);
   const claimed = await db
     .prepare(
       `UPDATE agent_requests SET state=? WHERE id=? AND state='pending' AND expires>?

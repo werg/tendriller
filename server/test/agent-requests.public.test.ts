@@ -1,3 +1,4 @@
+import { identityForReview } from '../src/accounts/required-identity';
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { newAgentToken, newAgentId, sha256Hex } from '../src/ids';
@@ -118,6 +119,24 @@ it('rejects review creation when the account creation limiter refuses it', async
   await expect(agentRequest(limited, request, url, { account_id: 'owner', id: 'ag_test' })).rejects.toMatchObject({
     code: 'rate_limited',
   });
+});
+
+it('lets the owner link GitHub without consuming the request and still allows declining', async () => {
+  const owner = await createAccountSession('unlinked@example.org');
+  const { prepare, get, decide, poll } = await fixture(owner);
+  const link = await prepare({ action: 'setup-releases', slug: 'waiting-owner' });
+  const html = await (await get(link.reviewUrl)).text();
+  expect(html).toContain('/auth/link/github?return_to=' + encodeURIComponent(new URL(link.reviewUrl).pathname));
+  expect(html).not.toContain('Approve once');
+  const path = new URL(link.reviewUrl).pathname;
+  expect(await identityForReview(env, owner.accountId, path)).toMatchObject({ provider: 'github', subject: '603348' });
+  expect(await identityForReview(env, crypto.randomUUID(), path)).toBe('unavailable');
+  expect(await identityForReview(env, owner.accountId, '/dashboard')).toBeNull();
+  expect((await decide(link.reviewUrl)).status).toBe(403);
+  expect((await poll(link.id)).state).toBe('pending');
+  expect((await decide(link.reviewUrl, 'deny')).status).toBe(200);
+  expect((await poll(link.id)).state).toBe('declined');
+  expect(await identityForReview(env, owner.accountId, path)).toBe('unavailable');
 });
 
 it('previews without a request and permits only the exact owner-selected route until revocation or expiry', async () => {

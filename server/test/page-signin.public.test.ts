@@ -212,6 +212,13 @@ describe('page sign-in prompt', () => {
     // A foreign browser with no cookie still gets 403 invalid_state
     const foreign = await route(new Request(`${BASE}/auth/callback/google?state=${encodeURIComponent(state1)}&code=fake`), withGoogle);
     expect(foreign.status).toBe(403);
+    const retry = await route(new Request(`${BASE}/auth/callback/google?state=${encodeURIComponent(state1)}&code=fake`, {
+      headers: { Accept: 'text/html' },
+    }), withGoogle);
+    expect(retry.status).toBe(403);
+    const html = await retry.text();
+    expect(html).toContain('Start sign-in again');
+    expect(html).not.toContain(state1);
 
     // Tab 2 cancels -> removes only state2 from the cookie, leaving state1 intact and usable
     const cancel2 = await route(new Request(`${BASE}/auth/callback/google?state=${encodeURIComponent(state2)}&error=access_denied`, {
