@@ -29,6 +29,76 @@ an exact build for each environment. Other templates, `std/*` and `pkg/*`
 still need their own entries. A workspace pin alone never changes a page log.
 Verify the follower and migration policy before promising automatic updates.
 
+## Set up releases in Team Home
+
+Use this for the Tendriller, Chronolog and Chronolog OS repositories under
+one GitHub account. The guided flow creates three separate Chronolog logs,
+uses one owner passkey for source approvals, saves the private files and
+configures four GitHub environments. It never publishes a first release.
+Read [the CI trust model](#owner-controlled-ci) before granting signing rights.
+
+### Start the team service once
+
+Run Node 24 with the trusted Tendriller checkout and its installed dependencies
+on an independent host. Give the service a dedicated HTTPS origin. Forward it
+to loopback port 8794 preserving the Host and Authorization headers and the
+request path. Disable caching, restrict management access and rate-limit
+requests at the proxy. Use a private, persistent data directory outside the
+checkout. The last argument is the exact origin of the team page.
+
+```sh
+node server/team-release-service.mjs /private/team-data tendriller \
+  https://approval.example.org https://team.example.org
+```
+
+On initial interactive startup the service prints a private setup link. Transfer
+it to the owner directly. Anyone with this link before registration could claim
+the passkey. Never put it in Home, CI, tickets or a repository. Save it privately
+until setup succeeds. Back up the entire service directory, including SQLite
+state, using a consistent snapshot. Keep the service online after setup.
+On restart use the same arguments and directory. Once sealed, the service
+rejects new logs and changes to the three registered IDs.
+
+### Complete setup on the owner device
+
+1. Sign in with GitHub CLI using an administrator account for all three
+   repositories. Mount an encrypted removable drive that supports private
+   Unix permissions. From a trusted checkout run the following command using
+   a new directory on that drive.
+
+   ```sh
+   node scripts/team-setup.mjs /media/owner-drive/releases
+   ```
+
+2. Open **Team Home → Releases → Set up releases → Open owner setup**.
+   For a first installation or an older Home, open
+   `http://127.0.0.1:8793/` directly. Enter the terminal pairing code and
+   the private service link only in that local window. Check the GitHub
+   account, team handle, Home and approval origins against independent records.
+   The team handle alone conveys no rights.
+3. Create the passkey on the separate approval origin. Return to setup and
+   confirm the recovery location. Setup stores owner files, a recovery key
+   and delegated CI identities on the drive. It reopens each log as a fresh
+   runner and checks the owner, source protection and release policy.
+4. Review the three IDs and the GitHub destinations. The optional protection
+   checkbox permits an owner-only update rule on previously unprotected
+   main branches and restricts unrestricted release environments to main.
+   Existing protected branches still require owner review of their actual
+   rules. Check who can modify main, workflows and environment settings.
+   Setup refuses conflicting pins, unknown signing secrets and incompatible
+   policies. GitHub changes are sequential and can partially succeed.
+5. Confirm the recovery copy and authorize GitHub. Stop the local tool and
+   disconnect the recovery drive. Keep a second private backup. Keep the
+   recovery key offline during routine use. Never give GitHub the folder.
+   Continue with source approval and publication in step 5 of
+   [Owner-controlled CI](#owner-controlled-ci).
+
+If GitHub setup stops, use the same drive, private link and GitHub identity
+to resume. The tool reuses completed logs. If a product directory has no
+`public.json`, inspect its enrollment before retrying. Do not delete the
+directory to start over. For an existing installation with a separate offline
+key or approval service, use the manual instructions below.
+
 ## Choose the release policy
 
 Use three distinct logs under the same team, one per repository. Each has

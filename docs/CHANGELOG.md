@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-16-team-release-setup"></a>
+
+### 2026-12-16 · [Feature] Guided setup for team releases
+
+Core `0.3.0-rc.17` · Slug `2026-12-16-team-release-setup` · Changelog only
+
+Team Home can open an owner setup tool for Tendriller, Chronolog and Chronolog OS. One passkey covers all three release histories.
+
+The setup tool checks repository access, saves recovery files on the owner device and configures GitHub Actions after confirmation. A separate team service hosts the logs and confirms source changes. Setup alone publishes no releases.
+
+Reference: [/docs/RELEASE_ADMINISTRATION.md](https://tendriller.dev/docs/RELEASE_ADMINISTRATION.md)
+
 <a id="2026-12-15-release-channels"></a>
 
 ### 2026-12-15 · [Feature] Pinned release channels for upgrades, advisories and templates
