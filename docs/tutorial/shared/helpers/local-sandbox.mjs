@@ -1,6 +1,6 @@
 // Who writes here as a guest, from the page's grants (as session/log-grants.mjs guestWritesOf):
 // `writer` below the page for `@anyone` or `@signed-in`, on topics (`topics`) or whole domains (null)
-function guestsOf(app) {
+export function guestsOf(app) {
   const below = (app.grants?.() ?? []).filter(g => g.target !== 'page' && (g.subject === '@anyone' || g.subject === '@signed-in') && g.role === 'writer');
   if (below.length === 0) return null;
   const who = below.some(g => g.subject === '@anyone') ? 'anyone' : 'signed-in';
@@ -83,21 +83,32 @@ export function localSandboxExtensions({ app, names }) {
     },
     'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes } = {}) =>
       (await get(domain)).submit({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }),
-    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes } = {}) => {
+    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess } = {}) => {
+      // The process planner checks every outcome and any staged drive effects.
+      // Other processes and topic states can stay in the worker.
+      const reply = result => {
+        if (!selectProcess) return result;
+        const { topic, pid } = selectProcess;
+        const state = result.states?.[topic];
+        const proc = state?.procs?.[pid];
+        return { outcomes: result.outcomes, states: { [topic]: {
+          procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
+        } } };
+      };
       if (mode === 'private') {
-        return (await get(domain)).simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes });
+        return reply(await (await get(domain)).simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }));
       }
       if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
-        return app.simulate({
+        return reply(await app.simulate({
           updates,
           ...(operationId !== undefined ? { operationId } : {}),
           ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
           ...(assumes !== undefined ? { assumes } : {}),
-        });
+        }));
       }
       const probe = await app.branch({ domain, follow: false, scratchpad: true });
       try {
-        return await probe.simulate({ updates, authorTimeMs, assumes });
+        return reply(await probe.simulate({ updates, authorTimeMs, assumes }));
       } finally {
         await probe.close().catch(() => {});
       }

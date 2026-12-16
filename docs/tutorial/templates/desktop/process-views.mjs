@@ -1,3 +1,6 @@
+import { nanoExit } from './nano-exit.mjs';
+import { terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
+import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
@@ -10,6 +13,7 @@ import {
 
 export function desktopProcessViews({
   allowOrdered,
+  previewUntilDone = () => false, getDraftReads, draftCache,
   session,
   pageId,
   tabId,
@@ -27,7 +31,17 @@ export function desktopProcessViews({
 }) {
   // A shared window's live drafts go to its group (helpers/window-group.mjs): the other devices
   // that have the window open. A private window has none.
+  let capabilityProbe;
+  const capabilities = () => capabilityProbe ??= Promise.all(['procs','vfs'].map(topic =>
+    session.query(topic, { query:'describe', arguments:{} }).catch(() => null)
+  )).then(([procs,vfs]) => ({
+    supportsExpectedProcess: procs?.supportsExpectedProcess === true,
+    supportsAssertReads: vfs?.supportsAssertReads === true,
+  }));
+  const stagedFor = win => !win.isLocal && previewUntilDone();
   const makeProvisional = (win, group, {
+    staged = false,
+    controls = null,
     debounceMs = 280,
     maxWaitMs = 1100,
     previewDebounceMs = 0,
@@ -40,15 +54,13 @@ export function desktopProcessViews({
     onError = null,
   }) => {
     const mode = win.isLocal ? 'private' : 'shared';
+    if (staged && (!getDraftReads || !createProvisionalProcController.supportsLocalStaging || !planProcOperation.supportsConditional)) {
+      throw Error('This Desktop kit cannot hold private previews. Update the kit or choose Live in Settings.');
+    }
     const submit = ({ updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
-      const view = await session.readView();
-      try {
-        return { proc: await view.query('procs', { query: 'get', arguments: { pid: win.pid } }) };
-      } finally {
-        await view.release();
-      }
+      return { proc: await readDesktopProcess(session, win.pid) };
     };
     let controller;
     const operationJournal = win.isLocal ? null : createProcOutbox({
@@ -70,6 +82,8 @@ export function desktopProcessViews({
       signals: group?.signals ?? null,
       canWrite: () => Boolean(win.isLocal || canWrite()),
       getCommittedProc: () => procOf(win),
+      getDraftReads: staged ? getDraftReads : null, draftPaths,
+      stagedEditor: ['nano','rnano'].includes(win.appName?.split('/').pop()),
       previewProvisional,
       resolveConflict,
       operationJournal,
@@ -78,7 +92,9 @@ export function desktopProcessViews({
       holdForBarrier,
       prepareOperation: async ({ operationId: id, ...attempt }) => {
         return planProcOperation({
-          ...attempt, id, scope: session.applicationId, pid: win.pid, read,
+          ...attempt, id, scope: session.applicationId, pid: win.pid,
+          ...(attempt.conditional ? await capabilities() : {}),
+          read: attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache) : read,
           simulate: input => simulateSubmission(mode, input),
         });
       },
@@ -88,7 +104,10 @@ export function desktopProcessViews({
         return procOf(win);
       },
       onDisplayProc,
-      onStatus,
+      onStatus: st => {
+        controls?.update(st);
+        onStatus?.(st);
+      },
       onRemoteDraft,
       onError,
       debounceMs,
@@ -96,18 +115,67 @@ export function desktopProcessViews({
       previewDebounceMs,
       previewMaxWaitMs,
     });
+    controls?.bind(controller);
     return controller;
   };
+
+  function draftControls(body) {
+    const bar = document.createElement('div');
+    bar.className = 'pane-row process-draft staged';
+    bar.hidden = true;
+    const label = document.createElement('span');
+    const done = document.createElement('button');
+    const discard = document.createElement('button');
+    const review = document.createElement('button');
+    const input = document.createElement('textarea');
+    input.readOnly = true;
+    input.hidden = true;
+    input.setAttribute('aria-label','Unsent input');
+    done.type = review.type = discard.type = 'button';
+    done.textContent = 'Done';
+    discard.textContent = 'Discard draft';
+    review.textContent = 'Review';
+    bar.append(label,done,review,discard,input);
+    body.append(bar);
+    return {
+      bind(controller) {
+        done.onclick = () => void controller.flush();
+        discard.onclick = () => controller.discardDraft();
+        review.onclick = () => {
+          input.hidden = !input.hidden;
+          input.value = (controller.getState().localDraft?.ops ?? []).map(op =>
+            op.opKind === 'stdin' ? op.data.replace(/[\x00-\x1f]/gu, c => '^'+String.fromCharCode(c.charCodeAt(0)+64))
+              : JSON.stringify(op.data ?? op.opKind)).join('');
+          if (!input.hidden) input.select();
+        };
+      },
+      update(st) {
+        bar.hidden = !st.hasDraft && !st.receiptUnknown;
+        label.textContent = st.staleDraft ? 'Shared state changed' : st.receiptUnknown ? 'Receipt unknown' : 'Local preview';
+        done.textContent = st.receiptUnknown ? 'Check receipt' : 'Done';
+        done.disabled = !st.canFlushNow;
+        discard.hidden = !st.hasDraft;
+        review.hidden = !st.staleDraft;
+        if (!st.staleDraft) { input.hidden = true; input.value = ''; }
+      },
+    };
+  }
 
   function mountTuiBody(win, body, { onSyncStatus = null, group = null } = {}) {
     let destroyed = false;
     let scrubber;
     let latestDisplayProc = null;
+    const staged = stagedFor(win);
     const isPiAgent = win.appName === 'pi';
     // A foreground job of a terminal: keys go to its tty as typed, and its line discipline
     // echoes, edits and turns ^C, ^\ and ^Z into signals as its termios says.
     const isJob = Boolean(win.job);
     const isRawTui = isPiAgent || isJob;
+    const isNano = isJob && ['nano','rnano'].includes(win.appName?.split('/').pop());
+    const sharedNano = isNano && !win.isLocal;
+    const getLineTty = isJob && !isNano ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
+    let exitChoice;
+    let displayedTty = sharedNano ? procOf(win)?.tty : null;
     let llmServer = null;
     let llmStatusEl = null;
     let thisTabInteracted = false;
@@ -126,13 +194,14 @@ export function desktopProcessViews({
       modeSel.setAttribute('aria-label', 'Pi model provider');
       modeSel.innerHTML = [
         '<option value="webgpu">LFM3-1.7B (WebGPU)</option>',
+        '<option value="cpu">LFM3-1.7B (CPU)</option>',
         '<option value="endpoint">Ollama / OpenAI URL</option>',
       ].join('');
 
       const preloadBtn = document.createElement('button');
       preloadBtn.type = 'button';
       preloadBtn.textContent = 'Load Model';
-      preloadBtn.title = 'Download & warm onnx-community/LFM3-1.7B-ONNX (q4f16) in local WebGPU';
+      preloadBtn.title = 'Download LFM3-1.7B and load it in this browser';
 
       const epWrap = document.createElement('span');
       epWrap.className = 'llm-ep';
@@ -160,31 +229,32 @@ export function desktopProcessViews({
       llmStatusEl = document.createElement('span');
       llmStatusEl.className = 'llm-status';
 
+      const showModel = st => {
+        if (!llmStatusEl) return;
+        const busy = st.phase === 'loading' || st.phase === 'busy';
+        modeSel.value = st.mode;
+        modeSel.disabled = busy;
+        modeSel.querySelector('[value="webgpu"]').disabled = !st.webgpuSupported;
+        epWrap.hidden = st.mode !== 'endpoint';
+        for (const field of [urlIn, modelIn, keyIn]) field.disabled = busy;
+        preloadBtn.hidden = st.mode === 'endpoint';
+        preloadBtn.disabled = busy || st.phase === 'ready';
+        preloadBtn.textContent = st.phase === 'ready' ? '✓ Ready' : st.phase === 'loading' ? 'Loading…' : 'Load Model';
+        llmStatusEl.title = llmStatusEl.textContent = st.detail;
+        llmStatusEl.dataset.phase = st.phase;
+      };
       llmServer = createLocalLlmServer({
-        onStatus: st => {
-          if (!llmStatusEl) return;
-          llmStatusEl.textContent = st.detail;
-          llmStatusEl.dataset.phase = st.phase;
-          preloadBtn.disabled = st.phase === 'loading' || st.phase === 'busy' || !st.webgpuSupported;
-          if (st.phase === 'ready' && st.mode === 'webgpu') preloadBtn.textContent = '✓ WebGPU Ready';
-        },
+        onStatus: showModel,
         onToken: chunk => {
           if (!llmStatusEl) return;
           const clean = String(chunk ?? '').replace(/\s+/gu, ' ');
           if (clean.trim()) llmStatusEl.textContent = `Streaming: …${clean.slice(-36)}`;
         },
       });
-      const initialSt = llmServer.getStatus();
-      modeSel.value = initialSt.mode;
-      llmStatusEl.textContent = initialSt.detail;
-      preloadBtn.hidden = initialSt.mode !== 'webgpu';
-      epWrap.hidden = initialSt.mode !== 'endpoint';
-      preloadBtn.disabled = !initialSt.webgpuSupported;
+      showModel(llmServer.getStatus());
 
       const syncConfig = () => {
         const mode = modeSel.value;
-        preloadBtn.hidden = mode !== 'webgpu';
-        epWrap.hidden = mode !== 'endpoint';
         llmServer.setConfig({ mode, baseUrl: urlIn.value, endpointModel: modelIn.value, apiKey: keyIn.value });
       };
       modeSel.onchange = syncConfig;
@@ -202,10 +272,15 @@ export function desktopProcessViews({
     let lastText = null;
     const renderProcScreen = (proc, { force = false } = {}) => {
       if (!proc || destroyed) return;
+      if (sharedNano && proc.tty && (proc.tty.cols !== displayedTty?.cols || proc.tty.rows !== displayedTty?.rows)) {
+        displayedTty = proc.tty;
+        term.fit();
+      }
       const text = proc.stdout ?? '';
       if (text !== lastText || force) {
         lastText = text;
         term.setAnsiText(text, { force });
+        exitChoice?.rendered();
       }
     };
 
@@ -263,8 +338,9 @@ export function desktopProcessViews({
     discardInput.type = 'button';
     discardInput.textContent = 'Discard draft';
     inputControl.append(discardInput);
-    body.append(inputControl);
+    if (!staged) body.append(inputControl);
     const provisional = makeProvisional(win, group, {
+      staged, controls: staged ? draftControls(body) : null,
       debounceMs: 320,
       maxWaitMs: 1100,
       previewDebounceMs: isRawTui ? 70 : 0,
@@ -275,6 +351,8 @@ export function desktopProcessViews({
         latestDisplayProc = proc;
         if (!scrubber?.historical) {
           renderProcScreen(proc, { force: true });
+          if (staged && meta?.provisional && terminalPreviewBarrier(proc) &&
+              provisional.getState().localDraft && !provisional.getState().committingBatch) void provisional.flush();
           if (!meta?.provisional) {
             if (isRawTui && isFocused(win.id)) syncTtySize();
             fulfillVirtualHttpIfNeeded(proc);
@@ -282,50 +360,78 @@ export function desktopProcessViews({
         }
       },
       onStatus: st => {
+        if (st.staleDraft || st.refused || st.receiptUnknown) exitChoice?.reset();
         inputControl.hidden = !st.hasDraft;
         onSyncStatus?.(st);
       },
-      onError: err => console.error('[tui provisional failed]', win.pid, err),
+      onError: err => { exitChoice?.reset(); console.error('[tui provisional failed]', win.pid, err); },
     });
 
-    discardInput.onclick = () => provisional.discardDraft();
+    discardInput.onclick = () => { exitChoice?.reset(); provisional.discardDraft(); };
+    const heldLine = ({ localDraft, staleDraft } = provisional.getState()) => {
+      if (staleDraft || localDraft?.forceImmediate || localDraft?.ops.length !== 1) return null;
+      const [op] = localDraft.ops;
+      return op.deferPreview ? op.data : null;
+    };
     let flushing=false;
-    const queueResize = ({ cols, rows, force = false } = {}) => {
-      if (destroyed || scrubber?.historical || (!win.isLocal && (!canWrite() || !thisTabInteracted))) return;
-      if (flushing || !cols || !rows) return;
+    const queueResize = ({ cols, rows, force = false, fromShell = false } = {}) => {
+      if (destroyed || scrubber?.historical || (!win.isLocal && (!canWrite() || (!thisTabInteracted && !fromShell)))) return;
+      if (staged || sharedNano || flushing || !cols || !rows) return;
+      const state = provisional.getState();
+      if (heldLine(state) || state.staleDraft) return;
       const cur = (latestDisplayProc ?? procOf(win))?.tty;
       const narrowerThanRemote = Boolean(cur?.cols && cols < cur.cols);
       if (!force && !isFocused(win.id) && !narrowerThanRemote) return;
-      if (cur && cur.cols === cols && cur.rows === rows) return;
-      const promptPending = isPiAgent && provisional.getState().localDraft?.ops.some(op => op.opKind === 'stdin');
-      provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !promptPending && (force || narrowerThanRemote) });
+      // Focus transfer, layout and ResizeObserver can all request the same
+      // dimensions before the first resize reaches a heavyweight process.
+      const pending = state.localDraft?.ops.findLast(op => op.opKind === 'resize') ??
+        state.committingBatch?.ops.findLast(op => op.opKind === 'resize');
+      const target = pending ?? cur;
+      if (target?.cols === cols && target.rows === rows) return;
+      const promptPending = isPiAgent && state.localDraft?.ops.some(op => op.opKind === 'stdin');
+      const cooked = getLineTty && cur?.echo && !cur.raw;
+      provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !promptPending && (force || narrowerThanRemote || Boolean(cooked)) });
     };
 
-    const syncTtySize = ({ force = false } = {}) => {
+    const syncTtySize = ({ force = false, fromShell = false } = {}) => {
       const size = term.getSize?.();
-      if (size?.cols && size?.rows) queueResize({ cols: size.cols, rows: size.rows, force });
+      if (size?.cols && size?.rows) queueResize({ cols: size.cols, rows: size.rows, force, fromShell });
     };
 
+    function deliverInput(data) {
+      if (scrubber.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
+      thisTabInteracted = true;
+      const xterm = term.terminal;
+      const buffer = xterm?.buffer.active;
+      const prompt = (isNano || staged) && buffer ? buffer.getLine(buffer.baseY + xterm.rows - 3)?.translateToString(true) : '';
+      const tty = getLineTty?.();
+      const policy = (staged || (tty?.echo && !tty.raw)) && terminalInputPolicy({appName:win.appName, data, prompt, tty});
+      const isPiSubmit = isPiAgent && (data.includes('\r') || data.includes('\n'));
+      const isQuit = data === '\x11';
+      const predicted = isRawTui && !isPiSubmit && !isQuit && !policy?.barrier && !prompt?.startsWith('Save modified buffer?') ? term.predictRawInput(data) : false;
+      provisional.enqueue({
+        opKind: 'stdin',
+        data,
+        predicted,
+        ...(predicted && policy?.deferPreview && { deferPreview: true }),
+        flushVfs: policy?.flushVfs ?? isPiSubmit,
+        barrier: policy?.barrier ?? (isPiSubmit || isQuit),
+      });
+    }
     const term = createTerminalWidget(termMount, {
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
-      frameLayout: isPiAgent ? 'transcript' : 'grid',
+      getSharedGrid: sharedNano ? () => displayedTty : null,
+      frameLayout: isPiAgent ? 'transcript' : isJob ? 'stream' : 'grid',
       predictMinCol: isPiAgent ? 4 : 0,
       historyKey: `desktop-tui:${pageId}:${win.pid}`,
       prompt: () => `${win.pid}>`,
+      getLineTty,
       onRawData: data => {
         if (scrubber.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
-        thisTabInteracted = true;
-        const isPiSubmit = isPiAgent && (data.includes('\r') || data.includes('\n'));
-        const isQuit = data === '\x11';
-        const predicted = isRawTui && !isPiSubmit && !isQuit ? term.predictRawInput(data) : false;
-        provisional.enqueue({
-          opKind: 'stdin',
-          data,
-          predicted,
-          flushVfs: isPiSubmit,
-          barrier: isPiSubmit || isQuit,
-        });
+        if (exitChoice?.input(data)) return;
+        term.feedbackRawInput?.(data);
+        deliverInput(data);
       },
       onInterrupt: isJob ? null : () => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
@@ -344,6 +450,10 @@ export function desktopProcessViews({
         provisional.enqueue({ opKind: 'stdin', data: `${line}\n`, barrier: true });
       },
     });
+    if (isNano) {
+      termMount.style.position = 'relative';
+      exitChoice = nanoExit(termMount, term.terminal, deliverInput);
+    }
     registerTerminal(term); // the touch key bar (key-bar.mjs)
     if (isRawTui) {
       term.el.addEventListener('pointerdown', () => {
@@ -353,17 +463,32 @@ export function desktopProcessViews({
     }
 
     let lastProcSig = '';
+    let wasHistorical = false;
     scrubber = scrubberFor(win, body, proc => {
       if (scrubber.historical) {
-        renderProcScreen(proc);
+        exitChoice?.reset();
+        // A historical step can have identical stdout but must hide local typing.
+        renderProcScreen(proc, { force: !wasHistorical });
+        wasHistorical = true;
       } else {
-        renderProcScreen(latestDisplayProc ?? proc);
+        renderProcScreen(latestDisplayProc ?? proc, { force: wasHistorical });
+        if (wasHistorical) {
+          wasHistorical = false;
+          // Repaint the current draft without delivering input a second time.
+          for (const data of heldLine()?.match(/[\x20-\x7e]+|\x7f/gu) ?? []) term.predictRawInput(data);
+        }
         if (isRawTui && isFocused(win.id)) syncTtySize();
         fulfillVirtualHttpIfNeeded(proc);
       }
     });
 
     return {
+      focusFromShell() {
+        term.focus();
+        // Keyboard launches have no pointerdown in the new terminal. Size
+        // this job before the first key without enabling other tab effects.
+        if (isJob && !win.isLocal) syncTtySize({ force: true, fromShell: true });
+      },
       fit() {
         term.fit();
         if (isRawTui) syncTtySize({ force: true });
@@ -378,13 +503,18 @@ export function desktopProcessViews({
         if (!proc) return;
         const reqId = proc.frame?.request?.id ?? '';
         const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.stdout?.length ?? 0}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
-        if (sig === lastProcSig) return;
+        if (sig === lastProcSig) {
+          if (heldLine()) provisional.onCommittedProc(proc);
+          else if (staged) provisional.checkDraft(proc);
+          return;
+        }
         lastProcSig = sig;
         scrubber.update(proc);
         provisional.onCommittedProc(proc);
       },
       destroy() {
         destroyed = true;
+        exitChoice?.destroy();
         provisional.destroy();
         llmServer?.destroy();
         term.destroy();
@@ -403,7 +533,9 @@ export function desktopProcessViews({
 
     let scrubber;
 
+    const staged = stagedFor(win);
     const provisional = makeProvisional(win, group, {
+      staged, controls:staged ? draftControls(body) : null,
       debounceMs: 170,
       maxWaitMs: 900,
       onDisplayProc: (proc, meta) => {
@@ -420,18 +552,18 @@ export function desktopProcessViews({
     const view = createCanvasAppView(host, {
       authorLabel: shortWho(),
       onCursor: cursor => {
-        if (!group?.viewers().length) return;
+        if (staged || !group?.viewers().length) return;
         const now = Date.now();
         if (cursor && now - lastCursorSent < 45) return;
         lastCursorSent = now;
         void group.signals.send(cursorTopic, { from: tabId, label: shortWho(), cursor }).catch(() => {});
       },
       onDraftOverlay: overlay => {
-        if (!win.isLocal) provisional.setDraftOverlay(overlay);
+        if (!staged && !win.isLocal) provisional.setDraftOverlay(overlay);
       },
       onAction: action => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
-        provisional.enqueue({ opKind: 'message', data: action, barrier: action?.type === 'clear' });
+        provisional.enqueue({ opKind: 'message', data: action, ...canvasInputPolicy(action) });
       },
     });
 
@@ -497,7 +629,9 @@ export function desktopProcessViews({
       renderer.update(proc.frame);
     };
 
+    const staged = stagedFor(win);
     const provisional = makeProvisional(win, group, {
+      staged, controls:staged ? draftControls(body) : null,
       debounceMs: 240,
       maxWaitMs: 950,
       onDisplayProc: (proc, metaInfo) => {
@@ -512,8 +646,7 @@ export function desktopProcessViews({
     const renderer = createChronologView(host, {
       onAction: ({ action, payload }) => {
         if (scrubber.historical || (!win.isLocal && !canWrite())) return;
-        const replaceKey = action === 'filter' || action === 'sort' ? `view:${action}` : undefined;
-        const barrier = action === 'reset' || action === 'export_csv';
+        const { replaceKey, barrier } = viewInputPolicy(action);
         provisional.enqueue({ opKind: 'message', data: { action, ...payload }, replaceKey, barrier });
       },
     });

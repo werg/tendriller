@@ -85,11 +85,11 @@ async function bundleApp(app) {
         });
         else mounted.update(state);
       }
-      const gui = sharedGui({os,session,tabId,allowOrdered:()=>!!window.highTrust,canWrite:()=>true,refresh,focus(){},onPoint(){},page:project,
+      const gui = sharedGui({os,session,tabId,previewUntilDone:()=>new URL(location.href).searchParams.has('draft'),allowOrdered:()=>!!window.highTrust,canWrite:()=>true,refresh,focus(){},onPoint(){},page:project,
         loadApp:async id=>{window.loadCount=(window.loadCount??0)+1;if(id!==app.id)throw Error('Incorrect app');return app;},
         async open(args) { await json('/open',args); await refresh(); },
       });
-      window.fixture = {open:()=>gui.launch(app),list:()=>saves.list(),async read(record) {
+      window.fixture = {open:()=>gui.launch(app),flush:()=>mounted.flush({requireSaved:true}),list:()=>saves.list(),async read(record) {
         return new TextDecoder().decode(await saves.load(record,record.entries.at(-1),app));
       }};
       setInterval(()=>void refresh(),75);
@@ -647,4 +647,333 @@ test('two browsers share a dungeon at idle turns without manual saves',{timeout:
     await game.getByText('welcome to NetHack!',{exact:false}).waitFor();
     if(await game.locator('.temporary-windows.backdrop').count())await page.keyboard.press('Escape');
   });
+});
+
+test('foreground terminal preserves cursor-addressed Nano edits and the save question across resize',async t=>{
+  const {outputFiles}=await build({entryPoints:[fileURLToPath(new URL('xterm-terminal.mjs',helpers))],
+    bundle:true,write:false,globalName:'Widgets',loader:{'.css':'text'}});
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent('<div id="mount" style="width:596px;height:610px"></div>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  const result=await page.evaluate(async()=>{
+    const mount=document.querySelector('#mount');
+    const w=Widgets.createTerminalWidget(mount,{rawKeys:true,mode:'tui',frameLayout:'stream'});
+    w.fit();
+    const term=w.terminal;
+    const screen=async()=>{
+      await new Promise(resolve=>term.write('',resolve));
+      const b=term.buffer.active;
+      return Array.from({length:5},(_,i)=>b.getLine(b.viewportY+i).translateToString(true).trimEnd());
+    };
+    const start='\x1b[?1049h\x1b[2J\x1b[H'+'GNU nano'.padEnd(term.cols)+'\x1b[2;1H';
+    w.setAnsiText(start);
+    await screen();
+    const predicted=w.predictRawInput('hello');
+    const edit=start+'hello';
+    w.setAnsiText(edit);
+    const typed=await screen();
+    const question=edit+'\x1b[3;1HSave modified buffer?\x1b[4;1HY Yes\x1b[5;1HN No   ^C Cancel';
+    w.setAnsiText(question);
+    const prompt=await screen();
+    mount.style.width='740px';
+    const before=term.cols;
+    w.fit();
+    const wider=term.cols>before;
+    const resized=await screen();
+    mount.style.width='380px';
+    w.fit();
+    const narrower=term.cols<before;
+    const narrow=await screen();
+    w.setAnsiText(edit+'\x1b[3;1HCancelled');
+    const cancelled=await screen();
+    return {predicted,typed,prompt,wider,resized,narrower,narrow,cancelled};
+  });
+  assert.equal(result.predicted,true);
+  assert.equal(result.typed[1],'hello');
+  assert.ok(result.wider && result.narrower);
+  for(const rows of [result.prompt,result.resized,result.narrow])
+    assert.deepEqual(rows,['GNU nano','hello','Save modified buffer?','Y Yes','N No   ^C Cancel']);
+  assert.deepEqual(result.cancelled,['GNU nano','hello','Cancelled','','']);
+});
+
+test('shared Nano keeps its recorded grid and fits two pane sizes without sending resize input', async t => {
+  const {outputFiles} = await build({entryPoints:[fileURLToPath(new URL('xterm-terminal.mjs',helpers))],
+    bundle:true,write:false,globalName:'Widgets',loader:{'.css':'text'}});
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<div id="mount" style="width:960px;height:754px"></div>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  const result = await page.evaluate(async () => {
+    const mount = document.querySelector('#mount');
+    const changes = [];
+    let grid = {cols:80,rows:24};
+    const w = Widgets.createTerminalWidget(mount,{rawKeys:true,mode:'tui',frameLayout:'stream',
+      getSharedGrid:()=>grid, onResize:next=>changes.push(next)});
+    const term = w.terminal;
+    const views = [];
+    for (const [width,height] of [[960,754],[390,400],[840,600]]) {
+      if (width === 840) grid = {cols:64,rows:18};
+      mount.style.width = width+'px';
+      mount.style.height = height+'px';
+      w.fit();
+      const last = grid.rows;
+      w.setAnsiText('\x1b[?1049h\x1b[2J\x1b[H'+'GNU nano'.padEnd(grid.cols)+
+        '\x1b['+(last-2)+';1HSave modified buffer?\x1b['+(last-1)+';1HY Yes\x1b['+last+';1HN No');
+      await new Promise(resolve=>term.write('',resolve));
+      await new Promise(resolve=>setTimeout(resolve,130));
+      const host = mount.querySelector('.xt-host').getBoundingClientRect();
+      const screen = mount.querySelector('.xterm-screen').getBoundingClientRect();
+      const b = term.buffer.active;
+      views.push({cols:term.cols,rows:term.rows,
+        footer:Array.from({length:3},(_,i)=>b.getLine(b.viewportY+last-3+i)?.translateToString(true)),
+        fits:screen.left>=host.left-1 && screen.right<=host.right+1 && screen.top>=host.top-1 &&
+          screen.bottom<=host.bottom+1 && Math.max(screen.width/host.width,screen.height/host.height)>.97});
+    }
+    w.destroy();
+    return {views,changes};
+  });
+  assert.deepEqual(result.views.map(v=>[v.cols,v.rows]),[[80,24],[80,24],[64,18]]);
+  assert.deepEqual(result.changes,[]);
+  for (const v of result.views) {
+    assert.equal(v.fits,true);
+    assert.deepEqual(v.footer,['Save modified buffer?','Y Yes','N No']);
+  }
+});
+
+test('shared GUI preview keeps several changes local until Done and restores the winner of a stale commit', {timeout:60000}, async () => {
+  const app = {id:'field-notebook', title:'Field Notebook', build:digest(notebookDocument), document:notebookDocument};
+  await withStudio(app,async ({pages:[a,b], points, submissions, hold, queued, release}) => {
+    const text = page => frame(page).getByRole('textbox',{name:'Notebook'});
+    const done = page => page.getByRole('button',{name:'Done',exact:true});
+    const draft = page => page.evaluate(async () => {
+      const [copy] = await fixture.list();
+      return copy ? JSON.parse(await fixture.read(copy)).content : null;
+    });
+    assert.equal(await done(b).count(),1);
+    const start = submissions();
+    for (const edit of ['first draft','second draft']) {
+      await text(b).fill(edit);
+      await expect.poll(()=>draft(b)).toBe(edit);
+    }
+    await b.evaluate(()=>fixture.flush());
+    assert.equal(submissions(),start);
+    assert.equal(await text(a).inputValue(),'quiet sky above');
+    await done(b).click();
+    await Promise.all([count(a,'2 / 2'),count(b,'2 / 2')]);
+    assert.equal(submissions(),start+1);
+    assert.equal(points()[1].parent,points()[0].id);
+    assert.equal(points()[1].action.kind,'snapshot');
+    assert.equal(await text(a).inputValue(),'second draft');
+    await expect.poll(()=>draft(b)).toBe(null);
+
+    await b.evaluate(()=>window.highTrust=true);
+    await text(b).fill('my unsent words');
+    await expect.poll(()=>draft(b)).toBe('my unsent words');
+    hold();
+    await done(b).click();
+    await queued();
+    await text(a).fill('a newer shared revision');
+    await done(a).click();
+    await count(a,'3 / 3');
+    release();
+    await count(b,'3 / 3');
+    await b.getByRole('button',{name:'Open recovered copy'}).waitFor();
+    assert.equal(await text(b).inputValue(),'a newer shared revision');
+    assert.equal(submissions(),start+3,'a stale draft never rebases or retries');
+    await b.reload();
+    await count(b,'3 / 3');
+    assert.equal(await draft(b),'my unsent words');
+    assert.equal(await text(b).inputValue(),'a newer shared revision');
+  },undefined,{query:'&draft=1'});
+});
+
+test('a remote checkpoint replaces an open GUI preview and leaves the draft on this device', {timeout:30000}, async () => {
+  const app = {id:'field-notebook', title:'Field Notebook', build:digest(notebookDocument), document:notebookDocument};
+  await withStudio(app,async ({pages:[a,b], submissions}) => {
+    const text = page => frame(page).getByRole('textbox',{name:'Notebook'});
+    const start = submissions();
+    await text(b).fill('keep this local');
+    await b.locator('.local-detail').filter({hasText:'Local preview saved'}).waitFor();
+    await text(a).fill('another writer');
+    await a.getByRole('button',{name:'Done',exact:true}).click();
+    await b.getByRole('button',{name:'Open recovered copy'}).waitFor();
+    await expect(text(b)).toHaveValue('another writer');
+    assert.equal(submissions(),start+1);
+    const saved = await b.evaluate(async () => JSON.parse(await fixture.read((await fixture.list())[0])));
+    assert.equal(saved.content,'keep this local');
+  },undefined,{query:'&draft=1'});
+});
+
+test('foreground terminal echoes cooked REPL input at the bottom, preserving the prompt and guest output', async t => {
+  const {outputFiles} = await build({entryPoints:[fileURLToPath(new URL('xterm-terminal.mjs',helpers))],
+    bundle:true,write:false,globalName:'Widgets',loader:{'.css':'text'}});
+  const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<div id="mount" style="width:596px;height:320px"></div>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.evaluate(() => {
+    const mount=document.querySelector('#mount');
+    let tty={echo:true};
+    const w=Widgets.createTerminalWidget(mount,{rawKeys:true,mode:'tui',frameLayout:'stream',getLineTty:()=>tty});
+    w.fit();
+    const term=w.terminal;
+    const screen=async()=>{
+      await new Promise(resolve=>term.write('',resolve));
+      const b=term.buffer.active;
+      return b.getLine(b.baseY+b.cursorY).translateToString(true).trimEnd();
+    };
+    const start='\r\n'.repeat(term.rows-1)+'>>> ';
+    w.setAnsiText(start);
+    Object.assign(window,{w,screenLine:screen,start,setTty:v=>{tty=v}});
+  });
+  assert.equal(await page.evaluate(()=>screenLine()),'>>>');
+  assert.deepEqual(await page.evaluate(async()=>{
+    const ok=[w.predictRawInput('\x7f'),w.predictRawInput('4+4'),w.predictRawInput('\x7f'),w.predictRawInput('2')];
+    return {ok,line:await screenLine(),mirror:w.getPlainText().trim()};
+  }),{ok:[false,true,true,true],line:'>>> 4+2',mirror:'>>>'});
+  assert.deepEqual(await page.evaluate(async()=>{
+    const term=w.terminal;
+    let resets=0;
+    const reset=term.reset.bind(term);
+    term.reset=()=>{resets++;reset()};
+    w.feedbackRawInput('\r');
+    const key=w.el.querySelector('.xt-key').textContent;
+    const before=await screenLine();
+    const ahead=w.predictRawInput('typeahead');
+    w.setAnsiText(start+'4+4\b \b2\r\n6\r\n>>> ');
+    const after=await screenLine();
+    return {key,before,after,ahead,resets,mirror:w.getPlainText().trim()};
+  }),{key:'Enter',before:'>>> 4+2',after:'>>>',ahead:false,resets:0,mirror:'>>> 4+4\b \b2\r\n6\r\n>>>'});
+  assert.deepEqual(await page.evaluate(async()=>{
+    w.feedbackRawInput('\x03');
+    const key=w.el.querySelector('.xt-key').textContent;
+    w.setAnsiText('bc\r\n');
+    await screenLine();
+    w.predictRawInput('123');
+    w.setAnsiText('bc\r\nother');
+    const corrected=await screenLine();
+    setTty({});
+    const secret=w.predictRawInput('password');
+    setTty({raw:true,echo:true});
+    const raw=w.predictRawInput('q');
+    return {key,corrected,secret,raw,line:await screenLine()};
+  }),{key:'Ctrl+C',corrected:'other',secret:false,raw:false,line:'other'});
+  await page.waitForSelector('.xt-key',{state:'hidden',timeout:2000});
+});
+
+test('background checkpoints keep the frame editable and preserve newer input on a stale save', {timeout:60000}, async () => {
+  const app = {id:'field-notebook', title:'Field Notebook', build:digest(notebookDocument), document:notebookDocument};
+  await withStudio(app,async ({pages:[a,b],points,submissions,hold,queued,release}) => {
+    const text = page => frame(page).getByRole('textbox',{name:'Notebook'});
+    const start = submissions();
+    hold();
+    await text(b).fill('pending');
+    await queued();
+    try {
+      assert.equal(await b.locator('main iframe').first().evaluate(f=>f.inert),false);
+      await frame(b).getByRole('checkbox',{name:'Left panel'}).check();
+      await text(b).fill('latest');
+      await b.locator('.local-detail').filter({hasText:'changes queued'}).waitFor();
+      assert.equal(submissions(),start+1);
+    } finally { release(); }
+    await Promise.all([count(a,'3 / 3'),count(b,'3 / 3')]);
+    assert.equal(await text(a).inputValue(),'latest');
+    assert.equal(await frame(a).getByRole('checkbox',{name:'Left panel'}).isChecked(),true);
+    assert.equal(points()[2].parent,points()[1].id);
+    assert.equal(points()[2].action.kind,'snapshot');
+
+    hold();
+    await text(b).fill('first local edit');
+    await queued();
+    try {
+      await text(a).fill('remote winner');
+      await count(a,'4 / 4');
+      await text(b).fill('last local edit');
+    } finally { release(); }
+    await count(b,'4 / 4');
+    await b.getByRole('button',{name:'Open recovered copy'}).waitFor();
+    assert.equal(await text(b).inputValue(),'remote winner');
+    const copies = await b.evaluate(()=>fixture.list());
+    assert.equal(copies.length,1);
+    assert.equal(JSON.parse(await b.evaluate(copy=>fixture.read(copy),copies[0])).content,'last local edit');
+    assert.equal(submissions(),start+4);
+  });
+});
+
+test('Python holds a locally echoed line across resize and history until Enter or Ctrl+C', async t => {
+  const {outputFiles} = await build({
+    stdin:{resolveDir:fileURLToPath(desktop),contents:
+      "export {desktopProcessViews} from './process-views.mjs'; export {mountProcessScrubber} from './scrubber.mjs';"},
+    bundle:true,write:false,globalName:'Views',loader:{'.css':'text'},
+    plugins:[{name:'source-kit',setup(builder){
+      builder.onResolve({filter:/^@tendriller\/kit\/helpers\//},args=>({
+        path:fileURLToPath(new URL(args.path.split('/').pop()+'.mjs',helpers)),
+      }));
+    }}],
+  });
+  const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<main style="width:650px;height:370px;display:flex;flex-direction:column"></main>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.evaluate(()=>{
+    const body=document.querySelector('main');
+    const proc={pid:'py',step:2,stdout:'>>> ',checkpointRoot:'head',tty:{cols:2,rows:24,echo:true},
+      stepHistory:[{step:1,stdout:'>>> '},{step:2,stdout:'>>> '}]};
+    const calls=window.calls=[];
+    const views=Views.desktopProcessViews({
+      session:{applicationId:'test'},shortWho:()=>'',isFocused:()=>false,procOf:()=>proc,
+      scrubberFor:(win,body,render)=>Views.mountProcessScrubber(body,{render}),
+      jobFor:()=>({submitBatch:async updates=>{calls.push(['submit',updates[0].input.arguments.data ?? updates[0].command]);}}),
+      refreshFor:async()=>{},
+      previewProvisional:async()=>{calls.push(['preview']);return {proc}},
+      simulateSubmission:async(mode,{updates})=>{
+        calls.push(['plan',updates[0].input.arguments.data ?? updates[0].command]);
+        return {outcomes:updates.map(()=>({outcome:'accepted'})),states:{procs:{procs:{py:proc}}}};
+      },
+    });
+    const view=views.mountTuiBody({id:'job',job:true,isLocal:true,pid:'py',appName:'python'},body);
+
+    view.update();
+    window.resizeTwice=()=>{ view.fit(); view.fit(); };
+    window.replacePrompt=()=>{ proc.stateRoot='different'; view.update(); };
+  });
+  const terminal=page.locator('.xterm');
+  const rows=terminal.locator('.xterm-rows');
+  await terminal.locator('textarea').focus();
+  await page.keyboard.type('4+4');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('2');
+  await expect(rows).toContainText('>>> 4+2');
+  await page.waitForTimeout(500);
+  assert.deepEqual(await page.evaluate(()=>window.calls),[]);
+  await page.evaluate(()=>{document.querySelector('main').style.width='440px'});
+  await page.waitForTimeout(150);
+  await expect(rows).toContainText('>>> 4+2');
+  await page.evaluate(()=>window.resizeTwice());
+  await page.getByLabel('App history').press('Home');
+  await expect(rows).not.toContainText('4+2');
+  await page.getByText('Back to Live').click();
+  await expect(rows).toContainText('>>> 4+2');
+  await terminal.locator('textarea').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>window.calls.length>=2);
+  assert.deepEqual(await page.evaluate(()=>window.calls),[['plan','4+4\x7f2\r'],['submit','4+4\x7f2\r']]);
+  await page.keyboard.type('x');
+  await page.keyboard.press('Control+c');
+  await page.waitForFunction(()=>window.calls.length>=4);
+  assert.deepEqual(await page.evaluate(()=>window.calls.slice(2)),[['plan','x\x03'],['submit','x\x03']]);
+  await page.evaluate(()=>window.resizeTwice());
+  await page.waitForFunction(()=>window.calls.length>=6);
+  assert.deepEqual(await page.evaluate(()=>window.calls.slice(4)),[['plan','resize'],['submit','resize']]);
+  await page.keyboard.type('pending');
+  await expect(rows).toContainText('>>> pending');
+  await page.evaluate(()=>window.replacePrompt());
+  await expect(rows).not.toContainText('pending');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(()=>window.calls.length),6);
 });

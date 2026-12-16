@@ -2331,6 +2331,11 @@ const boot = async () => {
         closeDesktopDock();
         $('computer-section').scrollIntoView({block:'start'});
         await wmCommand('openWindow',args);
+        // A shared kernel spawn writes to the room. Only the device that
+        // opened this notebook should request it, never a joining reader.
+        if (args.appName === 'notebook' && canWrite() && !savesData() && snapshot.wm?.apps?.['python-kernel']?.descriptorRef) {
+          void notebookKernel?.warmTemplate?.('shared').catch(() => {});
+        }
       },
     });
     launchRoomPackage = async pkg => {
@@ -2416,11 +2421,6 @@ const boot = async () => {
             const scheduleIdle = globalThis.requestIdleCallback ?? (fn => setTimeout(fn, 150));
             scheduleIdle(() => {
               void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(() => {});
-              // Tier 1 semi-automatic idle pre-warm: if this room has a CPython kernel program and we can author,
-              // ensure its clean write-protected template exists so new notebooks O(1) CoW fork with 0 boot fuel.
-              if (canWrite() && snapshot.wm?.apps?.['python-kernel']?.descriptorRef) {
-                void notebookKernel?.warmTemplate?.('shared').catch(() => {});
-              }
             });
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))

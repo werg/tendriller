@@ -59,3 +59,25 @@ test('the soft keyboard inset: what iOS covers, nothing when the layout resizes 
   assert.equal(keyboardInset({ height: 380, offsetTop: 0, scale: 2 }, 760), 0, 'a pinch zoom is not a keyboard');
   assert.equal(keyboardInset({}, 760), 0);
 });
+
+test('a taskbar drop previews the chosen split only over a single wide pane', async () => {
+  const { tileDropSide } = await import('../../docs/tutorial/templates/desktop/touch-wm.mjs');
+  const pane = { left: 10, width: 1000 };
+  assert.equal(tileDropSide(200, pane, '35%', true), 'left');
+  assert.equal(tileDropSide(360, pane, '35%', true), 'right');
+  assert.equal(tileDropSide(400, pane, '50%', true), 'left');
+  assert.equal(tileDropSide(200, pane, '50%', false), '');
+});
+
+test('taskbar groups terminals across scopes and foreground jobs while keeping different apps separate', async () => {
+  const { taskStacks } = await import('../../docs/tutorial/templates/desktop/task-stacks.mjs');
+  const windows = [
+    {id:'a',kind:'terminal',appName:'nano'}, {id:'b',kind:'gui',appName:'life'},
+    {id:'c',kind:'terminal',isLocal:true}, {id:'d',kind:'gui',appName:'fifteen'},
+    {id:'e',kind:'gui',appName:'life'},
+  ];
+  const stacks = taskStacks(windows);
+  assert.deepEqual(stacks.map(group => group.map(w => w.id)), [['a','c'],['b','e'],['d']]);
+  assert.deepEqual(taskStacks(windows.slice(0,1)), [[windows[0]]]);
+  assert.deepEqual(taskStacks([]), []);
+});

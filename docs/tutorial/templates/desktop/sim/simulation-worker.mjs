@@ -39,8 +39,7 @@ function start(state, digest, tick, finalsLimit) {
   reported = tick;
 }
 
-function view(transfer) {
-  const frame = engine.frame();
+function view(transfer, frame = engine.frame()) {
   transfer.push(frame.rgba.buffer);
   return { width: frame.width, height: frame.height, rgba: frame.rgba, players: engine.players?.() };
 }
@@ -54,8 +53,16 @@ function finals() {
 const handlers = {
   async boot({ spec, seat, bytes, state, digest, tick }, transfer) {
     await load(spec, seat, bytes);
+    // Freedoom initializes the camera height on its first tick. Capture only
+    // the pixels, before start() restores the exact original save and attaches
+    // rollback and sound tracking. Never advance an existing match for display.
+    let lobby;
+    if (spec.engine === 'doom-engine' && tick === 0 && !state) {
+      engine.tick({ inputs: Array.from({ length: profile.seats }, () => ({})) });
+      lobby = engine.frame();
+    }
     start(state, digest, tick);
-    return { tick, digest: rb.digest(), frame: view(transfer), sound: typeof engine.sounds === 'function' };
+    return { tick, digest: rb.digest(), frame: view(transfer, lobby), sound: typeof engine.sounds === 'function' };
   },
   step({ live = [], durable, vacant, target }, transfer) {
     if (vacant) rb.setVacant(vacant);

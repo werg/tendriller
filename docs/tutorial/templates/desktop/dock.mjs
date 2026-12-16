@@ -144,7 +144,11 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       hint.className = 'palette-hint';
       hint.textContent = item.hint;
       btn.append(cat, lbl, hint);
-      btn.onclick = () => { closePalette(); item.run(); };
+      btn.onclick = () => {
+        closePalette();
+        if (item.cat !== 'Help') closeWelcome();
+        item.run();
+      };
       return btn;
     }));
   }

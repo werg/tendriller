@@ -305,7 +305,7 @@
     .llm-status { margin-left: auto; font-size: 11px; color: var(--deck-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
     .llm-status[data-phase="ready"] { color: var(--mint); }
     .llm-status[data-phase="loading"], .llm-status[data-phase="busy"] { color: var(--accent); }
-    .llm-status[data-phase="error"] { color: var(--coral); }
+    .llm-status[data-phase="error"] { color: var(--coral); white-space: normal; overflow-wrap: anywhere; max-height: 3.6em; overflow-y: auto; }
 
     /* Packages & Environment Explorer */
     .pkg-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--deck-bg); }
@@ -387,6 +387,10 @@
       border-top: 1px solid var(--deck-line); background: var(--deck-surface);
       font-family: var(--mono); font-size: 11px; color: var(--deck-muted);
     }
+    /* Reserve the live scrubber before the first job frame. Showing it after
+       the first resize used to resize the TTY again and clip Nano's prompt. */
+    .wm-window[data-win-kind="terminal"] .scrubber-bar[hidden] { display: flex !important; visibility: hidden; }
+    .wm-window[data-win-kind="terminal"] .scrubber-bar[hidden] button { display: none; }
     .scrubber-bar input[type="range"] { flex: 1; padding: 0 !important; height: 18px; accent-color: var(--mint); border: 0 !important; background: transparent !important; }
     .scrubber-bar.historical { border-top-color: rgba(243, 181, 68, .55); color: var(--accent); }
 
@@ -410,7 +414,11 @@
     .observed-preview { margin: 0; display: grid; gap: .25rem; }
     .observed-preview img { max-width: min(100%, 384px); height: auto; border-radius: 6px; border: 1px solid var(--line, #8884); }
     .observed-preview figcaption { font-size: .8rem; opacity: .75; }
+    .nano-exit:not([hidden]) { position:absolute; z-index:4; inset:auto .45rem .45rem; display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; padding:.55rem .7rem; color:var(--deck-ink); background:var(--deck-surface); border:1px solid var(--accent); border-radius:9px; font:13px var(--mono); }
+    .nano-exit strong { flex:1 1 12rem }
     .process-draft { position:absolute;right:.6rem;top:.45rem;z-index:3 }
+    .process-draft.staged { position:static; flex:none; margin:0 auto; background:var(--deck-surface); border:1px solid var(--glass-line); border-radius:9px; padding:4px 7px; color:var(--deck-ink); font:12px var(--sans); max-width:95%; flex-wrap:wrap }
+    .process-draft.staged textarea { width:100%; min-height:5rem; color:inherit; background:var(--deck-bg); }
     .process-draft[hidden] { display:none }
     .pane-row { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
     .cterm-meta { color: var(--deck-muted); font-size: 11.5px; font-family: var(--mono); }
@@ -709,6 +717,13 @@
     .sim-view .sim-readout {color:var(--mint);justify-content:space-between}
     .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
     .sim-view [hidden] {display:none!important}
+    .sim-compact .sim-bar, .sim-compact .sim-help, .sim-compact .sim-lobby { font-family: var(--sans); }
+    .sim-compact .sim-role { margin-right: auto; }
+    .sim-compact .sim-scene { background: #101515; color: #fff; }
+    .sim-compact .sim-intro b { color: #94edbb; }
+    .sim-compact .sim-scene .sim-watching { display: none; }
+    .sim-compact .sim-extra { padding-top: 0; }
+    .sim-compact .sim-bar button[aria-expanded=true] { border-color: var(--mint); }
     .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;}
     .sim-view .sim-tool-list {display:flex;gap:4px;margin-right:auto;}
     .sim-view [data-tool][aria-pressed=true] {background:var(--mint);color:var(--on-mint);}
@@ -933,7 +948,14 @@
     .wm-window.wide { grid-column: 1 / -1; }
     .wm-window.focused { box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--mint) 55%, transparent), 0 0 0 4px color-mix(in srgb, var(--mint) 14%, transparent); }
     .wm-window.shared.focused { box-shadow: var(--win-shadow), 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); }
-    .wm-window.drag-over { outline: 2px dashed var(--mint); outline-offset: -4px; }
+    .wm-window.drag-over[data-drop-side]::after {
+      position: absolute; z-index: 30; pointer-events: none; inset: 4px; display: grid; place-items: center;
+      border: 3px solid var(--mint); border-radius: var(--win-r); background: color-mix(in srgb, var(--deck-surface) 76%, transparent);
+      color: var(--deck-ink); font: 750 20px var(--sans); backdrop-filter: blur(4px);
+    }
+    .wm-window.drag-over[data-drop-side="left"]::after { content: "Tile left"; right: calc(100% - max(260px, var(--split-left)) + 4px); }
+    .wm-window.drag-over[data-drop-side="right"]::after { content: "Tile right"; left: calc(max(260px, var(--split-left)) + var(--gap) + 4px); }
+    .wm-window.drag-over:not([data-drop-side]) { outline: 2px dashed var(--mint); outline-offset: -4px; }
     .wm-titlebar {
       display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 10px; min-width: 0;
       user-select: none; cursor: grab;
@@ -1019,6 +1041,7 @@
     .welcome-bar { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 12px; flex: none; background: var(--deck-surface); border-bottom: 1px solid var(--deck-line); }
     .welcome-bar .app-icon { --s: 22px; }
     .welcome-bar .wm-title { flex: 0 1 auto; color: var(--deck-ink); }
+    .welcome-enter { flex: none; padding: 6px 12px; border: 0; border-radius: 8px; background: var(--mint); color: #0a2017; font-weight: 650; cursor: pointer; }
     .welcome-nav { display: flex; gap: 2px; margin-left: auto; }
     .welcome-nav a { padding: 5px 10px; border-radius: 8px; color: var(--deck-muted); font-size: 13px; font-weight: 600; text-decoration: none; }
     .welcome-nav a:hover { background: var(--hover); color: var(--deck-ink); }
@@ -1057,10 +1080,26 @@
     .tb-pinned .app-icon { --s: 30px; transition: transform .15s; }
     .tb-pinned button:hover:not(:disabled) .app-icon { transform: translateY(-2px); }
     #window-tabs { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; padding: 0 2px; }
+    #window-stack { position:fixed; inset:auto; margin:0; width:min(312px, 100vw - 16px); box-sizing:border-box;
+      padding:8px; border:1px solid var(--glass-line); border-radius:16px; color:var(--deck-ink);
+      background:var(--deck-surface); box-shadow:0 12px 40px #0005; font:600 14px var(--sans); }
+    #window-stack:popover-open { display:flex; flex-direction:column; }
+    #window-stack strong { padding:7px 10px 10px; }
+    #window-stack>div { overflow:auto; max-height:50dvh; }
+    #window-stack button { display:flex; align-items:center; gap:10px; min-height:46px; width:100%; padding:8px 10px;
+      text-align:left; color:inherit; font:inherit; border:none; border-radius:9px; background:transparent; }
+    #window-stack button>span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    #window-stack button[aria-current], #window-stack button:hover { background:var(--hover); }
+    #window-stack button:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+    #window-stack small { display:block; font-size:12px; color:var(--deck-muted); margin-top:3px; }
+    #window-stack .app-icon { --s:29px; }
+    #window-stack button[data-new-terminal] { margin-top:5px; background:var(--hover); }
+    #window-tabs .wtab b { border-radius:12px; padding:2px 6px; background:var(--hover); }
+    #window-tabs .wtab[data-stack], #window-tabs .wtab[data-stack]:hover:not(:disabled) { flex:none; max-width:none; }
     #window-tabs::-webkit-scrollbar { display: none; }
     .wtab-empty { font-size: 12.5px; color: var(--deck-muted); padding: 0 8px; white-space: nowrap; }
     #window-tabs .wtab, #window-tabs .wtab:hover:not(:disabled) {
-      position: relative; height: 42px; max-width: 210px; min-width: 0; flex: 0 1 auto; display: inline-flex; align-items: center; gap: 8px;
+      position: relative; height: 42px; max-width: 210px; min-width: 0; flex: none; display: inline-flex; align-items: center; gap: 8px;
       padding: 0 12px 0 8px; border: 1px solid transparent; border-radius: 11px; background: transparent; cursor: grab;
       color: var(--deck-ink); font: 600 12.5px var(--sans);
     }
@@ -1140,6 +1179,7 @@
       .desk-icons { flex-direction: row; max-height: none; }
       #welcome { inset: var(--sb-h) 0 var(--tb-h); border-radius: 0; }
       .welcome-nav { display: none; }
+      .welcome-enter { margin-left: auto; }
       #window-tabs .wtab, #window-tabs .wtab:hover:not(:disabled) { max-width: 150px; padding-right: 8px; }
       .wm-titlebar .wm-badge { display: none; }
       .wm-titlebar button { min-height: 32px; }
@@ -1147,7 +1187,12 @@
       #taskbar #dock-toggle, #taskbar #dock-toggle:hover:not(:disabled) { padding: 0 11px; }
     }
     @media (max-width: 600px) {
-      :root { --tray-reserve: 112px; }
+      /* The runtime measures the dock, which grows when voice controls appear. */
+      #computer-chassis { grid-template-columns: minmax(0, 1fr); }
+      :root { --tray-reserve: calc(var(--tendril-utility-width, 146px) + max(12px, env(safe-area-inset-right)) + 6px); }
+      #topbar #expand-deck, .sb-clock { display: none; }
+      #topbar #net-pill .os-badge { font-size: 0; gap: 0; padding: 0 6px; }
+      #topbar .sb-tray button, #topbar .sb-tray button:hover:not(:disabled) { padding-inline: 5px; }
       #taskbar { gap: 4px; padding-left: 6px; }
       #taskbar #open-palette { display: none; }
       .wtab-empty { display: none; }
@@ -1157,8 +1202,25 @@
       #taskbar .scope-seg, #taskbar .scope-seg:hover:not(:disabled) { padding: 5px 7px; font-size: 11.5px; }
     }
     @media (max-width: 520px) {
-      #room-pill, #expand-deck, .sb-clock { display: none; }
+      #room-pill { display: none; }
       #status { max-width: none; }
+      /* Apps, running windows and History occupy a row above scope and chat. */
+      :root { --tb-h: 114px; }
+      #taskbar {
+        display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 46px 1fr;
+        row-gap: 0; padding-right: max(8px, env(safe-area-inset-right));
+      }
+      #taskbar .tb-tray { display: contents; }
+      #taskbar .scope-wrap { grid-row: 2; grid-column: 1 / -1; margin-right: calc(var(--tray-reserve) - 8px); }
+      #taskbar .scope-segmented { flex: 1; }
+      #taskbar .scope-seg { min-height: 40px; }
+      #window-tabs .wtab { flex: none; }
+    }
+    @media (max-width: 380px) {
+      #topbar .sb-tray button, #topbar .sb-tray button:hover:not(:disabled) { padding-inline: 4px; gap: 2px; }
+      #topbar #sb-browser-work { font-size: 11px; }
+      #topbar #open-tour { padding-inline: 3px; }
+      #taskbar .scope-seg, #taskbar .scope-seg:hover:not(:disabled) { padding-inline: 4px; }
     }
   </style>
   <style id="os-design">
@@ -1488,11 +1550,16 @@
 .os-toasts { position: fixed; z-index: var(--os-z-toast); left: 50%; bottom: calc(var(--tb-h, 0px) + 12px); transform: translateX(-50%);
   display: flex; flex-direction: column; align-items: center; gap: var(--os-space-2); pointer-events: none; width: min(26rem, calc(100vw - 24px)); }
 .os-toast { pointer-events: auto; display: flex; align-items: center; gap: var(--os-space-3); width: 100%; padding: 10px 12px 10px 14px;
-  border-radius: var(--os-r-md); background: var(--os-ink); color: var(--os-surface); box-shadow: var(--os-shadow-lg);
+  border: 1px solid var(--os-line-strong); border-radius: var(--os-r-md); background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-lg);
   font: var(--os-weight-medium) var(--os-text-sm)/1.4 var(--os-font-sans); animation: os-toast-in var(--os-motion-base) var(--os-motion-ease); }
 .os-toast[data-tone=danger] { border-left: 4px solid var(--os-danger-soft); }
+.os-join { position: fixed; z-index: var(--os-z-toast); right: 18px; bottom: calc(var(--tb-h, 60px) + 16px);
+  display: flex; align-items: center; gap: 8px; max-width: min(250px, 80vw); padding: 7px 12px; border-radius: 99px;
+  pointer-events: none; user-select: none; background: var(--os-surface); color: var(--os-ink); border: 1px solid var(--os-line);
+  font: 600 13px/1.35 var(--os-font-sans); box-shadow: var(--os-shadow-lg); overflow-wrap: anywhere; }
+.os-join::before { content: ""; flex: none; width: 7px; height: 7px; background: var(--os-accent); border-radius: 50%; }
 .os-toast span { flex: 1; min-width: 0; }
-.os-toast .os-btn { background: transparent; border-color: color-mix(in srgb, var(--os-surface) 40%, transparent); color: var(--os-surface); }
+.os-toast .os-btn { background: transparent; border-color: var(--os-line-strong); color: var(--os-ink); }
 .os-kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: var(--os-r-xs); border: 1px solid var(--os-line-strong); border-bottom-width: 2px;
   background: var(--os-surface-2); color: var(--os-ink); font: var(--os-weight-strong) var(--os-text-xs)/1.5 var(--os-font-sans); text-align: center; }
 .os-dialog:has(.os-keys) { width: min(34rem, calc(100vw - 32px)); }
@@ -1600,6 +1667,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <h3>Settings</h3>
         <div class="pop-row pop-stack" id="appearance-settings"></div>
         <div class="pop-row pop-stack">
+          <label for="shared-edit-mode">Shared edits</label>
+          <select id="shared-edit-mode" aria-describedby="shared-edit-help">
+            <option value="live">Live</option>
+            <option value="preview">Preview until Done</option>
+          </select>
+          <small id="shared-edit-help">For newly opened apps and terminal jobs. Preview stays on this device until Done, Save or command submission. Live games keep syncing.</small>
+        </div>
+        <div class="pop-row pop-stack">
           <label for="rebase-mode">When my edits conflict</label>
           <select id="rebase-mode" aria-describedby="rebase-help">
             <option value="auto">Workspace default</option>
@@ -1668,7 +1743,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <section class="drawer-cat" aria-labelledby="cat-start">
               <h3 id="cat-start">Start here</h3>
               <div class="dock-grid">
-                <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">Terminal</span></button>
+                <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New terminal</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
                 <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom: 4-player co-op</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
@@ -1712,6 +1787,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         </aside>
       </div>
 
+      <section popover id="window-stack" aria-label="Switch window"></section>
       <footer id="taskbar">
         <button type="button" id="dock-toggle" aria-label="Apps" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h3v3H5zM10.5 4h3v3h-3zM16 4h3v3h-3zM5 10.5h3v3H5zM10.5 10.5h3v3h-3zM16 10.5h3v3h-3zM5 17h3v3H5zM10.5 17h3v3h-3zM16 17h3v3h-3z"/></svg><span>Apps</span></button>
         <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd>⌘K</kbd></button>
@@ -1734,13 +1810,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         </div>
       </footer>
     </div>
-        <section id="welcome" aria-labelledby="welcome-title" hidden>
+        <section id="welcome" tabindex="-1" aria-labelledby="welcome-title" hidden>
           <header class="welcome-bar">
             <span class="app-icon" data-icon="home"></span>
             <h2 class="wm-title" id="welcome-title">Welcome to Chronolog OS</h2>
             <nav class="welcome-nav" aria-label="Welcome sections">
               <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a>
             </nav>
+            <button type="button" class="welcome-enter" data-close-welcome>Enter desktop</button>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
           </header>
           <div class="welcome-scroll">

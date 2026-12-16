@@ -32,6 +32,13 @@ export function keyboardInset({ height, offsetTop = 0, scale = 1 } = {}, layoutH
   return covered > 40 ? covered : 0;
 }
 
+// A single pane can split. A drop onto an existing tile replaces or swaps the whole tile.
+export function tileDropSide(x, pane, split, canSplit) {
+  if (!canSplit) return '';
+  const divider = Math.max(260, pane.width * parseFloat(split) / 100);
+  return x < pane.left + divider ? 'left' : 'right';
+}
+
 /** Install the touch behaviours. Returns `{ destroy }`. */
 export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
   const offs = [];

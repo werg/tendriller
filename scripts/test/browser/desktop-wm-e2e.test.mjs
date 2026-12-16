@@ -436,6 +436,10 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
         document.getElementById('open-life')?.disabled === false &&
         document.getElementById('open-pi')?.disabled === false
       ), null, { timeout: 90_000 });
+      // A regular arrival needs a local decision before interacting with
+      // another device's windows. The onboarding scenario exercises that step.
+      if (!(onboardTest && name === 'bob') && await tab.locator('#welcome').isVisible())
+        await tab.locator('.welcome-enter').click();
       return tab;
     };
 
@@ -1107,6 +1111,8 @@ async function checkCoop(a, b) {
   console.log('Both signed in');
   await a.locator('#open-freedoom').evaluate((el) => el.click());
   simWindows[app] = await a.locator('.wm-window[data-app-name="freedoom"]').first().getAttribute('data-win-id');
+  await expect(view(a).getByRole('button', { name: 'Play now' })).toBeVisible();
+  await view(a).getByRole('button', { name: 'Players', exact:true }).click();
   await seat(a, 0).click();
   await seat(a, 0).filter({ hasText: 'Leave' }).waitFor();
   await a.evaluate((key) => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
@@ -1127,6 +1133,7 @@ async function checkCoop(a, b) {
   // Sound: on for the seated player, off for the spectator until it turns it on (doom-sound.mjs)
   await expect(control(a, 'sound')).toHaveAttribute('aria-pressed', 'true', { timeout: 30000 });
   await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'false', { timeout: 30000 });
+  await view(b).getByRole('button', { name: 'Players', exact:true }).click();
   await seat(b, 1).click();
   await seat(b, 1).filter({ hasText: 'Leave' }).waitFor();
   await expect(control(b, 'sound')).toHaveAttribute('aria-pressed', 'true');
@@ -1166,6 +1173,7 @@ async function checkCoop(a, b) {
   assert.ok(JSON.parse(p.players)[0].x !== -192, 'P1 moved');
   assert.ok(JSON.parse(p.players)[1].angle !== 0, 'P2 turned');
   // Verify: a separate engine rebuilds the sealed stretch and checks every recorded digest
+  await view(b).getByRole('button', { name: 'More', exact:true }).click();
   await control(b, 'verify').click();
   await b.waitForFunction((at) => document.querySelector(at).dataset.verified ||
     /Mismatch/.test(document.querySelector(at + ' .sim-readout').textContent), at, { timeout: 120000 });
@@ -1789,6 +1797,23 @@ async function checkAnonymous(browser, w, contexts, logs) {
   await a.locator(shell + ' .cterm-screen', { hasText: '48 passed · 2 failed' }).waitFor({ state: 'attached', timeout: 90_000 });
   await a.locator(shell + ' .cterm-screen', { hasText: 'Output format [csv/json]?' }).waitFor({ state: 'attached', timeout: 15_000 });
   const winId = await a.locator(shell).first().getAttribute('data-win-id');
+
+  // A plain arrival in an occupied room keeps Welcome through sync and
+  // reload until this visitor chooses to enter. The invitation below skips it.
+  const reader = await open('anon-reader', w.publicUrl);
+  const task = reader.locator('#window-tabs .wtab.shared').first();
+  await expect(task).toBeVisible({ timeout: 60_000 });
+  await expect(reader.locator('#welcome')).toBeVisible();
+  await expect(reader.locator(shell)).toHaveCount(0);
+  await reader.reload();
+  await expect(task).toBeVisible({ timeout: 60_000 });
+  await expect(reader.locator('#welcome')).toBeVisible();
+  await reader.locator('.welcome-enter').click();
+  await expect(reader.locator(shell).first()).toBeVisible({ timeout: 60_000 });
+  await reader.reload();
+  await expect(reader.locator(shell).first()).toBeVisible({ timeout: 60_000 });
+  await expect(reader.locator('#welcome')).toBeHidden();
+  await reader.context().close();
 
   // 2. Invite gives the window's link and a QR code; a cold load of it lands in the window
   await a.locator(shell + ' [data-action="invite"]').first().click();

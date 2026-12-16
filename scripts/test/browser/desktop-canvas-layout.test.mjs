@@ -30,3 +30,248 @@ test('desktop canvases leave the history scrubber accessible', async () => {
     }
   } finally { await browser.close(); }
 });
+
+test('phone taskbar keeps both scopes clear of chat and the status buttons reachable',async t=>{
+  const html=await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844}});
+  await page.setContent(html.replace(/<script[^>]*><\/script>/g,''));
+  await page.evaluate(()=>{
+    document.documentElement.style.setProperty('--ds-font','system-ui');
+    document.documentElement.style.setProperty('--tendril-utility-width','146px');
+    document.querySelector('#sb-refused').hidden=false;
+    document.querySelector('#scope-btn-shared').disabled=false;
+    document.querySelector('#sb-people').insertAdjacentHTML('beforebegin',
+      '<button class="sb-icon" id="net-pill"><span class="os-badge">Direct to 0 of 3</span></button>');
+    document.querySelector('#sb-settings').insertAdjacentHTML('beforebegin',
+      '<button class="os-btn ghost sm" id="sb-browser-work">What my browser did</button>');
+    document.querySelector('.tb-tray').insertAdjacentHTML('afterbegin',
+      '<button id="tt-toggle" class="os-btn ghost sm"><svg></svg>History</button>');
+    document.querySelector('#window-tabs').innerHTML='<button class="wtab"><span class="app-icon"></span><span>Terminal</span></button>';
+    document.body.insertAdjacentHTML('beforeend',
+      '<div id="chat" style="position:fixed;bottom:12px;right:12px;width:var(--tendril-utility-width);height:54px;z-index:2147483647"></div>');
+  });
+  for(const width of [390,320,360,430,520,600]){
+    await page.setViewportSize({width,height:844});
+    const covered=await page.evaluate(()=>{
+      const chat=document.querySelector('#chat').getBoundingClientRect();
+      return ['#scope-btn-shared','#scope-btn-private','#dock-toggle','#tt-toggle','#window-tabs .wtab',
+        '#sb-browser-work','#sb-refused','#sb-people','#net-pill','#sb-settings'].filter(selector=>{
+        const el=document.querySelector(selector);
+        const r=el.getBoundingClientRect();
+        return r.left<0 || r.right>innerWidth || r.width<24 || r.height<24 ||
+          (r.bottom>chat.top && r.right>chat.left) ||
+          !el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+    });
+    assert.deepEqual(covered,[],width+'px');
+  }
+});
+
+test('revealing terminal history never takes rows away from the foreground job', async t => {
+  const html = await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(html.match(/<style>[\s\S]*?<\/style>/)[0] + `
+    <section class="wm-window" data-win-kind="terminal">
+      <div style="display:flex;flex-direction:column;height:554px;width:650px">
+        <div id="tty" style="flex:1"></div>
+        <div class="scrubber-bar" hidden><span></span><input type="range"><button>Back to Live</button></div>
+      </div>
+    </section>`);
+  const bar = page.locator('.scrubber-bar');
+  assert.equal(await bar.isVisible(), false);
+  const height = () => page.locator('#tty').evaluate(el => el.clientHeight);
+  const before = await height();
+  await bar.evaluate(el => {
+    el.querySelector('button').hidden = true;
+    el.querySelector('span').textContent = 'Live · Step 2';
+    el.hidden = false;
+  });
+  assert.equal(await bar.isVisible(), true);
+  assert.ok(before > 0);
+  assert.equal(await height(), before, 'a resize caused by showing history can hide the Nano save prompt');
+});
+
+test('join bursts stay click-through, follow the theme and respect reduced motion', async t => {
+  const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
+  const html = await readFile(new URL('index.html',dir),'utf8');
+  const source = await readFile(new URL('desktop-design.mjs',dir),'utf8');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(html.match(/<style id="os-design">[\s\S]*?<\/style>/)[0] + '<input id="typing">');
+  await page.locator('#typing').focus();
+  await page.evaluate(async url => {
+    const { joinNotice } = await import(url);
+    window.joinNotice = joinNotice;
+    document.documentElement.dataset.motion = 'reduce';
+    joinNotice(['Ada']);
+    joinNotice(['Leo', 'Tess']);
+  }, 'data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const chip = page.locator('.os-join');
+  assert.equal(await chip.count(), 1);
+  assert.equal(await chip.textContent(), '3 people joined');
+  assert.equal(await chip.locator('button').count(), 0);
+  assert.equal(await chip.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+  assert.equal(await chip.evaluate(el => el.getAnimations().length), 0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'typing');
+  const light = await chip.evaluate(el => getComputedStyle(el).backgroundColor);
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.waitForFunction(before => getComputedStyle(document.querySelector('.os-join')).backgroundColor !== before, light, {timeout:1000});
+  assert.equal(await chip.evaluate(el => getComputedStyle(el).backgroundColor),'rgb(17, 28, 23)');
+  await page.evaluate(() => { document.documentElement.dataset.motion = 'full'; window.joinNotice(['Sam']); });
+  assert.equal(await chip.evaluate(el => el.getAnimations().length), 1);
+  await chip.waitFor({state:'detached', timeout:5000});
+});
+
+test('reconnecting and live taskbars use identical buttons and resolve the selected terminal', async t => {
+  const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
+  const html = await readFile(new URL('index.html',dir),'utf8');
+  const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+  const icons = moduleUrl(await readFile(new URL('desktop-icons.mjs',dir),'utf8'));
+  const tasks = await readFile(new URL('task-stacks.mjs',dir),'utf8');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(html.replace(/<script[^>]*><\/script>/g,''));
+  await page.evaluate(async url => {
+    const { renderTasks } = await import(url);
+    const windows = Array.from({length:13}, (_,i)=>({id:'term'+i,kind:'terminal',title:'Terminal'}));
+    windows.splice(4,0,{id:'play',kind:'gui',appName:'freedoom',title:'Freedoom'});
+    window.draw = reconnecting => renderTasks(document.querySelector('#window-tabs'),windows,{
+      reconnecting, focused:window.choice, visibleIds:new Set(), minimized:new Set(),
+      running:()=>false, bindDrag:el=>{el.draggable=true;}, select:id=>{window.choice=id;},
+      sharedScope:()=>true, createTerminal:()=>{window.created=true;},
+    });
+    window.draw(true);
+  },moduleUrl(tasks.replace('./desktop-icons.mjs',icons)));
+  const tabs = page.locator('#window-tabs .wtab');
+  const shape = () => tabs.evaluateAll(items => items.map(el =>
+    [el.textContent,el.querySelector('.app-icon')?.dataset.icon,el.offsetWidth]));
+  const before = await shape();
+  assert.equal(before.length,2);
+  assert.equal(before[0][0],'13Terminal');
+  assert.equal(await page.locator('#window-tabs .app-icon').count(),2);
+  await tabs.first().click();
+  assert.equal(await page.locator('[data-new-terminal]').count(),0);
+  await page.locator('#window-stack [data-tab-win-id=term8]').click();
+  assert.equal(await page.evaluate(()=>window.choice),'term8');
+  await page.evaluate(()=>window.draw(false));
+  assert.deepEqual(await shape(),before);
+  assert.equal(await tabs.first().getAttribute('data-tab-win-id'),'term8');
+  await tabs.first().click();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#window-stack').isVisible(),false);
+  assert.equal(await page.evaluate(()=>window.created),undefined);
+  await page.locator('.tb-pinned [data-launch=open-local-shell]').click();
+  await page.locator('[data-new-terminal]').click();
+  assert.equal(await page.evaluate(()=>window.created),true);
+});
+
+test('Nano can cancel a local question before a worker reply and never answers an unrelated prompt', async t => {
+  const { build } = await import('../../lib/esbuild.mjs');
+  const {fileURLToPath} = await import('node:url');
+  const {outputFiles} = await build({bundle:true,write:false,globalName:'ExitChoice',
+    entryPoints:[fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/nano-exit.mjs',import.meta.url))]});
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<main></main>');
+  await page.addScriptTag({content:outputFiles[0].text});
+  await page.evaluate(()=>{
+    const lines = ['GNU nano 9.3  a.txt','hello','','','[ New File ]','^G Help','^X Exit'];
+    const host = document.querySelector('main');
+    const terminal = {rows:7,focus(){},write(_,callback){callback()},buffer:{active:{
+      cursorY:1,baseY:0,getLine:i=>({translateToString:()=>lines[i]})}}};
+    window.sent = [];
+    window.promptView = ExitChoice.nanoExit(host,terminal,key=>sent.push(key));
+    window.frame = (prompt,yes,no) => {lines.splice(4,3,prompt,yes,no);promptView.rendered()};
+    promptView.input('hello');
+    promptView.input('\x18');
+  });
+  const panel = page.locator('.nano-exit');
+  assert.equal(await panel.isVisible(),true);
+  await page.getByText('^C · Cancel').click();
+  assert.equal(await panel.isVisible(),false);
+  assert.deepEqual(await page.evaluate(()=>sent),[]);
+  await page.evaluate(()=>promptView.input('\x18'));
+  await page.getByText('Y · Yes').click();
+  assert.deepEqual(await page.evaluate(()=>sent),[]);
+  assert.match(await panel.innerText(),/Write to File: a\.txt/u);
+  await page.evaluate(()=>promptView.input('\x03'));
+  assert.deepEqual(await page.evaluate(()=>sent),[]);
+  await page.evaluate(()=>{promptView.input('\x18');promptView.input('y');promptView.input('\r')});
+  await page.evaluate(()=>frame('Search:', 'Y Yes','N No'));
+  assert.equal(await panel.isVisible(),false);
+  assert.deepEqual(await page.evaluate(()=>sent),['\x18']);
+  await page.evaluate(()=>{promptView.reset();frame('Save modified buffer?', 'Y Yes','N No')});
+  assert.deepEqual(await page.evaluate(()=>sent),['\x18']);
+  await page.evaluate(()=>{
+    frame('','^G Help','^X Exit');
+    promptView.input('x');
+    promptView.input('\x18');
+    promptView.input('n');
+    frame('Save modified buffer?', 'Y Yes','N No');
+    frame('Save modified buffer?', 'Y Yes','N No');
+  });
+  assert.deepEqual(await page.evaluate(()=>sent),['\x18','\x18','n']);
+  for (const name of ['other.txt','a.txt']) {
+    await page.evaluate(name=>{
+      sent.length=0;
+      frame('','^G Help','^X Exit');
+      for (const key of ['x','\x18','y','\r']) promptView.input(key);
+      frame('Save modified buffer?', 'Y Yes','N No');
+      frame('Write to File: '+name,'^G Help','^C Cancel');
+    },name);
+    assert.deepEqual(await page.evaluate(()=>sent),name==='a.txt'?['\x18','y','\r']:['\x18','y']);
+    assert.equal(await panel.isVisible(),false);
+  }
+});
+
+test('Files opens text from one snapshot and queues only the last requested save behind a slow write', async t => {
+  const { build } = await import('../../lib/esbuild.mjs');
+  const {fileURLToPath} = await import('node:url');
+  const {outputFiles} = await build({bundle:true,write:false,globalName:'Files',
+    alias:Object.fromEntries(['code-editor','interaction'].map(name=>['@tendriller/kit/helpers/'+name,
+      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/'+name+'.mjs',import.meta.url))])),
+    entryPoints:[fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.mjs',import.meta.url))]});
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  for (const refused of [false,true]) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(4000);
+    await page.setContent('<main></main>');
+    await page.addScriptTag({content:outputFiles[0].text});
+    await page.evaluate(refused=>{
+      window.writes = [];
+      window.stats = 0;
+      const file = {
+        readSnapshot:async()=>({text:'',expectedVersion:1}),
+        stat:async()=>{stats++; return {version:writes.length+1,opId:String(writes.length)}},
+        async writeText(text,guard) {
+          writes.push([text,guard.expectedVersion]);
+          if (writes.length===1) await new Promise(resolve=>window.release=resolve);
+          if (refused) throw Error('vfs:stale_read');
+          return {version:writes.length+1,opId:String(writes.length)};
+        }
+      };
+      Files.createFileExplorer(document.querySelector('main'),{os:{file:()=>file,
+        tree:()=>({walk:async()=>[{path:'/shared/notes.txt',kind:'file',name:'notes.txt'}]})}});
+    },refused);
+    await page.locator('.cm-content').click();
+    for (const c of 'abc') {
+      await page.keyboard.type(c);
+      await page.keyboard.press('Control+s');
+    }
+    assert.deepEqual(await page.evaluate(()=>writes),[['a',1]]);
+    await page.evaluate(()=>release());
+    await page.locator('.fe-file-sub',{hasText:refused?'Save failed':'Saved'}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>writes),refused?[['a',1]]:[['a',1],['abc',2]]);
+    assert.equal(await page.evaluate(()=>stats),refused?0:2);
+    assert.equal(await page.locator('.cm-content').innerText(),'abc');
+    await page.close();
+  }
+});

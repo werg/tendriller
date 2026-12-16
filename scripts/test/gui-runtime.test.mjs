@@ -331,8 +331,10 @@ test('desktop startup caches a bounded display index only and ignores corrupt st
   index.record([{id:'first',title:'private project',kind:'terminal',secret:'data'},
     {id:'second',kind:'gui',appName:'fifteen'},...Array(90).fill({kind:'terminal',id:'a'})]);
   assert.equal(index.read().length,3);
-  assert.deepEqual(index.read()[0],{id:'first',label:'Terminal'});
-  assert.equal(index.read()[1].label,'Fifteen');
+  assert.deepEqual(index.read()[0],{id:'first',kind:'terminal',title:'Terminal'});
+  assert.deepEqual(index.read()[1],{id:'second',kind:'gui',appName:'fifteen',title:'Fifteen'});
+  const { taskStacks } = await import('../../docs/tutorial/templates/desktop/task-stacks.mjs');
+  assert.deepEqual(taskStacks(index.read()).map(group=>group.map(w=>w.id)), [['first','a'],['second']]);
   assert.doesNotMatch([...storage.values()].join(''),/private project|secret/);
   storage.set([...storage.keys()][0],'{bad');
   assert.deepEqual(index.read(),[]);
@@ -340,4 +342,107 @@ test('desktop startup caches a bounded display index only and ignores corrupt st
   assert.equal(canWarm({size:512,visible:true,connection:{saveData:true}}),false);
   assert.equal(canWarm({size:512,visible:false}),false);
   assert.equal(canWarm({size:5000000,visible:true}),false);
+});
+
+test('desktop snapshots fetch package metadata without command history and read the database only for inspection', async () => {
+  const { desktopSnapshot } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const packages = { python: { ref: 'python-build' } };
+  let databaseReads = 0;
+  const view = { async query(topic, input) {
+    if (topic === 'db') return { dbRoot: 'root-' + ++databaseReads };
+    if (topic === 'os/desktop') {
+      if (input?.query === 'jobs') return ['python'];
+      assert.equal(input?.query, 'environment');
+      return { packages };
+    }
+    if (topic === 'os/journals') return [{ id: 'terminal' }];
+    return null;
+  } };
+  const read = inspect => desktopSnapshot(view, 'os/desktop', 'procs', inspect);
+  const initial = await read(false);
+  assert.equal(databaseReads, 0);
+  assert.equal(initial.dbRoot, null);
+  assert.equal(initial.processReads, null);
+  view.topicLastOpId = topic => ({ procs: 'proc-1', vfs: null })[topic];
+  assert.equal((await read(false)).processReads, null);
+  assert.deepEqual(initial.os.packages, packages);
+  assert.deepEqual(initial.jobs, ['python']);
+  assert.deepEqual(initial.journals, [{ id: 'terminal' }]);
+  assert.equal((await read(true)).dbRoot, 'root-1');
+  assert.equal((await read(true)).dbRoot, 'root-2');
+  assert.equal((await read(false)).dbRoot, null);
+  assert.equal(databaseReads, 2);
+});
+
+test('single-process reads stay on the supplied session or historical view without copying every topic', async () => {
+  const { readDesktopProcess } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const reads = [];
+  const source = step => ({
+    readView() { assert.fail('single PID lookup should not open another snapshot'); },
+    async query(topic, input) {
+      reads.push([topic, input]);
+      return input.arguments.pid === 'nano' ? { step } : null;
+    },
+  });
+  const live = source(3), past = source(1);
+  assert.deepEqual(await readDesktopProcess(live, 'nano'), { step: 3 });
+  assert.deepEqual(await readDesktopProcess(past, 'nano'), { step: 1 });
+  assert.equal(await readDesktopProcess(live, 'gone'), null);
+  assert.deepEqual(reads, ['nano', 'nano', 'gone'].map(pid => ['procs', { query: 'get', arguments: { pid } }]));
+});
+
+test('only a locally started foreground job inherits focus from its active shell', async () => {
+  const { shouldFocusJob } = await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  assert.equal(shouldFocusJob('nano', 'nano', true), true);
+  assert.equal(shouldFocusJob('nano', 'nano', false), false, 'focus moved while the job started');
+  assert.equal(shouldFocusJob('nano', 'peer', true), false, 'concurrent peer launch');
+  assert.equal(shouldFocusJob(null, 'peer', true), false, 'restored window');
+});
+
+test('shared checkpoint reads overlap within a fixed limit and preserve block order and length checks',async()=>{
+  const {readChunks} = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
+  const chunk=28*1024;
+  let active=0,peak=0,broken=false;
+  const os={file:path=>({async readBytes(){
+    const i=Number(path.split('-').at(-1));
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setTimeout(resolve,i%2?1:6));
+    active--;
+    return new Uint8Array(i===8?3:broken&&i===2?2:chunk).fill(i);
+  }})};
+  const data=new Uint8Array(await (await readChunks(os,'test',8*chunk+3)).arrayBuffer());
+  assert.equal(peak,4);
+  for(let i=0;i<9;i++)assert.equal(data[i*chunk],i);
+  broken=true;
+  await assert.rejects(readChunks(os,'test',8*chunk+3),/incomplete/);
+});
+
+test('explicit app links share one checked download with the window and can retry damaged data',async t=>{
+  const {warmLinkedApp,simulationData} = await import('../../docs/tutorial/templates/desktop/app-assets.mjs');
+  const {gzipSync} = await import('node:zlib');
+  const {createHash} = await import('node:crypto');
+  const data = gzipSync('game').toString('base64');
+  const digest = createHash('sha256').update('game').digest('hex');
+  let good = false;
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async url=>{
+    const name=url.pathname.split('/').pop().replace('.json','');
+    calls.push(name);
+    if (name==='freedoom') return Response.json({parts:5,digest:good?digest:'broken'});
+    if (name.startsWith('freedoom-')) return Response.json(name.endsWith('-0')?data:'');
+    return Response.json({digest:'engine'});
+  });
+  const app = {id:'freedoom',parts:5,digest};
+  await warmLinkedApp({kind:'window',id:'freedoom'});
+  await warmLinkedApp({kind:'app',id:'unknown'});
+  assert.equal(calls.length,0);
+  await assert.rejects(simulationData(app),/integrity/);
+  good=true;
+  calls.length=0;
+  const warming=warmLinkedApp({kind:'app',id:app.id});
+  const read=simulationData(app);
+  await warming;
+  assert.equal(new TextDecoder().decode((await read).bytes),'game');
+  assert.equal(calls.filter(n=>n==='freedoom-0').length,1);
+  await assert.rejects(simulationData({...app,digest:'wrong'}),/changed/);
 });

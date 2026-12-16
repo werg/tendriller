@@ -605,3 +605,12 @@ test('deploy and acceptance check roots concurrently in bounded groups and keep 
     assert.ok(peak > 1 && peak <= 8, 'expected 2–8 simultaneous checks, got ' + peak);
   }
 });
+
+test('a managed fixture uses its own filled image without importing a parent checkout image', async () => {
+  const {store,eh,base,hex} = await profiledRoots();
+  const os = {readOsImageRoot, osImageRoot:async()=>assert.fail('unexpected local image copy')};
+  const options = {exceptions:'wasm-eh-v1',preferHost:true};
+  const listingOf = ref => listing(()=>[{root:hex(ref),admitted:true,state:'complete'}]);
+  assert.equal(await sharedOsImage(bareDevice(store).app,os,listingOf(eh),options),eh);
+  await assert.rejects(sharedOsImage(bareDevice(store).app,os,listingOf(base),options),/OS_IMAGE_UNAVAILABLE/);
+});

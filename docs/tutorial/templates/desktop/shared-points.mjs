@@ -15,11 +15,17 @@ export function record(w) {
 /** The staged chunks of `file`, `size` bytes in all, as one Blob. */
 export async function readChunks(os, file, size) {
   const blocks = [];
-  for (let i = 0; i * chunk < size; i++) {
+  // Checkpoints are immutable. Read small groups concurrently while
+  // keeping their original order and bounding work after an error.
+  const read = async i => {
     const bytes = await os.file(path(file, i)).readBytes();
     if (!bytes || bytes.length !== Math.min(chunk, size - i * chunk))
       throw Error('Shared checkpoint is incomplete.');
-    blocks.push(bytes);
+    return bytes;
+  };
+  const count = Math.ceil(size / chunk);
+  for (let i = 0; i < count; i += 4) {
+    blocks.push(...await Promise.all(Array.from({length:Math.min(4,count-i)}, (_,j) => read(i+j))));
   }
   return new Blob(blocks);
 }

@@ -13,7 +13,7 @@ import { withdrawSince } from '../../session/log-admission.mjs';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { desktopInitialTopics, imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
 let loads = 0;
 async function loadWm(mutate = source => source) {
@@ -44,6 +44,34 @@ const point = id => ({ id, file: id, parent: null, path: '/', size: 2, length: 2
 
 // Each check names its designated assertion; a mutation counts only when that one fails.
 const checks = {
+  async demoClose(wm) {
+    const open = (state, args) => wm.reduce(state, tx(ADMIN, 'openWindow', args), ctx()).state;
+    const args = { id: 'terminal', pid: 'job' };
+    const close = { id: args.id, order: 1 };
+    const ordinary = open(null, args);
+    assert.equal(wm.reduce(ordinary, tx(GUEST, 'closeWindow', { ...close, demoMode: true }), ctx()).code,
+      'wm:not_window_owner', 'command arguments cannot opt a room into demo close');
+    assert.equal(desktopInitialTopics({ demoMode: 'true' }), topics);
+    const state = open(desktopInitialTopics({ demoMode: true }).wm.initialState, args);
+    const done = wm.reduce(state, tx(GUEST, 'closeWindow', close), ctx());
+    assert.equal(done.ok, true, 'a guest can close an ordinary demo window');
+    assert.deepEqual(done.state.windows, {});
+    assert.equal(wm.query(done.state, null, ctx()).demoMode, true);
+    assert.equal(wm.reduce(done.state, tx(GUEST, 'closeWindow', close), ctx()).ok, true);
+    assert.equal(wm.reduce(done.state, tx(ADMIN, 'closeWindow', { ...close, pid: 'job' }), ctx()).code,
+      'wm:window_changed', 'a stale close cannot end a detached job');
+    assert.equal(wm.reduce(state, tx(ADMIN, 'closeWindow', { ...close, pid: 'old-job' }), ctx()).code, 'wm:window_changed');
+    const replacement = open(done.state, args);
+    assert.equal(wm.reduce(replacement, tx(GUEST, 'closeWindow', close), ctx()).code,
+      'wm:window_changed', 'a stale close cannot remove a replacement window');
+    const pinned = open(state, { id: 'pinned', pinned: true });
+    assert.equal(wm.reduce(pinned, tx(GUEST, 'closeWindow', { id: 'pinned', order: 2 }), ctx()).code,
+      'wm:pinned_window', 'a guest cannot close a pinned demo window');
+    const gui = open(state, { id: 'gui', kind: 'gui', appName: 'chess', build });
+    const locked = wm.reduce(gui, tx(ADMIN, 'setWindowAccess', { id: 'gui', guests: 'read' }), ctx()).state;
+    assert.equal(wm.reduce(locked, tx(GUEST, 'closeWindow', { id: 'gui', order: 2 }), ctx()).code,
+      'wm:guest_read_only', 'a guest cannot close a watch-only demo window');
+  },
   async readOnly(wm) {
     let s = wm.reduce(null, tx(MEMBER, 'openWindow', { id: 'app', kind: 'gui', appName: 'fifteen', build }), ctx()).state;
     s = wm.reduce(s, tx(MEMBER, 'openWindow', { id: 'game', kind: 'gui', appName: 'life', build }), ctx()).state;
@@ -142,6 +170,12 @@ for (const [name, check] of Object.entries(checks)) test(`wm moderation: ${name}
 
 // Each guard, mutated, must fail the assertion named for it (fragment must match exactly once)
 const MUTATIONS = [
+  ['demoClose', '!admin && !cur.demoMode', '!admin', 'a guest can close an ordinary demo window'],
+  ['demoClose', '!admin && !cur.demoMode', 'false', 'command arguments cannot opt a room into demo close'],
+  ['demoClose', 'existing.order !== input.order', 'false', 'a stale close cannot remove a replacement window'],
+  ['demoClose', 'existing?.pid !== input.pid', 'false', 'a stale close cannot end a detached job'],
+  ['demoClose', 'guestReadOnly(existing, tx) && !admin', 'false', 'a guest cannot close a watch-only demo window'],
+  ['demoClose', 'existing.pinned && !admin', 'false', 'a guest cannot close a pinned demo window'],
   ['readOnly', "if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};", '', 'a guest cannot take a seat in a watch-only window'],
   ['readOnly', "      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};\n      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};", "      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};", 'a guest cannot send simulation input to a watch-only window'],
   ['readOnly', "      if(guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};\n", '', 'a guest cannot step a watch-only window'],
@@ -181,7 +215,7 @@ const settle = async (app, ...updates) => { const op = await app.submit({ domain
 const openOsToGuests = app => setGrant(app, '@anyone', 'writer', 'domain:os');
 const TRUST = { mode: 'trust', threshold: 1, trustedSigners: '*' };
 
-async function fixture(t) {
+async function fixture(t, bindings = topics) {
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
@@ -195,7 +229,7 @@ async function fixture(t) {
     return app;
   }
   const owner = await open(identity);
-  await bindPageTopics(owner, { cas: owner.cas, topics, imports });
+  await bindPageTopics(owner, { cas: owner.cas, topics: bindings, imports });
   await openOsToGuests(owner);
   await owner.sync();
   return { owner, open };
@@ -404,4 +438,21 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'members', compute: 'anyone' } }), true);
   assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'anyone' } }), false, 'a guest who can still stop it is not only watching');
   assert.equal(m.moderationRefusal('rejected: proc:deliver_denied'), 'An administrator made this window watch-only for guests.');
+});
+
+test('two guest devices and a fresh reader agree on demo close after an ordinary page reopen', async t => {
+  const { owner, open } = await fixture(t, desktopInitialTopics({ demoMode: true }));
+  const first = await open();
+  const id = 'shell';
+  assert.equal((await settle(first, update('wm', 'openWindow', { id, kind: 'terminal' }))).outcome, 'accepted');
+  await owner.sync();
+  // Later agent/browser opens bind the ordinary topic map, without another initial state.
+  await bindPageTopics(owner, { cas: owner.cas, topics, imports });
+  const second = await open();
+  const { order } = (await windows(second))[id];
+  assert.equal((await settle(second, update('wm', 'closeWindow', { id, order }))).outcome, 'accepted');
+  for (const app of [first, second, owner, await open(), await open(undefined, undefined, TRUST)]) {
+    assert.equal((await windows(app))[id], undefined);
+    assert.equal((await app.query('wm', { query: 'wm', arguments: {} })).demoMode, true);
+  }
 });

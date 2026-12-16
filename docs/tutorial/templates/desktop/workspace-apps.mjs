@@ -104,6 +104,25 @@ export async function readWorkspaceTree(session, topic = 'vfs') {
   } finally { view.release?.(); }
 }
 
+// Shared snapshots and replay tapes are split into immutable chunks. Only
+// suppress the exact staging convention, leaving other dotfiles accessible.
+export function explorerEntries(entries, showChunks = false) {
+  const chunk = /^\/shared\/\.gui-(?:sim-|tape-|rec-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9]+$/u;
+  return showChunks ? entries : entries.filter(e => e.kind !== 'file' || !chunk.test(e.path));
+}
+
+// A receipt names the signed fact. The file names its intent, which
+// can have a different ID. Only advance the editor to our own write.
+export async function savedFileRevision(session, file, done) {
+  const stat = await file.stat();
+  if (stat?.version !== done.version || !stat.opId || !done.opId) return null;
+  if (stat.opId !== done.opId) {
+    const own = await session.operations.get(stat.opId);
+    if (!own || (await own.inspect()).opId !== done.opId) return null;
+  }
+  return {expectedVersion:stat.version, expectedOpId:stat.opId, expectedPageRoot:stat.pageRoot};
+}
+
 /** Interactive VFS File Explorer with collapsible tree, drag-and-drop upload, CAS media preview, and CodeMirror 6 editing. */
 export function createFileExplorer(container, {
   os,
@@ -178,7 +197,15 @@ export function createFileExplorer(container, {
   const treeFoot = document.createElement('div');
   treeFoot.className = 'fe-tree-foot';
   const overview = makeSurfaceOverview('paths');
-  left.append(filterInput, treeEl, treeFoot, overview.root);
+  const showChunks = document.createElement('button');
+  showChunks.type = 'button';
+  showChunks.hidden = true;
+  showChunks.title = 'Pieces of app saves and replays. Removing them may break shared history.';
+  showChunks.onclick = () => {
+    showChunks.setAttribute('aria-pressed',String(showChunks.getAttribute('aria-pressed') !== 'true'));
+    renderTree();
+  };
+  left.append(filterInput, treeEl, showChunks, treeFoot, overview.root);
 
   // Right inspector / editor pane
   const right = document.createElement('div');
@@ -285,20 +312,26 @@ export function createFileExplorer(container, {
     newFileBtn.disabled = !writable;
     newDirBtn.disabled = !writable;
     uploadBtn.disabled = !writable;
-    saveBtn.disabled = !writable || !dirty;
-    delBtn.disabled = !writable;
+    saveBtn.disabled = !writable || !dirty || !fileRevision;
+    delBtn.disabled = !writable || !fileRevision || savingFile;
   };
 
   const renderTree = () => {
     const q = filterInput.value.trim().toLowerCase();
+    const ordinary = explorerEntries(entries);
+    const count = entries.length - ordinary.length;
+    const show = showChunks.getAttribute('aria-pressed') === 'true';
+    showChunks.hidden = !count;
+    showChunks.textContent = (show ? 'Hide' : 'Show') + ' app data (' + count + ')';
+    const listed = show ? entries : ordinary;
     const visible = [];
     if (q) {
-      for (const e of entries) {
+      for (const e of listed) {
         if (e.path.toLowerCase().includes(q)) visible.push({ ...e, depth: 0 });
       }
     } else {
       const byParent = new Map();
-      for (const e of entries) {
+      for (const e of listed) {
         const p = parentDirOf(e.path);
         if (!byParent.has(p)) byParent.set(p, []);
         byParent.get(p).push(e);
@@ -363,32 +396,50 @@ export function createFileExplorer(container, {
     } else {
       treeEl.replaceChildren(...rows);
     }
-    const fileCount = entries.filter(e => e.kind === 'file').length;
-    const dirCount = entries.filter(e => e.kind === 'dir').length;
+    const fileCount = listed.filter(e => e.kind === 'file').length;
+    const dirCount = listed.filter(e => e.kind === 'dir').length;
     treeFoot.textContent = `${fileCount} files · ${dirCount} folders · drop files to upload`;
   };
 
-  let fileRevision, opening = 0, savingFile = false;
+  let fileRevision, opening = 0, savingFile = null;
   const saveCurrent = async () => {
-    if (savingFile || !selectedPath || !editor || !fileRevision || !canWrite()) return;
-    savingFile = true;
+    if (!selectedPath || !editor || !fileRevision || !dirty || !canWrite()) return;
     const active = editor;
-    saveBtn.disabled = true;
-    fileSubEl.textContent = 'Saving…';
+    let text = active.getValue();
+    if (savingFile?.editor === active) {
+      // Only explicit saves replace this slot. Typing alone never requests a write.
+      savingFile.queued = text;
+      fileSubEl.textContent = 'Save queued…';
+      return;
+    }
+    const pending = savingFile = {editor:active};
+    const file = os.file(selectedPath);
+    syncWriteButtons();
     try {
-      const text = editor.getValue();
-      const done = await os.file(selectedPath).writeText(text, { ...fileRevision, mediaType: mediaTypeFor(selectedPath) });
-      if (editor !== active) return;
-      fileRevision = {expectedVersion:done.version};
-      dirty = text !== editor.getValue();
-      if (dirty) { fileSubEl.textContent = 'Newer edits unsaved'; return; }
-      fileSubEl.textContent = `✓ Saved · ${formatBytes(text.length)}`;
-      await refreshTree({ keepSelection: true });
+      for (;;) {
+        fileSubEl.textContent = 'Saving…';
+        const done = await file.writeText(text, { ...fileRevision, mediaType: mediaTypeFor(selectedPath) });
+        if (disposed || editor !== active) return;
+        const next = await savedFileRevision(session, file, done).catch(() => null);
+        if (disposed || editor !== active) return;
+        if (!next) {
+          fileRevision = null;
+          fileSubEl.textContent = 'Save accepted. Copy any newer edits and reopen this file to check the latest revision.';
+          return;
+        }
+        fileRevision = next;
+        dirty = text !== editor.getValue();
+        if (pending.queued === undefined || pending.queued === text || !canWrite()) break;
+        text = pending.queued;
+        delete pending.queued;
+      }
+      fileSubEl.textContent = dirty ? 'Newer edits unsaved' : `✓ Saved · ${formatBytes(text.length)}`;
+      void refreshTree({ keepSelection: true });
     } catch (err) {
       if (editor === active) fileSubEl.textContent = 'Save failed. Copy your draft before reloading. ' + err.message;
     } finally {
-      savingFile = false;
-      syncWriteButtons();
+      if (savingFile === pending) savingFile = null;
+      if (!disposed) syncWriteButtons();
     }
   };
 
@@ -398,15 +449,15 @@ export function createFileExplorer(container, {
     let stat, snap;
     try {
       const file = os.file(path);
-      stat = await file.stat();
       if (!isBinaryPath(path) && !isImagePath(path) || (/\.svg$/iu.test(path) && svgSourceMode))
         snap = await file.readSnapshot();
+      else stat = await file.stat();
     } catch (e) {
       if (seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
       return;
     }
     if (disposed || seq !== opening || before !== editor?.getValue()) return;
-    fileRevision = snap;
+    fileRevision = snap ?? (stat && {expectedVersion:stat.version, expectedPageRoot:stat.pageRoot, expectedOpId:stat.opId});
     selectedPath = path;
     currentDir = parentDirOf(path);
     dirty = false;
@@ -509,7 +560,7 @@ export function createFileExplorer(container, {
       if (!dirty && (!keepSelection || !selectedPath || !entries.some(e => e.path === selectedPath))) {
         const preferred = ['/shared/app/page.tsx', '/shared/notes.txt', '/shared/assets/logo.svg']
           .find(p => entries.some(e => e.path === p))
-          ?? entries.find(e => e.kind === 'file')?.path;
+          ?? explorerEntries(entries).find(e => e.kind === 'file')?.path;
         if (preferred) await openFile(preferred);
         else {
           selectedPath = null;
@@ -583,7 +634,7 @@ export function createFileExplorer(container, {
     if (selectedPath) void openFile(selectedPath);
   };
   delBtn.onclick = async () => {
-    if (!selectedPath || !canWrite()) return;
+    if (!selectedPath || !fileRevision || !canWrite() || savingFile) return;
     if (!pendingDelete) {
       pendingDelete = true;
       delBtn.textContent = 'Confirm Delete';
@@ -591,13 +642,19 @@ export function createFileExplorer(container, {
       return;
     }
     delBtn.disabled = true;
+    const target = selectedPath, revision = fileRevision;
     try {
-      await os.file(selectedPath).remove();
+      await os.file(target).remove(revision);
+      if (target !== selectedPath || revision !== fileRevision) return;
+      dirty = false;
       selectedPath = null;
       pendingDelete = false;
       delBtn.textContent = 'Delete';
       await refreshTree({ keepSelection: false });
     } catch (err) {
+      if (target !== selectedPath || revision !== fileRevision) return;
+      pendingDelete = false;
+      delBtn.textContent = 'Delete';
       fileSubEl.textContent = `Delete failed: ${err?.message ?? err}`;
     } finally {
       syncWriteButtons();

@@ -201,3 +201,51 @@ test('a stamp lands on exactly the cells its preview shows: centred, turned and 
   assert.equal(stampCells('soup', 40, 20, 0, W, H), null);
   assert.throws(() => stampInput('spaceship', 1, 1, 0, W, H), /Unknown stamp/);
 });
+
+test('quick play uses only a writable free seat, respecting explicit invitations and occupied seats', async () => {
+  const { quickPlaySeat } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
+  const view = (seats, canWrite=true) => lobbyView({ seats, me:{author:ADA,client:'tab'}, canWrite, sim:fresh });
+  const room = view([holder(BOB), null, null]);
+  assert.equal(quickPlaySeat(room), 1);
+  assert.equal(quickPlaySeat(room, 2), 2);
+  assert.equal(quickPlaySeat(room, 0), -1);
+  assert.equal(quickPlaySeat(view([null], false)), -1);
+  assert.equal(quickPlaySeat(view([holder(ADA), null])), -1);
+  assert.equal(quickPlaySeat(view([holder(BOB)])), -1);
+});
+
+test('a tap between frames is sampled once, while focus loss clears unsampled keys', async () => {
+  const { sampledKeys } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
+  const keys = sampledKeys();
+  keys.down('KeyF');
+  keys.up('KeyF');
+  assert.equal(keys.has('KeyF'), true);
+  keys.sampled();
+  assert.equal(keys.has('KeyF'), false);
+  keys.down('KeyW');
+  keys.sampled();
+  assert.equal(keys.has('KeyW'), true);
+  keys.up('KeyW');
+  assert.equal(keys.has('KeyW'), false);
+  keys.down('KeyF');
+  keys.clear();
+  assert.equal(keys.has('KeyF'), false);
+});
+
+test('idle simulation skips redundant steps but wakes for new input, durable state or diagnostics', async () => {
+  const { needsStep } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
+  assert.equal(needsStep(15, 15, 0, null, 25), false);
+  assert.equal(needsStep(16, 15, 0, null, 25), true);
+  assert.equal(needsStep(15, 15, 1, null, 25), true);
+  assert.equal(needsStep(15, 15, 0, {}, 25), true);
+  assert.equal(needsStep(15, 15, 0, null, 251), true);
+});
+
+test('returning players resume their own seat even with a free lower slot', async () => {
+  const { quickPlaySeat } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
+  const args = { seats:[null, holder(ADA, 'previous')], sim:fresh, me:{author:ADA, client:'new'} };
+  const returning = lobbyView({...args, canWrite:true});
+  assert.equal(quickPlaySeat(returning), 1);
+  assert.equal(returning.cards[0].disabled, true);
+  assert.equal(quickPlaySeat(lobbyView(args)), -1);
+});

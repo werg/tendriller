@@ -20,8 +20,8 @@ export function desktopIndex(storage) {
   return {
     read() {
       try {
-        return project(JSON.parse(storage?.getItem(key) ?? '[]')).map(({id,kind,appName}) =>
-          ({id,label:titles.get(appName) ?? labels.get(kind)}));
+        return project(JSON.parse(storage?.getItem(key) ?? '[]')).map(win =>
+          ({...win, title:titles.get(win.appName) ?? labels.get(win.kind)}));
       } catch { return []; }
     },
     record(items) {
@@ -38,4 +38,52 @@ export function desktopIndex(storage) {
 export function canWarm({size,visible,connection}) {
   return visible && !connection?.saveData && !['slow-2g','2g'].includes(connection?.effectiveType) &&
     Number.isSafeInteger(size) && size > 0 && size <= 512 * 1024;
+}
+
+// The shell needs packages and job names, never the OS command/result history.
+// Reading the database for a closed inspector can load SQLite on the first frame.
+export async function desktopSnapshot(view, osTopic, procsTopic, inspect, draftCache = null) {
+  const [wmRaw, osState, procState, db, journals, jobs] = await Promise.all([
+    view.query('wm', { query: 'wm', arguments: {} }),
+    view.query(osTopic, { query: 'environment' }),
+    view.query(procsTopic, { query: 'list', arguments: {} }),
+    inspect ? view.query('db', null).catch(() => null) : null,
+    view.query('os/journals',null),
+    view.query(osTopic, { query: 'jobs' }).catch(() => []),
+  ]);
+  const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
+  const processReads = draftCache ? await fileVersions(view, draftCache) : null;
+  return { wm, journals, processReads, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, dbRoot: db?.dbRoot ?? null };
+}
+
+// Opening a remote readView copies every topic's state to the tab. A single PID
+// needs one worker query, on the reader the caller selected.
+export function readDesktopProcess(reader, pid) {
+  return reader.query('procs', { query: 'get', arguments: { pid } });
+}
+
+export function shouldFocusJob(initiatedPid, mountedPid, shellFocused) {
+  return shellFocused && initiatedPid !== null && initiatedPid === mountedPid;
+}
+
+// Keep metadata only. The tree root is a cache key, never a draft guard.
+async function fileVersions(view, cache) {
+  const root = await view.query('vfs', {query:'treeRoot', arguments:{}});
+  if (cache.reads && root === cache.root) return cache.reads;
+  const tree = await view.query('vfs', {query:'tree', arguments:{}});
+  if (!Array.isArray(tree?.entries)) throw Error('File versions unavailable');
+  const reads = Object.fromEntries(tree.entries.map(({path,kind,version,opId,pageRoot}) => [
+    path, {kind,version,...(opId != null && {opId}),...(pageRoot != null && {pageRoot})},
+  ]));
+  Object.assign(cache,{root,reads});
+  return reads;
+}
+
+export async function readDesktopProcessBasis(session, pid, cache = {}) {
+  const view = await session.readView();
+  try {
+    const proc = await readDesktopProcess(view, pid);
+    const reads = await fileVersions(view,cache);
+    return { proc, reads, vfsLastOpId:view.topicLastOpId('vfs') };
+  } finally { await view.release(); }
 }

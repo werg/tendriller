@@ -16,6 +16,7 @@ import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
  * - `vfs` topic (domain `os`): shared demand-paged `chronolog/vfs` mounted at `/mnt` by `os/desktop`
  *   and `procs` (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
  */
+const WM_FORMAT = 'chronolog-wm/v4';
 const wmProgramSource = `
 import { open as openImage } from 'chronolog:pages';
 import { sha256 } from 'chronolog:crypto';
@@ -31,7 +32,7 @@ const turnSeatFreed = (${turnSeatFreed.toString()});
 const turnSeatActive = (${turnSeatActive.toString()});
 // Shared real-time simulations: the freeze rule, tape, snapshots and forks (one definition with the runtime)
 const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromEntries(simulations.map(s=>[s.id,ledgerProfile(s)])))}, text => sha256(text));
-const WM_FORMAT = 'chronolog-wm/v4';
+const WM_FORMAT = ${JSON.stringify(WM_FORMAT)};
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
 // A guest (no account on the log, signed in or not) keeps fewer shared windows, and never
@@ -83,6 +84,7 @@ function normalize(state) {
   }
   return {
     format: WM_FORMAT,
+    ...(state.demoMode === true && { demoMode: true }),
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
@@ -433,9 +435,13 @@ const implementation = {
     if (input.action === 'closeWindow') {
       const id = typeof input.id === 'string' ? input.id : '';
       const existing = cur.windows[id];
+      // A stale close must never remove a replacement or signal a detached job.
+      if ((input.order !== undefined && existing && existing.order !== input.order) ||
+          (input.pid !== undefined && existing?.pid !== input.pid)) return { ok: false, code: 'wm:window_changed' };
       if (!existing) return { ok: true, state: cur };
       if (existing.pinned && !admin) return { ok: false, code: 'wm:pinned_window' };
-      if (existing.owner && existing.owner !== who && !admin) return { ok: false, code: 'wm:not_window_owner' };
+      if (guestReadOnly(existing, tx) && !admin) return { ok: false, code: 'wm:guest_read_only' };
+      if (existing.owner && existing.owner !== who && !admin && !cur.demoMode) return { ok: false, code: 'wm:not_window_owner' };
       delete cur.windows[id];
       return { ok: true, state: cur };
     }
@@ -455,6 +461,7 @@ const implementation = {
     const buildList = Object.values(cur.builds).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
     return {
       format: cur.format,
+      ...(cur.demoMode && { demoMode: true }),
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
@@ -575,3 +582,11 @@ export const topics = Object.freeze({
   mail: Object.freeze({ module: null, domain: 'os' }),
   sudo: Object.freeze({ module: null, domain: 'os' }),
 });
+
+// Only the provisioner's initial binding opts a room into collaborative close.
+// A URL, a command payload or a new UI on an existing room cannot turn it on.
+export function desktopInitialTopics(params) {
+  return params?.demoMode === true
+    ? { ...topics, wm: { ...topics.wm, initialState: { format: WM_FORMAT, demoMode: true } } }
+    : topics;
+}
