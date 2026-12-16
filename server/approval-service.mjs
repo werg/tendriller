@@ -19,8 +19,8 @@ const validOrigin = value => {
   return value === u.origin && (u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname)));
 };
 
-export function approvalService({ origin, pageOrigin, logId, topics, credential, seed, setup }, now = Date.now) {
-  check(validOrigin(origin) && validOrigin(pageOrigin) && origin !== pageOrigin && (setup ? setup.token.length >= 32 : /^[a-f0-9]{64}$/u.test(logId)));
+export function approvalService({ origin, pageOrigin, logId, topics, credential, seed }, now = Date.now) {
+  check(validOrigin(origin) && validOrigin(pageOrigin) && origin !== pageOrigin && /^[a-f0-9]{64}$/u.test(logId));
   check(Array.isArray(topics) && topics.length && /^[a-f0-9]{64}$/u.test(seed));
   const secret = Buffer.from(seed, 'hex');
   const server = Buffer.from(mldsa65PublicKeyFromSeedSync(secret)).toString('hex');
@@ -33,7 +33,7 @@ export function approvalService({ origin, pageOrigin, logId, topics, credential,
     const id = randomBytes(32).toString('hex');
     let message, options;
     if (credential) {
-      check((setup ? setup.logs().includes(body.log) : body.log === logId) && topics.includes(body.topic) && body.server === hash(server));
+      check(body.log === logId && topics.includes(body.topic) && body.server === hash(server));
       check(body.to === 'refs/heads/main' && /^refs\/heads\/[a-zA-Z0-9._/-]{1,245}$/u.test(body.from));
       check(['dual', 'server'].includes(body.mode) && /^[a-f0-9]{40}$/u.test(body.source?.[0]));
       check(body.target === null || /^[a-f0-9]{40}$/u.test(body.target?.[0]));
@@ -47,8 +47,7 @@ export function approvalService({ origin, pageOrigin, logId, topics, credential,
         authenticatorSelection: { userVerification: 'required' } });
     }
     pending.set(id, { issued, message, challenge: options.challenge });
-    const product = setup && body ? ['Tendriller', 'Chronolog', 'Chronolog OS'][setup.logs().indexOf(body.log)] : undefined;
-    return { id, options, message, pageOrigin, product };
+    return { id, options, message, pageOrigin };
   }
   async function finish({ id, response }) {
     const row = pending.get(id);
@@ -59,16 +58,8 @@ export function approvalService({ origin, pageOrigin, logId, topics, credential,
       const result = await verifyRegistrationResponse(request);
       check(result.verified);
       const key = result.registrationInfo.credential;
-      // Standalone operators pin offline. A paired team service pins exactly once.
-      const pinned = { id: key.id, publicKey: Buffer.from(key.publicKey).toString('base64url'), counter: key.counter };
-      if (setup) {
-        check(!credential);
-        setup.register(pinned);
-        credential = pinned;
-        pending.clear();
-        return { registered: true };
-      }
-      return { server, credential: pinned };
+      // Registration cannot add a trusted key. The operator pins it offline.
+      return { server, credential: { id: key.id, publicKey: Buffer.from(key.publicKey).toString('base64url'), counter: key.counter } };
     }
     check(response.id === credential.id);
     const result = await verifyAuthenticationResponse({ ...request, credential: { ...credential, publicKey: Buffer.from(credential.publicKey, 'base64url') } });
@@ -89,7 +80,6 @@ export function approvalService({ origin, pageOrigin, logId, topics, credential,
         return res.end(page ? html : script);
       }
       check(req.method === 'POST' && req.headers.origin === origin && req.headers['content-type'] === 'application/json');
-      if (setup && !credential) check(req.headers.authorization === 'Bearer ' + setup.token);
       check(req.url === '/begin' || req.url === '/finish');
       let raw = '';
       for await (const chunk of req.setEncoding('utf8')) { raw += chunk; check(raw.length <= 32768); }

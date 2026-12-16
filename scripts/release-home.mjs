@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import { putBlobDag, encodeTreeNode } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, MemoryBytesStore, putBlobDag, encodeTreeNode } from '@chronolog/peer-session/kernel';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // Publish the same tree buildHomeBundle committed. A release entry alone
 // cannot supply the immutable nodes needed by another replica.
-export async function publishHomeTree(session, entry, folder = 'server/public/_tendril/home-bundle') {
+export async function homeNodes(entry, folder = 'server/public/_tendril/home-bundle') {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const root = await realpath(folder);
   const bytes = await readFile(join(root, 'manifest.json'));
   if (digest(bytes) !== entry.manifestHash) throw Error('Home manifest differs from the sealed candidate');
@@ -22,10 +23,18 @@ export async function publishHomeTree(session, entry, folder = 'server/public/_t
     if (!file.startsWith(root + sep)) throw Error('File outside Home bundle');
     const data = await readFile(file);
     if (data.length !== size || digest(data) !== sha256) throw Error('Home file differs from manifest');
-    entries[path] = 'cas:sha256-' + (await putBlobDag(session.cas, data, 'public')).hash;
+    entries[path] = 'cas:sha256-' + (await putBlobDag(cas, data, 'public')).hash;
   }
   const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries });
-  const hash = await session.cas.put(tree.bytes, tree.links, 'public');
+  const hash = await cas.put(tree.bytes, tree.links, 'public');
   if ('cas:sha256-' + hash !== entry.treeRoot) throw Error('Unexpected Home release tree');
-  await session.session.publishContent([hash]);
+  const nodes = new Map();
+  async function visit(id) {
+    if (nodes.has(id)) return;
+    const { links } = await cas.get(id);
+    for (const child of links) await visit(child);
+    nodes.set(id, Buffer.from((await cas.getTransferBody(id)).body).toString('base64'));
+  }
+  await visit(hash);
+  return [...nodes];
 }

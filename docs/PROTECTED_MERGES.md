@@ -133,9 +133,7 @@ the service for the passkey check.
 the enrolling device. Mode `server` allows any authorized writer with the
 service receipt. Ordinary repositories use their existing permissions.
 
-Home's panel manages repositories in the connected page log. A different
-release log needs its own connected client with the enrolling identity.
-Its `source` topic contains Git objects. The sibling `builders`, `packages`
-and `releases` topics record the evidence and channel state. A source
-approval does not deploy binaries or publish a page. Follow
-[release administration](RELEASE_ADMINISTRATION.md) to review those artifacts.
+Home's merge panel manages repositories in the connected page log.
+For automated releases from GitHub main, use the team's
+[release settings](RELEASE_ADMINISTRATION.md). Approving a page merge
+does not authorize a deployment.

@@ -1,26 +1,11 @@
+import { npmEntries, packages, nameOf } from '../contract/release-manifest.mjs';
+export { npmEntries };
 // The same ordered set that Chronolog publishes. Relay-only builds are test evidence.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-const packages = ['peer-session', 'pack', 'protocol', 'crypto', 'records', 'prolly', 'datalog',
-  'kernel', 'chronolog-db', 'materializer', 'derivations'];
-const nameOf = id => id === 'chronolog-db' ? id : '@chronolog/' + id;
-
-export function npmEntries({ source_commit: commitSha, version, artifacts }) {
-  if (typeof commitSha !== 'string' || !/^[a-f0-9]{40}$/u.test(commitSha) ||
-      typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version) ||
-      !Array.isArray(artifacts) || artifacts.length !== packages.length) throw Error('Invalid Chronolog package set');
-  return packages.map((id, i) => {
-    const { name, sha256 } = artifacts[i] ?? {};
-    if (name !== nameOf(id) || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(sha256))
-      throw Error('Invalid Chronolog package ' + id);
-    return { key: 'shell/' + name.replace('@chronolog/', 'chronolog-') + '/npm', commitSha, version, sha256,
-      urls: ['https://registry.npmjs.org/' + name + '/-/' + id + '-' + version + '.tgz'] };
-  });
-}
 
 export function npmManifest(root, commit) {
   let version, tree;

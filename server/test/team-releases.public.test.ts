@@ -1,0 +1,168 @@
+import { advance, audience } from '../../contract/release-plan.mjs';
+import { verifyWorkflow } from '../src/release-github';
+
+import { expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { sha256Hex } from '../src/ids';
+import { inDO, req } from './helpers';
+import { TeamLogs } from '../src/release-log';
+import { connectLogService } from '@chronolog/peer-session/log-service';
+import { verifyExportedViewCutQuorum, deriveInitialQuorumFromGenesis } from '@chronolog/peer-session';
+
+async function createAccountSession(email: string, subject = crypto.randomUUID()) {
+  const accountId = crypto.randomUUID();
+  const token = crypto.randomUUID();
+  const now = Date.now();
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare('INSERT INTO accounts (id, created_at, email) VALUES (?, ?, ?)').bind(accountId, now, email),
+    env.ACCOUNTS.prepare(
+      "INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('github', ?, ?, ?, ?, ?)"
+    ).bind(subject, accountId, email.split('@')[0]!, email, now),
+    env.ACCOUNTS.prepare("INSERT INTO identity_emails (provider, subject, email) VALUES ('github', ?, ?)").bind(
+      subject,
+      email
+    ),
+    env.ACCOUNTS.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(
+      await sha256Hex(token),
+      accountId,
+      now,
+      now + 3600_000
+    ),
+  ]);
+  return { accountId, subject, email, cookie: `__Host-tendriller=${token}` };
+}
+
+it('only the linked owner can enable, rotate and pause hosted release logs', async () => {
+  const owner = await createAccountSession('owner@release.example', '603348');
+  const other = await createAccountSession('other@release.example');
+  const post = (path: string, data: unknown, cookie = owner.cookie) =>
+    req(path, {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+  const result = await post('/api/teams', { slug: 'release-test', name: 'Releases' });
+  expect(result.status, await result.clone().text()).toBe(201);
+  const { team } = await result.json<{ team: { id: string } }>();
+  const path = '/api/teams/release-test/releases';
+  expect((await post(path, { action: 'enable' }, other.cookie)).status).toBe(403);
+  const enabled = await post(path, { action: 'enable' });
+  expect(enabled.status, await enabled.clone().text()).toBe(200);
+  const { pins, base, revision } = await enabled.json<{
+    pins: Record<string, string>;
+    base: string;
+    revision: number;
+  }>();
+  expect(new Set(Object.values(pins)).size).toBe(3);
+  expect(base).toBe('https://tendriller.dev/team/releases/' + team.id);
+  const id = 'team-releases/' + team.id;
+  const log = connectLogService(base + '/_tendril/log', {
+    fetch: (url, init) => req(String(url), init),
+    signals: false,
+  });
+  const genesis = await log.genesisOf(pins.chronolog!);
+  const initial = deriveInitialQuorumFromGenesis(genesis!, 'channel/production');
+  // Simulate process loss after the signed catalog, before the state update.
+  await inDO(id, async (t) => {
+    const logs = new TeamLogs(t);
+    const sha = 'a'.repeat(40);
+    const archives = ['', '-apps', '-nixpkgs', '-tools'].map((suffix) => ({
+      name: '@chronolog/wasm-os' + suffix,
+      version: '1.0.0',
+      integrity: 'sha512-' + 'A'.repeat(86) + '==',
+    }));
+    const text = JSON.stringify({ format: 'chronolog-os-release/v1', source_commit: sha, archives }) + '\n';
+    const at = t.now();
+    const result = advance(logs.state, { action: 'stage-os', run: '1', attempt: 1, sha, text, revision, at }, pins);
+    t.db.set('releases:pending', { result, at, product: 'chronolog-os' });
+    await logs.publish('chronolog-os', 'staging', result.writes[0]!.value, at, 1);
+  });
+  const resumed = await req(path, { headers: { Cookie: owner.cookie } });
+  expect(await resumed.json()).toMatchObject({ next: 2, staged: { 'chronolog-os': { source: 'a'.repeat(40) } } });
+  const decision = await log.readExportedView(pins['chronolog-os']!, 'channel/decision-1', { limit: 1 });
+  expect(decision.cut?.auth.kind).toBe('quorum');
+  const published = await inDO(id, async (t) => {
+    const logs = new TeamLogs(t);
+    await logs.sign('chronolog', 'production', [{ key: 'test', version: '1.0.0' }]);
+    const old = await logs.host.readExportedView(logs.pins.chronolog!, 'channel/production', { limit: 1 });
+    t.skew += 31 * 86400000;
+    await new TeamLogs(t).refresh();
+    return old.cut!.cutTimeMs;
+  });
+  const renewed = await log.readExportedView(pins.chronolog!, 'channel/production', { limit: 1 });
+  expect(renewed.cut!.cutTimeMs).toBeGreaterThan(published);
+  expect(verifyExportedViewCutQuorum(renewed.cut!, initial).ok).toBe(true);
+  expect((await post(base + '/_tendril/log/openLog', {})).status).toBe(404);
+  expect((await post(base + '/submit', {})).status).toBe(403);
+  const rotated = await post(path, { action: 'rotate', revision });
+  expect(rotated.status, await rotated.clone().text()).toBe(200);
+  const current = await log.readExportedView(pins.chronolog!, 'channel/production', { limit: 1 });
+  expect(current.cut!.auth).toMatchObject({ kind: 'quorum', authoritySeq: 1 });
+  expect(verifyExportedViewCutQuorum(current.cut!, initial).ok).toBe(true);
+  expect((await post(path, { action: 'pause', revision })).status).toBe(409);
+  expect((await post(path, { action: 'pause', revision: revision + 1 })).status).toBe(200);
+  expect((await post(path, { action: 'restore', revision: revision + 2 })).status).toBe(400);
+  await inDO(id, async (t) => {
+    t.db.run('DELETE FROM log_store');
+    for (const { k } of t.db.all<{ k: string }>("SELECT k FROM meta WHERE k LIKE 'releases:%'")) t.db.del(k);
+  });
+  expect((await post(path, { action: 'enable' })).status).toBe(409);
+  const restored = await post(path, { action: 'restore' });
+  expect(await restored.json()).toMatchObject({ pins, enabled: false, revision: revision + 3 });
+  const recovered = await log.readExportedView(pins.chronolog!, 'channel/production', { limit: 1 });
+  expect(verifyExportedViewCutQuorum(recovered.cut!, initial).ok).toBe(true);
+});
+
+it('binds the signed workflow to one submission and checks protected main and the actual job result', async () => {
+  const alg = 'RSASSA-PKCS1-v1_5';
+  const keys = (await crypto.subtle.generateKey(
+    { name: alg, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify']
+  )) as CryptoKeyPair;
+  const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
+  const base = 'https://tendriller.dev/team/releases/aaaaaaaaaaaa';
+  const input = { action: 'stage-os', revision: 1, text: 'catalog' };
+  const sha = 'a'.repeat(40);
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (s: string) => btoa(s).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  const claims = {
+    iss: 'https://token.actions.githubusercontent.com',
+    aud: audience(base, input),
+    exp: now + 60,
+    iat: now,
+    nbf: now,
+    repository: 'werg/chronolog-os',
+    repository_id: '1489617468',
+    repository_owner_id: '603348',
+    ref: 'refs/heads/main',
+    workflow_ref: 'werg/chronolog-os/.github/workflows/publish-wasm-os.yml@refs/heads/main',
+    workflow_sha: sha,
+    sha,
+    environment: 'release',
+    event_name: 'push',
+    run_id: '101',
+    run_attempt: '2',
+  };
+  const body = encode(JSON.stringify({ kid: 'test', alg: 'RS256' })) + '.' + encode(JSON.stringify(claims));
+  const signature = await crypto.subtle.sign(alg, keys.privateKey, new TextEncoder().encode(body));
+  const token = body + '.' + encode(String.fromCharCode(...new Uint8Array(signature)));
+  const branch = { protected: true, commit: { sha } };
+  const job = { name: 'build-and-verify', run_attempt: 1, head_sha: sha, conclusion: 'success' };
+  const request: typeof fetch = async (url) =>
+    Response.json(
+      String(url).endsWith('/jwks')
+        ? { keys: [{ ...jwk, kid: 'test' }] }
+        : String(url).endsWith('/branches/main')
+        ? branch
+        : { total_count: 1, jobs: [job] }
+    );
+  const verify = (text = input.text) => verifyWorkflow(base, { ...input, text }, token, request);
+  expect(await verify()).toMatchObject({ sha, run: '101', attempt: 2 });
+  await expect(verify('changed')).rejects.toThrow('identity');
+  branch.protected = false;
+  await expect(verify()).rejects.toThrow('Protected main');
+  branch.protected = true;
+  job.conclusion = 'skipped';
+  await expect(verify()).rejects.toThrow('Required check');
+});

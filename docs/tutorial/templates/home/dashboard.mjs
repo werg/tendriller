@@ -1082,7 +1082,7 @@ function switchTab(next) {
   if (next === 'releases' && scopeParam.startsWith('team:') && !releasesWrap.childNodes.length) {
     releasesWrap.textContent = 'Opening release dashboard…';
     void import('./release-report.mjs')
-      .then(({ mountTeamReleases }) => mountTeamReleases(releasesWrap, scopeParam.slice(5)))
+      .then(({ mountTeamReleases }) => mountTeamReleases(releasesWrap, scopeParam.slice(5), pageApiUrl('./_tendril/team/releases')))
       .catch(error => { releasesWrap.textContent = error.message; });
   }
   repositoriesWrap.hidden = next !== 'repositories';

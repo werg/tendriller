@@ -126,158 +126,33 @@ test('a separate origin verifies a passkey for one exact merge and consumes the 
   assert.equal(await repo.resolve('main'), review.head);
 });
 
-test('Team Home receives the release report while only the paired device stages and signs', { timeout: 90000 }, async t => {
-  const { dashboardServer, dashboardAction } = await import('../../release-dashboard.mjs');
-  const { releaseFixture, members, policy } = await import('../helpers/release-fixture.mjs');
-  const f = await releaseFixture(t);
-  const teamHomeOrigin = 'https://team.example';
-  const context = { client: f.first, host: f.host, signer: members[0], pin: { ...f.pin, policy, teamSlug: 'tendriller', teamHomeOrigin,
-    targets: { staging: 'https://staging.example' } }, bytes: f.bytes, transport: f.transport, homeFolder: f.dir,
-    fetcher: async () => Response.json({ serviceOrigin: 'https://staging.example', build: { sourceCommit: f.commitSha } }) };
-  const token = randomBytes(18).toString('base64url');
-  const server = dashboardServer(context, token);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => server.close());
-  const origin = 'http://127.0.0.1:' + server.address().port;
-  const post = (from, secret) => fetch(origin + '/review', { method: 'POST', headers: { origin: from, authorization: 'Bearer ' + secret }, body: '{}' });
-  assert.equal((await post(teamHomeOrigin, token)).status, 403);
-  assert.equal((await post(origin, 'wrong')).status, 403);
+test('Team Home enables, pauses and rotates hosted releases using only the team endpoint', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const home = await browser.newPage();
-  const report = await readFile(new URL('../../../docs/tutorial/templates/home/release-report.mjs', import.meta.url), 'utf8');
-  await home.route(teamHomeOrigin + '/**', route => route.fulfill({ contentType: 'text/html',
-    body: '<!doctype html><body><script type="module">' + report.replace('http://127.0.0.1:8792', origin) +
-      ';mountTeamReleases(document.body,"tendriller")</script></body>' }));
-  await home.goto(teamHomeOrigin);
-  const popup = home.waitForEvent('popup');
-  await home.getByText('Connect release console').click();
-  const device = await popup;
-  device.setDefaultTimeout(10000);
-  device.on('dialog', dialog => dialog.accept());
-  await device.getByLabel('Pairing code').fill(token);
-  await device.getByRole('button', { name: 'Connect', exact: true }).click();
-  await home.getByText('Host reports this commit').waitFor({ timeout: 12000 });
-  assert.equal((await home.content()).includes(token), false);
-  await device.getByText('Stage candidate').click();
-  await device.getByText('Waiting for builders').waitFor();
-  const { candidateId } = await f.first.candidateStatus(f.commitSha);
-  for (const builder of [f.builder1, f.builder2]) {
-    await builder.session.sync();
-    for (const item of f.entries) await builder.recordBuild({ commitSha: f.commitSha, candidateId, key: item.key,
-      artifactHash: item.sha256 ?? item.treeRoot.slice(11) });
-  }
-  await device.getByText('Refresh').click();
-  await device.getByText('Publish staging', { exact: true }).waitFor();
-  const save = async label => {
-    const download = device.waitForEvent('download');
-    await device.getByText(label, { exact: true }).click();
-    return (await download).path();
-  };
-  const draftFile = await save('Download draft');
-  await device.locator('#draft').setInputFiles(draftFile);
-  const voteFile = await save('Sign and download vote');
-  const draft = JSON.parse(await readFile(draftFile, 'utf8'));
-  const other = await dashboardAction({ ...context, client: f.second, signer: members[1] },
-    { action: 'sign', stream: 'staging', draft, candidate: candidateId });
-  await device.locator('#votes').setInputFiles([
-    { name: 'one.json', mimeType: 'application/json', buffer: await readFile(voteFile) },
-    { name: 'two.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(other.value)) },
-  ]);
-  await device.getByText('Publish and verify').click();
-  await home.getByText('Publication verified').waitFor({ timeout: 12000 });
-  await assert.rejects(dashboardAction(context, { action: 'approve', candidate: 'stale' }), /Candidate changed/);
-});
-
-test('Team Home opens isolated setup and a paired service registers the owner passkey', async t => {
-  const { setupServer } = await import('../../team-setup.mjs');
-  const code = randomBytes(24).toString('hex');
-  const token = randomBytes(32).toString('hex');
-  const state = { step: 'connect' };
-  const setup = setupServer({ state, async action(input) {
-    if (input.action === 'inspect') Object.assign(state, { step: 'owner', origin: 'https://approve.test',
-      home: 'https://home.test', team: input.team, account: 'owner', owner: 'demo', directory: '/offline/releases' });
-    else if (input.action === 'create' && input.confirm) Object.assign(state, { step: 'authorize', logs: ['one', 'two', 'three'] });
-    else if (input.action === 'authorize' && input.confirm) state.step = 'done';
-    else throw Error('Confirm recovery');
-  } }, code);
-  setup.listen(0, '127.0.0.1');
-  await once(setup, 'listening');
-  t.after(() => setup.close());
-  const local = 'http://127.0.0.1:' + setup.address().port;
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const ctx = await browser.newContext();
-  ctx.setDefaultTimeout(10000);
-  const home = await ctx.newPage();
-  const report = await readFile(new URL('../../../docs/tutorial/templates/home/release-report.mjs', import.meta.url), 'utf8');
-  await home.route('https://home.test/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8',
-    body: '<!doctype html><body><script type="module">' + report.replace('http://127.0.0.1:8793', local) +
-      ';mountTeamReleases(document.body,"example")</script></body>' }));
-  await home.goto('https://home.test');
-  await home.getByText('Set up releases', { exact: true }).click();
-  const opened = ctx.waitForEvent('page');
-  await home.getByText('Open owner setup ↗').click();
-  const page = await opened;
-  assert.equal(await page.getByLabel('Team handle').inputValue(), 'example');
-  assert.equal(await page.evaluate(() => window.opener), null);
-  await page.getByLabel('Local pairing code').fill(code);
-  await page.getByLabel('GitHub account or organization').fill('demo');
-  await page.getByLabel('Private setup link').fill('https://approve.test#' + token);
-  await page.getByText('Check team and GitHub access').click();
-  await page.getByText('Create owner passkey ↗').waitFor();
-  assert.equal(await page.locator('#passkey').getAttribute('href'), 'https://approve.test/#setup=' + token);
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const port = probe.address().port;
-  await new Promise(resolve => probe.close(resolve));
-  const origin = 'http://localhost:' + port;
-  let pinned;
-  const logs = [1,2,3].map(() => randomBytes(32).toString('hex'));
-  const seed = randomBytes(32);
-  const { mldsa65PublicKeyFromSeedSync } = await import('@chronolog/peer-session/signing');
-  const fingerprint = createHash('sha256').update(Buffer.from(mldsa65PublicKeyFromSeedSync(seed)).toString('hex')).digest('hex');
-  const approval = approvalService({ origin, pageOrigin: 'https://home.test', topics: ['source'], seed: seed.toString('hex'),
-    setup: { token, logs: () => logs, register: key => { pinned = key; } } });
-  approval.listen(port, '127.0.0.1');
-  await once(approval, 'listening');
-  t.after(() => approval.close());
-  const passkey = await ctx.newPage();
-  const cdp = await ctx.newCDPSession(passkey);
-  await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal',
-    hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-  await passkey.goto(origin);
-  await passkey.getByText('Approval stopped').waitFor();
-  await passkey.goto('about:blank');
-  await passkey.goto(origin + '/#setup=' + token);
-  await passkey.getByText('Create passkey', { exact: true }).click();
-  await passkey.getByText(/Owner confirmed/).waitFor();
-  assert.ok(pinned.id);
-  const review = async log => {
-    const body = { log, topic: 'source', to: 'refs/heads/main', from: 'refs/heads/review', source: ['1'.repeat(40)],
-      target: null, treeHash: '2'.repeat(64), server: fingerprint, mode: 'dual' };
-    await passkey.goto('about:blank');
-    await passkey.goto(origin + '/#' + encodeURIComponent(JSON.stringify(body)));
-  };
-  for (const [i, label] of ['Tendriller','Chronolog','Chronolog OS'].entries()) {
-    await review(logs[i]);
-    await passkey.getByText('Confirm merge with passkey').waitFor();
-    assert.equal((await passkey.locator('#details').textContent()).split('\n')[0], 'Project  ' + label);
-    await passkey.getByText('Confirm merge with passkey').click();
-    await passkey.getByText(/Passkey confirmed/).waitFor();
-  }
-  await review('f'.repeat(64));
-  await passkey.getByText('Approval stopped').waitFor();
-  await page.locator('#confirm').check();
-  await page.locator('#create').click();
-  await page.getByText('demo/chronolog-os', { exact: false }).waitFor();
-  await page.locator('#authorize').click();
-  await page.getByText('Confirm recovery', { exact: true }).waitFor();
-  await page.locator('#backup').check();
-  await page.locator('#authorize').click();
-  await page.getByText('Automated releases enabled').waitFor();
-  for (const secret of [token, code]) assert.equal((await home.content()).includes(secret), false);
+  const page = await browser.newPage();
+  const source = await readFile(new URL('../../../docs/tutorial/templates/home/release-report.mjs',import.meta.url),'utf8');
+  const actions = [];
+  let state = {enabled:false};
+  await page.route('https://home.example/**', async route => {
+    const req = route.request();
+    if (req.url() === 'https://home.example/') return route.fulfill({contentType:'text/html',body:'<main></main>'});
+    assert.equal(req.url(),'https://home.example/_tendril/team/releases');
+    if (req.method() === 'POST') {
+      const {action,revision} = req.postDataJSON();
+      assert.equal(revision,state.revision);
+      actions.push(action);
+      state = {base:'https://tendriller.dev/team/releases/aaaaaaaaaaaa',pins:{},enabled:action==='enable',revision:(revision||0)+1};
+    }
+    await route.fulfill({json:state});
+  });
+  page.on('dialog', d=>d.accept());
+  await page.goto('https://home.example/');
+  await page.addScriptTag({type:'module',content:source+"\nmountTeamReleases(document.querySelector('main'),'team','/_tendril/team/releases');"});
+  await page.getByText('Enable automated releases',{exact:true}).click();
+  await page.getByText('Pause releases',{exact:true}).click();
+  await page.getByText('Releases paused',{exact:true}).waitFor();
+  await page.locator('summary').click();
+  await page.getByText('Rotate signing keys',{exact:true}).click();
+  await page.locator('details:not([open])').waitFor({state:'attached'});
+  assert.deepEqual(actions,['enable','pause','rotate']);
 });
