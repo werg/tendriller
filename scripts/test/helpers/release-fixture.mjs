@@ -17,12 +17,14 @@ const offline = createLogIdentity();
 const policy = { mergeRecovery: key(offline), mergeServer: approval.publicKeyHex, maintainers: members.slice(0, 3).map(key), builders: members.slice(3, 5).map(key), reviewers: [key(members[5])] };
 
 export { policy, members, key, offline };
-export async function releaseFixture(t) {
+export async function releaseFixture(t, { ownerCI = false } = {}) {
+  const roster = ownerCI ? { mode: 'owner-ci', owner: key(members[0]), executor: key(members[1]),
+    mergeServer: policy.mergeServer, mergeRecovery: policy.mergeRecovery } : policy;
   const host = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const genesis = await bootstrapAuthority(host, members[0], policy, new MemoryBytesStore());
+  const genesis = await bootstrapAuthority(host, members[0], roster, new MemoryBytesStore());
   const apps = [];
   t.after(async () => { for (const app of apps) await app.close(); });
-  for (const identity of members) apps.push(await LogApplicationSession.open({
+  for (const identity of ownerCI ? members.slice(0, 2) : members) apps.push(await LogApplicationSession.open({
     genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
   }));
   const clients = apps.map(app => new ReleaseChannelClient(app));
@@ -65,5 +67,5 @@ export async function releaseFixture(t) {
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   const pin = { logId: genesis.logId, logUrl: 'https://channel.example/_tendril/log' };
   const transport = { fetcher: (input, init) => handler(new Request(input, init)) };
-  return { host, genesis, apps, clients, first, second, builder1, builder2, reviewer, commitSha, dir, bytes, entries, pin, transport };
+  return { roster, host, genesis, apps, clients, first, second, builder1, builder2, reviewer, commitSha, dir, bytes, entries, pin, transport };
 }

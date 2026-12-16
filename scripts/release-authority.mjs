@@ -9,7 +9,15 @@ import {
 } from '@chronolog/peer-session';
 import { releaseEntries } from './release-channel.mjs';
 
-export function releasePolicy({ maintainers, builders, reviewers, mergeServer, mergeRecovery }) {
+export function releasePolicy({ mode, owner, executor, maintainers, builders, reviewers, mergeServer, mergeRecovery }) {
+  if (mode === 'owner-ci') {
+    const roles = [owner, executor, mergeServer, mergeRecovery];
+    if (new Set(roles).size !== roles.length || roles.some(k => typeof k !== 'string' || !/^[0-9a-f]{3904}$/u.test(k)) ||
+        maintainers || builders || reviewers) throw Error('Use distinct owner, CI, approval server and recovery keys');
+    return { ownerCI: owner, maintainers: [executor], quorumThreshold: 1, builders: [executor], minBuilders: 1,
+      requiredStagingVerifiers: [executor] };
+  }
+  if (mode !== undefined) throw Error('Unknown release policy');
   const keys = new Set();
   for (const [role, list, min] of [['maintainer', maintainers, 3], ['builder', builders, 2], ['reviewer', reviewers, 1]]) {
     if (!Array.isArray(list) || list.length < min) throw Error(`Need at least ${min} ${role} keys`);
@@ -28,17 +36,24 @@ export function releasePolicy({ maintainers, builders, reviewers, mergeServer, m
 
 export async function bootstrapAuthority(host, creator, policy, store) {
   const config = releasePolicy(policy);
-  if (!config.maintainers.includes(creator.publicKeyHex)) throw Error('The creator must be an enrolled maintainer');
+  const automated = policy.mode === 'owner-ci';
+  if (automated ? policy.owner !== creator.publicKeyHex : !config.maintainers.includes(creator.publicKeyHex)) throw Error('The creator must be an enrolled maintainer');
   const genesis = await createReleaseChannelLog(host, { creator, finality: {
     signers: { keys: config.maintainers }, quorum: config.quorumThreshold, slackMs: 5000, intervalMs: 0,
   } });
-  for (const principalHex of [...config.maintainers, ...config.builders, ...config.requiredStagingVerifiers]) {
-    if (principalHex === creator.publicKeyHex) continue;
+  for (const principalHex of new Set([...config.maintainers, ...config.builders, ...config.requiredStagingVerifiers])) {
+    if (automated || principalHex === creator.publicKeyHex) continue;
     await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex,
       role: config.maintainers.includes(principalHex) ? 'admin' : 'writer' });
   }
   const session = await LogApplicationSession.open({ genesis, host, identity: creator, store, syncIntervalMs: 0 });
   try {
+    if (automated) {
+      await session.defineRole('release-export', { label: 'Publish release cuts', caps: ['bind'] });
+      await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex: policy.executor, role: 'writer',
+        also: [{ role: 'release-export', target: 'topic:release-export' }] });
+      await session.sync();
+    }
     const client = await ReleaseChannelClient.bind(session);
     const protect = await session.submit({ updates: [{ topic: 'source', input: {
       action: 'protectMain', mode: 'dual', server: policy.mergeServer, recovery: policy.mergeRecovery,
@@ -71,7 +86,9 @@ export async function checkAuthority(client, { policy, logId }) {
   }
   const protection = await client.session.query('source', { kind: 'mainApproval' });
   if (protection?.mode !== 'dual' || protection.server !== policy.mergeServer || protection.recovery !== policy.mergeRecovery ||
-      !expected.maintainers.includes(protection.owner) ||
+      (policy.mode === 'owner-ci' ? client.session.genesis.creatorPublicKeyHex !== policy.owner || protection.owner !== policy.owner || seq !== 0 ||
+        client.session.can('administrator', policy.executor) || !client.session.can('writer', policy.executor)
+        : !expected.maintainers.includes(protection.owner)) ||
       !client.session.session.authority.latest().registers.isSealed('bind', 'source')) {
     throw Error('Unreviewed source approval policy');
   }
@@ -152,6 +169,7 @@ function decodeVote({ key, signature }) {
 
 // Only a one-for-one replacement. The source owner must recover first if lost.
 export async function planRotation(client, pin, { remove, add, effectiveAtMs = Date.now() }) {
+  if (pin.policy.mode === 'owner-ci') throw Error('Owner-pinned executor requires fresh enrollment');
   const held = await checkAuthority(client, pin);
   if (!held.maintainers.includes(remove) || held.maintainers.includes(add) || held.owner === remove)
     throw Error('Replace a current non-owner maintainer with a distinct key. Recover source ownership first if needed.');

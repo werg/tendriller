@@ -113,6 +113,10 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   );
   assert.ok(res.build.startup.hintedFiles >= 4);
   assert.doesNotMatch(JSON.stringify(res.build.startup), /Secret Clinic Board|Top Secret UI/);
+  const hints = JSON.parse(readFileSync(join(pageDir, 'dist/tendriller-boot.json')));
+  const optional = /(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm|wasi-process-derive-runner)/u;
+  assert.deepEqual([...hints.modules, ...hints.workerModules].filter(path => optional.test(path)), []);
+  assert.doesNotMatch(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /import"[^"]*(?:page-replay-wasm|attest-quorum-wasm)/u);
   const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
   assert.match(shellJs, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
   assert.doesNotMatch(shellJs, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');

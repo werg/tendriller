@@ -1,4 +1,5 @@
 // Seal and restore the bytes consumed by Wrangler; never rebuild during promotion.
+import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -33,9 +34,29 @@ function homeRelease(root, manifest) {
   return { treeRoot: home.treeRoot, manifestHash: hash(bytes) };
 }
 
+// Record npm integrity from the qualified lockfile, including external archives
+// that are intentionally absent in the promotion job.
+export function osInventory(root) {
+  const { packages } = json(join(root, 'package-lock.json'));
+  const pins = packages[''].devDependencies;
+  const names = Object.keys(pins).filter(name => /^@chronolog\/wasm-os(?:-|$)/u.test(name)).sort();
+  if (!names.includes('@chronolog/wasm-os')) throw Error('Missing OS package');
+  const archives = names.map(name => {
+    const { version, integrity, resolved } = packages['node_modules/' + name] ?? {};
+    if (!version || !/^sha512-[A-Za-z0-9+/]{86}==$/u.test(integrity) || !resolved || resolved !== pins[name])
+      throw Error('Invalid OS archive pin for ' + name);
+    return { name, version, integrity };
+  });
+  const { osImages, osImageBuilds } = json(join(root, 'server/src/runtime-release.json'));
+  if (!Array.isArray(osImages) || osImages.length !== 2 || !Array.isArray(osImageBuilds) || !osImageBuilds.length ||
+      ![...osImages, ...osImageBuilds].every(value => /^[0-9a-f]{64}$/u.test(value))) throw Error('Invalid OS image roots');
+  return { archives, images: { default: osImages[0], 'wasm-eh-v1': osImages[1] }, builds: osImageBuilds };
+}
+
 export function sealDeployment(root) {
   const manifest = json(join(root, 'dist/manifest.json'));
   verifyReleaseArtifacts(root, manifest);
+  manifest.os = osInventory(root);
   manifest.home = homeRelease(root, manifest);
   const file = 'tendriller-deployment.tgz';
   // Development may retain previous immutable runtimes. Deploy only this
@@ -86,6 +107,7 @@ export function restoreDeployment(root, expectedHash) {
 export function verifyRestoredDeployment(root, expectedHash) {
   const artifact = verifyDeploymentBundle(root, expectedHash);
   const manifest = json(join(root, 'dist/manifest.json'));
+  if (!isDeepStrictEqual(manifest.os, osInventory(root))) throw Error('Restored OS differs from the release inventory.');
   const home = homeRelease(root, manifest);
   if (home.treeRoot !== manifest.home?.treeRoot || home.manifestHash !== manifest.home?.manifestHash)
     throw Error('Restored Home bundle differs from its release entry.');

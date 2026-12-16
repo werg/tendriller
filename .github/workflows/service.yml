@@ -566,6 +566,7 @@ jobs:
       deployed: ${{ steps.smoke.outputs.deployed }}
       pair: ${{ steps.release_pair.outputs.pair }}
     env:
+      RELEASE_MODE: ${{ vars.RELEASE_MODE }}
       CHRONOLOG_RELEASE_CHANNEL_LOG_ID: ${{ vars.CHRONOLOG_RELEASE_CHANNEL_LOG_ID }}
       CHRONOLOG_RELEASE_CHANNEL_URL: ${{ vars.CHRONOLOG_RELEASE_CHANNEL_URL }}
       TENDRIL_RELEASE_CHANNEL_LOG_ID: ${{ vars.TENDRIL_RELEASE_CHANNEL_LOG_ID }}
@@ -611,6 +612,11 @@ jobs:
           else
             echo "current=true" >> "$GITHUB_OUTPUT"
           fi
+      - if: steps.current.outputs.current == 'true' && vars.RELEASE_MODE == 'owner-ci'
+        name: Execute the owner-approved staging decision
+        env:
+          TENDRIL_RELEASE_EXECUTOR: ${{ secrets.TENDRIL_RELEASE_EXECUTOR }}
+        run: node scripts/owner-release.mjs stage-tendriller dist/manifest.json
       - if: steps.current.outputs.current == 'true'
         name: Require the signed staging channel before changing the host
         id: release_pair
@@ -672,6 +678,7 @@ jobs:
     timeout-minutes: 150
     environment: production
     env:
+      RELEASE_MODE: ${{ vars.RELEASE_MODE }}
       CHRONOLOG_RELEASE_CHANNEL_LOG_ID: ${{ vars.CHRONOLOG_RELEASE_CHANNEL_LOG_ID }}
       CHRONOLOG_RELEASE_CHANNEL_URL: ${{ vars.CHRONOLOG_RELEASE_CHANNEL_URL }}
       TENDRIL_RELEASE_CHANNEL_LOG_ID: ${{ vars.TENDRIL_RELEASE_CHANNEL_LOG_ID }}
@@ -715,6 +722,13 @@ jobs:
           else
             echo "current=true" >> "$GITHUB_OUTPUT"
           fi
+      - if: steps.current.outputs.current == 'true' && vars.RELEASE_MODE == 'owner-ci'
+        name: Execute the owner-approved production decision
+        env:
+          TENDRIL_RELEASE_EXECUTOR: ${{ secrets.TENDRIL_RELEASE_EXECUTOR }}
+          CHRONOLOG_RELEASE_EXECUTOR: ${{ secrets.CHRONOLOG_RELEASE_EXECUTOR }}
+          STAGED_PAIR: ${{ needs.staging.outputs.pair }}
+        run: node scripts/owner-release.mjs promote dist/manifest.json
       - if: steps.current.outputs.current == 'true'
         name: Require the signed production channel before changing the host
         env:
