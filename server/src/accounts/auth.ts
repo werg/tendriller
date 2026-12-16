@@ -1,3 +1,4 @@
+import { identityForReview } from './required-identity';
 import { afterSignIn, safeReturn, type AccessMode } from "./access";
 import { servicePage } from "./ui";
 import { copyAttrs, escapeCopyHtml, renderCopyText, SITE_COPY } from "../site-copy";
@@ -197,7 +198,15 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     }
     const code = url.searchParams.get("code");
     if (!c || !state || !code) return errorResponse(400, "bad_request", "Missing OAuth callback fields");
-    if (!hasOAuthState(browserStates, state)) return errorResponse(403, "invalid_state", "Sign-in was started in another browser");
+    if (!hasOAuthState(browserStates, state)) {
+      if (!req.headers.get("Accept")?.includes("text/html"))
+        return errorResponse(403, "invalid_state", "Could not match this return to a sign-in attempt. Start again in the same browser.");
+      const signedIn = await serviceSession(req, env);
+      return servicePage("Start again", `<section class="card"><h1>We couldn’t finish signing you in</h1>
+        <p>This browser has no matching sign-in attempt. The link may have expired or opened in another browser.</p>
+        <p>Reopen your original request in the same browser. Keep this window open while you authorize access.</p>
+        ${signedIn ? '<a class="button" href="/home">Go to My Home</a>' : '<a class="button" href="/auth">Start sign-in again</a>'}</section>`, "", 403);
+    }
     const remainingStates = browserStates.filter(item => !safeEqual(item, state));
     const hash = await sha256Hex(state);
     const pending = await db.prepare("DELETE FROM oauth_states WHERE hash = ? AND provider = ? AND expires_at > ? RETURNING verifier, return_to, link_account")
@@ -221,6 +230,13 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     const profile = await providerProfile(provider, token.access_token);
     if (!profile) return errorResponse(502, "oauth_failed", "Could not verify provider identity");
     mark("profile");
+    if (pending.link_account) {
+      const expected = await identityForReview(env, pending.link_account, pending.return_to);
+      if (expected === 'unavailable')
+        return servicePage("Review unavailable", '<p>No account was linked. Ask the agent for a new review link.</p>', "", 409);
+      if (expected && (provider !== expected.provider || profile.subject !== expected.subject))
+        return servicePage("Choose another account", `<p>This review requires ${expected.label}. No account was linked.</p><a href="${pending.return_to}">Return to the review</a>`, "", 403);
+    }
     const existing = await db.prepare("SELECT account_id FROM identities WHERE provider = ? AND subject = ?")
       .bind(provider, profile.subject).first<{ account_id: string }>();
     const account = existing ? await db.prepare("SELECT suspended_at, deleting_at, access_mode FROM accounts WHERE id = ?").bind(existing.account_id)

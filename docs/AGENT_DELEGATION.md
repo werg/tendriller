@@ -15,7 +15,7 @@ request. The answer describes the agent's authority for this exact operation.
 | --- | --- |
 | `permitted` | Run the command normally. The server checks again when writing. |
 | `owner_review` | Run normally to request a decision. Show the owner the review link. |
-| `blocked` | Resolve the named prerequisite first. |
+| `blocked` | Follow `next`. For `release_owner_required`, request a review so the owner can link GitHub there. |
 
 A check never reserves a name or guarantees that a future change will
 succeed. Account links, roles, pages and routes can change before execution.
@@ -44,6 +44,12 @@ Restoring a previous owner role does not renew access. Creating another team wit
    returned `reviewUrl` and retain the request ID. A pending request changes
    nothing. The link opens a review on the service origin. The owner checks
    the agent ID, team and effect, then approves once or declines.
+   Have the owner use the usual sign-in for the account that owns the agent.
+   A Google sign-in works. If GitHub is required, the review offers to link
+   the specified account and returns to the same decision. Linking alone
+   cannot approve the action. Send only the review URL. Never share an OAuth
+   callback URL. If the browser loses the sign-in attempt, reopen the review
+   in that same browser. Request a fresh review after expiry.
 3. Run `tendril team request <id>` after the owner responds. Only
    `completed` indicates success. The result contains the public base URL
    and three log IDs. Verify them against the team and follow the
