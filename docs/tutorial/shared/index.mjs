@@ -24,6 +24,7 @@ export { createToolSessionBridge, loadToolModule, mountAssetTree, publishAssetTr
 export { createTunnelClient, mountTunnelPreview, previewOriginForTunnel, watchTunnels } from './helpers/tunnel.mjs';
 export { createChronologView } from './helpers/view-renderer.mjs';
 export { createXtermTerminal, createXtermTerminal as createTerminalWidget } from './helpers/xterm-terminal.mjs';
+export { createPredictiveEcho, PREDICT_STYLE_ON, PREDICT_STYLE_OFF } from './helpers/predictive-echo.mjs';
 export { createCodeEditor, languageFromPath } from './helpers/code-editor.mjs';
 export { createLocalLlmServer } from './helpers/local-llm-server.mjs';
 export {
