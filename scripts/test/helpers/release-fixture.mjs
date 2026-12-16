@@ -32,22 +32,28 @@ export async function releaseFixture(t, { ownerCI = false } = {}) {
   const tree = Buffer.from('tree:v1');
   const hash = await apps[0].cas.put(tree, [], 'public');
   await apps[0].session.publishContent([hash]);
-  const raw = Buffer.from('tree ' + createHash('sha1').update(tree).digest('hex') +
-    '\nauthor Release <release@example.test> 1760000000 +0000\ncommitter Release <release@example.test> 1760000000 +0000\n\nRelease\n');
-  const commitSha = createHash('sha1').update(`commit ${raw.length}\0`).update(raw).digest('hex');
-  const commit = { sha: commitSha, raw: raw.toString('base64'), treeHash: '1'.repeat(64), files: 1, bytes: tree.length,
-    treeRef: { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: tree.length, mediaType: 'application/vnd.chronolog.source-tree+json' } };
-  const write = async input => (await (await apps[0].submit({ updates: [{ topic: 'source', input }] })).materialized()).outcome;
-  const from = 'refs/heads/proposal';
-  const ref = 'refs/heads/main';
-  const push = { action: 'push', ref, expectedOldSha: null, newSha: commitSha, commits: [commit] };
-  assert.equal(await write(push), 'rejected');
-  assert.equal(await write({ ...push, ref: from }), 'accepted');
-  const { message } = await apps[0].query('source', { kind: 'mergeReview', from, topic: 'source', author: key(members[0]) });
-  const issued = Date.now();
-  const signature = Buffer.from(signMLDSA65Sync(approval.signingSeed, Buffer.from(message + ':' + issued))).toString('hex');
-  assert.equal(await write({ action: 'mergeMain', ref, from, issued, message, signature }), 'accepted');
-  await apps[0].sync();
+  async function approveSource(parent) {
+    await apps[0].sync();
+    await apps[0].caughtUp();
+    const raw = Buffer.from('tree ' + createHash('sha1').update(tree).digest('hex') +
+      (parent ? '\nparent ' + parent : '') + '\nauthor Release <release@example.test> 1760000000 +0000\ncommitter Release <release@example.test> 1760000000 +0000\n\nRelease\n');
+    const commitSha = createHash('sha1').update(`commit ${raw.length}\0`).update(raw).digest('hex');
+    const commit = { sha: commitSha, raw: raw.toString('base64'), treeHash: '1'.repeat(64), files: 1, bytes: tree.length,
+      treeRef: { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: tree.length, mediaType: 'application/vnd.chronolog.source-tree+json' } };
+    const write = async input => (await (await apps[0].submit({ updates: [{ topic: 'source', input }] })).materialized()).outcome;
+    const from = 'refs/heads/proposal-' + commitSha;
+    const ref = 'refs/heads/main';
+    const push = { action: 'push', ref, expectedOldSha: null, newSha: commitSha, commits: [commit] };
+    assert.equal(await write(push), 'rejected');
+    assert.equal(await write({ ...push, ref: from }), 'accepted');
+    const { message } = await apps[0].query('source', { kind: 'mergeReview', from, topic: 'source', author: key(members[0]) });
+    const issued = Date.now();
+    const signature = Buffer.from(signMLDSA65Sync(approval.signingSeed, Buffer.from(message + ':' + issued))).toString('hex');
+    assert.equal(await write({ action: 'mergeMain', ref, from, issued, message, signature }), 'accepted');
+    await apps[0].sync();
+    return commitSha;
+  }
+  const commitSha = await approveSource();
   const dir = await mkdtemp(join(tmpdir(), 'release-console-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const html = Buffer.from('Home');
@@ -67,5 +73,5 @@ export async function releaseFixture(t, { ownerCI = false } = {}) {
   const handler = createLogServiceHandler(host, { prefix: '/_tendril/log' });
   const pin = { logId: genesis.logId, logUrl: 'https://channel.example/_tendril/log' };
   const transport = { fetcher: (input, init) => handler(new Request(input, init)) };
-  return { roster, host, genesis, apps, clients, first, second, builder1, builder2, reviewer, commitSha, dir, bytes, entries, pin, transport };
+  return { approveSource, roster, host, genesis, apps, clients, first, second, builder1, builder2, reviewer, commitSha, dir, bytes, entries, pin, transport };
 }

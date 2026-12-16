@@ -211,3 +211,26 @@ test('owner enrollment can be reopened by a fresh runner without exposing the ow
     assert.notEqual(fresh.signer.publicKeyHex, fresh.pin.policy.owner);
   } finally { await fresh.client.session.close(); }
 });
+
+test('a later OS release preserves the original approved set and rejects republishing it under another commit', { timeout: 90000 }, async t => {
+  const { osNames, osCatalog, osBytes, osEntry, verifyOS } = await import('../os-release.mjs');
+  const { stageQualified, promoteOS } = await import('../owner-ci.mjs');
+  const f = await releaseFixture(t, { ownerCI: true });
+  const ctx = { ...f, pin: { ...f.pin, policy: f.roster }, signer: members[1], client: f.second };
+  const publish = async (archives, commit) => {
+    const catalog = osCatalog(archives, commit);
+    ctx.bytes = Buffer.from(osBytes(catalog));
+    await stageQualified(ctx);
+    await promoteOS(ctx, osEntry(catalog).sha256, 'run');
+  };
+  const first = osNames.map((name, i) => ({ name, version: '1.0.' + i, integrity: 'sha512-' + 'A'.repeat(86) + '==' }));
+  await publish(first, f.commitSha);
+  const next = await f.approveSource(f.commitSha);
+  await f.apps[1].sync();
+  await f.apps[1].caughtUp();
+  await assert.rejects(publish(first, next), /already bound/);
+  const second = first.map((pkg, i) => i === 1 ? { ...pkg, version: '1.1.0' } : pkg);
+  await publish(second, next);
+  assert.equal((await verifyOS(first, f.pin, f.transport)).source, f.commitSha);
+  assert.equal((await verifyOS(second, f.pin, f.transport)).source, next);
+});
