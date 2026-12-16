@@ -6,7 +6,7 @@ The bar: **every part is lovingly hand-crafted. For every component, ask what wo
 
 ## The look
 
-Calm and crisp: cool neutral surfaces, one accent, quiet lines, real type hierarchy. In practice:
+Calm and crisp: quiet warm-neutral surfaces, one accent (default deep spruce-teal, overridden by `<meta name="theme-color">`), delicate lines, subtle tactile depth, real type hierarchy. In practice:
 
 - **One surface per level.** A page is `--ds-paper`; cards are `--ds-surface` with a hairline and a soft shadow. Anything inside a card sits on a `--ds-surface-2` well, never on another bordered, shadowed card (`.ds-card .ds-card` flattens itself).
 - **Sentence-case headings.** Card titles are ink at 600–650 weight. No uppercase, letter-spaced labels; `ds-eyebrow` is the one exception, once per page.

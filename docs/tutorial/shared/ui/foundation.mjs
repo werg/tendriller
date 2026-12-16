@@ -18,38 +18,40 @@
 //   type       --ds-font --ds-mono --ds-ease
 
 /** The card surfaces accents are made legible against (light, dark). */
-export const SURFACES = Object.freeze({ light: '#ffffff', dark: '#16181d' });
+export const SURFACES = Object.freeze({ light: '#ffffff', dark: '#17191c' });
 /** The accent used when a page names none. */
-export const DEFAULT_ACCENT = '#4f46e5';
+export const DEFAULT_ACCENT = '#0f6b63';
 
-const DARK = `--ds-paper:#0d0e11;--ds-surface:#16181d;--ds-surface-2:#1d2026;--ds-surface-3:#272a31;
---ds-ink:#eceef3;--ds-muted:#a3a9b6;--ds-faint:#8d93a0;--ds-line:#262931;--ds-line-strong:#363a44;
+const DARK = `--ds-paper:#101113;--ds-surface:#17191c;--ds-surface-2:#1f2227;--ds-surface-3:#2a2e35;
+--ds-ink:#f1f1ef;--ds-muted:#a4a8b0;--ds-faint:#90959f;--ds-line:#272a30;--ds-line-strong:#393e47;
 --ds-accent:var(--ds-accent-d);--ds-on-accent:var(--ds-on-accent-d);--ds-accent-hover:color-mix(in srgb,var(--ds-accent) 86%,#fff);
---ds-accent-soft:color-mix(in srgb,var(--ds-accent) 16%,var(--ds-surface));--ds-accent-ink:color-mix(in srgb,var(--ds-accent) 82%,#fff);
---ds-ok:#4cd49c;--ds-ok-soft:rgba(76,212,156,.12);--ds-warn:#f6bd55;--ds-warn-soft:rgba(246,189,85,.12);
---ds-danger:#ff8086;--ds-danger-soft:rgba(255,128,134,.12);--ds-info:#86b4ff;--ds-info-soft:rgba(134,180,255,.12);
+--ds-accent-soft:color-mix(in srgb,var(--ds-accent) 16%,var(--ds-surface));--ds-accent-ink:color-mix(in srgb,var(--ds-accent) 85%,#fff);
+--ds-ok:#52d8a0;--ds-ok-soft:rgba(82,216,160,.13);--ds-warn:#f6be58;--ds-warn-soft:rgba(246,190,88,.13);
+--ds-danger:#ff8288;--ds-danger-soft:rgba(255,130,136,.13);--ds-info:#84b6ff;--ds-info-soft:rgba(132,182,255,.13);
 --ds-series-1:#338ced;--ds-series-2:#e76624;--ds-series-3:#00a888;--ds-series-4:#d28e05;--ds-series-5:#e24d8b;--ds-series-6:#0aac23;--ds-series-7:#9887ef;--ds-series-8:#eb6263;
---ds-shadow-sm:0 1px 2px rgba(0,0,0,.4);--ds-shadow:0 1px 2px rgba(0,0,0,.35),0 10px 30px -12px rgba(0,0,0,.6);--ds-shadow-lg:0 2px 6px rgba(0,0,0,.4),0 28px 64px -16px rgba(0,0,0,.75);
---ds-backdrop:rgba(4,5,8,.66);--ds-glass:color-mix(in srgb,var(--ds-paper) 78%,transparent)`;
+--ds-sheen:inset 0 1px 0 rgba(255,255,255,.045);
+--ds-shadow-sm:0 1px 2px rgba(0,0,0,.42);--ds-shadow:0 2px 5px rgba(0,0,0,.38),0 12px 30px -12px rgba(0,0,0,.62);--ds-shadow-lg:0 4px 10px rgba(0,0,0,.44),0 28px 64px -16px rgba(0,0,0,.78);
+--ds-backdrop:rgba(5,6,8,.68);--ds-glass:color-mix(in srgb,var(--ds-paper) 80%,transparent)`;
 
 const TOKENS = `
 :root,:host{--ds-font:"Inter var","InterVariable",Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--ds-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
---ds-paper:#f6f7f9;--ds-surface:#ffffff;--ds-surface-2:#f1f2f5;--ds-surface-3:#e6e8ed;
---ds-ink:#0f1117;--ds-muted:#5b6170;--ds-faint:#6a7080;--ds-line:#e4e6eb;--ds-line-strong:#d0d4dc;
---ds-accent-l:#4f46e5;--ds-on-accent-l:#fff;--ds-accent-d:#8680ed;--ds-on-accent-d:#0d0e11;
---ds-accent:var(--ds-accent-l);--ds-on-accent:var(--ds-on-accent-l);--ds-accent-hover:color-mix(in srgb,var(--ds-accent) 88%,#000);
---ds-accent-soft:color-mix(in srgb,var(--ds-accent) 9%,var(--ds-surface));--ds-accent-ink:color-mix(in srgb,var(--ds-accent) 88%,#000);
+--ds-paper:#f7f7f5;--ds-surface:#ffffff;--ds-surface-2:#f1f0ec;--ds-surface-3:#e6e4de;
+--ds-ink:#141517;--ds-muted:#555961;--ds-faint:#666a72;--ds-line:#e5e4df;--ds-line-strong:#cfcdc6;
+--ds-accent-l:#0f6b63;--ds-on-accent-l:#fff;--ds-accent-d:#4fd1c5;--ds-on-accent-d:#0b1414;
+--ds-accent:var(--ds-accent-l);--ds-on-accent:var(--ds-on-accent-l);--ds-accent-hover:color-mix(in srgb,var(--ds-accent) 87%,#000);
+--ds-accent-soft:color-mix(in srgb,var(--ds-accent) 10%,var(--ds-surface));--ds-accent-ink:color-mix(in srgb,var(--ds-accent) 90%,#000);
 --ds-ring:color-mix(in srgb,var(--ds-accent) 30%,transparent);--ds-warn-line:color-mix(in srgb,var(--ds-warn) 40%,transparent);
---ds-ok:#0b7a4b;--ds-ok-soft:#e5f6ee;--ds-warn:#985700;--ds-warn-soft:#fdf2df;--ds-danger:#c3242c;--ds-danger-soft:#fdeced;--ds-info:#1c5dc0;--ds-info-soft:#e8f0fe;
+--ds-ok:#0d7a50;--ds-ok-soft:#e6f6ee;--ds-warn:#925000;--ds-warn-soft:#fef3dc;--ds-danger:#be222a;--ds-danger-soft:#fdecee;--ds-info:#1a59bc;--ds-info-soft:#e9f1fe;
 --ds-series-1:#257de0;--ds-series-2:#f47230;--ds-series-3:#00b894;--ds-series-4:#f2a600;--ds-series-5:#ee7fac;--ds-series-6:#008a17;--ds-series-7:#6a4ce2;--ds-series-8:#ec4647;
---ds-shadow-sm:0 1px 2px rgba(16,24,40,.06);--ds-shadow:0 1px 2px rgba(16,24,40,.05),0 8px 24px -12px rgba(16,24,40,.14);--ds-shadow-lg:0 2px 6px rgba(16,24,40,.06),0 24px 56px -16px rgba(16,24,40,.28);
---ds-backdrop:rgba(15,17,23,.36);--ds-glass:color-mix(in srgb,var(--ds-paper) 80%,transparent);
---ds-r-xs:6px;--ds-r-sm:8px;--ds-r:12px;--ds-r-lg:16px;--ds-tap:2.375rem;--ds-ease:cubic-bezier(.2,.8,.2,1)}
+--ds-sheen:inset 0 1px 0 rgba(255,255,255,.75);
+--ds-shadow-sm:0 1px 2px rgba(20,21,23,.055),0 1px 1px rgba(20,21,23,.03);--ds-shadow:0 2px 4px rgba(20,21,23,.045),0 10px 26px -12px rgba(20,21,23,.14);--ds-shadow-lg:0 4px 10px rgba(20,21,23,.06),0 26px 56px -16px rgba(20,21,23,.26);
+--ds-backdrop:rgba(20,21,23,.38);--ds-glass:color-mix(in srgb,var(--ds-paper) 82%,transparent);
+--ds-r-xs:7px;--ds-r-sm:10px;--ds-r:14px;--ds-r-lg:18px;--ds-tap:2.375rem;--ds-ease:cubic-bezier(.2,.8,.2,1)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark],:root[data-theme=dark] :host{color-scheme:dark;${DARK}}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]),:root:not([data-theme=light]) :host{color-scheme:dark;${DARK}}}
 @media(pointer:coarse),(max-width:640px){:root,:host{--ds-tap:44px}}
 .ds-root{background:var(--ds-paper)}
-.ds-root body{margin:0;min-height:100vh;background:var(--ds-paper);color:var(--ds-ink);font:15px/1.55 var(--ds-font);font-feature-settings:"cv11","ss01","ss03";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;accent-color:var(--ds-accent)}
+.ds-root body{margin:0;min-height:100vh;background:radial-gradient(980px 420px at 50% -10%,color-mix(in srgb,var(--ds-accent) 5.5%,transparent),transparent 70%),var(--ds-paper);color:var(--ds-ink);font:15px/1.55 var(--ds-font);font-feature-settings:"cv11","ss01","ss03";-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;accent-color:var(--ds-accent)}
 .ds-root *,.ds-root *::before,.ds-root *::after{box-sizing:border-box}
 .ds-root [hidden]{display:none!important}
 .ds-root a{color:var(--ds-accent);text-underline-offset:3px;text-decoration-thickness:1px}
@@ -116,7 +118,7 @@ const legibleOn = (hex, against, dir) => {
   if (dir > 0) l = Math.min(.92, l + .03);
   return hexOfHsl(h, s, Math.min(.94, Math.max(0, l)));
 };
-const onColor = bg => (contrastRatio(bg, '#ffffff') >= contrastRatio(bg, '#0d0e11') ? '#ffffff' : '#0d0e11');
+const onColor = bg => (contrastRatio(bg, '#ffffff') >= contrastRatio(bg, '#0b1414') ? '#ffffff' : '#0b1414');
 
 /** Light/dark accent variants (each ≥ 4.5:1 on its card surface) and their on-accent text colours. */
 export function accentPalette(accent) {

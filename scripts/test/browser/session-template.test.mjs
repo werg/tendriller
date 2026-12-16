@@ -269,7 +269,7 @@ test('people decide, tick tasks, steer and chat; each is one recorded command wi
 test('dark mode and keyboard: every control is reachable and charts expose a readout', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
   const background = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-  assert.equal(background, 'rgb(13, 14, 17)', 'the dark paper token');
+  assert.equal(background, 'rgb(16, 17, 19)', 'the dark paper token');
   await page.locator('#charts svg').focus();
   await page.keyboard.press('ArrowLeft');
   assert.match(await page.locator('#charts .viz-readout').textContent(), /passed 38/);

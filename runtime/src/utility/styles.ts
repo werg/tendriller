@@ -10,15 +10,15 @@ export const UTILITY_CSS = `
     font:14px/1.48 var(--ds-font,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);
     -webkit-font-smoothing:antialiased;
     --t-bg:var(--ds-surface,#ffffff);
-    --t-surface:var(--ds-paper,#f6f7f9);
-    --t-surface-2:var(--ds-surface-2,#f1f2f5);
-    --t-border:var(--ds-line,#e4e6eb);
-    --t-border-strong:var(--ds-line-strong,#d0d4dc);
-    --t-ink:var(--ds-ink,#0f1117);
-    --t-muted:var(--ds-muted,#5b6170);
-    --t-accent:var(--ds-accent,#4f46e5);
-    --t-accent-hover:var(--ds-accent-hover,#4239c9);
-    --t-accent-soft:var(--ds-accent-soft,rgba(79,70,229,.1));
+    --t-surface:var(--ds-paper,#f7f7f5);
+    --t-surface-2:var(--ds-surface-2,#f1f0ec);
+    --t-border:var(--ds-line,#e5e4df);
+    --t-border-strong:var(--ds-line-strong,#cfcdc6);
+    --t-ink:var(--ds-ink,#141517);
+    --t-muted:var(--ds-muted,#555961);
+    --t-accent:var(--ds-accent,#0f6b63);
+    --t-accent-hover:var(--ds-accent-hover,#0b5650);
+    --t-accent-soft:var(--ds-accent-soft,rgba(15,107,99,.1));
     --t-accent-ink:var(--ds-on-accent,#ffffff);
     --t-glow:color-mix(in srgb,var(--t-accent) 55%,transparent);
     --t-danger:var(--ds-danger,#c3242c);
@@ -36,17 +36,17 @@ export const UTILITY_CSS = `
   }
   @media(prefers-color-scheme:dark){
     :host{
-      --t-bg:var(--ds-surface,#16181d);
-      --t-surface:var(--ds-paper,#0d0e11);
-      --t-surface-2:var(--ds-surface-2,#1d2026);
-      --t-border:var(--ds-line,#262931);
-      --t-border-strong:var(--ds-line-strong,#363a44);
-      --t-ink:var(--ds-ink,#eceef3);
-      --t-muted:var(--ds-muted,#a3a9b6);
-      --t-accent:var(--ds-accent,#8680ed);
-      --t-accent-hover:var(--ds-accent-hover,#9c97f0);
-      --t-accent-soft:var(--ds-accent-soft,rgba(134,128,237,.16));
-      --t-accent-ink:var(--ds-on-accent,#0d0e11);
+      --t-bg:var(--ds-surface,#17191c);
+      --t-surface:var(--ds-paper,#101113);
+      --t-surface-2:var(--ds-surface-2,#1f2227);
+      --t-border:var(--ds-line,#272a30);
+      --t-border-strong:var(--ds-line-strong,#393e47);
+      --t-ink:var(--ds-ink,#f1f1ef);
+      --t-muted:var(--ds-muted,#a4a8b0);
+      --t-accent:var(--ds-accent,#4fd1c5);
+      --t-accent-hover:var(--ds-accent-hover,#68dad0);
+      --t-accent-soft:var(--ds-accent-soft,rgba(79,209,197,.16));
+      --t-accent-ink:var(--ds-on-accent,#0b1414);
       --t-danger:var(--ds-danger,#ff8086);
       --t-danger-soft:var(--ds-danger-soft,rgba(255,128,134,.12));
       --t-warn:var(--ds-warn,#f6bd55);

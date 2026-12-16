@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#4f46e5">
+<meta name="theme-color" content="#0f6b63">
 <title>Pantry · Design foundation gallery</title>
 <style>
 /* Gallery-only layout. Everything else comes from design.mjs (adoptDesign). */
 .g-stack{display:grid;gap:clamp(1.1rem,3vw,1.6rem)}
-.g-hero{display:grid;gap:.9rem;background:linear-gradient(135deg,var(--ds-surface) 0%,color-mix(in srgb,var(--ds-accent) 7%,var(--ds-surface)) 100%)}
-.g-hero h2{margin:.15rem 0 0;font-size:clamp(1.5rem,4cqi,2.1rem);letter-spacing:-.03em}
+.g-hero{position:relative;overflow:hidden;display:grid;gap:.95rem;background:radial-gradient(480px 240px at 94% 0%,color-mix(in srgb,var(--ds-accent) 12%,transparent),transparent 70%),linear-gradient(135deg,var(--ds-surface) 0%,color-mix(in srgb,var(--ds-accent) 5%,var(--ds-surface)) 100%);border-color:color-mix(in srgb,var(--ds-accent) 22%,var(--ds-line));box-shadow:var(--ds-sheen),var(--ds-shadow)}
+.g-hero h2{margin:.1rem 0 0;font-size:clamp(1.55rem,4cqi,2.15rem);font-weight:720;letter-spacing:-.035em}
 .g-hero p{margin:0;max-width:44rem;color:var(--ds-muted)}
 .g-controls{display:flex;flex-wrap:wrap;gap:.75rem 1.4rem;align-items:center;padding-top:.4rem}
 .g-control{display:flex;align-items:center;gap:.55rem;font-size:.86rem;font-weight:650;color:var(--ds-muted)}

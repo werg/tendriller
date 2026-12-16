@@ -97,7 +97,7 @@ export function mountTeamReleases(root, team, endpoint) {
     if (s.live && s.live !== s.plan?.id) content.append(el('p', 'Last verified live plan · ' + s.live.slice(0, 12)));
     for (const [product, title] of projects) {
       const row = el('article', '');
-      row.style.cssText = 'border-top:1px solid #889e984d;padding:14px 0;overflow-wrap:anywhere';
+      row.style.cssText = 'border-top:1px solid var(--ds-line);padding:14px 0;overflow-wrap:anywhere';
       row.append(el('strong', title), el('div', 'werg/' + product, 'ds-muted'));
       const current = s.production?.[product],
         pending = s.staged?.[product];
