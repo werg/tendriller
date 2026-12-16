@@ -67,6 +67,7 @@ else:
 export const SCENES = Object.freeze(Object.fromEntries([
   { id: 'freedoom', app: 'freedoom', run: 'app' },
   { id: 'excalidraw', app: 'excalidraw', run: 'app' },
+  { id: 'notebook', app: 'notebook', run: 'app' },
   { id: 'chess', app: 'chess', run: 'app' },
   { id: 'fork', app: 'terminal', run: 'fork' },
   { id: 'life', app: 'life', run: 'app' },

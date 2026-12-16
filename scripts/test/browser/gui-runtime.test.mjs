@@ -610,6 +610,60 @@ test('the report example and the resume trace agree in both layouts',async t=>{
       const [left,right]=await pair.locator(':scope > *').evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect()));
       assert.ok(width>900 ? right.left>=left.right : right.top>=left.bottom);
     }
+    // The test-report card header sits cleanly inside its card border (never straddling the top edge)
+    const storyHeader=await section.locator('.process-story').evaluate(card=>{
+      const c=card.getBoundingClientRect();
+      const h=card.querySelector(':scope > strong').getBoundingClientRect();
+      return {cardTop:c.top,headerTop:h.top};
+    });
+    assert.ok(storyHeader.headerTop>=storyHeader.cardTop+8,'process-story title stays inside the card border');
+  }
+});
+
+test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, uncluttered call-out grids',async t=>{
+  const html=await readFile(new URL('index.html',desktop),'utf8');
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent(html.replace('<script type="module" src="./page.mjs"></script>',''));
+  await page.evaluate(()=>{
+    document.querySelector('#welcome').hidden=false;
+    for(const id of ['scene-fork','scene-freedoom','scene-notebook','scene-chess','scene-life','scene-terminal']){
+      const el=document.getElementById(id);
+      if(el) el.hidden=false;
+    }
+    for(const el of document.querySelectorAll('#watch-history,#try-history,[data-picker],[data-studio]')) el.disabled=false;
+  });
+  const heroText=await page.locator('.tour-hero .hero-copy').innerText();
+  assert.match(heroText,/peer-to-peer|P2P/i);
+  assert.match(heroText,/eventually consistent/i);
+  assert.match(heroText,/UNIX runtime/i);
+  assert.match(heroText,/WebAssembly|Wasm/i);
+  assert.equal(await page.locator('.tour-hero .history-invite').count(),0,'puzzle callout is not nested inside hero copy');
+  assert.equal(await page.locator('.proof-strip .proof-item').count(),3,'three proof points sit below the hero');
+  assert.equal(await page.locator('#chronolog-crdt #scene-fork').count(),1,'fork demo launches directly from Inside Chronolog OS');
+  assert.equal(await page.locator('#chronolog-crdt .arch-diagram .arch-node').count(),3,'architecture diagram shows 3 peer/log nodes');
+  assert.equal(await page.locator('#chronolog-crdt .nix-cmd [data-copy-cmd]').count(),1,'nix command has a copy button');
+  assert.equal(await page.locator('#featured-apps #welcome-second-tab').count(),1,'solo peer second-tab link is present');
+  assert.equal(await page.locator('#featured-apps #welcome-copy-link').count(),1,'solo peer copy-invite button is present');
+
+  await page.setViewportSize({width:1440,height:900});
+  const layout=await page.evaluate(()=>{
+    const featured=[...document.querySelectorAll('.featured-row > :not([hidden])')].map(el=>el.getBoundingClientRect());
+    const cards=[...document.querySelectorAll('.scene-grid > :not([hidden])')].map(el=>el.getBoundingClientRect());
+    return {featured,cards};
+  });
+  assert.equal(layout.featured.length,2,'two spotlight cards share the featured row');
+  assert.ok(Math.abs(layout.featured[0].top-layout.featured[1].top)<=1,'spotlight cards align on one row');
+  assert.ok(Math.abs(layout.featured[0].width-layout.featured[1].width)<=2,'spotlight cards have uniform width');
+  assert.equal(layout.cards.length,6,'six uniform app cards fill two 3-column rows');
+  for(const row of [layout.cards.slice(0,3),layout.cards.slice(3,6)]){
+    assert.ok(row.every(r=>Math.abs(r.top-row[0].top)<=1),'cards in a row share the same top');
+    assert.ok(row.every(r=>Math.abs(r.width-row[0].width)<=2),'cards in a row have uniform width');
+  }
+  for(const width of [1440,860,390,320]){
+    await page.setViewportSize({width,height:900});
+    assert.equal(await page.locator('.welcome-scroll').evaluate(w=>[w,...w.querySelectorAll('*')].every(e=>!e.clientWidth||e.scrollWidth<=e.clientWidth+1)),true,`no overflow at ${width}px`);
   }
 });
 
