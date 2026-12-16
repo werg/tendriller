@@ -149,7 +149,10 @@ it('binds the signed workflow to one submission and checks protected main and th
   const token = body + '.' + encode(String.fromCharCode(...new Uint8Array(signature)));
   const branch = { protected: true, commit: { sha } };
   const job = { name: 'build-and-verify', run_attempt: 1, head_sha: sha, conclusion: 'success' };
+  const app = { GITHUB_CLIENT_ID: 'test-client', GITHUB_CLIENT_SECRET: 'test-secret' };
   const request: typeof fetch = async (url, init) => {
+    const api = new URL(String(url)).origin === 'https://api.github.com';
+    expect(new Headers(init?.headers).get('authorization')).toBe(api ? 'Basic ' + btoa('test-client:test-secret') : null);
     expect(init?.redirect).toBe('manual');
     return Response.json(
       String(url).endsWith('/jwks')
@@ -159,9 +162,15 @@ it('binds the signed workflow to one submission and checks protected main and th
         : { total_count: 1, jobs: [job] }
     );
   };
-  await expect(verifyWorkflow(base, input, token, async () =>
+  await expect(verifyWorkflow(base, input, token, app, async () =>
     Response.redirect('https://example.org/', 302))).rejects.toThrow('Cannot verify GitHub evidence');
-  const verify = (text = input.text) => verifyWorkflow(base, { ...input, text }, token, request);
+  const verify = (text = input.text) => verifyWorkflow(base, { ...input, text }, token, app, request);
+  const unavailable: typeof fetch = (url, init) => String(url).endsWith('/jwks')
+    ? request(url, init)
+    : Promise.resolve(new Response('private response body', { status: 403 }));
+  await expect(verifyWorkflow(base, input, token, app, unavailable))
+    .rejects.toThrow(/Cannot verify GitHub evidence: (branch|jobs) HTTP 403$/);
+  await expect(verifyWorkflow(base, input, token, {}, request)).rejects.toThrow('Configure the GitHub OAuth app');
   expect(await verify()).toMatchObject({ sha, run: '101', attempt: 2 });
   await expect(verify('changed')).rejects.toThrow('identity');
   branch.protected = false;
