@@ -65,8 +65,9 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
   report = console.log, transport, homeFolder }) {
   if (stream === 'source' && ['request', 'recover'].includes(action)) {
     const expected = await checkAuthority(client, pin);
-    if (!expected.maintainers.includes(signer.publicKeyHex) || signer.publicKeyHex !== client.session.publicKeyHex)
-      throw Error('Recover on an enrolled maintainer device');
+    const allowed = expected.ownerCI ? signer.publicKeyHex === expected.owner : expected.maintainers.includes(signer.publicKeyHex);
+    if (!allowed || signer.publicKeyHex !== client.session.publicKeyHex)
+      throw Error('Recover on an authorized owner or maintainer device');
     const { mergeServer, mergeRecovery } = JSON.parse(bytes);
     releasePolicy({ ...pin.policy, mergeServer, mergeRecovery });
     const keys = { server: mergeServer, recovery: mergeRecovery };
@@ -92,6 +93,7 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
   review.candidateId = status.candidateId;
   report('Release log ' + pin.logId + '\n' + releaseSummary(distribution));
   if (action === 'status') return;
+  if (pin.policy.mode === 'owner-ci') throw Error('This log delegates release decisions to CI');
   if (action === 'attest') {
     if (stream !== 'staging' || files.length || !distribution.expected.builders.includes(signer.publicKeyHex) ||
         client.session.publicKeyHex !== signer.publicKeyHex) throw Error('Use an enrolled builder on staging');
@@ -99,7 +101,7 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
     report('Recorded matching build for ' + status.candidateId);
     return;
   }
-  if (!pin.policy.maintainers.includes(signer.publicKeyHex)) throw Error('Use an enrolled maintainer device');
+  if (!distribution.expected.maintainers.includes(signer.publicKeyHex)) throw Error('Use an enrolled maintainer device');
   const [file, ...rest] = files;
   if (action === 'stage') {
     if (stream !== 'staging' || files.length) throw Error('Stage only into staging');
@@ -142,7 +144,7 @@ export async function releaseAction({ client, host, signer, pin, bytes, action, 
   if (action === 'publish' && rest.length >= status.quorumThreshold) {
     const votes = await Promise.all(rest.map(async path => {
       const { key, signature } = await json(path);
-      if (!pin.policy.maintainers.includes(key) || typeof signature !== 'string' || !/^[0-9a-f]{6618}$/u.test(signature))
+      if (!distribution.expected.maintainers.includes(key) || typeof signature !== 'string' || !/^[0-9a-f]{6618}$/u.test(signature))
         throw Error('Invalid vote file');
       return { key, signature: Buffer.from(signature, 'hex') };
     }));
@@ -164,8 +166,8 @@ async function main([config, manifest, action, stream, ...files]) {
   if ((await stat(config)).mode & 0o077) throw Error('Use a private device configuration with mode 0600');
   const pin = await json(config);
   process.umask(0o077);
-  if (![pin.signingSeed, pin.wrapSeed, pin.logId].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)) ||
-      !pin.store || !pin.logId || pin.genesis?.logId !== pin.logId || computeGenesisLogId(pin.genesis) !== pin.logId ||
+  if (![pin.signingSeed, pin.logId].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)) ||
+      !/^[0-9a-f]{128}$/u.test(pin.wrapSeed) || !pin.store || !pin.logId || pin.genesis?.logId !== pin.logId || computeGenesisLogId(pin.genesis) !== pin.logId ||
       new URL(pin.logUrl).protocol !== 'https:') throw Error('Check device seeds, store, HTTPS endpoint and pinned genesis');
   const signer = createLogIdentity({ signingSeed: Buffer.from(pin.signingSeed, 'hex'), wrapSeed: Buffer.from(pin.wrapSeed, 'hex') });
   const host = await connectReleaseChannel({ logUrl: pin.logUrl });

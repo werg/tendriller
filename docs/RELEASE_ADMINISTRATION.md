@@ -29,7 +29,7 @@ an exact build for each environment. Other templates, `std/*` and `pkg/*`
 still need their own entries. A workspace pin alone never changes a page log.
 Verify the follower and migration policy before promising automatic updates.
 
-## Coordinate a release from Team Home
+## Choose the release policy
 
 Use two source logs under the same team, one for each repository. Each has
 `channel/staging` and `channel/production`. Personal Home setup does not create
@@ -38,7 +38,70 @@ configuration and store per log. Set the public `TENDRIL_RELEASE_CHANNEL_LOG_ID`
 `TENDRIL_RELEASE_CHANNEL_URL`, `CHRONOLOG_RELEASE_CHANNEL_LOG_ID` and
 `CHRONOLOG_RELEASE_CHANNEL_URL` in both Tendriller environments and in the
 Chronolog repository. Keep the two log IDs distinct and consistent across CI.
-CI reads the public proof API. Only enrolled devices submit signed operations.
+Each log has an owner and its own signing policy. Choose the policy at enrollment.
+
+## Owner-controlled CI
+
+Use this option to let protected jobs stage, review, approve and sign releases.
+The owner controls source approval and enrollment. Once the source is approved,
+no owner process needs to stay online. CI is trusted to sign artifacts. A stolen
+executor can sign releases for its log. Staging and production use the same
+executor for that log. The two logs give separate histories, but a production
+job holding both executors is a common point of trust. Use the independent
+maintainer option below if that tradeoff is unacceptable.
+
+1. Provision a durable HTTPS Chronolog log service supporting delegated exports
+   and protected source refs. Keep it independent of the host being upgraded.
+   Obtain the public keys of the [approval service and offline recovery device](PROTECTED_MERGES.md).
+   Use distinct identities. Keep the recovery key offline.
+2. On the owner device create a JSON file for each product with fields
+   `product` (`tendriller` or `chronolog`), `logUrl` (ending in `/_tendril/log`),
+   `mergeServer` and `mergeRecovery`. Run each enrollment once, outside CI,
+   with Node 24 and a fresh directory outside the checkout.
+
+   ```sh
+   node scripts/owner-release.mjs enroll tendriller.json "$PRIVATE/tendriller"
+   node scripts/owner-release.mjs enroll chronolog.json "$PRIVATE/chronolog"
+   ```
+
+3. Back up the entire private directories securely. Only `public.json` is public.
+   Verify each log ID and URL independently before recording the four variables
+   above. Keep `owner.json`, `owner.sqlite` and `enrollment.json` off CI.
+   An interrupted enrollment may have created a log. Inspect it before retrying.
+4. Restrict changes to main, the workflows and environment settings. Allow
+   deployments from protected main only. Set `RELEASE_MODE=owner-ci` and the
+   four verified variables in all three environments. Install the respective
+   `executor.b64` files as environment secrets using the following scope.
+
+   | Repository | Environment | Secrets |
+   | --- | --- | --- |
+   | chronolog | release | `CHRONOLOG_RELEASE_EXECUTOR` |
+   | tendriller | staging | `TENDRIL_RELEASE_EXECUTOR` |
+   | tendriller | production | `TENDRIL_RELEASE_EXECUTOR`, `CHRONOLOG_RELEASE_EXECUTOR` |
+
+5. Merge the exact source commits into their respective protected Chronolog
+   main branches before running the release jobs on GitHub main. A push to
+   GitHub alone does not approve the source. For a package change, use a fresh
+   npm version and pin those exact release archives in Tendriller. Chronolog
+   stages the eleven archives. Tendriller stages the host, tests the combination
+   and promotes the same pair. The npm job verifies both approvals against the
+   live staging service. Production verifies the registry bytes before deployment.
+   If a job exhausts its wait, retry the same run with the same inputs.
+6. For a host-only update leave the package streams unchanged. No npm publish
+   is needed. The host manifest also records OS archive names, individual versions,
+   npm integrity hashes, image roots and build hashes. Restoration compares them
+   with the lockfile and deployed runtime. OS archives do not have their own
+   publication stream here. Existing pages retain their bound images.
+
+To replace a delegated executor, revoke the compromised identity, stop its
+jobs, and enroll a new authority with independently distributed pins. This
+mode has no in-place signing key rotation. Switching a variable cannot
+convert a multi-maintainer log into a delegated log.
+
+## Independent maintainer workflow
+
+Leave `RELEASE_MODE` unset. CI verifies the public proofs. The enrolled
+maintainers, builders and reviewers below supply the signed decisions.
 
 1. Choose a new npm version. Build from the approved Chronolog main in a clean
    checkout with empty output directories. Use the same tool versions as the
@@ -119,7 +182,7 @@ Run the console from a trusted checkout on each maintainer device. Keep its
 mode-0600 device JSON outside the checkout, build runner and synced folders.
 It contains the independently pinned `logId`, HTTPS `logUrl`, complete
 `genesis`, public roster under `policy`, private SQLite file path `store`,
-and that device's own `signingSeed` and `wrapSeed` (32 bytes each as lowercase
+and that device's own `signingSeed` and `wrapSeed` (32 and 64 bytes respectively as lowercase
 hex). Never send this file to another signer. Keep the offline recovery key
 separate. Use an independently verified copy of the exact manifest.
 

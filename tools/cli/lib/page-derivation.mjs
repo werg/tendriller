@@ -106,7 +106,7 @@ function firstLevelImports(outputs, entry) {
   return [entry, ...new Set(staticEdges(outputs, entry, 'import-statement').filter(p => p.endsWith('.mjs')))];
 }
 /** The session's lazy chunks reachable from `entry` that it does not load statically. */
-function sessionChunks(outputs, entry) {
+function sessionChunks(outputs, entry, defer) {
   if (!outputs.has(entry)) return [];
   const closure = (start, into) => {
     for (const stack = [...start]; stack.length;) {
@@ -122,7 +122,7 @@ function sessionChunks(outputs, entry) {
   for (const path of loaded) {
     for (const target of staticEdges(outputs, path, 'dynamic-import')) {
       if (loaded.has(target) || !SESSION_PACKAGES.test(outputs.get(target).entryPoint ?? '')) continue;
-      closure([target], loaded);
+      if (!defer?.test(target)) closure([target], loaded);
     }
   }
   return [...loaded].filter(path => !initial.has(path)).sort();
@@ -742,7 +742,7 @@ ${themeTag}${iconTag}${appleIconTag}${mapTag}${preloadTags}
 </style>
 </head>
 <body>
-<div id="app"><div id="tendril-private-shell"><div class="tendril-shell-card"><strong>Unlocking encrypted page…</strong><p>Verifying device keys and decrypting locally.</p></div></div></div>
+<div id="app"><div id="tendril-private-shell"><div class="tendril-shell-card"><strong>Unlocking encrypted page…</strong><p>Loading the secure page reader…</p></div></div></div>
 <script type="module" src="./shell.mjs"></script>
 </body>
 </html>
@@ -786,7 +786,13 @@ async function start() {
   if (inviteFragment && typeof history !== 'undefined') {
     history.replaceState(history.state, '', location.pathname + location.search);
   }
+  const phase = (name, detail) => {
+    globalThis.performance?.mark?.('tendriller.private.' + name);
+    setShellStatus('Unlocking encrypted page…', detail);
+  };
+  phase('configuration', 'Reading page settings…');
   const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
+  phase('owner', 'Opening your device’s local copy…');
   const profileId = browserProfileId(configuration.applicationId);
   const attachment = await openBrowserOwner({
     workerUrl: new URL('./worker.mjs', import.meta.url),
@@ -794,8 +800,10 @@ async function start() {
     applicationId: configuration.applicationId,
     configuration,
     timeoutMs: 30_000,
+    onProgress: ({ elapsedMs }) => setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s'),
     onRetry: ({ delayMs }) => setShellStatus('Reconnecting…', \`Retrying in \${Math.ceil(delayMs / 1000)} s…\`),
   });
+  phase('access', 'Checking access to the encrypted release…');
   if (inviteFragment) {
     setShellStatus('Accepting invite…', 'Verifying invite link and unlocking encrypted page.');
     void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
@@ -850,7 +858,11 @@ async function start() {
         continue;
       }
       try {
-        if (await bootPrivateApp({session:attachment.session, attachment, configuration, root, publicationsByGroup})) return;
+        phase('release', 'Opening encrypted files and starting the app…');
+        if (await bootPrivateApp({session:attachment.session, attachment, configuration, root, publicationsByGroup})) {
+          globalThis.performance?.mark?.('tendriller.private.mounted');
+          return;
+        }
       } catch (error) {
         if (!/CONTENT_KEY_MISSING/u.test(String(error?.message ?? error))) throw error;
         setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
@@ -1022,7 +1034,10 @@ export async function buildTwoLayerPrivatePage({
   }
   const pubOutputs = outputsOf(publicBuild.metafile);
   const workerOutputs = outputsOf(workerBuild.metafile);
-  const eager = sessionChunks(workerOutputs, 'worker.mjs');
+  // Keep optional verification and guest execution import() boundaries intact.
+  // Their bytes still ship and are verified when the corresponding operation runs.
+  const eager = sessionChunks(workerOutputs, 'worker.mjs',
+    /(?:^|\/)(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated|wasi-process-derive-runner|wasi-proc-v3|reducer-worker-serve)-/u);
   if (eager.length) {
     publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
   }

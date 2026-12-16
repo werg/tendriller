@@ -1,5 +1,6 @@
 // Both jobs consult the same independently pinned logs. A staging receipt fixes
 // the entire package set and the exact host manifest for production.
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { readFile, appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +39,7 @@ export async function verifyPair(bytes, stream, { host, packages }, { expected, 
   if (stream === 'production' && !npm) {
     await Promise.all(entries.map(async entry => {
       const response = await fetcher(entry.urls[0], { signal, redirect: 'error', credentials: 'omit', cache: 'no-store' });
+      if (response.status === 404) throw Error('Package not yet published: ' + entry.key);
       if (!response.ok || !response.body) throw Error('Package unavailable: ' + entry.key);
       const hash = createHash('sha256');
       for await (const chunk of response.body) hash.update(chunk);
@@ -64,18 +66,39 @@ export async function authorizeNpm(npm, pins, { fetcher = fetch, signal } = {}) 
   const manifest = JSON.parse(bytes);
   if (manifest.source_commit !== sha || !manifest.composition?.id || manifest.composition.id !== status.build.compositionId ||
       !manifest.runtime || manifest.runtime !== status.build.runtimeId) throw Error('Staging composition mismatch');
+  if (manifest.chronolog?.source !== npm.source_commit) throw Error('Staging still serves another Chronolog revision');
   const staged = await verifyPair(bytes, 'staging', pins, { fetcher, signal, npm });
   return verifyPair(bytes, 'production', pins, { fetcher, signal, npm, expected: staged.pair });
+}
+
+// The package job can finish its builds before staging, and npm can take
+// time to expose a published version. Retry only read-only verification.
+// Each attempt rechecks both signed logs and never relaxes a digest check.
+export async function awaitPublication(stream, check, { attempts = 1, pause = delay } = {}) {
+  for (let n = 1; ; n++) {
+    try { return await check(); }
+    catch (error) {
+      const pending = stream === 'npm'
+        ? /^(Staging still serves another Chronolog revision|Release mismatch for |Deployment requires a fresh authenticated cut|Need a fresh Chronolog quorum cut|Host and Chronolog archive pins differ)/u
+        : stream === 'production' ? /^Package not yet published: /u : /^(Need a fresh Chronolog quorum cut|Host and Chronolog archive pins differ)/u;
+      if (n >= attempts || !pending.test(error.message)) throw error;
+      console.warn('Waiting for the other release job (%d/%d) %s', n, attempts, error.message);
+      await pause(30000);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [stream, file = 'dist/manifest.json'] = process.argv.slice(2);
   const pin = prefix => ({ logId: process.env[prefix + '_RELEASE_CHANNEL_LOG_ID'], logUrl: process.env[prefix + '_RELEASE_CHANNEL_URL'] });
   const pins = { host: pin('TENDRIL'), packages: pin('CHRONOLOG') };
-  const signal = AbortSignal.timeout(60000);
   const bytes = await readFile(file);
-  const result = stream === 'npm' ? await authorizeNpm(JSON.parse(bytes), pins, { signal }) :
-    await verifyPair(bytes, stream, pins, { expected: process.env.STAGED_PAIR, signal });
+  const attempts = process.env.RELEASE_MODE !== 'owner-ci' ? 1 : stream === 'npm' ? 240 : 30;
+  const result = await awaitPublication(stream, () => {
+    const signal = AbortSignal.timeout(60000);
+    return stream === 'npm' ? authorizeNpm(JSON.parse(bytes), pins, { signal }) :
+      verifyPair(bytes, stream, pins, { expected: process.env.STAGED_PAIR, signal });
+  }, { attempts });
   console.log(JSON.stringify(result));
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'pair=' + result.pair + '\n');
 }

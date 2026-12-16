@@ -112,3 +112,16 @@ test('two signed server logs advance the identical package and host set through 
   await publish(packages, JSON.stringify(npm), 'production');
   await assert.rejects(promote(pair), /archive pins differ/);
 });
+
+test('the paired jobs can finish in either order without retrying corrupt package bytes', async () => {
+  const { awaitPublication } = await import('../paired-release.mjs');
+  for (const [stream, message] of [['production', 'Package not yet published: pack'],
+    ['npm', 'Staging still serves another Chronolog revision']]) {
+    let calls = 0;
+    const run = () => { if (!calls++) throw Error(message); return 'verified'; };
+    assert.equal(await awaitPublication(stream, run, { attempts: 2, pause: async () => {} }), 'verified');
+    assert.equal(calls, 2);
+  }
+  await assert.rejects(awaitPublication('production', () => { throw Error('Registry mismatch for pack'); },
+    { attempts: 2, pause: assert.fail }), /Registry mismatch/);
+});

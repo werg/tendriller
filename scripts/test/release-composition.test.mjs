@@ -29,6 +29,9 @@ function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, w
   const version = '1.2.3', contract = 3;
   writeFileSync(join(root, '.gitignore'), 'node_modules/@tendriller/kit\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');
   writeJson(join(root, 'package.json'), { version, devDependencies: { '@chronolog/peer-session': 'file:session.tgz', '@chronolog/pack': 'file:pack.tgz' } });
+  const name = '@chronolog/wasm-os', resolved = 'file:os.tgz';
+  writeJson(join(root, 'package-lock.json'), { packages: { '': { devDependencies: { [name]: resolved } },
+    ['node_modules/' + name]: { resolved, version: '0.7.0', integrity: 'sha512-' + 'A'.repeat(86) + '==' } } });
   for (const file of TUTORIAL_FILES) {
     mkdirSync(dirname(tutorialSource(root, file)), { recursive: true });
     writeFileSync(tutorialSource(root, file), `fixture ${file}\n`);
@@ -244,6 +247,8 @@ test('different package bytes produce a different complete composition identity'
   assert.notEqual(f.prepare().composition.id, original);
 });
 
+const runtimeRecord = JSON.stringify({ osImages: ['a'.repeat(64), 'b'.repeat(64)], osImageBuilds: ['c'.repeat(64)] });
+
 test('deployment sealing restores all qualified bytes and rejects tampering and extra served files', async t => {
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
   const f = fixture(t);
@@ -253,8 +258,10 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
     writeFileSync(join(f.root, path, 'qualified.mjs'), `exact ${path} bytes`);
   }
   mkdirSync(join(f.root, 'server/src'), { recursive: true });
-  writeFileSync(join(f.root, 'server/src/runtime-release.json'), '{"id":"exact runtime"}');
+  writeFileSync(join(f.root, 'server/src/runtime-release.json'), runtimeRecord);
   const manifest = sealDeployment(f.root);
+  assert.equal(manifest.os.archives[0].version, '0.7.0');
+  assert.equal(manifest.os.images['wasm-eh-v1'], 'b'.repeat(64));
   const expectedHash = digest(readFileSync(join(f.root, 'dist/manifest.json')));
   assert.equal(manifest.artifacts.at(-1).role, 'deployment');
   verifyReleaseArtifacts(f.root, manifest);
@@ -264,8 +271,12 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   rmSync(join(f.root, 'server/src/runtime-release.json'));
   restoreDeployment(f.root, expectedHash);
   // Source-bundled Workers import this gitignored build output after a restore without a build.
-  assert.equal(readFileSync(join(f.root, 'server/src/runtime-release.json'), 'utf8'), '{"id":"exact runtime"}');
+  assert.equal(readFileSync(join(f.root, 'server/src/runtime-release.json'), 'utf8'), runtimeRecord);
   verifyRestoredDeployment(f.root, expectedHash);
+  const runtimePath = join(f.root, 'server/src/runtime-release.json');
+  writeFileSync(runtimePath, runtimeRecord.replace('a'.repeat(64), 'd'.repeat(64)));
+  assert.throws(() => verifyRestoredDeployment(f.root, expectedHash), /Restored OS differs/);
+  writeFileSync(runtimePath, runtimeRecord);
   assert.equal(readFileSync(join(f.root, 'dist/engine/qualified.mjs'), 'utf8'), 'exact dist/engine bytes');
   assert.throws(() => readFileSync(join(f.root, 'server/public/stale.html')), /ENOENT/);
   assert.throws(() => restoreDeployment(f.root, '0'.repeat(64)), /manifest SHA-256 mismatch/);
@@ -322,7 +333,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.mjs');
   const f=fixture(t);f.prepare();
   for(const path of ['dist/engine','dist/runtime','dist/sdk','dist/kit','dist/tools']) {mkdirSync(join(f.root,path),{recursive:true});writeFileSync(join(f.root,path,'bytes.mjs'),'qualified');}
-  mkdirSync(join(f.root,'server/src'),{recursive:true});writeFileSync(join(f.root,'server/src/runtime-release.json'),'{}');
+  mkdirSync(join(f.root,'server/src'),{recursive:true});writeFileSync(join(f.root,'server/src/runtime-release.json'),runtimeRecord);
   const old='f'.repeat(64), oldPath=join(f.root,'server/public/_tendril/runtime',old);
   mkdirSync(oldPath,{recursive:true});writeFileSync(join(oldPath,'stale.mjs'),'previous immutable runtime');
   const manifest=sealDeployment(f.root), expectedHash=digest(readFileSync(join(f.root,'dist/manifest.json')));

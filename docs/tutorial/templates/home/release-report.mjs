@@ -24,6 +24,16 @@ export function renderReport(root, r) {
     if (v.root) row.append(el('code', v.root + ' · ' + new Date(v.at).toLocaleString()));
     panel.append(row);
   }
+  if (r.delegated) panel.append(el('p', 'The owner has delegated release decisions to CI.'));
+  if (r.os) {
+    const os = el('details', '');
+    os.append(el('summary', 'Chronolog OS · ' + r.os.archives.length + ' packages'));
+    for (const archive of r.os.archives)
+      os.append(el('p', archive.name + ' ' + archive.version), el('code', archive.integrity));
+    for (const [profile, hash] of Object.entries(r.os.images))
+      os.append(el('p', profile + ' image'), el('code', hash));
+    panel.append(os);
+  }
   const details = el('details', '');
   details.append(el('summary', 'Inspect ' + r.artifacts.length + ' artifacts and release identity'));
   for (const [label, hash] of [['Source', r.commit], ['Candidate', r.candidate], ['Log', r.log]]) details.append(el('p', label), el('code', hash));

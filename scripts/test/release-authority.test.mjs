@@ -125,3 +125,79 @@ test('Team Home stages a Chronolog source candidate without publishing a Home tr
   assert.equal(result.built, false);
   await assert.rejects(dashboardAction(context, { action: 'approve', candidate: result.candidate }), /Wait for builds/);
 });
+
+test('owner delegates release execution without granting CI administrative rights', async t => {
+  const { roster, apps, first, second, commitSha, entries, pin, bytes, transport } = await releaseFixture(t, { ownerCI: true });
+  assert.equal(apps[1].can('administrator', roster.executor), false);
+  assert.equal(apps[1].can('publisher', roster.executor), false);
+  assert.throws(() => releasePolicy({ ...roster, executor: roster.owner }), /distinct/);
+  const { dashboardAction, dashboardReport } = await import('../release-dashboard.mjs');
+  const context = { client: first, signer: members[0], pin: { ...pin, policy: roster }, bytes, transport };
+  const report = await dashboardReport(context);
+  assert.equal(report.delegated, true);
+  assert.equal(report.role, 'observer');
+  await assert.rejects(dashboardAction(context, { action: 'approve' }), /delegates/);
+  await assert.rejects(second.configure(releasePolicy(roster)));
+  await assert.rejects(first.stage('channel/staging', entries));
+  await apps[1].sync();
+  await apps[1].caughtUp();
+  await second.stage('channel/staging', entries);
+  await apps[1].sync();
+  assert.equal((await second.candidateStatus(commitSha)).buildersMet, false);
+});
+
+test('CI executes a paired release only after the same staging receipt passes', { timeout: 90000 }, async t => {
+  const { stageQualified, promoteQualified } = await import('../owner-ci.mjs');
+  const { verifyPair } = await import('../paired-release.mjs');
+  const open = async () => {
+    const f = await releaseFixture(t, { ownerCI: true });
+    return { ...f, pin: { ...f.pin, policy: f.roster }, signer: members[1], client: f.second, homeFolder: f.dir };
+  };
+  const host = await open(), packages = await open();
+  packages.pin.logUrl = 'https://packages.example/_tendril/log';
+  const fetcher = (url, init) => (String(url.url ?? url).startsWith('https://packages.example/') ? packages : host).transport.fetcher(url, init);
+  const npm = { format: 'chronolog-npm-release/v1', source_commit: packages.commitSha, version: '2.0.0',
+    artifacts: ['peer-session', 'pack', 'protocol', 'crypto', 'records', 'prolly', 'datalog', 'kernel', 'chronolog-db', 'materializer', 'derivations']
+      .map(id => ({ name: id === 'chronolog-db' ? id : '@chronolog/' + id, sha256: '1'.repeat(64) })) };
+  packages.bytes = Buffer.from(JSON.stringify(npm));
+  host.bytes = Buffer.from(JSON.stringify({ ...JSON.parse(host.bytes),
+    chronolog: { source: packages.commitSha, packSha256: '1'.repeat(64) } }));
+  await stageQualified(packages);
+  await stageQualified(host);
+  await stageQualified(host);
+  const pins = { host: host.pin, packages: packages.pin };
+  const { pair } = await verifyPair(host.bytes, 'staging', pins, { npm, fetcher });
+  await assert.rejects(promoteQualified(host, packages, undefined, 'run', fetcher), /Missing staging receipt/);
+  await assert.rejects(promoteQualified(host, packages, '0'.repeat(64), 'run', fetcher), /differs from staging/);
+  assert.equal((await host.second.candidateStatus(host.commitSha)).auditsMet, false);
+  const interrupted = { ...packages, host: { publishExportedView() { throw Error('Interrupted before export'); } } };
+  await assert.rejects(promoteQualified(host, interrupted, pair, 'run', fetcher), /Interrupted before export/);
+  assert.equal((await host.second.candidateStatus(host.commitSha)).auditsMet, false);
+  assert.equal((await promoteQualified(host, packages, pair, 'run', fetcher)).pair, pair);
+  packages.signer = null; // No signing required for unchanged packages.
+  assert.equal((await promoteQualified(host, packages, pair, 'retry', fetcher)).pair, pair);
+});
+
+test('owner enrollment can be reopened by a fresh runner without exposing the owner identity', { timeout: 60000 }, async t => {
+  const { enroll, openExecutor } = await import('../owner-release.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { openLogServiceHost, MemoryBytesStore } = await import('@chronolog/peer-session/log-service');
+  const host = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const dir = await mkdtemp(join(tmpdir(), 'ci-bootstrap-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'device');
+  const config = { product: 'chronolog', logUrl: 'https://example.test/_tendril/log',
+    mergeServer: policy.mergeServer, mergeRecovery: policy.mergeRecovery };
+  const connect = async () => host;
+  const pin = await enroll(path, config, connect);
+  await assert.rejects(enroll(path, config, connect), /EEXIST/);
+  const encoded = await readFile(join(path, 'executor.b64'), 'utf8');
+  assert.ok(encoded.length < 48 * 1024);
+  await assert.rejects(openExecutor(encoded, 'tendriller', pin, connect), /Wrong release device/);
+  const fresh = await openExecutor(encoded, 'chronolog', pin, connect);
+  try {
+    assert.equal(fresh.client.session.can('administrator', fresh.signer.publicKeyHex), false);
+    assert.notEqual(fresh.signer.publicKeyHex, fresh.pin.policy.owner);
+  } finally { await fresh.client.session.close(); }
+});

@@ -53,11 +53,12 @@ export async function dashboardReport({ client, pin, bytes, signer, transport, f
     } catch { return { stream, deployment, published: false }; }
   }));
   const me = signer.publicKeyHex;
-  return { team: pin.teamSlug, log: pin.logId, seq: expected.authoritySeq, commit, version: items[0].version,
+  const { os } = JSON.parse(bytes);
+  return { os, delegated: Boolean(expected.ownerCI), team: pin.teamSlug, log: pin.logId, seq: expected.authoritySeq, commit, version: items[0].version,
     candidate: status.candidateId, staged, artifacts, min: status.minBuilders, built: staged && status.buildersMet,
     failed: status.failedAuditors.length, missing: status.missingVerifiers.length, passed: status.passedAuditors.length,
     approvals: status.approvals.length, threshold: status.quorumThreshold, eligible: staged && status.promotionEligible,
-    views, role: expected.maintainers.includes(me) ? 'maintainer' : expected.requiredStagingVerifiers.includes(me) ? 'reviewer' : 'observer',
+    views, role: expected.ownerCI ? 'observer' : expected.maintainers.includes(me) ? 'maintainer' : expected.requiredStagingVerifiers.includes(me) ? 'reviewer' : 'observer',
     voted: status.approvals.includes(me), signedIn: fingerprint(me), owner: fingerprint(expected.owner),
     maintainers: expected.maintainers.map(fingerprint), updated: Date.now() };
 }
@@ -66,6 +67,7 @@ export async function dashboardAction(context, request) {
   const { client, pin, bytes, signer, host, transport, homeFolder, journal } = context;
   const { action, stream, draft, votes } = request;
   if (action === 'status') return { report: await dashboardReport(context) };
+  if (pin.policy.mode === 'owner-ci') throw Error('This log delegates release decisions to CI');
   const { items, status, expected } = await reviewDistribution(client, { policy: pin.policy, logId: pin.logId, bytes });
   requireThat(request.candidate === status.candidateId, 'Candidate changed. Refresh and review again.');
   const review = { policy: pin.policy, bytes, logId: pin.logId, candidateId: status.candidateId };
