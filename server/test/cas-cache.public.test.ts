@@ -60,3 +60,35 @@ it('serves anonymous immutable cas:sha256-* package chunks with 1-year immutable
   const notMod = await req(path, { anonymous: true, headers: { 'If-None-Match': etag! } });
   expect(notMod.status).toBe(304);
 });
+
+it('varies immutable chunks by coding and respects an explicit gzip opt-out after a compressed read', async () => {
+  const { env } = await import('cloudflare:workers');
+  const { handlePublicCasChunk } = await import('../src/cas-cache');
+  const bytes = new TextEncoder().encode('shared desktop page '.repeat(400));
+  const hex = await sha256Hex(bytes);
+  await env.FILES.put('cas/sha256/' + hex, bytes);
+  const read = (encoding: string, method = 'GET', extra: Record<string, string> = {}) => handlePublicCasChunk(new Request('https://tendriller.dev/_tendril/cas/sha256-' + hex,
+    { method, headers: { 'Accept-Encoding': encoding, ...extra } }), env, hex);
+  const compressed = await read('br, gzip;q=0.8');
+  expect(compressed.headers.get('Content-Encoding')).toBe('gzip');
+  const plain = compressed.body!.pipeThrough(new DecompressionStream('gzip'));
+  expect(await sha256Hex(new Uint8Array(await new Response(plain).arrayBuffer()))).toBe(hex);
+  const tag = compressed.headers.get('ETag')!;
+  expect(tag).toBe(`W/"sha256-${hex}"`);
+  const head = await read('gzip', 'HEAD');
+  expect(head.headers.get('ETag')).toBe(tag);
+  expect(head.body).toBeNull();
+  const cached = await read('gzip', 'GET', { 'If-None-Match': tag });
+  expect(cached.status).toBe(304);
+  expect(cached.headers.get('ETag')).toBe(tag);
+  const part = await read('gzip', 'GET', { Range: 'bytes=3-9' });
+  expect(part.status).toBe(206);
+  expect(part.headers.has('Content-Encoding')).toBe(false);
+  expect(new Uint8Array(await part.arrayBuffer())).toEqual(bytes.slice(3, 10));
+  for (const encoding of ['gzip;q=0, identity', 'gzip; q=0.000', 'not-gzip', 'identity']) {
+    const response = await read(encoding);
+    expect(response.headers.get('Content-Encoding'), encoding).toBeNull();
+    expect(response.headers.get('Vary')).toMatch(/Accept-Encoding/i);
+    expect(await sha256Hex(new Uint8Array(await response.arrayBuffer()))).toBe(hex);
+  }
+});

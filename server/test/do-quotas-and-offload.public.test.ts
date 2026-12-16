@@ -153,3 +153,37 @@ it('packs small writes into bounded leaves and reads across a split after a refu
   await store.delete!(end.key);
   expect(await store.keys!('')).toEqual(items.slice(0, -1).map(i => i.key));
 });
+
+it('first concurrent readers of a committed log need only the manifest in the writing isolate', async () => {
+  const calls: string[] = [];
+  const files = {
+    get: (name: string) => { calls.push(name); return env.FILES.get(name); },
+    put: env.FILES.put.bind(env.FILES),
+    delete: env.FILES.delete.bind(env.FILES),
+  };
+  const tid = crypto.randomUUID();
+  const bucket = { ...env, FILES: files } as unknown as Env;
+  const manifest = `t/${tid}/log-store/manifest`;
+  const writer = createPureR2LogStore(bucket, tid);
+  const bytes = new Uint8Array(8192).fill(13);
+  await writer.putMany!([{key:'body', value:bytes}, {key:'small', value:Uint8Array.of(7)}]);
+  bytes.fill(0);
+  calls.length = 0;
+  const reads = await Promise.all(Array.from({ length: 8 }, () =>
+    createPureR2LogStore(bucket, tid).getMany!(['body', 'small'])));
+  expect(calls).toEqual(Array(8).fill(manifest));
+  for (const [body, small] of reads) {
+    expect(body?.length).toBe(8192);
+    expect(body?.every(b => b === 13)).toBe(true);
+    expect(small).toEqual(Uint8Array.of(7));
+    body![0] = 77;
+    small![0] = 88;
+  }
+  // Another bucket binding must populate its own cache.
+  calls.length = 0;
+  const cold = createPureR2LogStore({ ...env, FILES: { ...files } } as unknown as Env, tid);
+  expect((await cold.get('body'))?.[0]).toBe(13);
+  expect(calls).toHaveLength(3);
+  await cold.put('body', Uint8Array.of(21));
+  expect(await writer.get('body')).toEqual(Uint8Array.of(21));
+});

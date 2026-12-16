@@ -1,3 +1,4 @@
+import { readLogPull } from '../src/log-edge';
 import { env } from 'cloudflare:workers';
 import { expect, it, vi } from 'vitest';
 import {
@@ -596,4 +597,39 @@ it('signs nothing for a page log its owners anchor, and refuses to be named its 
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
   expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();
   expect((await host.anchorsAfter(logId, 'authority', '')).anchors).toEqual([]);
+});
+
+
+it('concurrent public pulls fill once per exact page link, notice and format', async () => {
+  const base='https://service.test';
+  const page=crypto.randomUUID();
+  let reads=0;
+  const pull=(stamp:string,key='one',accept='',route='pullAfter')=>readLogPull(base,page,key,
+    new URL(base+'/log/'+route+'?a=page&s='+stamp),accept,undefined,async()=>{
+      reads++;
+      await new Promise(resolve=>setTimeout(resolve,15));
+      return new Response(key+stamp+accept,{headers:{'Cache-Control':'public, max-age=30'}});
+    });
+  const copies=await Promise.all(Array.from({length:12},async()=> (await pull('one')).text()));
+  expect(copies).toEqual(Array(12).fill('oneone'));
+  expect(reads).toBe(1);
+  expect(await (await pull('two')).text()).toBe('onetwo');
+  expect(await (await pull('one','two')).text()).toBe('twoone');
+  await pull('one','one','','getContent');
+  await pull('one','one','application/cbor','getContent');
+  expect(reads).toBe(5);
+});
+
+it('a failed or private pull never supplies another reader or leaves a stuck fill',async()=>{
+  const base='https://service.test', page=crypto.randomUUID(), url=new URL(base+'/pullAfter?a=private&s=one');
+  const get=(load:()=>Promise<Response>)=>readLogPull(base,page,'link',url,'',undefined,load);
+  await expect(get(async()=>{throw Error('interrupted');})).rejects.toThrow('interrupted');
+  const responses: Record<string,string>[] = [
+    {'cache-control':'no-store'},
+    {'cache-control':'public, max-age=30','set-cookie':'a=b'},
+  ];
+  for (const headers of responses) {
+    const results=await Promise.all(['a','b'].map(async name=>(await get(async()=>new Response(name,{headers}))).text()));
+    expect(results).toEqual(['a','b']);
+  }
 });
