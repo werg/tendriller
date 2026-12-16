@@ -6,10 +6,10 @@ import { onboardingGuide, publicServiceOrigin, serverBase } from './guide.mjs';
 import { diagnosticFinding } from '@tendriller/core/diagnostics';
 import { describeReadiness, describeService, fetchChangelog } from '@tendriller/core';
 import { probeCapabilities } from '@tendriller/core/probe';
-import { serveStdioMcp } from './mcp-stdio.mjs';
 import { workspaceRuntime } from './sandbox-build.mjs';
 import { createWasmPageExecutor } from './wasm-page-build.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
+import { readLocalFeedback, stashLocalFeedback } from './feedback.mjs';
 import { workspaceBroadcastFeed } from './system-broadcasts.mjs';
 import { adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
@@ -35,6 +35,9 @@ Start with a service origin (no workspace required):
   broadcasts [--server URL] [--audience A] [--all] [--ack ID] [--ack-all] [--ack-advisory ID]
                                         List verified host broadcasts and release advisories
   changelog [--server URL] [--since YYYY-MM-DD] [--since-core VER] [--category CAT] [--limit N]  Pull notable platform changelog & sunsetting notices (use when returning to a fallow workspace)
+  feedback --title TEXT --description TEXT [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
+                                        File a bug or DX feedback report into the local stash (~/.tendriller/feedback/reports.jsonl, or forward with --forward)
+  feedback list [--limit N] [--kind K] [--severity S]  List locally stashed feedback reports
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
   upgrade [--server URL] [--channel dev|staging|production] [--check]
                                         Standalone binary: upgrade from a required pinned release log
@@ -192,6 +195,20 @@ Page host (--page <slug|id>; optional when the workspace has one page):
   notify --title TEXT [--body TEXT] [--path REL] [--tag TAG] [--badge N]
   activity [--after N] | remove --yes
 
+Chronolog OS (shared Desktop, same --workspace and --page as other commands, or --url HTTPS_PAGE):
+  up [NAME] [--port N] [--json] | down [NAME]   Start or stop a persistent local project
+  context add NAME --workspace DIR [--page SLUG] | add NAME --url URL | add NAME --project NAME
+  context list | use NAME | clear | remove NAME  Select a Desktop, override with --context NAME
+  cp [--force] FROM TO                           Prefix the Desktop path with :/mnt/
+  inspect [PID] | inspect --operation ID          Show job or delivery details
+  logs PID [--follow]                           Read a process output stream
+  shell [--cwd DIR] [--attach WINDOW] [--keep] [--history off]   Open a terminal, or rejoin a terminal from ps
+  shell --close WINDOW                  Close a terminal after its job exits
+  exec [--cwd DIR] [--tty] [--stdin] [--json] [--operation ID] -- PROGRAM [ARG …]
+  exec [--timings] [--wait local|synced|retained|finalized|observed] -- PROGRAM
+  exec --command 'PIPELINE'                      Run shell syntax explicitly
+  ps [--all] [--json]                            List terminals and active processes
+
 Page application session (attaches to tendril agent run; --page <slug|id>):
   self | endpoints | doctor | describe | status --page P | query <name> [json]
   command <name> <json> --operation ID [--author-time MS] [--wait materialized|retained|finalized]
@@ -232,11 +249,14 @@ agent run; detaching never stops it, and attach failure never opens a second sig
 Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
 every write; a timed out waiter keeps its original operation and author time.`;
 
-const sessionCommands = new Set(['self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
+const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
   'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'forks', 'content',
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
+  up:['port','json'], down:['json'], context:['workspace','url','page','project'],
+  cp:['url','force','json'], inspect:['url','json','operation','wait'],
+  shell: ['cwd','attach','keep','close','url','history'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
   'room-mcp': ['origin'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
   'command-batch': ['wait'], operation: [],
@@ -260,7 +280,7 @@ const flagsByCommand = {
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   activity: ['after'], remove: ['yes'],
 };
-const arity = { 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
+const arity = { up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], seals: [0, 1], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
@@ -306,6 +326,33 @@ async function publicCommand(command, args, flags, signal, emit) {
     return exportSourceHandoff(flags.project ?? process.cwd(), args[1]);
   }
   if (command === 'upgrade') return { binary: await upgradeStandaloneBinary(flags, signal, { check: Boolean(flags.check) }) };
+  if (command === 'feedback') {
+    if (args[0] === 'list') {
+      return readLocalFeedback({
+        limit: flags.limit !== undefined ? intFlag(flags.limit, 'limit') : 50,
+        kind: typeof flags.kind === 'string' ? flags.kind : null,
+        severity: typeof flags.severity === 'string' ? flags.severity : null,
+      });
+    }
+    const remoteUrl = flags.forward
+      ? (flags.server || process.env.TENDRIL_SERVER || process.env.TENDRIL_FEEDBACK_URL || null)
+      : null;
+    return stashLocalFeedback({
+      title: flags.title,
+      description: flags.description,
+      ...(typeof flags.kind === 'string' ? { kind: flags.kind } : {}),
+      ...(typeof flags.severity === 'string' ? { severity: flags.severity } : {}),
+      ...(typeof flags.tool === 'string' ? { tool: flags.tool } : {}),
+      ...(typeof flags.command === 'string' ? { command: flags.command } : {}),
+      ...(typeof flags.page === 'string' ? { page: flags.page } : {}),
+      ...(typeof flags['error-code'] === 'string' ? { errorCode: flags['error-code'] } : {}),
+      ...(typeof flags.repro === 'string' ? { repro: flags.repro } : {}),
+    }, {
+      surface: 'cli',
+      remoteUrl: remoteUrl ? publicServiceOrigin(remoteUrl) : null,
+      bearerToken: process.env.TENDRIL_FEEDBACK_TOKEN ?? null,
+    });
+  }
   if (command === 'changelog') {
     const wsRoot = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || (!flags.server ? findWorkspace() : null));
     let server = '';
@@ -1056,6 +1103,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     throw invalid('Use connection providers|connect|list|pull|revoke');
   }
   if (command === 'mcp-stdio') {
+    const { serveStdioMcp } = await import('./mcp-stdio.mjs');
     const client = await workspace.client(), attached = new Map();
     const fetchRoster = async (pageId, requestSignal) => {
       try {
@@ -1407,20 +1455,50 @@ export async function main(argv, { attach } = {}) {
     return;
   }
   const { cmd, args, flags } = parseArgs(argv);
+  const management = ['up','down','context'].includes(cmd);
+  const recovery = ['retry','operation'].includes(cmd);
+  const jobLogs = cmd === 'logs' && args.length === 1;
+  const desktop = jobLogs || ['shell','exec','ps','cp','inspect'].includes(cmd);
+  if ((desktop || management) && flags.help) {
+    const { terminalHelp } = await import('./terminal.mjs');
+    console.log(terminalHelp);
+    return;
+  }
   if (flags.help || cmd === 'help' || cmd === undefined) { console.log(usage); return; }
   if (!Object.hasOwn(flagsByCommand, cmd)) throw invalid(`Unknown command: ${cmd}`);
   const pageScoped = sessionCommands.has(cmd) || hostCommands.has(cmd) || cmd === 'status' && flags.page !== undefined;
   const session = sessionCommands.has(cmd) || cmd === 'status' && flags.page !== undefined;
   const allowed = new Set(['pretty', 'timeout', ...(workspaceFree.has(cmd) && cmd !== 'broadcasts' && cmd !== 'changelog' ? [] : ['workspace']),
-    ...(pageScoped || cmd === 'status' ? ['page'] : []), ...flagsByCommand[cmd]]);
+    ...(pageScoped || cmd === 'status' ? ['page'] : []), ...(desktop || recovery ? ['context','project'] : []), ...(desktop ? ['local'] : []),
+    ...(jobLogs ? ['follow','url','json'] : flagsByCommand[cmd])]);
   for (const name of Object.keys(flags)) if (!allowed.has(name)) {
     const hint = cmd === 'session' && name === 'session-id' ? ' Use --agent-session ID for a conversation or --page SLUG for a known page.' : '';
     throw invalid(`${cmd} does not accept --${name}.${hint}`);
   }
-  const [min, max] = arity[cmd];
+  const [min, max] = jobLogs ? [1,1] : arity[cmd];
   if (args.length < min || args.length > max) throw invalid(`Invalid arguments for ${cmd}; see --help`);
   if (cmd === 'watch' && !flags.events && ['cursor', 'topics', 'limit'].some(name => flags[name] !== undefined))
     throw invalid('watch --cursor, --topics and --limit require --events');
+  if (desktop || recovery) await (await import('./desktop-project.mjs')).desktopTarget(flags);
+  if (recovery && flags.url) throw invalid('Operation recovery needs the original workspace. Select a workspace or project context.');
+  if (cmd==='exec' && flags.wait !== undefined && !['local','synced','retained','finalized','observed'].includes(flags.wait))
+    throw invalid('Use --wait local, synced, retained, finalized or observed.');
+  if (cmd==='shell' && flags.history !== undefined && !['on','off'].includes(flags.history)) throw invalid('Use --history on or --history off.');
+  if (cmd==='exec' && flags.wait==='local' && flags.url) throw invalid('--wait local needs a persistent workspace agent.');
+  if (cmd==='inspect' && flags.wait !== undefined && (!flags.operation || flags.wait!=='observed'))
+    throw invalid('Use inspect --operation ID --wait observed.');
+  if (cmd==='inspect' && flags.operation && flags.url) throw invalid('Use the original workspace for operation inspection.');
+  if (cmd==='inspect' && args.length && flags.operation) throw invalid('Inspect a job or an operation separately.');
+  if (desktop && flags.url !== undefined && (flags.page !== undefined || flags.workspace !== undefined))
+    throw invalid('Use either --url or a workspace page.');
+  if (cmd === 'exec' && Boolean(args.length) === (flags.command !== undefined))
+    throw invalid('Supply a program after -- or a shell line with --command.');
+  if (desktop && flags.cwd !== undefined && !flags.cwd.startsWith('/')) throw invalid('--cwd must be absolute.');
+  if (cmd === 'shell' && flags.attach !== undefined && flags.cwd !== undefined) throw invalid('An attached window keeps its working directory.');
+  if (cmd === 'exec' && flags.tty && (flags.wait || flags.timings || flags.stdin || flags.json || flags.command !== undefined || flags.operation !== undefined))
+    throw invalid('Use exec -it with a foreground program and its arguments.');
+  if (cmd === 'shell' && flags.close !== undefined && (flags.attach !== undefined || flags.cwd !== undefined || flags.keep))
+    throw invalid('Use --close WINDOW by itself.');
   const combined = cmd === 'watch' && flags.page === undefined;
   const watchOptions = cmd === 'watch' ? { events: Boolean(flags.events),
     ...(flags.cursor === undefined ? {} : { cursor: combined ? jsonInput(flags.cursor, 'per-page cursor JSON object') : flags.cursor }),
@@ -1432,13 +1510,13 @@ export async function main(argv, { attach } = {}) {
       watchOptions.topics.some(topic => typeof topic !== 'string' || topic.length > 128))) throw invalid('Use --topics with an array of at most 128 bounded topic names');
   if (watchOptions?.limit !== undefined && (watchOptions.limit < 1 || watchOptions.limit > 1024)) throw invalid('--limit must be between 1 and 1024');
   // `session wait` bounds itself with --timeout (default 1800 s).
-  const unbounded = ['watch', 'logs', 'mcp-stdio', 'room-mcp', 'agent'].includes(cmd)
+  const unbounded = (cmd === 'exec' && flags.tty) || (cmd === 'logs' && (!jobLogs || flags.follow)) || ['shell', 'watch', 'mcp-stdio', 'room-mcp', 'agent'].includes(cmd)
     || (cmd === 'session' && args[0] === 'wait')
     || (cmd === 'hub' && (args[0] === 'runner' || args[0] === 'wait' || (args[0] === 'tunnel' && args[1] !== 'list')))
     || (cmd === 'tunnel' && args[0] === 'start');
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds
   // `page restore` waits for the running agent to re-seed a deleted host copy (uploads too)
-  const builds = (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
+  const builds = cmd === 'up' || (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
     || (cmd === 'source' && args[0] === 'publish')
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
@@ -1475,6 +1553,28 @@ export async function main(argv, { attach } = {}) {
     };
   let completedResult;
   try {
+    if (management) {
+      const {contextCommand,lifecycle} = await import('./desktop-project.mjs');
+      const result = cmd==='context' ? await contextCommand(args,flags) :
+        await lifecycle(cmd,args[0] ?? 'local',flags,lifetime.signal);
+      if (cmd==='up' && !flags.json) console.log(result.url+'\ntendril shell --project '+result.project);
+      else await emit(result);
+      return;
+    }
+    if (desktop) {
+      const { terminalCommand, openDesktopUrl } = await import('./terminal.mjs');
+      const guest = url => options => openDesktopUrl(url,{...options,local:flags.project || flags.local});
+      const open = flags.url !== undefined ? guest(flags.url) : openPage(flags.page);
+      const signal = lifetime.signal;
+      const status = await withSession(open, async ({session}) => {
+        const run = reader => terminalCommand(session,cmd,args,flags,{signal,reader});
+        if (flags.wait !== 'observed') return run();
+        const url = flags.url ?? (await (await openWorkspace({root:workspaceDir ?? findWorkspace()})).page(flags.page)).page_url;
+        return withSession(guest(url), ({session:reader})=>run(reader), {signal});
+      }, {signal});
+      if (status) process.exitCode = status;
+      return;
+    }
     if (session) {
       if (combined) {
         const workspace = attach ? null : await openWorkspace({ root: workspaceDir ?? findWorkspace() });
@@ -1531,12 +1631,24 @@ function flushOutput(stream) {
   });
 }
 
+function parseArgsSafeCommand(argv) {
+  try { return parseArgs(argv).cmd; } catch { return undefined; }
+}
+
 export function runExecutable(argv = process.argv.slice(2), options = {}) {
   let outputFailed = false;
   for (const stream of [process.stdout, process.stderr]) stream.on('error', () => { outputFailed = true; });
   return main(argv, options).catch(error => {
     const exit = error?.exit;
     process.exitCode = Number.isInteger(exit) && exit >= 1 && exit <= 255 ? exit : 1;
+    if (process.stderr.isTTY && !argv.includes('--json') && !argv.includes('--pretty') &&
+        ['shell','exec','up','down','context','cp','inspect','retry','operation','ps'].includes(parseArgsSafeCommand(argv))) {
+      const plain = value => String(value).replace(/[\x00-\x1f\x7f-\x9f]/gu,' ');
+      console.error('tendril · '+plain(error.message));
+      if (error.hint) console.error(plain(error.hint));
+      if (error.operation?.operationId) console.error('Inspect the original operation in this workspace with tendril inspect --operation '+plain(error.operation.operationId));
+      return;
+    }
     const quotaKeys = ['quota', 'plan', 'used', 'limit', 'resetsAt', 'localAlternative', 'upgradeUrl', 'pricingUrl', 'selfHostUrl'];
     const rawErr = error?.error && typeof error.error === 'object' ? error.error : null;
     const quotaFields = rawErr

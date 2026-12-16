@@ -10,7 +10,9 @@ import { delimiter, join } from 'node:path';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
-import { discoverLogTools, invokeLogTool } from '@tendriller/core/tool-discovery';
+import { discoverLogTools, execOsSandbox, forkAndTestSandbox, invokeLogTool, notebookSandboxOp, pageFsOp } from '@tendriller/core/tool-discovery';
+import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
+import { stashLocalFeedback } from './feedback.mjs';
 
 const PROTOCOL_VERSION = '2025-11-25';
 
@@ -67,6 +69,113 @@ const TOOL_SPECS = [
         attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
       },
       required: ['page', 'topic'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_os_exec',
+    description: 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Read-only commands stay ephemeral by default (ephemeral: "auto"); writes commit atomically to the shared drive. Pass preview: true for an isolated O(1) dry-run.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        cmd: { type: 'string', minLength: 1 },
+        argv: { type: 'array', items: { type: 'string' } },
+        topic: { type: 'string', minLength: 1, maxLength: 128 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+        cwd: { type: 'string' },
+        stdin: { type: 'string' },
+        preview: { type: 'boolean' },
+        ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
+        attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_fs',
+    description: 'Unified shared-drive filesystem & code-intelligence tool: read, write, optimistic edit (expectedVersion), list, rm, AST symbols, or zero-commit ripgrep search across /mnt.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        op: { type: 'string', enum: ['read', 'write', 'edit', 'list', 'rm', 'symbols', 'search'] },
+        path: { type: 'string', maxLength: 512 },
+        content: { type: 'string' },
+        oldText: { type: 'string' },
+        newText: { type: 'string' },
+        replaceAll: { type: 'boolean' },
+        recursive: { type: 'boolean' },
+        pattern: { type: 'string' },
+        glob: { type: 'string', maxLength: 128 },
+        ignoreCase: { type: 'boolean' },
+        drive: { type: 'string', minLength: 1, maxLength: 64 },
+        topic: { type: 'string', minLength: 1, maxLength: 128 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['page', 'op'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'report_feedback',
+    description: 'Report a bug, DX snag, performance issue, or feature request directly. Stashed locally in ~/.tendriller/feedback/reports.jsonl (and forwarded when configured) for triage and admin dashboard review. Requires no page.',
+    inputSchema: FEEDBACK_TOOL_SCHEMA,
+  },
+  {
+    name: 'page_fork_and_test',
+    description: 'Speculatively apply edits and/or run a shell test command inside an O(1) isolated branch, return the structured VFS diff and test output, and optionally publish on pass (publishOnPass) or save a reviewable proposal under /shared/proposals/ (proposeTitle).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        cmd: { type: 'string' },
+        edits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', minLength: 1, maxLength: 512 },
+              oldText: { type: 'string' },
+              newText: { type: 'string' },
+              replaceAll: { type: 'boolean' },
+              content: { type: 'string' },
+            },
+            required: ['path'],
+            additionalProperties: false,
+          },
+        },
+        topic: { type: 'string', minLength: 1, maxLength: 128 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+        drive: { type: 'string', minLength: 1, maxLength: 64 },
+        publishOnPass: { type: 'boolean' },
+        proposeTitle: { type: 'string', maxLength: 160 },
+        proposalPath: { type: 'string', maxLength: 256 },
+      },
+      required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_notebook',
+    description: 'Inspect, run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        op: { type: 'string', enum: ['status', 'outputs', 'run', 'continue', 'fork'] },
+        pid: { type: 'string', minLength: 1, maxLength: 64 },
+        cell: { type: 'string', minLength: 1, maxLength: 64 },
+        source: { type: 'string' },
+        childPid: { type: 'string', minLength: 1, maxLength: 64 },
+        maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
+        topic: { type: 'string', minLength: 1, maxLength: 64 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+      },
+      required: ['page'],
       additionalProperties: false,
     },
   },
@@ -379,7 +488,7 @@ const TOOL_SPECS = [
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS = new Set([
   'pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin',
-  'system_broadcasts', 'platform_changelog',
+  'system_broadcasts', 'platform_changelog', 'report_feedback',
 ]);
 // Source tools come from the shared contract table (`@tendriller/core/source-tools`), loaded lazily
 // so the standalone CLI has no top-level core import.
@@ -585,6 +694,14 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         if (typeof pages.broadcasts !== 'function') return toolErr('broadcasts_unavailable', 'System broadcasts are not available in this context');
         return toolOk(await pages.broadcasts({ ...args, signal }));
       }
+      if (name === 'report_feedback') {
+        const res = await stashLocalFeedback(args, {
+          surface: 'stdio-mcp',
+          remoteUrl: process.env.TENDRIL_FEEDBACK_URL ?? null,
+          bearerToken: process.env.TENDRIL_FEEDBACK_TOKEN ?? null,
+        });
+        return toolOk({ ok: true, id: res.report.id, stored: res.stored, forwarded: res.forwarded, status: res.report.status });
+      }
       if (name === 'platform_changelog') {
         if (typeof pages.changelog !== 'function') return toolErr('changelog_unavailable', 'Platform changelog is not available in this context');
         return toolOk(await pages.changelog({
@@ -670,6 +787,67 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           preview: args.preview !== false,
           ...(args.ephemeral !== undefined ? { ephemeral: args.ephemeral } : {}),
           ...(args.attest !== undefined ? { attest: args.attest } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_os_exec') {
+        const out = await execOsSandbox(session, {
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          ...(args.cmd !== undefined ? { cmd: args.cmd } : {}),
+          ...(args.argv !== undefined ? { argv: args.argv } : {}),
+          ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+          ...(args.stdin !== undefined ? { stdin: args.stdin } : {}),
+          preview: args.preview === true,
+          ...(args.ephemeral !== undefined ? { ephemeral: args.ephemeral } : {}),
+          ...(args.attest !== undefined ? { attest: args.attest } : {}),
+          ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_fs') {
+        const out = await pageFsOp(session, {
+          op: args.op,
+          ...(args.path !== undefined ? { path: args.path } : {}),
+          ...(args.content !== undefined ? { content: args.content } : {}),
+          ...(args.oldText !== undefined ? { oldText: args.oldText } : {}),
+          ...(args.newText !== undefined ? { newText: args.newText } : {}),
+          replaceAll: args.replaceAll === true,
+          recursive: args.recursive === true,
+          ...(args.pattern !== undefined ? { pattern: args.pattern } : {}),
+          ...(args.glob !== undefined ? { glob: args.glob } : {}),
+          ignoreCase: args.ignoreCase === true,
+          ...(args.drive !== undefined ? { drive: args.drive } : {}),
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_fork_and_test') {
+        const out = await forkAndTestSandbox(session, {
+          ...(args.cmd !== undefined ? { cmd: args.cmd } : {}),
+          ...(args.edits !== undefined ? { edits: args.edits } : {}),
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          ...(args.drive !== undefined ? { drive: args.drive } : {}),
+          publishOnPass: args.publishOnPass === true,
+          ...(args.proposeTitle !== undefined ? { proposeTitle: args.proposeTitle } : {}),
+          ...(args.proposalPath !== undefined ? { proposalPath: args.proposalPath } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_notebook') {
+        const out = await notebookSandboxOp(session, {
+          op: args.op ?? 'status',
+          ...(args.pid !== undefined ? { pid: args.pid } : {}),
+          ...(args.cell !== undefined ? { cell: args.cell } : {}),
+          ...(args.source !== undefined ? { source: args.source } : {}),
+          ...(args.childPid !== undefined ? { childPid: args.childPid } : {}),
+          ...(args.maxQuanta !== undefined ? { maxQuanta: args.maxQuanta } : {}),
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          deviceKey: session.publicKeyHex ?? null,
         });
         return toolOk({ page: args.page, ...out });
       }

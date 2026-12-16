@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  editVfsFile,
+  execOsSandbox,
+  extractCodeSymbols,
+  forkAndTestSandbox,
+  notebookSandboxOp,
+  pageFsOp,
+  searchSandboxCode,
+} from '../../contract/sandbox-tools.mjs';
+import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedback.mjs';
+
+function makeMockSession() {
+  const files = new Map([
+    ['/work/app.js', { text: 'export function add(a, b) {\n  return a + b\n}\nconst answer = add(40, 2)\n', version: 1 }],
+  ]);
+  const procs = {
+    'nb-w1-1': {
+      pid: 'nb-w1-1', status: 'waiting', waitReason: 'stdin', step: 2, incarnation: 1,
+      checkpointRoot: 'cas:sha256-' + 'a'.repeat(64), ownerKey: 'peer-a', lastInput: 'op-1',
+      stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'ready', implementation: 'python', python: '3.13' }) + '\n',
+    },
+  };
+  const b64 = s => Buffer.from(s, 'utf8').toString('base64');
+  const makeTarget = (map, isBranch = false) => ({
+    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs', 'procs'] }] },
+    async query(topic, q) {
+      if (topic === 'os/dev' && q?.query === 'describe') return { format: 'chronolog-tool/v1', topic: 'os/dev' };
+      if (topic === 'os/dev' && q?.query === 'result') return { result: { exitCode: 0, stdout: 'ran-ok\n', stderr: '' } };
+      if (topic === 'procs' && q?.query === 'get') return procs[q.arguments.pid] ?? null;
+      if (topic === 'procs' && q?.query === 'tree') return { procs };
+      if (topic === 'vfs') {
+        if (q.query === 'stat') {
+          const p = q.arguments.path;
+          if (map.has(p)) {
+            const f = map.get(p);
+            return { kind: 'file', size: Buffer.byteLength(f.text), version: f.version, contentHash: String(f.version) + ':' + f.text.length };
+          }
+          if (p === '/' || [...map.keys()].some(k => k.startsWith(p + '/'))) return { kind: 'dir' };
+          return null;
+        }
+        if (q.query === 'readRange') {
+          const f = map.get(q.arguments.path);
+          return f ? { base64: b64(f.text) } : null;
+        }
+        if (q.query === 'readdir') {
+          const dir = q.arguments.path === '/' ? '' : q.arguments.path;
+          const seen = new Set();
+          for (const k of map.keys()) {
+            if (!k.startsWith(dir + '/')) continue;
+            const seg = k.slice(dir.length + 1).split('/')[0];
+            if (seg) seen.add(seg);
+          }
+          return { entries: [...seen].sort() };
+        }
+      }
+      return null;
+    },
+    async simulate({ updates }) {
+      const cmd = updates[0]?.input?.command?.cmd ?? '';
+      if (cmd.startsWith('echo readonly')) {
+        return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { results: [{ result: { exitCode: 0, stdout: 'readonly\n', stderr: '' } }] } } };
+      }
+      return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { driveOutput: { commands: [{}] }, results: [{ result: { exitCode: 0, stdout: 'wrote\n', stderr: '' } }] } } };
+    },
+    async submit({ updates }) {
+      for (const u of updates) {
+        if (u.topic === 'vfs' && u.command === 'writeFile') {
+          const { path, base64, expectedVersion } = u.input.arguments;
+          const cur = map.get(path);
+          if (expectedVersion !== undefined && cur && cur.version !== expectedVersion) {
+            return isBranch ? { accepted: false, outcomes: [{ outcome: 'rejected', reason: 'vfs:version_conflict' }] }
+              : { materialized: async () => ({ outcome: 'rejected', rejectionCode: 'vfs:version_conflict' }) };
+          }
+          map.set(path, { text: Buffer.from(base64, 'base64').toString('utf8'), version: (cur?.version ?? 0) + 1 });
+        } else if (u.topic === 'procs' && u.command === 'deliver') {
+          const { pid, data } = u.input.arguments;
+          const req = JSON.parse(data);
+          const p = procs[pid];
+          p.step += 1;
+          p.stdout += '\x1echronolog-kernel/1 ' + JSON.stringify({
+            type: 'execute_reply', id: req.id, cell: req.cell, status: 'ok', execution_count: 1,
+            outputs: [{ output_type: 'stream', name: 'stdout', text: '42\n' }],
+          }) + '\n';
+        } else if (u.topic === 'procs' && u.command === 'step') {
+          const p = procs[u.input.arguments.pid];
+          p.step += 1;
+          p.status = 'waiting';
+          p.waitReason = 'stdin';
+        } else if (u.topic === 'procs' && u.command === 'fork') {
+          const p = procs[u.input.arguments.pid];
+          procs[u.input.arguments.childPid] = { ...p, pid: u.input.arguments.childPid };
+        }
+      }
+      const cmd = updates[0]?.input?.command?.cmd ?? '';
+      const stdout = cmd.includes('rg ') ? '/mnt/work/app.js:1:export function add(a, b) {\n' : 'branch-ok\n';
+      if (isBranch) {
+        return { accepted: true, outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { results: [{ result: { exitCode: 0, stdout, stderr: '' } }] } } };
+      }
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+    async sync() {},
+    async branch() {
+      const clone = new Map([...map].map(([k, v]) => [k, { ...v }]));
+      return { ...makeTarget(clone, true), async close() {} };
+    },
+  });
+  return { session: makeTarget(files, false), files, procs };
+}
+
+test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and notebookSandboxOp work cleanly', async () => {
+  const { session, files, procs } = makeMockSession();
+
+  // 1. CLI-like OS execution: read-only stays ephemeral
+  const ro = await execOsSandbox(session, { cmd: 'echo readonly' });
+  assert.equal(ro.ok, true);
+  assert.equal(ro.ephemeral, true);
+  assert.equal(ro.stdout, 'readonly\n');
+
+  // 2. Optimistic VFS edit succeeds on unique match and rejects ambiguous/missing
+  const edited = await editVfsFile(session, { path: '/mnt/work/app.js', oldText: 'add(40, 2)', newText: 'add(41, 1)' });
+  assert.equal(edited.ok, true);
+  assert.equal(edited.replacements, 1);
+  assert.match(files.get('/work/app.js').text, /add\(41, 1\)/);
+  await assert.rejects(editVfsFile(session, { path: '/work/app.js', oldText: 'add', newText: 'sum' }), err => err.code === 'edit_ambiguous');
+
+  // 3. Code search (rg) and direct symbol outline
+  const syms = await searchSandboxCode(session, { symbolsPath: '/mnt/work/app.js' });
+  assert.equal(syms.mode, 'symbols');
+  assert.deepEqual(syms.symbols.map(s => [s.kind, s.name, s.line]), [['function', 'add', 1]]);
+  assert.equal(extractCodeSymbols('def foo(x):\n  pass\n', 'x.py')[0].name, 'foo');
+  const found = await searchSandboxCode(session, { pattern: 'add' });
+  assert.equal(found.mode, 'search');
+  assert.equal(found.matches[0].line, 1);
+
+  // 4. O(1) fork_and_test with proposal save (does not mutate live file)
+  const proposed = await forkAndTestSandbox(session, {
+    edits: [{ path: '/work/app.js', oldText: 'add(41, 1)', newText: 'add(99, 1)' }],
+    cmd: 'echo test-pass',
+    proposeTitle: 'Try 100',
+  });
+  assert.equal(proposed.ok, true);
+  assert.equal(proposed.published, false);
+  assert.ok(proposed.proposalPath.startsWith('/shared/proposals/proposal-'));
+  assert.match(files.get('/work/app.js').text, /add\(41, 1\)/, 'live file untouched when proposing');
+
+  // 5. Collaborative notebook ops: status, run, continue yielded, fork, outputs
+  const listed = await notebookSandboxOp(session, { op: 'status' });
+  assert.equal(listed.kernels.length, 1);
+  const ran = await notebookSandboxOp(session, { op: 'run', pid: 'nb-w1-1', cell: 'c1', source: 'print(42)' });
+  assert.equal(ran.reply.outputs[0].text, '42\n');
+  procs['nb-w1-1'].status = 'yielded';
+  const yStatus = await notebookSandboxOp(session, { op: 'status', pid: 'nb-w1-1' });
+  assert.equal(yStatus.canContinue, true);
+  const cont = await notebookSandboxOp(session, { op: 'continue', pid: 'nb-w1-1' });
+  assert.equal(cont.steps, 1);
+  assert.equal(procs['nb-w1-1'].status, 'waiting');
+  const forked = await notebookSandboxOp(session, { op: 'fork', pid: 'nb-w1-1', childPid: 'nb-w1-fork' });
+  assert.equal(forked.kernel.pid, 'nb-w1-fork');
+  const outs = await notebookSandboxOp(session, { op: 'outputs', pid: 'nb-w1-1' });
+  assert.equal(outs.runs.length, 1);
+
+  // 6. Unified page_fs covers read/write/edit/list/symbols/search/rm
+  await pageFsOp(session, { op: 'write', path: '/work/new.js', content: 'export const v = 1\n' });
+  assert.equal((await pageFsOp(session, { op: 'read', path: '/work/new.js' })).content, 'export const v = 1\n');
+  await pageFsOp(session, { op: 'edit', path: '/work/new.js', oldText: '= 1', newText: '= 2' });
+  assert.equal((await pageFsOp(session, { op: 'read', path: '/work/new.js' })).content, 'export const v = 2\n');
+  assert.ok((await pageFsOp(session, { op: 'list', path: '/work' })).entries.includes('new.js'));
+  assert.equal((await pageFsOp(session, { op: 'symbols', path: '/work/app.js' })).symbols[0].name, 'add');
+  assert.equal((await pageFsOp(session, { op: 'search', pattern: 'add' })).matches[0].line, 1);
+});
+
+test('agent and CLI feedback stashes locally as NDJSON and supports optional remote forwarding', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-fb-'));
+  try {
+    const forwardedBodies = [];
+    const saved = await stashLocalFeedback({
+      kind: 'dx',
+      severity: 'high',
+      title: 'MCP page_os_exec timeout on cold start',
+      description: 'First call timed out before image finished warming.',
+      tool: 'page_os_exec',
+      errorCode: 'timeout',
+      repro: 'Run page_os_exec on fresh page',
+      tags: ['mcp', 'cold-start'],
+    }, {
+      surface: 'stdio-mcp',
+      dir,
+      remoteUrl: 'https://example.tendriller.dev',
+      bearerToken: 'tok-test',
+      fetchFn: async (url, init) => {
+        forwardedBodies.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
+        return new Response(JSON.stringify({ ok: true }), { status: 201 });
+      },
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.forwarded, true);
+    assert.match(saved.report.id, /^fb_[a-f0-9]{20}$/);
+    assert.equal(forwardedBodies[0].url, 'https://example.tendriller.dev/api/feedback');
+    assert.equal(forwardedBodies[0].auth, 'Bearer tok-test');
+
+    const listed = readLocalFeedback({ dir, kind: 'dx', severity: 'high' });
+    assert.equal(listed.reports.length, 1);
+    assert.equal(listed.reports[0].id, saved.report.id);
+    assert.equal(listed.reports[0].title, 'MCP page_os_exec timeout on cold start');
+
+    await assert.rejects(
+      stashLocalFeedback({ title: 'x', description: 'too short' }, { dir }),
+      err => err.code === 'invalid_feedback',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

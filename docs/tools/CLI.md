@@ -58,6 +58,8 @@ tendril readiness --server https://YOUR_HOST      # current creation availabilit
 tendril service --server https://YOUR_HOST        # public contract and limits
 tendril broadcasts --server https://YOUR_HOST     # verified ML-DSA-65-signed upgrade & security broadcasts
 tendril changelog --server https://YOUR_HOST [--since YYYY-MM-DD] [--since-core VER]  # notable platform changelog & sunsetting notices (run when returning to a fallow workspace)
+tendril feedback --title "..." --description "..." [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
+tendril feedback list [--limit N] [--kind K] [--severity S]  # list stashed local feedback reports (~/.tendriller/feedback/reports.jsonl)
 tendril probe --server https://YOUR_HOST --check-network
 ```
 
@@ -408,6 +410,99 @@ exits 0; a cleanup or flush failure exits nonzero.
 
 Only one agent program runs per workspace: the attach socket's directory holds an
 exclusive owner fence, and each page device store is exclusive.
+
+## Run a shared Chronolog OS terminal
+
+Use a CLI build that lists `tendril shell --help`. In a workspace connected to a Desktop page, keep `tendril agent run` running in another terminal. Use `tendril page list` to find the slug. The local Desktop demo prints a ready-to-run shell command and already has a running agent. Set `TENDRIL_WORKSPACE` to its printed workspace directory to reuse that connection.
+
+```sh
+tendril --page desktop ps
+tendril --page desktop shell
+tendril --page desktop exec pwd
+tendril --page desktop exec ls -la
+tendril --page desktop exec -it nano notes.txt
+printf '19+23\n' | tendril --page desktop exec -i bc
+tendril --page desktop exec --command 'cat sales.csv | head -n 2'
+tendril --page desktop exec --cwd /mnt --json -- pwd
+```
+
+Omit `--page` for a single-page workspace. A public Desktop can also be opened as a fresh guest with `tendril shell --url "$DESKTOP_URL"`. Use the HTTPS page root with a trusted certificate. Guest access depends on the page grants. Use the workspace route for the self-signed local fixture, a stable identity, or a page requiring an enrolled device.
+
+**Commands and input are shared.** Do not paste credentials. The workspace agent uses the existing terminal binding. A successful command means that the writer has a local outcome. Other replicas can still be catching up.
+
+| Task | Behavior |
+| --- | --- |
+| `exec PROGRAM ARG…` | Runs exact arguments without creating a window. Pass CLI flags before the program. Use `--command` for guest pipes, expansions and redirects. Standard output, standard error and exit status go to the caller. |
+| `exec -i` and `exec -it` | The first sends buffered stdin to one command. The second connects a TTY to a foreground job provided by this OS image. Use `shell` for a command prompt. |
+| `shell` | Starts in `/mnt/shared`, journals lines to a shared window and keeps the working directory. Piped input runs one line at a time. Use Ctrl+D or `exit` at the prompt. |
+| `shell --keep` | Keeps a new window on exit. Ctrl+] during a foreground job leaves it running. |
+| `ps` and `ps --all --json` | Show terminal window IDs and process status. Include ended jobs with `--all`. |
+| `shell --attach WINDOW` | Reopens a window and resumes its active foreground job. The window stays open on exit. Coordinate typing with others. |
+| `shell --close WINDOW` | Closes the selected shared terminal for everyone. Finish a running job first. |
+
+For scripts, `exec --json` returns the operation ID, output and exit code. Choose `--operation ID` before a workspace command if you need to inspect it later. If delivery is uncertain, check `tendril --page desktop operation ID` before using `tendril --page desktop retry ID` on a retained operation. A new ID would be a new write. The default timeout is 30 seconds for ordinary one-shot commands. Use `--timeout SECONDS` for longer work. Interactive sessions have no default deadline.
+
+### Start and reuse a local project
+
+Use the Tendriller development checkout with Node 24, packed dist archives and installed OS images. The standalone client can connect to an existing Desktop. Starting a host needs the checkout and its fixture assets. Local demos allow anonymous writes. Use disposable data.
+
+```sh
+tendril up demo --port 8798
+tendril shell --project demo
+tendril down demo
+tendril up demo
+```
+
+The first start provisions the image and page and can take minutes. The command waits for an authoring agent and an HTTP response, then prints the URL and shell command. Repeat it to reuse a running host. Use `--json` for scripts. Stopping keeps the workspace, URL, port and host data. Use a different port for another simultaneous project. With no name the project is `local`. If provisioning times out, check `~/.local/share/tendriller/desktop/projects/demo/host.log` and repeat `up` to rejoin a live startup. The CLI preserves interrupted workspaces. Set `TENDRIL_DESKTOP_HOME` to relocate project data, contexts and history.
+
+### Switch desktops
+
+```sh
+tendril context add local --project demo
+tendril context add staging --workspace /path/to/staging --page desktop
+tendril context add global --url "$DESKTOP_URL"
+tendril context use local
+tendril context list
+tendril inspect
+tendril ps --context global
+```
+
+Explicit targets win. Otherwise the CLI uses `TENDRIL_CONTEXT`, then `TENDRIL_WORKSPACE`, then the selected context. Use `tendril context clear` to drop the default. Use `tendril context remove staging` to forget an inactive target. URL contexts open a fresh guest each time. Use an enrolled workspace to retain identity and recover operations.
+
+### Measure delivery and recover a command
+
+```sh
+tendril exec --timings --wait local --operation sample-001 -- pwd
+tendril inspect --operation sample-001 --wait observed
+tendril exec --timings --wait observed --timeout 90 --json -- ls -la
+```
+
+Choose a fresh operation ID for each new action. Timings begin after attachment and input buffering. Progress goes to stderr. JSON output includes a delivery record.
+
+| Wait mode | When the command returns |
+| --- | --- |
+| `local` | The persistent writer has a local result. Its agent continues publication. |
+| `synced` (default) | The writer has also completed a sync round. Check publication separately. |
+| `retained` or `finalized` | The corresponding acknowledgement has arrived. |
+| `observed` | A fresh guest on the public page has read the same operation, fact and complete OS result. This measures one independent replica. It cannot tell when a person saw the update. |
+
+A pending operation is still awaiting publication. Unconfirmed means the receipt gives no evidence of retention or finality. For the self-signed loopback fixture use `--local` with observation through an explicit workspace. Managed projects select this automatically.
+
+After an interruption, check `tendril inspect --operation ID` or `tendril operation ID` in the original workspace. If retry is needed, `tendril retry ID` reuses the saved signed operation. Never substitute a new ID for an uncertain write.
+
+### Move files and diagnose jobs
+
+```sh
+tendril cp notes.txt :/mnt/shared/notes.txt
+tendril cp :/mnt/shared/notes.txt downloaded.txt
+tendril ps --all
+tendril inspect PID
+tendril logs -f PID
+```
+
+Replace PID with the job ID from `ps`. Job logs show retained output and follow updates. Without a PID, `logs` follows page activity. Copy transfers one file and reports its SHA-256 digest. Use `--force` to replace an existing destination.
+
+Press Tab at the shell prompt to complete commands and simple paths under `/mnt`. The client remembers up to 300 distinct commands per application. A leading space skips a line in local history. Use `tendril shell --history off` to disable persistence. Shared journals remain visible to the room.
 
 ## Inspect and submit domain work
 

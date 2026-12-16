@@ -25,6 +25,7 @@ import { reportPage } from "./abuse/report";
 import { adminAccount, adminPage, appealPage } from "./abuse/admin";
 import { ADMIN_API_PREFIX, routeAdministration } from "./admin/routes";
 import { checkBroadcastAdminToken, createBroadcast, fleetVersionSummary, getChangelog, listActiveBroadcasts, listAllBroadcastsForAdmin, publicBroadcastKeys, revokeBroadcast, syncReleaseBroadcasts, validAudienceParam } from "./broadcasts";
+import { listFeedbackForAdmin, recordAgentFeedback, updateFeedbackStatusForAdmin } from "./feedback";
 import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
@@ -1020,6 +1021,48 @@ async function api(req: Request, env: Env, url: URL, context?: CacheContext): Pr
         const revoked = await revokeBroadcast(env, actor, id, reason);
         if (!revoked) return errorResponse(404, 'not_found', 'No active broadcast with that id');
         return json({ revoked: true, id }, 200, { 'Cache-Control': 'no-store' });
+      }
+      return errorResponse(405, 'method_not_allowed');
+    }
+    if (path === "/api/feedback" && req.method === "POST") {
+      const session = await serviceSession(req, env).catch(() => null);
+      const tokenAdmin = session ? false : await checkBroadcastAdminToken(req, env);
+      if (!session && !tokenAdmin) return errorResponse(401, 'unauthorized', 'Sign in or pass an authorized token to submit feedback');
+      const body = await readJson(req, 32 * 1024);
+      const saved = await recordAgentFeedback(env, body, {
+        surface: typeof (body as Record<string, unknown>)?.surface === 'string' ? String((body as Record<string, unknown>).surface) : 'api',
+        author: session?.accountId ?? (tokenAdmin ? 'admin_token' : null),
+      });
+      return json({ ok: true, report: saved }, 201, { 'Cache-Control': 'no-store' });
+    }
+    if (path === "/api/admin/feedback" || /^\/api\/admin\/feedback\/[^/]+$/.test(path)) {
+      const tokenAdmin = await checkBroadcastAdminToken(req, env);
+      const sessionAdmin = tokenAdmin ? null : await adminAccount(req, env);
+      if (!tokenAdmin && !sessionAdmin) return errorResponse(404, 'not_found', 'Not found');
+      if (path === "/api/admin/feedback") {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          const limitParam = url.searchParams.get('limit');
+          const limit = limitParam ? Number(limitParam) : 100;
+          const reports = await listFeedbackForAdmin(env, {
+            status: url.searchParams.get('status'),
+            kind: url.searchParams.get('kind'),
+            severity: url.searchParams.get('severity'),
+            limit: Number.isSafeInteger(limit) ? limit : 100,
+          });
+          const response = json({ reports }, 200, { 'Cache-Control': 'no-store' });
+          return req.method === 'HEAD' ? new Response(null, response) : response;
+        }
+        return errorResponse(405, 'method_not_allowed');
+      }
+      const id = path.slice('/api/admin/feedback/'.length);
+      if (req.method === 'PATCH') {
+        const body = await readJson(req, 8192) as Record<string, unknown>;
+        const updated = await updateFeedbackStatusForAdmin(env, id, {
+          status: typeof body.status === 'string' ? body.status : undefined,
+          resolutionNote: typeof body.resolutionNote === 'string' ? body.resolutionNote : null,
+        });
+        if (!updated) return errorResponse(404, 'not_found', 'Unknown feedback id');
+        return json({ ok: true, ...updated }, 200, { 'Cache-Control': 'no-store' });
       }
       return errorResponse(405, 'method_not_allowed');
     }

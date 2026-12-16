@@ -103,6 +103,9 @@ test('a run previews and signs one operation with the same id and time, placed r
   assert.equal(second.kernel.count, 2);
   const last = desk.log.submitted.at(-1);
   const preview = desk.log.simulated.at(-1);
+  assert.equal(desk.log.simulated.length,3);
+  assert.deepEqual(preview.selectProcess,{topic:'procs',pid:second.kernel.pid});
+  assert.equal(last.options.selectProcess,undefined);
   assert.equal(last.options.operationId, preview.operationId, 'the signed run is the previewed run');
   assert.equal(last.options.authorTimeMs, preview.authorTimeMs);
   assert.equal(last.options.attest, true);
@@ -370,4 +373,127 @@ test('the seeded notebook is a valid nbformat 4.5 file whose cells keep their id
   assert.match(sources, /random\.Random\(seed\)/);
   assert.match(sources, /except ImportError/);
   assert.match(sources, /Fork/);
+});
+
+test('status and continue support peer inspection of yielded kernels and cross-owner HTTP waits', async () => {
+  assert.deepEqual(kernelRequest({ op: 'status', pid: 'nb-w1-1' }), { op: 'status', pid: 'nb-w1-1' });
+  assert.deepEqual(kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 }), { op: 'continue', pid: 'nb-w1-1', maxQuanta: 4 });
+  assert.throws(() => kernelRequest({ op: 'status', pid: '../bad' }), error => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'continue', pid: 'nb-w1-1', maxQuanta: 99 }), error => error.code === 'kernel:invalid_request');
+  assert.throws(() => kernelRequest({ op: 'execute', cell: 'c1', source: '1', maxQuanta: 0 }), error => error.code === 'kernel:invalid_request');
+
+  const desk = fakeDesktop();
+  // Support `step` in the fake process tree for cooperative continuation
+  const origSim = desk.deps.simulate;
+  const origSub = desk.deps.submit;
+  const stepApply = updates => {
+    for (const u of updates) {
+      if (u.command === 'step') {
+        const p = desk.procs[u.input.arguments.pid];
+        if (p && p.status === 'yielded') {
+          p.step += 1;
+          p.status = 'waiting';
+          p.waitReason = 'stdin';
+          p.checkpointRoot = root(p.pid, p.step);
+        }
+      }
+    }
+  };
+  desk.deps.simulate = async (mode, sub) => {
+    if (sub.updates.some(u => u.command === 'step')) {
+      const copy = structuredClone(desk.procs);
+      for (const u of sub.updates) {
+        if (u.command === 'step' && copy[u.input.arguments.pid]) {
+          copy[u.input.arguments.pid].step += 1;
+          copy[u.input.arguments.pid].status = 'waiting';
+          copy[u.input.arguments.pid].waitReason = 'stdin';
+          copy[u.input.arguments.pid].checkpointRoot = root(u.input.arguments.pid, copy[u.input.arguments.pid].step);
+        }
+      }
+      return { outcomes: sub.updates.map(() => ({ outcome: 'accepted' })), states: { procs: { procs: copy } } };
+    }
+    return origSim(mode, sub);
+  };
+  desk.deps.submit = async (mode, updates, options) => {
+    if (updates.some(u => u.command === 'step')) {
+      stepApply(updates);
+      desk.log.submitted.push({ mode, updates, options });
+      return;
+    }
+    return origSub(mode, updates, options);
+  };
+
+  const host = notebookKernels(desk.deps);
+  const peerA = host({ id: 'w1' }, 'shared');
+  const first = await peerA({ op: 'execute', cell: 'c1', source: 'x = 1' });
+  const pid = first.kernel.pid;
+  desk.procs[pid].ownerKey = 'device-a';
+
+  // Simulate Peer A's kernel waiting on an HTTP fetch: Peer B sees waitingForOtherOwner = true
+  desk.procs[pid].status = 'waiting';
+  desk.procs[pid].waitReason = 'http:r1';
+  desk.procs[pid].stdout += '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'progress', id: 'r1', event: 'fetch', url: 'https://pypi.org/simple/numpy-2.0.whl' }) + '\n';
+  desk.author = 'device-b';
+  const peerB = host({ id: 'w1' }, 'shared');
+  const httpStatus = await peerB({ op: 'status', pid });
+  assert.equal(httpStatus.state, 'waiting_http');
+  assert.equal(httpStatus.waitingForOtherOwner, true);
+  assert.equal(httpStatus.waiting, 'numpy-2.0.whl');
+
+  // Simulate Peer A's kernel yielded mid-computation: Peer B sees canContinue = true and cooperatively steps it
+  desk.procs[pid].status = 'yielded';
+  desk.procs[pid].waitReason = 'quantum';
+  const yStatus = await peerB({ op: 'status', pid });
+  assert.equal(yStatus.state, 'yielded');
+  assert.equal(yStatus.canContinue, true);
+  const continued = await peerB({ op: 'continue', pid, maxQuanta: 4 });
+  assert.equal(continued.steps, 1);
+  assert.equal(desk.procs[pid].status, 'waiting');
+});
+
+test('provisional signals broadcast in-flight cell execution across peers immediately', async () => {
+  const desk = fakeDesktop();
+  const listeners = new Map();
+  const makeSignals = () => ({
+    available: true,
+    async send({ topic, payload }) {
+      for (const fn of listeners.get(topic) ?? []) fn({ payload });
+    },
+    subscribe({ topics }) {
+      const queue = [];
+      let wake = null;
+      const push = frame => { queue.push(frame); wake?.(); wake = null; };
+      for (const t of topics) {
+        if (!listeners.has(t)) listeners.set(t, new Set());
+        listeners.get(t).add(push);
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          for (;;) {
+            if (queue.length) yield queue.shift();
+            else await new Promise(r => { wake = r; });
+          }
+        },
+      };
+    },
+  });
+  const signals = makeSignals();
+  const peerA = notebookKernels({ ...desk.deps, who: () => 'Ada', signals })({ id: 'w1' }, 'shared');
+  const peerB = notebookKernels({ ...desk.deps, who: () => 'Bo', signals })({ id: 'w1' }, 'shared');
+  const first = await peerA({ op: 'execute', cell: 'c1', source: 'x = 1' });
+  const pid = first.kernel.pid;
+  // Peer B starts watching status (subscribes to provisional signal topic)
+  assert.equal((await peerB({ op: 'status', pid })).running, null);
+  // Pause Peer A mid-execution so Peer B observes live running status via signal
+  let release;
+  const paused = new Promise(r => { release = r; });
+  desk.before = async () => { await paused; };
+  const runningPromise = peerA({ op: 'execute', cell: 'c2', source: 'x = 2', named: first.kernel });
+  await new Promise(r => setTimeout(r, 20));
+  const midStatus = await peerB({ op: 'status', pid });
+  assert.deepEqual({ by: midStatus.running?.by, cell: midStatus.running?.cell }, { by: 'Ada', cell: 'c2' });
+  release();
+  await runningPromise;
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal((await peerB({ op: 'status', pid })).running, null);
 });
