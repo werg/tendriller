@@ -81,14 +81,16 @@ export function resolveWasmOsDir({ callerDir = null } = {}) {
 
 /** Resolve an installed companion artifact or the same file bundled with the kit. */
 function wasmOsArtifact(wasmOsDir, name) {
-  const companion = name.includes('.continuation.') ? 'wasm-os-apps' : 'wasm-os-tools';
+  const companions = name.includes('.continuation.')
+    ? ['wasm-os-apps', 'wasm-os-tools']
+    : ['wasm-os-tools', 'wasm-os-apps'];
   const explicit = process.env.TENDRIL_SANDBOX_WASM_DIR;
   const path = [
     ...(explicit ? [resolve(explicit, name)] : []),
     join(wasmOsDir, 'artifacts', name),
-    join(dirname(wasmOsDir), companion, 'artifacts', name),
+    ...companions.map(companion => join(dirname(wasmOsDir), companion, 'artifacts', name)),
   ].find(existsSync);
-  if (!path) throw new Error(`Missing ${name}. Install @chronolog/${companion} or set TENDRIL_SANDBOX_WASM_DIR.`);
+  if (!path) throw new Error(`Missing ${name}. Install @chronolog/${companions[0]} or set TENDRIL_SANDBOX_WASM_DIR.`);
   return path;
 }
 
