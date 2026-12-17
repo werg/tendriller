@@ -364,6 +364,35 @@ test('a run or process write given an AbortSignal hands it to the preview and th
   assert.equal(seen.at(-1)[1], undefined, 'a run without a signal passes none');
 });
 
+test('os.run forwards AbortSignal to branch.submit and aborts promptly while waiting on branch.submit or materialized()', async () => {
+  const branchSeen = [];
+  const mockBranch = {
+    async query() { return { count: 0 }; },
+    async submit(payload) {
+      branchSeen.push(payload.signal);
+      return new Promise(() => {}); // hangs unless raced against signal
+    },
+    async close() {},
+  };
+  const mockSession = {
+    async readView() { return { async query() { return null; }, release() {} }; },
+    async submit() {
+      return { materialized: () => new Promise(() => {}) }; // hangs unless raced against signal
+    },
+  };
+  const os = createOsBridge(mockSession, { topic: 'os/desktop' });
+  const branchAbort = new AbortController();
+  const branchRun = os.run('sleep 30', { mode: 'ephemeral', branch: mockBranch, signal: branchAbort.signal });
+  setTimeout(() => branchAbort.abort(), 5);
+  await assert.rejects(branchRun, error => error.name === 'AbortError', 'private branch run aborts promptly');
+  assert.equal(branchSeen[0], branchAbort.signal, 'signal is forwarded to branch.submit');
+
+  const commitAbort = new AbortController();
+  const commitRun = os.run('sleep 30', { mode: 'commit', signal: commitAbort.signal });
+  setTimeout(() => commitAbort.abort(), 5);
+  await assert.rejects(commitRun, error => error.name === 'AbortError', 'shared commit run aborts promptly during materialized()');
+});
+
 test('os.job.deliver defaults to attest: true for instant local provisional fold and supports explicit override', async () => {
   const submissions = [];
   const mockSession = {

@@ -685,3 +685,21 @@ test("the offline save waits for an actual SQL request before retaining its Wasm
   net.online=false;
   assert.equal(await (await sw.request(url,"a")).text(),"sql");
 });
+
+test("publication_refresh bypasses stale-while-revalidate when reload navigation has no clientId, and a 404 on a declared asset invalidates the cached release", async () => {
+  const a = release('1'), b = release('2'), net = network(a), sw = await worker(net);
+  await sw.install(); await sw.announce('a', a.publication);
+  net.current = b;
+  // Firefox/Safari top-level reloads can arrive with empty clientId and no replacesClientId.
+  await sw.refresh('a');
+  assert.match(await (await sw.request('', '', true)).text(), /<h1>2<\/h1>/, "publication_refresh still reaches the network without clientId");
+  // Now simulate a pruned release whose uncached script returns 404 from the host.
+  net.current = a; await sw.announce('a', a.publication);
+  net.current = b;
+  const appUrl = absolute('_publications/1/app.js');
+  net.resources.set(appUrl, () => new Response("gone", { status: 404 }));
+  sw.stores.get(cacheName('1')).delete(appUrl);
+  const missing = await sw.request('_publications/1/app.js', 'a');
+  assert.equal(missing.status, 404);
+  assert.match(await (await sw.request('', 'new-tab', true)).text(), /<h1>2<\/h1>/, "a release with a 404 declared asset is no longer served stale");
+});

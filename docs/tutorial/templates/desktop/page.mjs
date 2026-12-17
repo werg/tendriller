@@ -223,10 +223,10 @@ const boot = async () => {
     return localSandboxBranch ??= localProcessBranch(session);
   }
 
-  async function submitLocalProcBatch(updates, { authorTimeMs } = {}) {
+  async function submitLocalProcBatch(updates, { authorTimeMs, signal } = {}) {
     const branch = await ensureLocalSandboxBranch();
     const runBatch = async batch => {
-      const res = await branch.submit({ updates: batch, authorTimeMs });
+      const res = await branch.submit({ updates: batch, authorTimeMs, ...(signal ? { signal } : {}) });
       if (!res.accepted) {
         const reason = procFailureReason(res.outcomes);
         throw Object.assign(new Error(reason), { outcome: 'rejected' });
@@ -806,7 +806,7 @@ const boot = async () => {
       onComplete: async prefix => {
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
-        const candidates = new Set(['ls', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'clear', 'help']);
+        const candidates = new Set(['ls', 'll', 'la', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'clear', 'help']);
         for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
         for (const name of snapshot.jobs ?? []) candidates.add(name);
         try {
@@ -822,175 +822,177 @@ const boot = async () => {
         report(win.isLocal ? `Running ${prog}…` : `Running ${prog} in the shared shell…`);
         const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
         const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
-        const availableJobs = snapshot.jobs ?? [];
-        const effect = classifyEffectCommand
-          ? classifyEffectCommand(cmd, availableJobs)
-          : (() => {
-              const a = foregroundArgv(cmd);
-              const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
-              return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
-            })();
-        if (cmd === 'fg') {
-          const pid = jobPid();
-          if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
-          detached.delete(pid);
-          focusJobPid = pid;
-          return followJob();
-        }
-        if (effect.mode === 'job' && effect.argv) {
-          const program = effect.program || effect.argv[0].split('/').pop();
-          const needsHttp = effect.effects?.includes('http');
-          report(needsHttp
-            ? `Starting ${program} (network approval if needed)…`
-            : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
-          return startJob(effect.argv, raw, beforePrompt);
-        }
-        if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
-          const existing = allWindows().find(w=>w.isLocal===win.isLocal && w.appName===cmd && w.kind==='tui');
-          if (existing) return focusAnyWindow(existing);
-          const launched = await startProcApp(cmd, {kind:'tui', tty:{cols:72,rows:16,raw:true},
-            args:[cmd],forceLocal:win.isLocal,forceShared:!win.isLocal},report);
-          if (!launched) say('Could not start this terminal app.');
-          return;
-        }
-        if (win.isLocal && (cmd === 'cd' || cmd.startsWith('cd '))) {
-          const target = cmd.slice(2).trim() || '/mnt/shared';
-          cwd = normalizeMountPath(cwd, target);
-          term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
-          return;
-        }
-        // Network package fetches (`npm install` / `cargo add`) use the browser bridge into shared CAS VFS
-        // because one-shot shell runs have no HTTP egress; `npm --help`, `npm init`, `npm run`, `npm test`,
-        // `npm ls`, `npm uninstall`, and `npx` run directly inside the native WASI `chronolog-tools` guest.
-        const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
-        if (npmBare) {
-          try {
-            const { installNpmFromManifest } = await loadPkgRegistry();
-            const out = await installNpmFromManifest(os);
-            const text = out.installed.length
-              ? out.installed.map(i => `\x1b[32m+ ${i.name}@${i.version}\x1b[0m (${i.fileCount} files)`).join('\n')
-              : (out.message || 'Up to date.');
-            await live.refresh();
-            term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
-          } catch (err) {
-            term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
-          }
-          return;
-        }
-        const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
-        if (npmMatch) {
-          const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
-          if (specs.length === 0) {
-            term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
-            return;
-          }
-          const { installNpmPackage } = await loadPkgRegistry();
-          const lines = [];
-          let failed = false;
-          for (const spec of specs) {
-            try {
-              const info = await installNpmPackage(os, spec);
-              const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
-              lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
-              lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
-            } catch (err) {
-              failed = true;
-              lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
-            }
-          }
-          await live.refresh();
-          term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
-          return;
-        }
-        const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
-        if (cargoFetch) {
-          try {
-            const { installCargoFromManifest } = await loadPkgRegistry();
-            const out = await installCargoFromManifest(os);
-            const text = out.installed.map(i => `\x1b[32m+ crate ${i.name}@${i.version}\x1b[0m (sha256:${i.sha256.slice(0, 12)} -> ${i.vendorDir})`).join('\n') || 'No [dependencies] in /shared/Cargo.toml.';
-            await live.refresh();
-            term.appendBlock({ command: cmd, text, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
-          } catch (err) {
-            term.appendBlock({ command: cmd, text: `\x1b[31mcargo ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'cargo', promptLabel: beforePrompt });
-          }
-          return;
-        }
-        const cargoAddMatch = /^cargo\s+add\s+(.+)$/u.exec(cmd);
-        if (cargoAddMatch) {
-          const specs = cargoAddMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
-          if (specs.length === 0) {
-            term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
-            return;
-          }
-          const { installCargoCrate } = await loadPkgRegistry();
-          const lines = [];
-          let failed = false;
-          for (const spec of specs) {
-            try {
-              const info = await installCargoCrate(os, spec);
-              const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
-              lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (SHA-256 ${info.sha256.slice(0, 12)} verified -> ${info.vendorDir})`);
-              lines.push('  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)');
-            } catch (err) {
-              failed = true;
-              lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
-            }
-          }
-          await live.refresh();
-          term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
-          return;
-        }
-        // `node` runs /pkg/js; `python`, `python3` and `py` are the image's CPython, which finds what pip
-        // installed in the shared drive's user site (/mnt/shared/.venv) by itself.
-        let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
-        if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-        const extraEnv = { ...buildEnv(cmd) };
-        if (/\b(?:js|node)\b/u.test(cmd)) {
-          const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
-          if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
-        }
-        const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
-        // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
-        const runCwd = cwd, started = performance.now();
-        const noteBuild = res => void compileNote({ line: cmd, cwd: runCwd, ms: performance.now() - started, result: res,
-          readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes(),
-          claims: buildClaims, onBuild: build => desktopTrust.onBuild(build) })
-          .then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
-
         const stop = running = new AbortController();
-        let res;
         try {
-          res = win.isLocal
+          const availableJobs = snapshot.jobs ?? [];
+          const effect = classifyEffectCommand
+            ? classifyEffectCommand(cmd, availableJobs)
+            : (() => {
+                const a = foregroundArgv(cmd);
+                const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
+                return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
+              })();
+          if (cmd === 'fg') {
+            const pid = jobPid();
+            if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
+            detached.delete(pid);
+            focusJobPid = pid;
+            return followJob();
+          }
+          if (effect.mode === 'job' && effect.argv) {
+            const program = effect.program || effect.argv[0].split('/').pop();
+            const needsHttp = effect.effects?.includes('http');
+            report(needsHttp
+              ? `Starting ${program} (network approval if needed)…`
+              : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
+            return await startJob(effect.argv, raw, beforePrompt, { signal: stop.signal });
+          }
+          if (Object.hasOwn(snapshot.wm?.apps ?? {},cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
+            const existing = allWindows().find(w=>w.isLocal===win.isLocal && w.appName===cmd && w.kind==='tui');
+            if (existing) return focusAnyWindow(existing);
+            const launched = await startProcApp(cmd, {kind:'tui', tty:{cols:72,rows:16,raw:true},
+              args:[cmd],forceLocal:win.isLocal,forceShared:!win.isLocal},report);
+            if (!launched) say('Could not start this terminal app.');
+            return;
+          }
+          if (win.isLocal && (cmd === 'cd' || cmd.startsWith('cd '))) {
+            const target = cmd.slice(2).trim() || '/mnt/shared';
+            cwd = normalizeMountPath(cwd, target);
+            term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
+            return;
+          }
+          // Network package fetches (`npm install` / `cargo add`) use the browser bridge into shared CAS VFS
+          // because one-shot shell runs have no HTTP egress; `npm --help`, `npm init`, `npm run`, `npm test`,
+          // `npm ls`, `npm uninstall`, and `npx` run directly inside the native WASI `chronolog-tools` guest.
+          const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
+          if (npmBare) {
+            try {
+              const { installNpmFromManifest } = await loadPkgRegistry();
+              const out = await installNpmFromManifest(os);
+              const text = out.installed.length
+                ? out.installed.map(i => `\x1b[32m+ ${i.name}@${i.version}\x1b[0m (${i.fileCount} files)`).join('\n')
+                : (out.message || 'Up to date.');
+              await live.refresh();
+              term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+            } catch (err) {
+              term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
+            }
+            return;
+          }
+          const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
+          if (npmMatch) {
+            const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            if (specs.length === 0) {
+              term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
+              return;
+            }
+            const { installNpmPackage } = await loadPkgRegistry();
+            const lines = [];
+            let failed = false;
+            for (const spec of specs) {
+              try {
+                const info = await installNpmPackage(os, spec);
+                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
+                lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
+              } catch (err) {
+                failed = true;
+                lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+              }
+            }
+            await live.refresh();
+            term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+            return;
+          }
+          const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
+          if (cargoFetch) {
+            try {
+              const { installCargoFromManifest } = await loadPkgRegistry();
+              const out = await installCargoFromManifest(os);
+              const text = out.installed.map(i => `\x1b[32m+ crate ${i.name}@${i.version}\x1b[0m (sha256:${i.sha256.slice(0, 12)} -> ${i.vendorDir})`).join('\n') || 'No [dependencies] in /shared/Cargo.toml.';
+              await live.refresh();
+              term.appendBlock({ command: cmd, text, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
+            } catch (err) {
+              term.appendBlock({ command: cmd, text: `\x1b[31mcargo ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'cargo', promptLabel: beforePrompt });
+            }
+            return;
+          }
+          const cargoAddMatch = /^cargo\s+add\s+(.+)$/u.exec(cmd);
+          if (cargoAddMatch) {
+            const specs = cargoAddMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            if (specs.length === 0) {
+              term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
+              return;
+            }
+            const { installCargoCrate } = await loadPkgRegistry();
+            const lines = [];
+            let failed = false;
+            for (const spec of specs) {
+              try {
+                const info = await installCargoCrate(os, spec);
+                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (SHA-256 ${info.sha256.slice(0, 12)} verified -> ${info.vendorDir})`);
+                lines.push('  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)');
+              } catch (err) {
+                failed = true;
+                lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+              }
+            }
+            await live.refresh();
+            term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
+            return;
+          }
+          // Common interactive aliases (`ll`, `la`, `node` -> `/pkg/js`); `python`, `python3` and `py`
+          // are the image's CPython, which finds what pip installed in `/mnt/shared/.venv` by itself.
+          let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
+          if (/^ll(?:\s|$)/u.test(execCmd)) execCmd = `ls -la${execCmd.slice(2)}`;
+          else if (/^la(?:\s|$)/u.test(execCmd)) execCmd = `ls -a${execCmd.slice(2)}`;
+          else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
+          const extraEnv = { ...buildEnv(cmd) };
+          if (/\b(?:js|node)\b/u.test(cmd)) {
+            const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
+            if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
+          }
+          stop.signal.throwIfAborted();
+          const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
+          // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
+          const runCwd = cwd, started = performance.now();
+          const noteBuild = res => void compileNote({ line: cmd, cwd: runCwd, ms: performance.now() - started, result: res,
+            readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes(),
+            claims: buildClaims, onBuild: build => desktopTrust.onBuild(build) })
+            .then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
+
+          const res = win.isLocal
             ? await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch, signal: stop.signal })
             : await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal });
+          if (win.isLocal) {
+            if (res.cwd) cwd = res.cwd;
+            term.appendBlock({
+              command: cmd,
+              text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
+              error: !res.ok,
+              meta: 'private',
+              promptLabel: beforePrompt,
+            });
+            noteBuild(res);
+            return;
+          }
+          if (res.cwd) cwd = res.cwd;
+
+          term.appendBlock({
+            command: cmd,
+            text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
+            error: !res.ok,
+            meta: res.accepted ? 'shared' : 'refused',
+            promptLabel: beforePrompt,
+          });
+          noteBuild(res);
         } catch (error) {
           if (!stop.signal.aborted) throw error;
           return say('^C Stopped. Nothing was recorded.');
         } finally {
           if (running === stop) running = null;
         }
-        if (win.isLocal) {
-          if (res.cwd) cwd = res.cwd;
-          term.appendBlock({
-            command: cmd,
-            text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
-            error: !res.ok,
-            meta: 'private',
-            promptLabel: beforePrompt,
-          });
-          noteBuild(res);
-          return;
-        }
-        if (res.cwd) cwd = res.cwd;
-
-        term.appendBlock({
-          command: cmd,
-          text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
-          error: !res.ok,
-          meta: res.accepted ? 'shared' : 'refused',
-          promptLabel: beforePrompt,
-        });
-        noteBuild(res);
       }),
     });
     registerTerminal(term); // the touch key bar (key-bar.mjs)
@@ -1108,7 +1110,7 @@ const boot = async () => {
     }
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
-    async function startJob(argv, raw, promptLabel) {
+    async function startJob(argv, raw, promptLabel, { signal } = {}) {
       const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
@@ -1117,7 +1119,7 @@ const boot = async () => {
       focusJobPid = pid;
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
-        try { await submitLocalProcBatch(terminalJobUpdates(job)); }
+        try { await submitLocalProcBatch(terminalJobUpdates(job), { signal }); }
         catch (error) {
           if (error?.outcome === 'rejected') throw jobFailure(error.message);
           throw error;
@@ -1129,8 +1131,9 @@ const boot = async () => {
         syncWindows();
       } else {
         const permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
+        signal?.throwIfAborted();
         const updates = terminalJobUpdates({...job,permissions,win});
-        const op = await session.submit({domain:'os',operationId:`job.${win.id}.${pid}`,attest:true,updates});
+        const op = await session.submit({domain:'os',operationId:`job.${win.id}.${pid}`,attest:true,updates,...(signal ? { signal } : {})});
         const done = await op.materialized();
         if (done.outcome !== 'accepted') throw jobFailure(done.rejectionCode ?? 'The program could not start.');
         jobPidHere = pid;
