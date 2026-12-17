@@ -208,7 +208,7 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   };
 }
 
-export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, visible = true }) {
+export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, visible = true, visibility = null }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
   const root = document.createElement('section');
@@ -831,7 +831,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         // A small picture of the view as this player sees it, signed with the snapshot write; a
         // visitor's window summary shows it before running anything (previews.mjs). Never state.
         const preview = canvas.hidden ? null : await previewAttachment(canvas).catch(() => null);
-        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(), preview,
+        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(), preview, visibility,
           wm: { command: 'simSnapshot', arguments: { id: current.id, tick, state: state.digest,
             point: { file, size: packed.blob.size, length: state.bytes.length, digest: packed.digest, gzip: packed.gzip } } } });
         await op.materialized();
@@ -846,7 +846,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         const text = tapeText(sim.base, sim.tail.slice(0, count));
         const bytes = new TextEncoder().encode(text);
         const file = 'tape-' + crypto.randomUUID();
-        const op = await writeChunked({ os, session, operationId: 'sim.tape.' + file, file, blob: new Blob([bytes]), closed: () => !valid(),
+        const op = await writeChunked({ os, session, operationId: 'sim.tape.' + file, file, blob: new Blob([bytes]), closed: () => !valid(), visibility,
           wm: { command: 'simTape', arguments: { id: current.id, from: sim.base, to: sim.base + count,
             point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();

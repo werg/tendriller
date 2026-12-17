@@ -128,6 +128,7 @@ export function sharedGui({
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
           route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview: pictures ? preview : null,
+          visibility: pictures ? 'public' : 'private',
           onSettled: held ? final => void marked.then(copy => settledHeld(copy, final)) : null,
         });
         // The copy names the shared save once the session folds it, until that save settles
@@ -325,6 +326,7 @@ export function sharedGui({
             fork,
             adopt: recording => launch(app, null, null, { recording }),
             visible: shown,
+            visibility: pictures ? 'public' : 'private',
           });
           controller = simulation;
         } else simulation.update(latest);

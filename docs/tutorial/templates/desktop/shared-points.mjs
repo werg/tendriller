@@ -12,7 +12,8 @@ export function record(w) {
   };
 }
 
-function contentVisibility(session) {
+function contentVisibility(session, explicit = null) {
+  if (explicit === 'public' || explicit === 'private') return explicit;
   const domains = session?.genesis?.domains;
   if (Array.isArray(domains) && domains.length > 0) {
     const target = domains.find(d => d.domain === 'os' || d.topics?.includes?.('wm'))
@@ -20,17 +21,19 @@ function contentVisibility(session) {
     if (target?.privacy?.content === 'public') return 'public';
     if (target?.privacy?.content) return 'private';
   }
-  return session?.genesis?.privateLog === false ? 'public' : 'private';
+  if (session?.genesis?.privateLog === false) return 'public';
+  if (session?.genesis?.privateLog === true) return 'private';
+  return globalThis.__TENDRIL__?.privateLog === true ? 'private' : 'public';
 }
 
 /** Store immutable checkpoint/tape bytes in Chronolog CAS (`session.content`) instead of chunked VFS log facts. */
-export async function putContentBlob(session, blobOrBytes) {
+export async function putContentBlob(session, blobOrBytes, visibility = null) {
   const bytes = blobOrBytes instanceof Uint8Array
     ? blobOrBytes
     : new Uint8Array(await blobOrBytes.arrayBuffer());
-  const visibility = contentVisibility(session);
+  const resolvedVisibility = contentVisibility(session, visibility);
   const ref = await session.content.put(bytes, {
-    visibility,
+    visibility: resolvedVisibility,
     deduplicate: true,
     mediaType: 'application/octet-stream',
   });
@@ -98,10 +101,10 @@ export async function readPoint(os, build, branch, point, session = null) {
  * only for synthetic sessions without a content store.
  * Resolves to the materialized operation.
  */
-export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false, preview = null }) {
+export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false, preview = null, visibility = null }) {
   const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(preview && { preview: { ...preview, topic: 'wm' } })});
   if (typeof session?.content?.put === 'function') {
-    const ref = await putContentBlob(session, blob);
+    const ref = await putContentBlob(session, blob, visibility);
     if (closed()) throw Error('Window closed.');
     const wmWithRef = wm?.arguments?.point && typeof wm.arguments.point === 'object'
       ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref } } }
@@ -166,6 +169,7 @@ export async function writePoint({
   packed,
   onSettled = null,
   preview = null,
+  visibility = null,
 }) {
   const { blob, digest, gzip } = packed ?? await encode(bytes);
   if (branch.entries.at(-1)?.digest === digest) return null;
@@ -186,7 +190,7 @@ export async function writePoint({
     })
   );
   if (JSON.stringify(point).length > 4096) point.action = { summary: label, verdict: 'saved' };
-  const op = await writeChunked({ os, session, operationId:'gui.' + id, file:id, blob, closed, preview, wm:{
+  const op = await writeChunked({ os, session, operationId:'gui.' + id, file:id, blob, closed, preview, visibility, wm:{
     command: 'saveGui',
     arguments: {
       id: win.id,
