@@ -225,9 +225,20 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  // Ship desktop template code & core metadata in @tendriller/kit without embedding the bundled
-  // game payloads (puzzles, NetHack, Freedoom; kept in docs/tutorial/templates/desktop/ in the checkout).
-  const DESKTOP_KIT_ASSETS = new Set(['template.json', 'fifteen.json', 'chronolog-icon.png']);
+  // Ship desktop template code, visual assets & core metadata in @tendriller/kit without embedding
+  // the multi-megabyte game payloads (puzzles, NetHack, Freedoom; kept in docs/tutorial/templates/desktop/ in the checkout).
+  const DESKTOP_KIT_ASSETS = new Set([
+    'template.json',
+    'fifteen.json',
+    'chronolog-icon.png',
+    'chronolog-os.webp',
+    'wallpaper-light.webp',
+    'wallpaper-dark.webp',
+    'life.json',
+    'life-engine.json',
+    'notebook.json',
+    'os-image.json',
+  ]);
   for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop')).filter(f => /\.(mjs|html)$/u.test(f) || DESKTOP_KIT_ASSETS.has(f)).sort()) {
     const destination = join(kit, 'templates/desktop', file);
     mkdirSync(dirname(destination), { recursive: true });
