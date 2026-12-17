@@ -129,6 +129,8 @@ function sessionChunks(outputs, entry, defer) {
 }
 /** WASM of a heavy builtin the Worker loads only when a program needs it (never compiled at start). */
 const LAZY_BUILTIN_WASM = Object.freeze({ 'chronolog:sqlite': /(?:^|\/)sqlite-cas-[^/]*\.wasm$/u });
+/** WASM loaded strictly on explicit user action (e.g. proof verification), never preloaded at boot. */
+const ON_DEMAND_WASM = /(?:^|\/)sequence-verifier-[^/]*\.wasm$/u;
 
 /**
  * The Worker's static module graph from `entry`: its modules, the WASM it compiles at start
@@ -147,7 +149,7 @@ function staticGraph(outputs, entry, eager) {
       else if (item.kind === 'file-loader' && item.path.endsWith('.wasm')) {
         const file = outPath(item.path), lazy = Object.keys(LAZY_BUILTIN_WASM).find(name => LAZY_BUILTIN_WASM[name].test(file));
         if (lazy) builtins[lazy] = file;
-        else wasm.add(file);
+        else if (!ON_DEMAND_WASM.test(file)) wasm.add(file);
       }
     }
   }
