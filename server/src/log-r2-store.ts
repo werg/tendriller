@@ -10,12 +10,12 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 type Value = { data: string } | { object: string; size: number };
 type Leaf = [string, Value][];
 type Garbage = { name: string; key?: string };
-// Pack small records together without increasing the old worst-case leaf payload
-// (96 base64 strings of 384 raw bytes each). Existing leaves use the same format.
-const INLINE_BYTES = 4096;
+// Pack small records together, including 4 KiB WASI RAM pages with CBOR/CAS framing
+// (~4.2 KiB), so sparse process checkpoints stage into one index pack instead of dozens of R2 puts.
+export const INLINE_BYTES = 4608;
 const LEAF_PAYLOAD = 48 * 1024;
-const STAGE_WRITE_PARALLEL = 16;
-const PAGE_READ_PARALLEL = 16;
+export const STAGE_WRITE_PARALLEL = 6;
+export const PAGE_READ_PARALLEL = 6;
 const READER_GRACE_MS = 10 * 60_000;
 // A sparse CAS upload can touch hundreds of disjoint ranges. Keep small
 // ordered leaves for scans, but stage many of them in one immutable R2 put.

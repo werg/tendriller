@@ -117,6 +117,23 @@ describe('a content answer from the shared store', () => {
     expect(await readSharedNodes(slow.env, asked.map(n => n.hash), T0)).toEqual(asked.map(n => n.bytes));
     expect(slow.indexReads()).toBe(3);
     expect(slow.mostAtOnce()).toBe(3);
+
+    // Subsequent cold isolates hydrate from the single compressed snapshot without reading per-root indexes,
+    // and automatically detect when a new root completes (its root ETag changes the snapshot stamp).
+    clearSharedContentCaches();
+    const cached = slowIndexes(0);
+    expect(await readSharedNodes(cached.env, asked.map(n => n.hash), T0)).toEqual(asked.map(n => n.bytes));
+    expect(cached.indexReads()).toBe(0);
+
+    const extraLeaf = node(random(2048));
+    const extraRoot = node(new TextEncoder().encode('image extra'), [extraLeaf]);
+    await fill(extraRoot, [extraLeaf]);
+    clearSharedContentCaches();
+    expect(await readSharedNodes(env, [asked[0]!.hash, extraLeaf.hash], T0)).toEqual([asked[0]!.bytes, extraLeaf.bytes]);
+    clearSharedContentCaches();
+    const afterUpdate = slowIndexes(0);
+    expect(await readSharedNodes(afterUpdate.env, [asked[0]!.hash, extraLeaf.hash], T0)).toEqual([asked[0]!.bytes, extraLeaf.bytes]);
+    expect(afterUpdate.indexReads()).toBe(0);
   });
 
   it('reads a pack in runs: across a gap of at most SHARED_RANGE_GAP_BYTES, at most SHARED_RANGE_MAX_BYTES a read; a node it lacks is null', async () => {

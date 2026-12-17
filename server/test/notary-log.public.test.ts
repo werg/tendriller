@@ -1,4 +1,4 @@
-import { transact, lastNotaryKey, notaryLogBytes, sweepNotaryGarbage } from '../src/log-r2-store';
+import { INLINE_BYTES, PAGE_READ_PARALLEL, STAGE_WRITE_PARALLEL, transact, lastNotaryKey, notaryLogBytes, sweepNotaryGarbage } from '../src/log-r2-store';
 import { readLogPull } from '../src/log-edge';
 import { env } from 'cloudflare:workers';
 import { expect, it, vi } from 'vitest';
@@ -196,9 +196,9 @@ it('stages immutable R2 writes concurrently and drains them before publishing or
     };
   } });
   const write = createPureR2LogStore({ ...env, FILES: files } as Env, tid);
-  const entries = Array.from({ length: 10 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(4097).fill(n) }));
+  const entries = Array.from({ length: 10 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(INLINE_BYTES + 1).fill(n) }));
   await expect(write.putMany!(entries)).rejects.toThrow('injected immutable write failure');
-  expect(peak).toBe(4);
+  expect(peak).toBe(STAGE_WRITE_PARALLEL);
   expect((await env.FILES.list({ prefix: `t/${tid}/` })).objects).toEqual([]);
 
   fail = false;
@@ -666,7 +666,7 @@ it('stops a cold prefix scan at the consumed leaf and merges staged changes in r
 
 it('loads a bounded page of external records concurrently in key order and drains a failed read', async () => {
   const tid = 'bounded-body-reads';
-  const entries = Array.from({ length: 8 }, (_, i) => ({ key: 'row/' + i, value: new Uint8Array(4097).fill(i) }));
+  const entries = Array.from({ length: 8 }, (_, i) => ({ key: 'row/' + i, value: new Uint8Array(INLINE_BYTES + 1).fill(i) }));
   await createPureR2LogStore(env, tid).putMany!(entries);
   async function scan(fail: boolean) {
     let count = 0, active = 0, peak = 0;
@@ -690,7 +690,7 @@ it('loads a bounded page of external records concurrently in key order and drain
       for await (const row of store.iteratePrefix!('row/', { after: 'row/0', limit: 5 })) rows.push(row);
       expect(rows).toEqual(entries.slice(1, 6));
       expect(count).toBe(5);
-      expect(peak).toBe(4);
+      expect(peak).toBe(Math.min(5, PAGE_READ_PARALLEL));
     } finally { expect(active).toBe(0); }
   }
   await expect(scan(true)).rejects.toThrow('body read interrupted');
@@ -785,4 +785,19 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
   expect(await reader.keys!('jobs/')).toEqual(keys);
   expect(await reader.getMany!(keys)).toEqual(keys.map(k=>known.get(k)));
   expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));
+});
+
+it('packs framed 4 KiB WASI RAM pages inline into index packs instead of per-page R2 objects', async () => {
+  const tid = 'packed-4k-ram-pages';
+  const cas = createPureR2LogStore(env, tid, 'casStore');
+  const pages = Array.from({ length: 32 }, (_, i) => ({
+    key: 'pub/' + String(i).padStart(4, '0'),
+    value: new Uint8Array(4220).fill(i + 1),
+  }));
+  await cas.putMany!(pages);
+  const separateBodies = (await env.FILES.list({ prefix: `t/${tid}/log-cas/` })).objects;
+  const indexPacks = (await env.FILES.list({ prefix: `t/${tid}/log-store/index/` })).objects;
+  expect(separateBodies).toHaveLength(0);
+  expect(indexPacks.length).toBeLessThanOrEqual(2);
+  expect(await cas.getMany!(pages.map(p => p.key))).toEqual(pages.map(p => p.value));
 });

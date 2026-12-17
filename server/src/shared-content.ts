@@ -38,6 +38,7 @@ const ROOTS = 'shared/roots/v3/';
 const PACKS = 'shared/packs/v3/';
 const BATCHES = 'shared/batches/v3/';
 const INDEX = 'shared/index/v3/';
+const SNAPSHOT = 'shared/snapshot/v1';
 const REFS = 'shared/refs/v1/';
 
 /** Days a root no page references and no reader asks for stays after its release stops listing it. */
@@ -130,9 +131,26 @@ const servedCache = new Map<string, string>();
 /** `<root>/<tid>` references this isolate wrote: each is written once. */
 const referencedCache = new Set<string>();
 
+interface SharedSnapshot {
+  readonly v: 2;
+  readonly stamp: string;
+  readonly rootEtags: Readonly<Record<string, string>>;
+  readonly roots: readonly SharedRootRecord[];
+  readonly packs: readonly string[];
+  /** [hash, packIndex, offset, length, rootIndices] */
+  readonly nodes: readonly (readonly [string, number, number, number, readonly number[]])[];
+}
+interface HydratedSnapshot {
+  readonly stamp: string;
+  readonly byHash: Map<string, readonly { readonly record: SharedRootRecord; readonly entry: Entry }[]>;
+  at: number;
+}
+let snapshotCache: HydratedSnapshot | null = null;
+let rootsLoading: Promise<void> | null = null;
+
 /** Tests: forget what this isolate cached. */
 export function clearSharedContentCaches(): void {
-  rootCache.clear(); mapCache.clear(); servedCache.clear(); rootListCache = null;
+  rootCache.clear(); mapCache.clear(); servedCache.clear(); rootListCache = null; snapshotCache = null; rootsLoading = null;
 }
 
 async function readJson<T>(env: Env, key: string): Promise<T | null> {
@@ -140,15 +158,36 @@ async function readJson<T>(env: Env, key: string): Promise<T | null> {
   return object === null ? null : await object.json<T>();
 }
 
-async function listKeys(env: Env, prefix: string): Promise<string[]> {
-  const keys: string[] = [];
+async function readGzipJson<T>(env: Env, key: string): Promise<T | null> {
+  const object = await env.FILES.get(key);
+  if (object === null) return null;
+  try {
+    const text = await new Response(object.body.pipeThrough(new DecompressionStream('gzip'))).text();
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function writeGzipJson(env: Env, key: string, value: unknown): Promise<void> {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const compressed = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  await env.FILES.put(key, compressed);
+}
+
+async function listObjects(env: Env, prefix: string): Promise<{ readonly key: string; readonly etag: string }[]> {
+  const out: { readonly key: string; readonly etag: string }[] = [];
   let cursor: string | undefined;
   do {
     const page = await env.FILES.list({ prefix, cursor });
-    for (const object of page.objects) keys.push(object.key);
+    for (const object of page.objects) out.push({ key: object.key, etag: object.etag });
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
-  return keys;
+  return out;
+}
+
+async function listKeys(env: Env, prefix: string): Promise<string[]> {
+  return (await listObjects(env, prefix)).map(object => object.key);
 }
 
 async function deleteKeys(env: Env, keys: readonly string[]): Promise<void> {
@@ -164,9 +203,11 @@ export async function sharedRoot(env: Env, root: string, now = Date.now()): Prom
 }
 
 async function writeRoot(env: Env, record: SharedRootRecord, now: number): Promise<void> {
+  const prev = rootCache.get(record.root)?.record ?? null;
   await env.FILES.put(ROOTS + record.root, JSON.stringify(record));
   rootCache.set(record.root, { record, at: now });
   if (rootListCache !== null && !rootListCache.roots.includes(record.root)) rootListCache = { ...rootListCache, roots: [...rootListCache.roots, record.root] };
+  if (prev === null || prev.state !== record.state || prev.kind !== record.kind) snapshotCache = null;
 }
 
 /** The roots this host has records for. */
@@ -209,46 +250,207 @@ export const SHARED_ROOT_LOAD_PARALLEL = 32;
 /** A root's record and node map being read (`loadRoots`): one read for every caller meanwhile. */
 const rootLoads = new Map<string, Promise<void>>();
 
+function buildSnapshot(stamp: string, rootEtags: Readonly<Record<string, string>>, records: readonly SharedRootRecord[]): SharedSnapshot {
+  const packIds = new Map<string, number>();
+  const packs: string[] = [];
+  const byHash = new Map<string, { packIdx: number; offset: number; length: number; rootIndices: number[] }>();
+  records.forEach((record, rootIdx) => {
+    const map = mapCache.get(record.root);
+    if (map === undefined) return;
+    for (const entry of map.entries.values()) {
+      const [hash, pack, offset, length] = entry;
+      const existing = byHash.get(hash);
+      if (existing !== undefined) {
+        existing.rootIndices.push(rootIdx);
+        continue;
+      }
+      let packIdx = packIds.get(pack);
+      if (packIdx === undefined) {
+        packIdx = packs.length;
+        packIds.set(pack, packIdx);
+        packs.push(pack);
+      }
+      byHash.set(hash, { packIdx, offset, length, rootIndices: [rootIdx] });
+    }
+  });
+  const nodes: (readonly [string, number, number, number, readonly number[]])[] = [];
+  for (const [hash, item] of byHash) nodes.push([hash, item.packIdx, item.offset, item.length, item.rootIndices]);
+  return { v: 2, stamp, rootEtags, roots: records, packs, nodes };
+}
+
+function patchSnapshot(
+  prev: SharedSnapshot,
+  stamp: string,
+  rootEtags: Readonly<Record<string, string>>,
+  records: readonly SharedRootRecord[],
+  addedRoots: ReadonlySet<string>,
+): SharedSnapshot {
+  const newRootIdxById = new Map<string, number>();
+  records.forEach((record, idx) => newRootIdxById.set(record.root, idx));
+  const prevIdxRemap = prev.roots.map(record => newRootIdxById.get(record.root) ?? -1);
+  const packIds = new Map<string, number>();
+  const packs: string[] = [];
+  const internPack = (pack: string): number => {
+    let id = packIds.get(pack);
+    if (id === undefined) { id = packs.length; packIds.set(pack, id); packs.push(pack); }
+    return id;
+  };
+  const byHash = new Map<string, { packIdx: number; offset: number; length: number; rootIndices: number[] }>();
+  for (const [hash, oldPackIdx, offset, length, oldRootIndices] of prev.nodes) {
+    const kept: number[] = [];
+    for (const oldIdx of oldRootIndices) {
+      const nextIdx = prevIdxRemap[oldIdx] ?? -1;
+      if (nextIdx >= 0) kept.push(nextIdx);
+    }
+    if (kept.length === 0) continue;
+    byHash.set(hash, { packIdx: internPack(prev.packs[oldPackIdx]!), offset, length, rootIndices: kept });
+  }
+  for (const root of addedRoots) {
+    const rootIdx = newRootIdxById.get(root);
+    const map = mapCache.get(root);
+    if (rootIdx === undefined || map === undefined) continue;
+    for (const entry of map.entries.values()) {
+      const [hash, pack, offset, length] = entry;
+      const existing = byHash.get(hash);
+      if (existing !== undefined) {
+        if (!existing.rootIndices.includes(rootIdx)) existing.rootIndices.push(rootIdx);
+        continue;
+      }
+      byHash.set(hash, { packIdx: internPack(pack), offset, length, rootIndices: [rootIdx] });
+    }
+  }
+  const nodes: (readonly [string, number, number, number, readonly number[]])[] = [];
+  for (const [hash, item] of byHash) nodes.push([hash, item.packIdx, item.offset, item.length, item.rootIndices]);
+  return { v: 2, stamp, rootEtags, roots: records, packs, nodes };
+}
+
+function hydrateSnapshot(snap: SharedSnapshot, now: number): HydratedSnapshot {
+  for (const record of snap.roots) rootCache.set(record.root, { record, at: now });
+  const byHash = new Map<string, readonly { readonly record: SharedRootRecord; readonly entry: Entry }[]>();
+  for (const [hash, packIdx, offset, length, rootIndices] of snap.nodes) {
+    const entry: Entry = [hash, snap.packs[packIdx]!, offset, length, []];
+    byHash.set(hash, rootIndices.map(i => ({ record: snap.roots[i]!, entry })));
+  }
+  return { stamp: snap.stamp, byHash, at: now };
+}
+
 /**
  * Read the record and node map of every root this host has into this isolate,
  * SHARED_ROOT_LOAD_PARALLEL roots at once, so a cold isolate serving nodes of several roots reads
- * their indexes side by side rather than one after another. A warm isolate reads nothing.
+ * their indexes side by side rather than one after another. Once all live roots are complete, a
+ * compressed snapshot stamped by the root ETags lets future cold isolates hydrate in one R2 list
+ * and one R2 get (and incrementally patch only changed roots on updates). A warm isolate reads nothing.
  */
 async function loadRoots(env: Env, now: number): Promise<void> {
-  const roots = await rootList(env, now);
-  const toLoad = roots.filter(root => {
-    const hit = rootCache.get(root);
-    const freshRecord = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS;
-    if (freshRecord && (hit.record === null || hit.record.state === 'collecting')) return false;
-    const map = mapCache.get(root);
-    if (freshRecord && map?.complete) return false;
-    return true;
-  });
-  for (let at = 0; at < toLoad.length; at += SHARED_ROOT_LOAD_PARALLEL) {
-    await Promise.all(toLoad.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(root => {
-      let load = rootLoads.get(root);
-      if (load === undefined) {
-        load = (async () => {
-          const mapHit = mapCache.get(root);
-          if (mapHit?.complete) {
-            await sharedRoot(env, root, now);
-            return;
+  if (snapshotCache !== null && now >= snapshotCache.at && now - snapshotCache.at < ROOT_TTL_MS) return;
+  if (rootsLoading !== null) return rootsLoading;
+  rootsLoading = (async () => {
+    const objects = await listObjects(env, ROOTS);
+    const roots = objects.map(o => nameOf(o.key));
+    rootListCache = { roots, at: now };
+    if (roots.length === 0) { snapshotCache = null; return; }
+    const currentEtags: Record<string, string> = {};
+    for (const o of objects) currentEtags[nameOf(o.key)] = o.etag;
+    const stamp = await sha256Hex(objects.map(o => `${nameOf(o.key)}:${o.etag}`).sort().join('\n'));
+    if (snapshotCache !== null && snapshotCache.stamp === stamp) {
+      snapshotCache.at = now;
+      return;
+    }
+    const snap = await readGzipJson<SharedSnapshot>(env, SNAPSHOT);
+    if (snap !== null && snap.v === 2 && snap.stamp === stamp) {
+      snapshotCache = hydrateSnapshot(snap, now);
+      return;
+    }
+    if (snap !== null && snap.v === 2) {
+      // Incrementally patch the existing snapshot by reading only roots whose ETag changed.
+      const prevByRoot = new Map(snap.roots.map(record => [record.root, record]));
+      const changed = roots.filter(root => snap.rootEtags[root] !== currentEtags[root]);
+      const addedRoots = new Set<string>();
+      let hasFilling = false;
+      for (let at = 0; at < changed.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+        await Promise.all(changed.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(async root => {
+          const record = await sharedRoot(env, root, now);
+          if (record === null || record.state === 'collecting') return;
+          if (record.state !== 'complete') { hasFilling = true; return; }
+          if (!prevByRoot.has(root)) {
+            const map = await rootMap(env, root, now);
+            if (!map.complete) { hasFilling = true; return; }
+            addedRoots.add(root);
           }
-          // Fetch root record and index in parallel on cold isolates to halve R2 round trips.
-          const [record] = await Promise.all([sharedRoot(env, root, now), rootMap(env, root, now)]);
-          if (record !== null && record.state === 'collecting') return;
-        })().finally(() => rootLoads.delete(root));
-        rootLoads.set(root, load);
+        }));
       }
-      return load;
-    }));
-  }
+      if (!hasFilling) {
+        const nextRecords: SharedRootRecord[] = [];
+        for (const root of roots) {
+          if (snap.rootEtags[root] === currentEtags[root]) {
+            const kept = prevByRoot.get(root);
+            if (kept !== undefined) nextRecords.push(kept);
+            continue;
+          }
+          const rec = rootCache.get(root)?.record ?? null;
+          if (rec !== null && rec.state === 'complete') nextRecords.push(rec);
+        }
+        if (nextRecords.length > 0) {
+          const patched = patchSnapshot(snap, stamp, currentEtags, nextRecords, addedRoots);
+          await writeGzipJson(env, SNAPSHOT, patched);
+          snapshotCache = hydrateSnapshot(patched, now);
+          return;
+        }
+      }
+    }
+    snapshotCache = null;
+    const toLoad = roots.filter(root => {
+      const hit = rootCache.get(root);
+      const freshRecord = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS;
+      if (freshRecord && (hit.record === null || hit.record.state === 'collecting')) return false;
+      const map = mapCache.get(root);
+      if (freshRecord && map?.complete) return false;
+      return true;
+    });
+    for (let at = 0; at < toLoad.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+      await Promise.all(toLoad.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(root => {
+        let load = rootLoads.get(root);
+        if (load === undefined) {
+          load = (async () => {
+            const mapHit = mapCache.get(root);
+            if (mapHit?.complete) {
+              await sharedRoot(env, root, now);
+              return;
+            }
+            // Fetch root record and index in parallel on cold isolates to halve R2 round trips.
+            const [record] = await Promise.all([sharedRoot(env, root, now), rootMap(env, root, now)]);
+            if (record !== null && record.state === 'collecting') return;
+          })().finally(() => rootLoads.delete(root));
+          rootLoads.set(root, load);
+        }
+        return load;
+      }));
+    }
+    const completeRecords: SharedRootRecord[] = [];
+    let allSettled = true;
+    for (const root of roots) {
+      const record = rootCache.get(root)?.record ?? null;
+      if (record === null || record.state === 'collecting') continue;
+      if (record.state !== 'complete' || !mapCache.get(root)?.complete) { allSettled = false; break; }
+      completeRecords.push(record);
+    }
+    if (allSettled && completeRecords.length > 0) {
+      const built = buildSnapshot(stamp, currentEtags, completeRecords);
+      await writeGzipJson(env, SNAPSHOT, built);
+      snapshotCache = hydrateSnapshot(built, now);
+    }
+  })().finally(() => { rootsLoading = null; });
+  return rootsLoading;
 }
 
 /** The live roots (not being collected) holding `hash`, with its entry in each. */
 async function holders(env: Env, hash: string, now: number): Promise<{ record: SharedRootRecord; entry: Entry }[]> {
-  const out: { record: SharedRootRecord; entry: Entry }[] = [];
   await loadRoots(env, now);
+  if (snapshotCache !== null) {
+    const hit = snapshotCache.byHash.get(hash);
+    return hit === undefined ? [] : [...hit];
+  }
+  const out: { record: SharedRootRecord; entry: Entry }[] = [];
   for (const root of await rootList(env, now)) {
     const hit = rootCache.get(root);
     const record = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS ? hit.record : await sharedRoot(env, root, now);
@@ -710,10 +912,11 @@ async function collect(env: Env, root: string, budget: number, now: number, { fo
   await deleteKeys(env, deleting.map(pack => PACKS + pack));
   if (deleting.length < stored.length) return { finished: false, deleted: deleting.length, visited: deleting.length };
   // The batch records go after the packs: a sweep stopped before this finds the packs again
-  await deleteKeys(env, [...batches, INDEX + root, ...await listKeys(env, REFS + root + '/')]);
+  await deleteKeys(env, [...batches, INDEX + root, SNAPSHOT, ...await listKeys(env, REFS + root + '/')]);
   await env.FILES.delete(ROOTS + root);
   rootCache.set(root, { record: null, at: now });
   mapCache.delete(root);
+  snapshotCache = null;
   if (rootListCache !== null) rootListCache = { ...rootListCache, roots: rootListCache.roots.filter(r => r !== root) };
   return { finished: true, deleted: deleting.length, visited: deleting.length + batches.length };
 }
