@@ -80,7 +80,7 @@ test('in-page utility shell: modals, focus trap, QR refresh, join-code --service
     const agentsDialog = shell.getByRole('dialog', { name: 'Agents & MCP' });
     await expect(agentsDialog).toBeVisible();
     await agentsDialog.getByRole('tab', { name: 'Add agent' }).click();
-    await agentsDialog.getByRole('button', { name: /Generate agent join code/i }).click();
+    await agentsDialog.getByRole('button', { name: /Generate & copy agent invite/i }).click();
     await agentsDialog.getByRole('button', { name: /CLI command/i }).click();
     await expect(agentsDialog.locator('textarea, pre, code').filter({ hasText: 'tendril workspace join' }).first()).toContainText(`--service ${SERVICE}`);
     await page.keyboard.press('Escape');
