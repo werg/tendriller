@@ -211,36 +211,36 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   assert.deepEqual(submitted[1].updates.map(u => u.topic), ['os/desktop', 'vfs', 'mail', 'sudo', 'os/journals']);
 });
 
-test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane on terminal mount, and aborts cleanly', async () => {
+test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane worker without running commands, and cancels pending idle warm', async () => {
   const calls = [];
-  let aborted = false;
+  const queued = [];
   const origIdle = globalThis.requestIdleCallback;
-  globalThis.requestIdleCallback = fn => fn();
+  globalThis.requestIdleCallback = fn => { queued.push(fn); };
   try {
     const warm = createShellWarmer({
-      session: { extensions: { async call(m) { calls.push(m); } } },
-      os: {
-        run(cmd, opts) {
-          calls.push({ cmd, mode: opts.mode, hasSignal: opts.signal instanceof AbortSignal });
-          return new Promise((_, reject) => {
-            opts.signal.addEventListener('abort', () => {
-              aborted = true;
-              reject(new Error('Aborted'));
-            });
-          });
-        },
-      },
+      session: { extensions: { async call(m, args) { calls.push([m, args]); } } },
       savesData: () => false,
       isHidden: () => false,
     });
-    // Boot prefetchOnly queues CAS prefetch without blocking the Worker with Wasm execution.
+    // Boot prefetchOnly queues CAS prefetch without spawning the nested run-lane worker yet.
     warm(null, { prefetchOnly: true });
-    assert.deepEqual(calls, ['os.prefetchShell']);
-    // Terminal mount schedules run-lane warm with AbortSignal; abort() cancels it immediately.
+    assert.deepEqual(calls, [['os.prefetchShell', [{ warmWorker: false }]]]);
+    assert.equal(queued.length, 0);
+    // Terminal mount schedules nested run-lane worker warm via os.prefetchShell({ warmWorker: true }).
     warm();
-    assert.deepEqual(calls, ['os.prefetchShell', { cmd: ':', mode: 'ephemeral', hasSignal: true }]);
+    assert.equal(queued.length, 1);
+    // Aborting before idle fires cancels the pending warm cleanly.
     warm.abort();
-    assert.equal(aborted, true);
+    queued.pop()();
+    assert.deepEqual(calls, [['os.prefetchShell', [{ warmWorker: false }]]]);
+    // Next mount re-schedules and completes when idle fires.
+    warm();
+    assert.equal(queued.length, 1);
+    queued.pop()();
+    assert.deepEqual(calls, [
+      ['os.prefetchShell', [{ warmWorker: false }]],
+      ['os.prefetchShell', [{ warmWorker: true }]],
+    ]);
   } finally {
     globalThis.requestIdleCallback = origIdle;
   }
