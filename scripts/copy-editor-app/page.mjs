@@ -6,10 +6,10 @@ import { createOwnerConnection } from '../../shared/connection.mjs';
 import { mountConnectionView } from '../../shared/connect-view.mjs';
 import { mountDevices } from '../../shared/helpers/devices-view.mjs';
 import { createDraftGuard } from '../../shared/helpers/live-updates.mjs';
+import { escapeCopyHtml as esc, renderCopyHtml, substituteCopyVars } from '../../shared/helpers/inline-copy.mjs';
 import { deriveCopyState } from './domain.mjs';
 
 const $ = (s) => document.querySelector(s);
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const [cfgRes, siteRes] = await Promise.all([
   fetch(new URL('./configuration.json', import.meta.url)),
@@ -144,18 +144,8 @@ function currentVars() {
   };
 }
 
-function substituteVars(raw) {
-  let out = String(raw);
-  for (const [k, v] of Object.entries(currentVars())) {
-    if (v !== undefined) out = out.replaceAll(`{${k}}`, String(v));
-  }
-  return out;
-}
-
-const fmtHtml = (raw) =>
-  esc(substituteVars(raw))
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>');
+const substituteVars = (raw) => substituteCopyVars(raw, currentVars());
+const fmtHtml = (raw) => renderCopyHtml(raw, currentVars());
 
 const setStatus = (msg) => { statusEl.textContent = msg; };
 

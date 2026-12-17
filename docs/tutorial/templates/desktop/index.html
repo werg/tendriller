@@ -1828,10 +1828,11 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <section id="welcome" tabindex="-1" aria-labelledby="welcome-title" hidden>
           <header class="welcome-bar">
             <span class="app-icon" data-icon="home"></span>
-            <h2 class="wm-title" id="welcome-title">Welcome to Chronolog OS</h2>
+            <h2 class="wm-title" id="welcome-title" data-copy="welcome.bar.title">Welcome to Chronolog OS</h2>
             <nav class="welcome-nav" aria-label="Welcome sections">
               <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a>
             </nav>
+            <span id="welcome-copy-slot"></span>
             <button type="button" class="welcome-enter" data-close-welcome>Enter desktop</button>
             <button type="button" class="wm-ctl" id="welcome-minimize" data-close-welcome title="Minimize to taskbar" aria-label="Minimize welcome window">—</button>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
@@ -1841,14 +1842,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <section class="project-hero">
                 <div class="tour-hero">
                   <div class="hero-copy">
-                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span>Peer-to-peer · Eventually consistent · WebAssembly</span>
-                    <h2>A P2P shared UNIX runtime on Wasm.</h2>
-                    <p class="tour-lead">An eventually consistent, peer-to-peer UNIX runtime running directly on WebAssembly—no central server. Everyone on this page shares the same live machine: its POSIX terminals, files and apps. Each browser executes programs locally, merges signed history as a CRDT, and can rewind or fork any running process. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Peer-to-peer · Eventually consistent · WebAssembly</span></span>
+                    <h2 data-copy="welcome.hero.title">A P2P shared UNIX runtime on Wasm.</h2>
+                    <p class="tour-lead"><span data-copy="welcome.hero.lead">An eventually consistent, peer-to-peer UNIX runtime running directly on WebAssembly—no central server. Everyone on this page shares the same live machine: its POSIX terminals, files and apps. Each browser executes programs locally, merges signed history as a CRDT, and can rewind or fork any running process.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome>Enter desktop</button>
-                      <button type="button" id="launch-demo" class="btn-hero-sec">Fork a running program</button>
-                      <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec" title="Open Pi, the coding agent running inside this shared Wasm sandbox">Ask Pi</button>
-                      <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair your coding agent</button>
+                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter desktop</span></button>
+                      <button type="button" id="launch-demo" class="btn-hero-sec"><span data-copy="welcome.hero.cta.fork">Fork a running program</span></button>
+                      <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec" title="Open Pi, the coding agent running inside this shared Wasm sandbox"><span data-copy="welcome.hero.cta.pi">Ask Pi</span></button>
+                      <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec"><span data-copy="welcome.hero.cta.agent">Pair your coding agent</span></button>
                     </div>
                   </div>
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
@@ -1856,26 +1857,26 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               </section>
               <section class="proof-strip" aria-label="Core architecture">
                 <div class="proof-item">
-                  <span class="proof-num">01 · Native Wasm POSIX</span>
-                  <strong>Zero cloud VM</strong>
-                  <p>Shell, Python, SQLite, Git and Wasm apps run locally in every browser—plus deterministic RISC-V &amp; ARM64 Linux when needed.</p>
+                  <span class="proof-num" data-copy="welcome.proof.1.kicker">01 · Native Wasm POSIX</span>
+                  <strong data-copy="welcome.proof.1.title">Zero cloud VM</strong>
+                  <p data-copy="welcome.proof.1.body">Shell, Python, SQLite, Git and Wasm apps run locally in every browser—plus deterministic RISC-V &amp; ARM64 Linux when needed.</p>
                 </div>
                 <div class="proof-item">
-                  <span class="proof-num">02 · O(1) Rewind &amp; Fork</span>
-                  <strong>4 KiB Merkle checkpoints</strong>
-                  <p>Interactive processes snapshot Asyncify stacks and memory pages by hash, so rewinding or splitting a live program shares unchanged pages.</p>
+                  <span class="proof-num" data-copy="welcome.proof.2.kicker">02 · O(1) Rewind &amp; Fork</span>
+                  <strong data-copy="welcome.proof.2.title">4 KiB Merkle checkpoints</strong>
+                  <p data-copy="welcome.proof.2.body">Interactive processes snapshot Asyncify stacks and memory pages by hash, so rewinding or splitting a live program shares unchanged pages.</p>
                 </div>
                 <div class="proof-item">
-                  <span class="proof-num">03 · Verifiable P2P CRDT</span>
-                  <strong>Signed, replayable history</strong>
-                  <p>Peers merge signed operations without a central server, converge deterministically, and inspect what their browser verified locally.</p>
+                  <span class="proof-num" data-copy="welcome.proof.3.kicker">03 · Verifiable P2P CRDT</span>
+                  <strong data-copy="welcome.proof.3.title">Signed, replayable history</strong>
+                  <p data-copy="welcome.proof.3.body">Peers merge signed operations without a central server, converge deterministically, and inspect what their browser verified locally.</p>
                 </div>
               </section>
               <section id="featured-apps" aria-label="Things to try">
                 <div class="gui-intro">
                   <div class="gui-intro-copy">
-                    <h3>Things to try</h3>
-                    <span id="welcome-scope">Choose Shared or Private on the desktop to decide who can see new windows.</span>
+                    <h3 data-copy="welcome.apps.title">Things to try</h3>
+                    <span id="welcome-scope" data-copy="welcome.apps.scope">Choose Shared or Private on the desktop to decide who can see new windows.</span>
                   </div>
                   <div class="peer-tools" aria-label="Test with another peer">
                     <a id="welcome-second-tab" class="peer-tool" href="./" target="_blank" rel="noopener">Open 2nd peer tab ↗</a>
@@ -1885,14 +1886,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="featured-row">
                   <button type="button" id="scene-freedoom" class="spotlight-card spotlight-coop" data-scene="freedoom" hidden>
                     <span class="app-icon" data-icon="target"></span>
-                    <strong>Play a multiplayer Doom clone</strong>
-                    <small>Freedoom: up to 4 players in real time, no server—every browser runs the game. Start one, choose Invite and send the link.</small>
-                    <span class="spotlight-cta">Start co-op →</span>
+                    <strong data-copy="welcome.apps.freedoom.title">Play a multiplayer Doom clone</strong>
+                    <small data-copy="welcome.apps.freedoom.body">Freedoom: up to 4 players in real time, no server—every browser runs the game. Start one, choose Invite and send the link.</small>
+                    <span class="spotlight-cta" data-copy="welcome.apps.freedoom.cta">Start co-op →</span>
                   </button>
                   <div class="spotlight-card history-invite">
                     <span class="app-icon" data-icon="fifteen"></span>
-                    <strong>Rewind a puzzle</strong>
-                    <small>Fifteen opens with three moves already made. Pick an earlier move, choose Fork and play on. The original board stays as it was.</small>
+                    <strong data-copy="welcome.apps.fifteen.title">Rewind a puzzle</strong>
+                    <small data-copy="welcome.apps.fifteen.body">Fifteen opens with three moves already made. Pick an earlier move, choose Fork and play on. The original board stays as it was.</small>
                     <div class="sample-actions">
                       <button type="button" id="watch-history" disabled>▶ Watch a replay</button>
                       <button type="button" id="try-history" disabled>Rewind it yourself →</button>
@@ -1900,20 +1901,20 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   </div>
                 </div>
                 <div class="scene-grid">
-                  <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong>UNIX Terminal</strong><small>Run python, sqlite3, git, nano and rg on the shared filesystem. Rewind or fork any process.</small></button>
-                  <button type="button" id="scene-notebook" data-scene="notebook" hidden><span class="app-icon" data-icon="chart"></span><strong>Python Notebook</strong><small>Run Python cells in a live Wasm kernel. Share outputs, rewind cells or fork a run.</small></button>
-                  <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong>Excalidraw</strong><small>Sketch a diagram while a friend draws on the same board.</small></button>
-                  <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong>Chess</strong><small>Play Stockfish. Rewind a bad move and try another line.</small></button>
-                  <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong>Game of Life</strong><small>Paint cells with friends and watch them grow. Rewind to any moment and take over from there.</small></button>
-                  <button type="button" disabled data-picker="puzzles"><span class="app-icon" data-icon="puzzle"></span><strong>Puzzles</strong><small>40 logic games compiled to Wasm. Rewind any move or fork a board.</small></button>
-                  <button type="button" disabled data-studio="nethack"><span class="app-icon" data-icon="dungeon"></span><strong>NetHack</strong><small>Explore a classic ASCII dungeon and rewind or fork at any turn.</small></button>
+                  <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong data-copy="welcome.apps.terminal.title">UNIX Terminal</strong><small data-copy="welcome.apps.terminal.body">Run python, sqlite3, git, nano and rg on the shared filesystem. Rewind or fork any process.</small></button>
+                  <button type="button" id="scene-notebook" data-scene="notebook" hidden><span class="app-icon" data-icon="chart"></span><strong data-copy="welcome.apps.notebook.title">Python Notebook</strong><small data-copy="welcome.apps.notebook.body">Run Python cells in a live Wasm kernel. Share outputs, rewind cells or fork a run.</small></button>
+                  <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong data-copy="welcome.apps.excalidraw.title">Excalidraw</strong><small data-copy="welcome.apps.excalidraw.body">Sketch a diagram while a friend draws on the same board.</small></button>
+                  <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong data-copy="welcome.apps.chess.title">Chess</strong><small data-copy="welcome.apps.chess.body">Play Stockfish. Rewind a bad move and try another line.</small></button>
+                  <button type="button" id="scene-life" data-scene="life" hidden><span class="app-icon" data-icon="life"></span><strong data-copy="welcome.apps.life.title">Game of Life</strong><small data-copy="welcome.apps.life.body">Paint cells with friends and watch them grow. Rewind to any moment and take over from there.</small></button>
+                  <button type="button" disabled data-picker="puzzles"><span class="app-icon" data-icon="puzzle"></span><strong data-copy="welcome.apps.puzzles.title">Puzzles</strong><small data-copy="welcome.apps.puzzles.body">40 logic games compiled to Wasm. Rewind any move or fork a board.</small></button>
+                  <button type="button" disabled data-studio="nethack"><span class="app-icon" data-icon="dungeon"></span><strong data-copy="welcome.apps.nethack.title">NetHack</strong><small data-copy="welcome.apps.nethack.body">Explore a classic ASCII dungeon and rewind or fork at any turn.</small></button>
                 </div>
               </section>
                 </div>
 <section id="chronolog-crdt" class="crdt-section" aria-labelledby="crdt-heading">
     <div class="crdt-card">
       <nav class="explain-nav" aria-label="Inside Chronolog OS">
-        <span class="crdt-kicker">Inside Chronolog OS</span>
+        <span class="crdt-kicker" data-copy="welcome.explainer.kicker">Inside Chronolog OS</span>
         <a href="#process-reducer">Process reducer</a>
         <a href="#shared-input">What gets shared</a>
         <a href="#building-tools">Builds &amp; runtime</a>
@@ -1921,10 +1922,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
       <div class="explain-pair">
         <div class="crdt-head">
-          <h3 id="crdt-heading">Two answers to one prompt</h3>
-          <p>Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
-          <p>You share a terminal, so the program only expects one answer. Fork the program while it waits to make a second copy of the running process. Both copies already have the test results in memory.</p>
-          <p>When the question appears, choose <strong>Fork</strong> on the terminal window—each copy answers independently while the original keeps running.</p>
+          <h3 id="crdt-heading" data-copy="welcome.story.title">Two answers to one prompt</h3>
+          <p data-copy="welcome.story.p1">Imagine your agent runs 50 tests. The program finishes the last test and asks which format to use for the report. You want CSV for a spreadsheet. Your agent wants JSON for a script.</p>
+          <p data-copy="welcome.story.p2">You share a terminal, so the program only expects one answer. Fork the program while it waits to make a second copy of the running process. Both copies already have the test results in memory.</p>
+          <p data-copy="welcome.story.p3">When the question appears, choose <strong>Fork</strong> on the terminal window—each copy answers independently while the original keeps running.</p>
           <button type="button" id="scene-fork" class="btn-inline-try" data-scene="fork" hidden>▶ Try the fork demo now</button>
         </div>
         <div class="process-story" role="radiogroup" aria-labelledby="process-story-title">
@@ -1948,10 +1949,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <section id="process-reducer" class="explain-block" aria-labelledby="reducer-heading">
         <div class="explain-pair">
           <div class="crdt-head">
-            <span class="crdt-kicker">Implementation</span>
-            <h3 id="reducer-heading">A UNIX process as a CRDT</h3>
-            <p>A process becomes a conflict-free replicated data type (CRDT) by representing it as a history of signed operations. Peers merge those sets by operation ID. The log fixes the ordering rules and the code that interprets the history. Individual commands can still depend on order.</p>
-            <p>A <strong>reducer</strong> turns a saved process state (a checkpoint) and one input into the next checkpoint. Each step also produces output, a record of what it read, proposed writes and a count of the work done. If an earlier operation arrives late, a peer can restore the last valid checkpoint and replay from there.</p>
+            <span class="crdt-kicker" data-copy="welcome.reducer.kicker">Implementation</span>
+            <h3 id="reducer-heading" data-copy="welcome.reducer.title">A UNIX process as a CRDT</h3>
+            <p data-copy="welcome.reducer.p1">A process becomes a conflict-free replicated data type (CRDT) by representing it as a history of signed operations. Peers merge those sets by operation ID. The log fixes the ordering rules and the code that interprets the history. Individual commands can still depend on order.</p>
+            <p data-copy="welcome.reducer.p2">A <strong>reducer</strong> turns a saved process state (a checkpoint) and one input into the next checkpoint. Each step also produces output, a record of what it read, proposed writes and a count of the work done. If an earlier operation arrives late, a peer can restore the last valid checkpoint and replay from there.</p>
           </div>
           <div class="reducer-trace">
             <strong class="one-path">One process · replay trace</strong>
@@ -1992,14 +1993,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           </div>
         </figure>
         <ol class="reducer-steps">
-          <li><h4>Capture the running program</h4>
-            <p>The shell and other UNIX tools compile to WebAssembly. Chronolog OS supplies the POSIX environment they expect, including files and standard input. For interactive programs, a compiler pass called Asyncify makes the call stack saveable. At a pause, the runtime saves the stack and references memory in 4 KiB pages by hash. Forks share unchanged pages.</p></li>
-          <li><h4>Make execution repeatable</h4>
-            <p>Through the WebAssembly System Interface (WASI), the runtime controls what a command can observe. It derives clock and random values from the operation and meters each step in units called fuel. It records file and directory reads so an edit to a file the command never used can leave the result valid.</p></li>
-          <li><h4>Check the starting state</h4>
-            <p>Before accepting a result, the runtime checks the branch, the process incarnation (which run of the program), the checkpoint hash and the step ID. If another worker has already advanced that branch, the old result can’t overwrite it or deliver its input to the next prompt.</p></li>
-          <li><h4>Separate writes from external calls</h4>
-            <p>One operation can advance a process, write a file and update SQLite atomically. A call to an AI model crosses that boundary. The process pauses with a request. A separate operation records the reply, so replay can use the same answer without calling the model again.</p></li>
+          <li><h4 data-copy="welcome.reducer.step1.title">Capture the running program</h4>
+            <p data-copy="welcome.reducer.step1.body">The shell and other UNIX tools compile to WebAssembly. Chronolog OS supplies the POSIX environment they expect, including files and standard input. For interactive programs, a compiler pass called Asyncify makes the call stack saveable. At a pause, the runtime saves the stack and references memory in 4 KiB pages by hash. Forks share unchanged pages.</p></li>
+          <li><h4 data-copy="welcome.reducer.step2.title">Make execution repeatable</h4>
+            <p data-copy="welcome.reducer.step2.body">Through the WebAssembly System Interface (WASI), the runtime controls what a command can observe. It derives clock and random values from the operation and meters each step in units called fuel. It records file and directory reads so an edit to a file the command never used can leave the result valid.</p></li>
+          <li><h4 data-copy="welcome.reducer.step3.title">Check the starting state</h4>
+            <p data-copy="welcome.reducer.step3.body">Before accepting a result, the runtime checks the branch, the process incarnation (which run of the program), the checkpoint hash and the step ID. If another worker has already advanced that branch, the old result can’t overwrite it or deliver its input to the next prompt.</p></li>
+          <li><h4 data-copy="welcome.reducer.step4.title">Separate writes from external calls</h4>
+            <p data-copy="welcome.reducer.step4.body">One operation can advance a process, write a file and update SQLite atomically. A call to an AI model crosses that boundary. The process pauses with a request. A separate operation records the reply, so replay can use the same answer without calling the model again.</p></li>
         </ol>
         <div class="source-links">
           <a class="inline-anchor" href="https://github.com/werg/chronolog-os/blob/main/docs/PROCESS_REDUCERS.md">Process reducers ↗</a>
@@ -2010,37 +2011,37 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       </section>
 
       <section id="shared-input" class="explain-block crdt-head">
-        <h3>What gets shared when you use an app?</h3>
+        <h3 data-copy="welcome.shared.title">What gets shared when you use an app?</h3>
         <div class="crdt-pillars">
           <div class="crdt-pillar">
-            <h4>Replay a puzzle move</h4>
-            <p>Your partner can see a live cursor while you drag. The puzzle records the move as <code>["slide",9]</code>. Another browser can replay that action from the saved board, even on a different screen.</p>
+            <h4 data-copy="welcome.shared.pillar1.title">Replay a puzzle move</h4>
+            <p data-copy="welcome.shared.pillar1.body">Your partner can see a live cursor while you drag. The puzzle records the move as <code>["slide",9]</code>. Another browser can replay that action from the saved board, even on a different screen.</p>
           </div>
           <div class="crdt-pillar">
-            <h4>Merge two edits to one document</h4>
-            <p>Change different parts of the same saved document and both edits land. Change the same part and, by default, the later edit wins. To review such conflicts instead, open <strong>Settings</strong> and set <strong>When my edits conflict</strong> to <strong>Ask me to review</strong>.</p>
+            <h4 data-copy="welcome.shared.pillar2.title">Merge two edits to one document</h4>
+            <p data-copy="welcome.shared.pillar2.body">Change different parts of the same saved document and both edits land. Change the same part and, by default, the later edit wins. To review such conflicts instead, open <strong>Settings</strong> and set <strong>When my edits conflict</strong> to <strong>Ask me to review</strong>.</p>
           </div>
           <div class="crdt-pillar">
-            <h4>Zoom and reset</h4>
-            <p>Zoom in on a fractal, then reset it. Reverse those steps and you end up zoomed in. In apps that offer <strong>Compare orders</strong>, the desktop runs both sequences on copies. A match tells you they agreed from that starting point.</p>
+            <h4 data-copy="welcome.shared.pillar3.title">Zoom and reset</h4>
+            <p data-copy="welcome.shared.pillar3.body">Zoom in on a fractal, then reset it. Reverse those steps and you end up zoomed in. In apps that offer <strong>Compare orders</strong>, the desktop runs both sequences on copies. A match tells you they agreed from that starting point.</p>
           </div>
         </div>
       </section>
 
       <section id="building-tools" class="explain-block explain-pair">
         <div class="crdt-head">
-          <h3>Building the tools</h3>
-          <p>The project uses Nix to pin the sources and compilers for UNIX tools. Here’s how to build <code>cmark</code>, a Markdown parser, on a development machine.</p>
+          <h3 data-copy="welcome.build.title">Building the tools</h3>
+          <p data-copy="welcome.build.p1">The project uses Nix to pin the sources and compilers for UNIX tools. Here’s how to build <code>cmark</code>, a Markdown parser, on a development machine.</p>
           <div class="nix-cmd">
             <pre>$ nix build .#wasi.cmark</pre>
             <button type="button" class="copy-cmd-btn" data-copy-cmd="nix build .#wasi.cmark" data-stay-welcome>Copy</button>
           </div>
-          <p>A build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
+          <p data-copy="welcome.build.p2">A build record identifies the source, compiler and output. A peer can accept a trusted builder’s signed result or rebuild and compare hashes.</p>
         </div>
         <div class="crdt-head">
-          <h3>Running the shared computer</h3>
-          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows—open <strong>Verified locally</strong> in the top bar anytime to inspect what your browser downloaded, ran and checked.</p>
-          <p>Thanks to <a class="inline-anchor" href="https://github.com/pithings/unkernel">Unkernel</a> for showing how to run a Linux kernel compiled to WebAssembly in a browser. Chronolog OS focuses on sharing and replaying processes. Most tools run directly as WebAssembly. For Linux compatibility, it also emulates RISC-V and ARM64 machines.</p>
+          <h3 data-copy="welcome.run.title">Running the shared computer</h3>
+          <p><a class="inline-anchor" href="https://tendriller.dev/">Tendriller</a> <span data-copy="welcome.run.p1">hosts the page, connects people and agents, and manages access. Chronolog replicates the history. Chronolog OS runs the programs. Each browser draws its own windows—open <strong>Verified locally</strong> in the top bar anytime to inspect what your browser downloaded, ran and checked.</span></p>
+          <p><span data-copy="welcome.run.p2.lead">Thanks to</span> <a class="inline-anchor" href="https://github.com/pithings/unkernel">Unkernel</a> <span data-copy="welcome.run.p2.body">for showing how to run a Linux kernel compiled to WebAssembly in a browser. Chronolog OS focuses on sharing and replaying processes. Most tools run directly as WebAssembly. For Linux compatibility, it also emulates RISC-V and ARM64 machines.</span></p>
         </div>
       </section>
       <div class="crdt-foot">
@@ -2051,8 +2052,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   </section>
 
             <footer class="site-foot">
-              <span>Chronolog OS · Built on Chronolog and Tendriller</span>
-              <span>Shared windows sync with the room. Private windows stay in your browser.</span>
+              <span data-copy="welcome.footer.left">Chronolog OS · Built on Chronolog and Tendriller</span>
+              <span data-copy="welcome.footer.right">Shared windows sync with the room. Private windows stay in your browser.</span>
             </footer>
           </div>
         </section>
