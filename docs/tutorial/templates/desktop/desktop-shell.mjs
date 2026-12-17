@@ -15,11 +15,19 @@ const WELCOME_ANCHORS = new Set(ANCHORS);
 function remember() { try { localStorage.setItem(seenKey(), '1'); } catch {} }
 function seen() { try { return localStorage.getItem(seenKey()) === '1'; } catch { return false; } }
 
+function syncWelcomeTaskbar(open) {
+  const btn = $('tb-welcome');
+  if (!btn) return;
+  btn.classList.toggle('active', open);
+  btn.setAttribute('aria-pressed', String(open));
+}
+
 export function openWelcome(anchor) {
   const welcome = $('welcome');
   closeDrawer();
   $('desktop').inert = true;
   welcome.hidden = false;
+  syncWelcomeTaskbar(true);
   welcome.focus({ preventScroll: true });
   welcome.dispatchEvent(new Event('welcomechange'));
   const target = anchor && welcome.querySelector('#' + CSS.escape(anchor));
@@ -33,6 +41,7 @@ export function closeWelcome() {
   if ($('welcome').hidden) return;
   $('welcome').hidden = true;
   $('desktop').inert = false;
+  syncWelcomeTaskbar(false);
   remember();
   $('welcome').dispatchEvent(new Event('welcomechange'));
 }
@@ -83,7 +92,9 @@ function mountShortcuts() {
       $(proxy.dataset.launch)?.click();
       return;
     }
-    if (event.target.closest?.('[data-open-welcome]')) openWelcome();
+    if (event.target.closest?.('[data-toggle-welcome]')) {
+      if ($('welcome').hidden) openWelcome(); else closeWelcome();
+    } else if (event.target.closest?.('[data-open-welcome]')) openWelcome();
     else if (event.target.closest?.('[data-close-welcome]')) closeWelcome();
     else if (event.target.closest?.('[data-open-apps]')) {
       if (!$('sidebar').classList.contains('dock-open')) $('dock-toggle').click();
@@ -210,10 +221,14 @@ function mountStatusBar() {
   const desktop = $('desktop');
   const focus = $('sb-focus');
   const syncFocus = () => {
-    const title = desktop.querySelector('.wm-window.focused:not([hidden]) .wm-title')?.textContent ?? '';
+    const title = !$('welcome').hidden
+      ? ($('welcome-title')?.textContent ?? 'Welcome')
+      : (desktop.querySelector('.wm-window.focused:not([hidden]) .wm-title')?.textContent ?? '');
     if (focus.textContent !== title) focus.textContent = title;
   };
   new MutationObserver(syncFocus).observe(desktop, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'], childList: true, characterData: true });
+  $('welcome').addEventListener('welcomechange', syncFocus);
+  syncFocus();
   const people = () => {
     const n = $('presence-list').querySelectorAll('.presence-pill').length;
     $('people-count').textContent = String(Math.max(1, n));

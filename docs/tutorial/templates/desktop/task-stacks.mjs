@@ -48,7 +48,7 @@ export function showStack(anchor, heading, rows, create) {
 }
 
 export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, minimized,
-  running, bindDrag, select, sharedScope, createTerminal}) {
+  running, bindDrag, select, sharedScope, createTerminal, welcomeOpen = false, onWelcome = null}) {
   if (!tabBar) return;
   const menu = document.getElementById('window-stack');
   menu.hidePopover();
@@ -104,11 +104,27 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     }
     showStack(anchor, terminal ? 'Switch terminal' : 'Switch window', rows, create);
   };
-  tabBar.replaceChildren(...taskStacks(all).map(group => {
+  const nodes = [];
+  if (welcomeOpen) {
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'wtab local active';
+    tab.dataset.tabWinId = 'welcome';
+    tab.append(createIcon('home', 'Welcome'));
+    const label = document.createElement('span');
+    label.textContent = 'Welcome';
+    tab.append(label);
+    tab.title = 'Welcome · click to return to desktop';
+    tab.setAttribute('aria-label', 'Welcome · Private');
+    tab.setAttribute('aria-current', 'true');
+    tab.onclick = () => onWelcome?.();
+    nodes.push(tab);
+  }
+  nodes.push(...taskStacks(all).map(group => {
     const win = group.find(w => w.id === focused) ?? group.find(w => visibleIds.has(w.id)) ?? group[0];
     const tab = document.createElement('button');
     tab.type = 'button';
-    const isActive = win.id === focused;
+    const isActive = !welcomeOpen && win.id === focused;
     const isStaged = !isActive && visibleIds.has(win.id);
     tab.className = 'wtab ' + (win.isLocal ? 'local' : 'shared') + (isActive ? ' active' : isStaged ? ' staged' : '');
     tab.dataset.tabWinId = win.id;
@@ -134,7 +150,8 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     tab.onclick = () => stacked ? openStack(tab, group) : choose(win.id);
     return tab;
   }));
-  if (!all.length) {
+  tabBar.replaceChildren(...nodes);
+  if (!all.length && !welcomeOpen) {
     const empty = document.createElement('span');
     empty.className = 'wtab-empty';
     empty.textContent = 'No open windows';

@@ -77,7 +77,6 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
     void launchDemoWorkspace();
   };
   if ($('launch-demo')) $('launch-demo').onclick = triggerDemo;
-  if ($('deck-launch-demo')) $('deck-launch-demo').onclick = triggerDemo;
   if ($('deck-open-shell')) $('deck-open-shell').onclick = () => $('open-local-shell')?.click();
   if ($('tour-palette')) $('tour-palette').onclick = () => void openPalette();
   for (const card of document.querySelectorAll('[data-quick-exp]')) {

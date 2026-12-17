@@ -31,7 +31,7 @@ export const simulations = [
     ringMiB: 128,
     window: 14,
     predict: 'repeat',
-    snapshotSeconds: 20,
+    snapshotSeconds: 120,
     maxSeconds: 1800,
     dataKey: 'wad',
     hud: [
@@ -74,7 +74,7 @@ export const simulations = [
     every: 1,
     window: 24,
     predict: 'neutral',
-    snapshotSeconds: 10,
+    snapshotSeconds: 45,
     maxSeconds: 1800,
     dataKey: 'board',
     pointer: 'life',

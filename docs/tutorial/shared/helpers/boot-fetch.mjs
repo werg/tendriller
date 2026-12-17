@@ -39,6 +39,13 @@ export async function fetchBootResponse(url, init = {}, { fetch: fetchImpl = glo
   }
   if (response.ok) return response;
   if (response.status === 404) throw failure(`${url} is missing (404)`, { code: 'boot_resource_missing', status: 404, transient: false });
+  if (response.status === 429) {
+    const body = await response.clone().json().catch(() => null);
+    const code = body?.error?.code ?? body?.code ?? null;
+    if (code === 'do_daily_quota_exceeded') {
+      throw failure(body?.error?.message ?? body?.message ?? 'Daily page service quota reached.', { code, status: 429, transient: false });
+    }
+  }
   const transient = TRANSIENT_STATUS(response.status);
   throw failure(`${url} answered ${response.status}`, { code: transient ? 'host_unavailable' : 'boot_resource_refused', status: response.status, transient });
 }

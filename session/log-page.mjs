@@ -104,9 +104,15 @@ async function readJson(response) {
   let body;
   try { body = JSON.parse(text); } catch { body = null; }
   if (!response.ok) {
-    const error = Object.assign(Error(body?.message ?? body?.error ?? `The page host answered ${response.status}`), {
-      code: body?.code ?? (response.status >= 500 ? 'host_unavailable' : `http_${response.status}`),
+    const nested = body?.error && typeof body.error === 'object' ? body.error : null;
+    const code = nested?.code ?? body?.code ?? (response.status >= 500 ? 'host_unavailable' : `http_${response.status}`);
+    const message = nested?.message ?? body?.message ?? (typeof body?.error === 'string' ? body.error : null) ?? `The page host answered ${response.status}`;
+    const retryAfter = Number(response.headers?.get?.('Retry-After'));
+    const error = Object.assign(Error(message), {
+      code,
       status: response.status,
+      ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),
+      ...(code === 'do_daily_quota_exceeded' ? { transient: false } : {}),
     });
     throw error;
   }
