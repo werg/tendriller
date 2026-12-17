@@ -369,6 +369,20 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
     } finally { await page.close(); }
   });
 
+  await t.test('pre-JS #boot placeholder is removed as soon as the live shell mounts while connecting', async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
+    try {
+      await page.addInitScript(() => {
+        window.ownerGate = new Promise(resolve => { window.admit = resolve; });
+      });
+      await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      await page.locator('.ds-appbar').waitFor({ timeout: 5000 });
+      assert.equal(await page.locator('#boot').count(), 0, '#boot must not stack above the mounted Home shell');
+      await page.evaluate(() => window.admit());
+      await page.waitForSelector('text=Project Roadmap', { timeout: 5000 });
+    } finally { await page.close(); }
+  });
+
   await t.test('missing configuration ends the loading state and offers a reload', async () => {
     const page = await browser.newPage();
     try {

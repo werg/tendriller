@@ -240,6 +240,9 @@ const shell = mountAppShell(document.body, {
   actions: [siteHomeLink, personalHomeLink, themeToggleBtn, addButton],
   menu: buildShellMenu(''),
 });
+// The live Home shell renders its own header and loading skeletons; drop the
+// pre-JS #boot placeholder immediately so the two never stack on screen.
+document.getElementById('boot')?.remove();
 
 const systemTitles = { devices: 'Devices & access', access: 'Access to connected pages', governance: 'Approvals for access changes', forks: 'Page forks & lineage', diagnostics: 'Diagnostics' };
 const systemSheet = mountSheet({
