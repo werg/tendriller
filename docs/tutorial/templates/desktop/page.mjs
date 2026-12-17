@@ -60,6 +60,8 @@ let _workspaceAppsPromise = null;
 const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
 let _livePreviewPromise = null;
 const loadLivePreview = () => (_livePreviewPromise ??= import('./live-preview.mjs'));
+let _inlineCopyPromise = null;
+const loadInlineCopy = () => (_inlineCopyPromise ??= import('@tendriller/kit/helpers/inline-copy'));
 let _forksViewPromise = null;
 const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
 
@@ -177,6 +179,7 @@ const boot = async () => {
   let names = null;
   let syncHttpEgress = () => {};
   let administrator = false;
+  let welcomeCopy = null;
   // An administrator sees when the log's OS is older than the image this page ships.
   let osUpdate = false;
   let publicWorkspace = false;
@@ -2386,6 +2389,19 @@ const boot = async () => {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic, vfsTopic: 'vfs',
       writeTopics: ['mail', 'sudo'], domain: 'os',
     });
+    // Owner/admin inline Welcome copy editor backed by admin-only /system/welcome-copy.json (vfs:admin_only).
+    if ($('welcome')) {
+      void loadInlineCopy().then(({ mountInlineCopy, vfsCopyStorage }) => {
+        if (!$('welcome') || welcomeCopy) return;
+        welcomeCopy = mountInlineCopy($('welcome'), {
+          canEdit: () => administrator,
+          storage: vfsCopyStorage(os, '/system/welcome-copy.json'),
+          buttonHost: $('welcome-copy-slot'),
+          onStatus: (msg, tone) => toast(msg, { tone: tone === 'warn' ? 'warn' : 'ok' }),
+        });
+        void welcomeCopy.refresh();
+      }).catch(() => {});
+    }
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
       allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads,
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
@@ -2531,6 +2547,7 @@ const boot = async () => {
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();
+        void welcomeCopy?.refresh();
         if (!workspaceReady) {
           workspaceReady = true;
           // Warm the OS shell reducer & Wasm module during browser idle time so the first shell command has 0 cold-compile latency.
@@ -2607,6 +2624,7 @@ const boot = async () => {
       names = pageName;
       egress?.setOwner(names?.account || session.publicKeyHex);
       administrator = Boolean(admission?.administrator);
+      welcomeCopy?.syncRole();
       if (!administrator) osUpdate = false;
       else void osUpdateAvailable(session).then(available => {
         if (available !== osUpdate) { osUpdate = available; renderStatus(); }

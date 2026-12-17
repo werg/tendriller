@@ -649,6 +649,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     "kit-diagnostics-panel": resolvePkgExport(kitDir, kitPkg, "helpers/diagnostics-panel"),
     "kit-router": resolvePkgExport(kitDir, kitPkg, "helpers/router"),
     "kit-branch-view": resolvePkgExport(kitDir, kitPkg, "helpers/branch-view"),
+    "kit-inline-copy": resolvePkgExport(kitDir, kitPkg, "helpers/inline-copy"),
     "kit-starter-bar": resolvePkgExport(kitDir, kitPkg, "starter-bar"),
     "kit-ui-foundation": resolvePkgExport(kitDir, kitPkg, "ui/foundation"),
     "kit-ui-design": resolvePkgExport(kitDir, kitPkg, "ui/design"),

@@ -61,3 +61,16 @@ export {
   publishCompiledRoomApp,
 } from './helpers/wasm-builder.mjs';
 export { observeAdmission } from './connection.mjs';
+export {
+  INLINE_COPY_FORMAT,
+  escapeCopyHtml,
+  substituteCopyVars,
+  renderCopyHtml,
+  extractRawCopy,
+  normalizeCopyMap,
+  diffCopyMaps,
+  copyTopicProgramSource,
+  vfsCopyStorage,
+  topicCopyStorage,
+  mountInlineCopy,
+} from './helpers/inline-copy.mjs';
