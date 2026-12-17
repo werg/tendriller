@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, jobFailure, procFailureReason, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
+  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, jobFailure, MISSING_COMMAND_FALLBACK, procFailureReason, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
 } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 import { createOfflineGrace } from '../../docs/tutorial/templates/desktop/offline-grace.mjs';
 
@@ -68,7 +68,30 @@ test('blocks that need nothing are appended at once, in order', () => {
   assert.equal(needsFriendly({ text: 'x', error: true }), true);
 });
 
-test('command not found is printed immediately even when wheelhouse lookup is slow, with hints appended once ready', async () => {
+test('command not found is printed immediately: sync hints attach without calling wheels(), async wheels/fallback run only when nothing sync matched', async () => {
+  let wheelsCalls = 0;
+  const trackingContext = {
+    commands: () => [...SHELL_BUILTINS, 'python3', 'python', 'nano', 'npm', 'pip', 'cargo'],
+    wheels: () => { wheelsCalls++; return Promise.resolve(['numpy']); },
+    canInstall: () => true,
+  };
+  // Typo and semantic hints attach synchronously in a single append without calling wheels().
+  for (const [cmd, expected] of [
+    ['pyhton', /Did you mean python\?/u],
+    ['vim', /Use nano <file>.*File Explorer/u],
+    ['apt', /npm install <pkg>, pip install <pkg> or cargo add <crate>/u],
+    ['htop', /Process Manager/u],
+    ['sudo', /without sudo/u],
+    ['man', /--help.*help/u],
+  ]) {
+    const appended = [];
+    friendlyTerminal({ command: cmd, text: `sh: ${cmd}: command not found\n`, error: true }, b => appended.push(b), trackingContext);
+    assert.equal(appended.length, 1, `${cmd} appends synchronously in one block`);
+    assert.match(plain(appended[0].text), expected, cmd);
+  }
+  assert.equal(wheelsCalls, 0, 'synchronous hints never spawn wheelhouse lookup');
+
+  // When nothing synchronous matches, output is printed immediately and wheelhouse lookup runs asynchronously.
   let resolveWheels;
   const slowContext = {
     commands: () => [...SHELL_BUILTINS, 'python3', 'python'],
@@ -78,22 +101,57 @@ test('command not found is printed immediately even when wheelhouse lookup is sl
   const appended = [];
   const block = { command: 'numpy', text: 'sh: numpy: command not found\n', error: true };
   const pending = friendlyTerminal(block, b => appended.push(b), slowContext);
-  // Output MUST be appended synchronously before wheels() resolves.
   assert.equal(appended.length, 1);
   assert.equal(appended[0], block);
   resolveWheels(['numpy']);
   await pending;
   assert.equal(appended.length, 2);
   assert.match(plain(appended[1].text), /numpy is a Python package\. Install it with pip install numpy/u);
+
+  // Unknown command with no wheel match gets the clean fallback discovery hint.
+  const unknownAppended = [];
+  await friendlyTerminal({ command: 'frobnicate', text: 'sh: frobnicate: command not found\n', error: true }, b => unknownAppended.push(b), {
+    commands: () => [...SHELL_BUILTINS],
+    wheels: async () => [],
+    canInstall: () => true,
+  });
+  assert.equal(unknownAppended.length, 2);
+  assert.equal(plain(unknownAppended[1].text), MISSING_COMMAND_FALLBACK);
 });
 
-test('the wheelhouse is read once, and a failed read means no pip suggestions', async () => {
+test('multi-word prefixed and wrapped authority/runtime errors translate into plain English while multi-line program output stays intact', () => {
+  const auth = friendlyError(new Error('AUTHORITY_UNAUTHORIZED: defining a role needs govern'));
+  assert.equal(auth.kind, 'denied');
+  assert.equal(auth.code, 'AUTHORITY_UNAUTHORIZED');
+
+  const wrapped = friendlyError(new Error('Command status unknown (sh:1:abc). Check history before retrying. GUEST_RATE_LIMITED: try later'));
+  assert.equal(wrapped.kind, 'unavailable');
+  assert.equal(wrapped.code, 'GUEST_RATE_LIMITED');
+
+  const appended = [];
+  friendlyTerminal({ text: 'AUTHORITY_UNAUTHORIZED: write denied', error: true, meta: 'error' }, b => appended.push(b), context);
+  assert.match(plain(appended[0].text), /do not have permission/u);
+  assert.match(plain(appended[0].text), /AUTHORITY_UNAUTHORIZED: write denied/u);
+
+  const prog = [];
+  const multiLine = { text: 'error: could not open file\nos:write_denied', error: true };
+  friendlyTerminal(multiLine, b => prog.push(b), context);
+  assert.equal(prog[0], multiLine, 'multi-line program output is preserved untouched');
+});
+
+test('the wheelhouse is read once (direct VFS text or legacy run), and a failed read means no pip suggestions', async () => {
   let runs = 0;
   const read = wheelhouseReader(async () => { runs++; return { ok: true, stdout: JSON.stringify({ wheels: [{ file: 'numpy-2.3.1-cp313-cp313-wasi_0_0_0_wasm32.whl' }] }) }; });
   assert.deepEqual(await read(), ['numpy']);
   assert.deepEqual(await read(), ['numpy']);
   assert.equal(runs, 1);
+  let directReads = 0;
+  const direct = wheelhouseReader(async () => { directReads++; return JSON.stringify({ wheels: [{ file: 'pillow-11.0.0-py3-none-any.whl' }] }); });
+  assert.deepEqual(await direct(), ['pillow']);
+  assert.deepEqual(await direct(), ['pillow']);
+  assert.equal(directReads, 1);
   assert.deepEqual(await wheelhouseReader(async () => ({ ok: false, stdout: '' }))(), []);
+  assert.deepEqual(await wheelhouseReader(async () => null)(), []);
   assert.deepEqual(await wheelhouseReader(async () => { throw new Error('offline'); })(), []);
 });
 

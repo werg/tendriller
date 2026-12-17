@@ -507,7 +507,7 @@ const boot = async () => {
   egressList.hidden = true;
   egressList.onclick = () => void egress?.showApprovals();
   // The image's wheels, read once, for `pip install` suggestions.
-  const wheelNames = wheelhouseReader(cmd => os?.run(cmd, { mode: 'ephemeral' }));
+  const wheelNames = wheelhouseReader(() => os?.file('/pkg/wheels/wheelhouse.json').readText());
   const kernelOf = (win, mode) => (request, options) => notebookKernel
     ? notebookKernel(win, mode)(request, options) : Promise.reject(Error('The workspace is still opening.'));
 
@@ -832,6 +832,22 @@ const boot = async () => {
                 const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
                 return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
               })();
+          if (cmd === 'help' || cmd.startsWith('help ')) {
+            const pkgs = Object.keys(snapshot.os?.packages ?? {}).sort();
+            const jobs = [...(snapshot.jobs ?? [])].sort();
+            const lines = [
+              '\x1b[1mChronolog OS terminal\x1b[0m (Wasm POSIX sandbox)',
+              '  Files:     ls, ll, la, cd, pwd, cat, head, tail, mkdir, touch, cp, mv, rm, find, stat, file, chmod, ln',
+              '  Text:      echo, printf, grep, rg, awk, sed, jq, sort, uniq, wc, cut, tr, diff, patch, tee, xargs',
+              '  Packages:  npm install <pkg>, pip install <pkg>, cargo add <crate>',
+              ...(pkgs.length ? [`  Installed: ${pkgs.join(', ')}`] : []),
+              ...(jobs.length ? [`  Terminal:  ${jobs.join(', ')} (foreground jobs · fg to reattach)`] : []),
+              '  Shortcuts: clear, fg, Tab to complete, Ctrl+C to stop a running command',
+              '  Tip:       run `ls /pkg` for installed binaries or `<cmd> --help` for usage.',
+            ];
+            term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'help', promptLabel: beforePrompt });
+            return;
+          }
           if (cmd === 'fg') {
             const pid = jobPid();
             if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
