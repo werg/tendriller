@@ -2525,6 +2525,7 @@ const boot = async () => {
     gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
+      contentVisibility: configuration.privateLog === true ? 'private' : 'public',
       resumeRecovery: record => localApps.resume(record),
       focus:win=>{if (localFocusedId!==win.id) focusAnyWindow(win);},
       open:async args=>{
