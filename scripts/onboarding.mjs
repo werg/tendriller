@@ -34,6 +34,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'templates/home/account-api.mjs',
   'templates/home/connect-arrival.mjs',
   'templates/home/dashboard.mjs',
+  'templates/home/feedback-triage.mjs',
   'templates/home/repositories.mjs',
   'templates/home/release-report.mjs',
   'templates/home/domain.mjs',

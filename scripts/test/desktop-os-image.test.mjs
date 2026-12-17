@@ -116,16 +116,17 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
 
       // A job, run as a process to its exit: a C program's job build
-      const { execOnOs } = await importWasmOsModule('jobs.mjs');
-      const proc = async pid => app.query('procs', { query: 'get', arguments: { pid } });
+      const { execOnOs, processTreeTopic } = await importWasmOsModule('jobs.mjs');
+      const proc = async pid => app.query(processTreeTopic(pid), { query: 'get', arguments: { pid } });
       const job = async (pid, argv) => {
-        let cur = await step(`${argv[0]} start`, () => execOnOs(app, { name: 'desktop', argv, pid, tty: TTY, cwd: '/mnt' }));
+        const procTopic = processTreeTopic(pid);
+        let cur = await step(`${argv[0]} start`, () => execOnOs(app, { name: 'desktop', argv, pid, tty: TTY, cwd: '/mnt', procs: procTopic }));
         let out = cur?.stdoutDelta ?? '';
         for (let i = 0; i < 256 && (cur?.status === 'yielded' || cur?.status === 'ready'); i++) {
           const c = cur.pendingContinuation;
           const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
           const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({ domain: 'os', attest: true,
-            updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: { pid, fence } } }] })).materialized());
+            updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }] })).materialized());
           assert.equal(done.outcome, 'accepted', done.rejectionCode);
           await app.sync();
           cur = await proc(pid);
@@ -273,7 +274,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
     if (encrypted) assert.equal(kitProbes[0], 0, 'start preparing the shared tools before waiting for OS binding');
     if (encrypted) {
       assert.equal(groups.length, 1, 'one binding batch for the whole Desktop');
-      for (const topic of ['os/desktop', 'source/desktop', 'vfs', 'db', 'procs']) {
+      for (const topic of ['os/desktop', 'source/desktop', 'vfs', 'db', 'proc-tree/*']) {
         assert.equal(groups[0].filter(t => t === topic).length, 1, topic);
       }
     }
