@@ -2,7 +2,7 @@ import { identityForReview } from '../src/accounts/required-identity';
 import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { newAgentToken, newAgentId, sha256Hex } from '../src/ids';
-import { agentReq, req } from './helpers';
+import { agentReq, inDO, req } from './helpers';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
   const accountId = crypto.randomUUID();
@@ -27,24 +27,25 @@ async function createAccountSession(email: string, subject = crypto.randomUUID()
   return { accountId, subject, email, cookie: `__Host-tendriller=${token}` };
 }
 
-async function fixture(owner: { accountId: string; cookie: string }) {
+async function fixture(owner: { accountId: string; cookie: string }, delegation: 'scoped' | 'review' | 'trusted' = 'scoped') {
   const token = newAgentToken(),
     id = newAgentId();
   await env.ACCOUNTS.prepare(
-    'INSERT INTO agents(id,account_id,handle,token_hash,public_key,wrap_key,created_at,claimed_at) VALUES (?,?,?,?,?,?,?,?)',
+    'INSERT INTO agents(id,account_id,handle,token_hash,public_key,wrap_key,delegation,created_at,claimed_at) VALUES (?,?,?,?,?,?,?,?,?)',
   )
     .bind(
       id,
       owner.accountId,
-      'assistant' + id,
+      'bot-' + id.slice(-8),
       await sha256Hex(token),
-      'a'.repeat(64),
+      'A'.repeat(2603),
       'a'.repeat(2368),
+      delegation,
       Date.now(),
       Date.now(),
     )
     .run();
-  const api = '/api/agent/requests';
+  const api = '/api/agent/actions';
   const ask = (body: object) => agentReq(token, 'POST', api, body);
   async function prepare(body: object) {
     const response = await ask(body);
@@ -55,180 +56,196 @@ async function fixture(owner: { accountId: string; cookie: string }) {
   const decide = (url: string, value = 'approve', origin = 'https://tendriller.dev', cookie = owner.cookie) =>
     req(url, { method: 'POST', headers: { Cookie: cookie, Origin: origin }, body: 'decision=' + value });
   const poll = async (key: string) =>
-    (await agentReq(token, 'GET', api + '/' + key)).json<{ state: string; result: object }>();
+    (await agentReq(token, 'GET', api + '/' + key)).json<{ state: string; result: Record<string, unknown> }>();
   return { token, id, api, ask, prepare, get, decide, poll };
 }
 
-it('a claimed agent without a Home grant can request one owner-reviewed setup and collect only public settings', async () => {
+async function createOwnedPage(token: string, name: string) {
+  const res = await agentReq(token, 'POST', '/api/agent/pages', { name });
+  expect(res.status, await res.clone().text()).toBe(201);
+  return res.json<{ id: string }>();
+}
+
+it('singular approval bottleneck handles team setup, invites, required GitHub identity, and failure cleanly', async () => {
   const owner = await createAccountSession('request@release.example', '603348');
   const other = await createAccountSession('stranger@release.example');
   const { token, api, ask, prepare, get, decide, poll } = await fixture(owner);
-  const intent = { action: 'setup-releases', slug: 'release-bot' };
-  expect((await ask({ ...intent, action: 'rotate' })).status).toBe(400);
-  expect((await ask({ ...intent, role: 'owner' })).status).toBe(400);
-  const catalog = await (await agentReq(token, 'GET', api)).json<{ actions: { action: string }[] }>();
-  expect(catalog.actions.map((a) => a.action)).toContain('setup-releases');
+  const intent = { action: 'team.releases', params: { slug: 'release-bot', op: 'setup' } };
+  expect((await ask({ action: 'account.delete', params: {} })).status).toBe(400);
+  expect((await ask({ action: 'billing.payg', params: {} })).status).toBe(400);
+  expect((await ask({ action: 'team.releases', params: { slug: 'release-bot', role: 'owner' } })).status).toBe(400);
+  const catalog = await (await agentReq(token, 'GET', api)).json<{ delegation: string; actions: { action: string }[] }>();
+  expect(catalog.delegation).toBe('scoped');
+  expect(catalog.actions.map((a) => a.action)).toEqual(expect.arrayContaining(['team.releases', 'page.delete', 'team.delete']));
+  expect(catalog.actions.map((a) => a.action)).not.toContain('account.delete');
+
   const link = await prepare(intent);
   expect(await prepare(intent)).toEqual(link);
   expect((await get(link.reviewUrl, other.cookie)).status).toBe(404);
   expect((await decide(link.reviewUrl, 'approve', 'https://tendriller.dev', other.cookie)).status).toBe(404);
   expect((await decide(link.reviewUrl, 'approve', 'https://other.example')).status).toBe(403);
-  expect(await (await get(link.reviewUrl)).text()).toContain('Approve once');
-  expect(await env.ACCOUNTS.prepare('SELECT id FROM teams WHERE slug=?').bind(intent.slug).first()).toBeNull();
+  const html = await (await get(link.reviewUrl)).text();
+  expect(html).toContain('Approve once');
+  expect(html).toContain('approval-free');
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM teams WHERE slug=?').bind('release-bot').first()).toBeNull();
+
   const done = await decide(link.reviewUrl);
   expect(done.status, await done.clone().text()).toBe(200);
   expect(await done.text()).toContain('Completed');
   const result = await poll(link.id);
   expect(result.state).toBe('completed');
-  expect(Object.keys(result.result).sort()).toEqual(['base', 'pins']);
+  expect(Object.keys(result.result).sort()).toEqual(['base', 'pins', 'slug']);
   expect(await (await decide(link.reviewUrl)).text()).toContain('completed');
   expect(await poll(link.id)).toEqual(result);
-  const invite = await prepare({ action: 'invite', slug: intent.slug, role: 'member', email: 'friend@example.com' });
+
+  // In review mode, invite links are shown only to the owner and omitted from the agent receipt.
+  const invite = await prepare({ action: 'team.invite', params: { slug: 'release-bot', role: 'member', email: 'friend@example.com' } });
   expect(await (await decide(invite.reviewUrl)).text()).toContain('/team/invite/');
-  expect((await poll(invite.id)).result).toEqual({ slug: intent.slug });
+  expect((await poll(invite.id)).result).toEqual({ slug: 'release-bot' });
+
   const invalid = await prepare({
-    action: 'mount',
-    slug: intent.slug,
-    path: 'notes',
-    kind: 'page',
-    tendrilId: 'aaaaaaaaaaaa',
+    action: 'team.mount',
+    params: { slug: 'release-bot', path: 'notes', kind: 'page', tendrilId: 'aaaaaaaaaaaa' },
   });
   expect((await decide(invalid.reviewUrl)).status).toBe(403);
   expect((await poll(invalid.id)).state).toBe('failed');
 });
 
-it('decline, expiry and revocation prevent execution', async () => {
-  const { token, id, api, prepare, decide, poll } = await fixture(await createAccountSession('expiry@release.example'));
-  const denied = await prepare({ action: 'create', slug: 'denied-team' });
-  await decide(denied.reviewUrl, 'deny');
-  expect((await poll(denied.id)).state).toBe('declined');
-  const expired = await prepare({ action: 'create', slug: 'timed-out' });
-  await env.ACCOUNTS.prepare('UPDATE agent_requests SET expires=0 WHERE id=?').bind(expired.id).run();
-  expect((await decide(expired.reviewUrl)).status).toBe(410);
-  const revoked = await prepare({ action: 'create', slug: 'revoked-team' });
-  await env.ACCOUNTS.prepare('UPDATE agents SET revoked_at=? WHERE id=?').bind(Date.now(), id).run();
-  expect((await decide(revoked.reviewUrl)).status).toBe(404);
-  expect((await agentReq(token, 'GET', api + '/' + revoked.id)).status).toBe(401);
-});
+it('Approve & trust upgrades delegation to approval-free for destructive ops, and agents can only self-downgrade', async () => {
+  const owner = await createAccountSession('autopilot@tendriller.example');
+  const { token, id, api, ask, prepare, decide, poll } = await fixture(owner, 'scoped');
 
-it('rejects review creation when the account creation limiter refuses it', async () => {
-  const { agentRequest } = await import('../src/agent-requests');
-  const limited = { ...env, CREATE_RATE: { limit: async () => ({ success: false }) } };
-  const url = new URL('https://tendriller.dev/api/agent/requests');
-  const request = new Request(url, { method: 'POST', body: JSON.stringify({ action: 'create', slug: 'too-many' }) });
-  await expect(agentRequest(limited, request, url, { account_id: 'owner', id: 'ag_test' })).rejects.toMatchObject({
-    code: 'rate_limited',
+  const p1 = await createOwnedPage(token, 'Disposable 1');
+  const p2 = await createOwnedPage(token, 'Disposable 2');
+
+  // An agent cannot self-escalate.
+  expect((await agentReq(token, 'PATCH', '/api/agent/delegation', { delegation: 'trusted' })).status).toBe(403);
+  expect((await agentReq(token, 'PATCH', '/api/agent/delegation', { delegation: 'review' })).status).toBe(403);
+
+  // First destructive op goes to review; owner clicks "Approve and trust".
+  const first = await prepare({ action: 'page.delete', params: { pageId: p1.id } });
+  const approved = await decide(first.reviewUrl, 'trust');
+  expect(approved.status, await approved.clone().text()).toBe(200);
+  expect(await approved.text()).toContain('now trusted for approval-free actions');
+  expect((await poll(first.id)).state).toBe('completed');
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(p1.id).first()).toBeNull();
+
+  // Check endpoint now reports allow.
+  const check = await (await agentReq(token, 'POST', api + '/check', { action: 'page.delete', params: { pageId: p2.id } })).json<{ mode: string; delegation: string }>();
+  expect(check).toMatchObject({ mode: 'allow', delegation: 'trusted' });
+
+  // Second destructive op runs immediately, approval-free (even with a corrupt/legacy R2 manifest!).
+  await inDO(p2.id, t => t.db.set('log_service_log', 'deadbeef'.repeat(8)));
+  await env.FILES.put(`t/${p2.id}/log-store/manifest`, JSON.stringify({ leaves: [['l:tendriller/page', 'legacy-leaf']], bytes: 99 }));
+  const second = await ask({ action: 'page.delete', params: { pageId: p2.id } });
+  expect(second.status, await second.clone().text()).toBe(200);
+  expect(await second.json()).toMatchObject({ state: 'completed', mode: 'trusted', result: { deleted: p2.id } });
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(p2.id).first()).toBeNull();
+
+  // Trusted agent can also create & delete a team and update account settings approval-free.
+  expect((await ask({ action: 'team.create', params: { slug: 'auto-team', name: 'Auto Team' } })).status).toBe(200);
+  expect((await ask({ action: 'team.delete', params: { slug: 'auto-team' } })).status).toBe(200);
+  expect((await ask({ action: 'account.settings', params: { autoDeleteArchived: false } })).status).toBe(200);
+
+  // Trusted agent can still never delete the account or change spend caps.
+  expect((await ask({ action: 'account.delete', params: {} })).status).toBe(400);
+
+  // Monotonic self-downgrade works: trusted -> review -> scoped, then blocked from raising back.
+  expect((await agentReq(token, 'PATCH', '/api/agent/delegation', { delegation: 'review' })).status).toBe(200);
+  expect((await agentReq(token, 'PATCH', '/api/agent/delegation', { delegation: 'trusted' })).status).toBe(403);
+  expect((await agentReq(token, 'PATCH', '/api/agent/delegation', { delegation: 'scoped' })).status).toBe(200);
+
+  // Owner can also manage delegation directly from /dashboard/agents/:id/delegation and /review-agent/delegation.
+  const dash = await req(`/dashboard/agents/${id}/delegation`, {
+    method: 'POST',
+    headers: { Cookie: owner.cookie, Origin: 'https://tendriller.dev', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delegation: 'trusted' }),
   });
+  expect(dash.status).toBe(200);
+  expect(await dash.json()).toMatchObject({ kind: 'agent', id, delegation: 'trusted' });
+
+  const manage = await req('/review-agent/delegation', { headers: { Cookie: owner.cookie } });
+  expect(manage.status).toBe(200);
+  expect(await manage.text()).toContain('Workspace agents');
 });
 
-it('lets the owner link GitHub without consuming the request and still allows declining', async () => {
-  const owner = await createAccountSession('unlinked@example.org');
-  const { prepare, get, decide, poll } = await fixture(owner);
-  const link = await prepare({ action: 'setup-releases', slug: 'waiting-owner' });
-  const html = await (await get(link.reviewUrl)).text();
-  expect(html).toContain('/auth/link/github?return_to=' + encodeURIComponent(new URL(link.reviewUrl).pathname));
-  expect(html).not.toContain('Approve once');
-  const path = new URL(link.reviewUrl).pathname;
-  expect(await identityForReview(env, owner.accountId, path)).toMatchObject({ provider: 'github', subject: '603348' });
-  expect(await identityForReview(env, crypto.randomUUID(), path)).toBe('unavailable');
-  expect(await identityForReview(env, owner.accountId, '/dashboard')).toBeNull();
-  expect((await decide(link.reviewUrl)).status).toBe(403);
-  expect((await poll(link.id)).state).toBe('pending');
-  expect((await decide(link.reviewUrl, 'deny')).status).toBe(200);
-  expect((await poll(link.id)).state).toBe('declined');
-  expect(await identityForReview(env, owner.accountId, path)).toBe('unavailable');
+it('DELETE /api/agent/pages/:id deletes a page even when its R2 notary manifest is unreadable', async () => {
+  const owner = await createAccountSession('broken-agent-del@tendriller.example');
+  const { token } = await fixture(owner, 'scoped');
+  const page = await createOwnedPage(token, 'Broken Page');
+  await inDO(page.id, t => t.db.set('log_service_log', 'deadbeef'.repeat(8)));
+  await env.FILES.put(`t/${page.id}/log-store/manifest`, JSON.stringify({ leaves: [['l:tendriller/page', 'legacy-leaf']], bytes: 99 }));
+
+  const del = await agentReq(token, 'DELETE', `/api/agent/pages/${page.id}`);
+  expect(del.status, await del.clone().text()).toBe(204);
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page.id).first()).toBeNull();
 });
 
-it('previews without a request and permits only the exact owner-selected route until revocation or expiry', async () => {
-  const owner = await createAccountSession('repeat@example.org');
-  const stranger = await createAccountSession('elsewhere@example.org');
-  const { token, api, prepare, get, decide, ask, poll } = await fixture(owner);
-  const second = await fixture(owner);
-  const plan = { action: 'create', slug: 'repeat-test' };
-  const preview = async (body: object, credential = token) =>
-    (await agentReq(credential, 'POST', api + '/check', body)).json<{ mode: string }>();
-  expect((await preview({ ...plan, action: 'setup-releases' })).mode).toBe('blocked');
-  expect((await preview(plan)).mode).toBe('owner_review');
-  const creation = await prepare(plan);
-  expect(await (await get(creation.reviewUrl)).text()).not.toContain('allow repeats');
-  expect((await decide(creation.reviewUrl, 'week-aaaaaaaaaaaa')).status).toBe(400);
-  expect((await decide(creation.reviewUrl)).status).toBe(200);
-  const db = env.ACCOUNTS;
-  const team = (await db
-    .prepare('SELECT id,home_tendril_id AS home FROM teams WHERE slug=?')
-    .bind(plan.slug)
-    .first<{ id: string; home: string }>())!;
-  const route = { action: 'mount', slug: plan.slug, path: 'notes', kind: 'page', tendrilId: team.home };
-  const count = () =>
-    db.prepare('SELECT COUNT(*) AS n FROM agent_requests WHERE account_id=?').bind(owner.accountId).first('n');
-  const mounted = () =>
-    db.prepare("SELECT tendril_id FROM team_routes WHERE team_id=? AND path='notes'").bind(team.id).first('tendril_id');
-  expect((await preview(route)).mode).toBe('owner_review');
-  expect(await count()).toBe(1);
-  expect(await mounted()).toBeNull();
-  const first = await prepare(route);
-  expect(await (await get(first.reviewUrl)).text()).toContain('allow repeats for 7 days');
-  const decision = await decide(first.reviewUrl, 'week-' + team.id);
-  expect(await decision.text()).toContain('Allowed for 7 days');
-  expect(await mounted()).toBe(team.home);
-  expect((await preview(route)).mode).toBe('permitted');
-  expect((await preview(route, second.token)).mode).toBe('owner_review');
-  for (const patch of [
-    { path: 'another' },
-    { kind: 'template' },
-    { slug: 'other-team' },
-    { tendrilId: 'aaaaaaaaaaaa' },
-  ])
-    expect((await preview({ ...route, ...patch })).mode).toBe('owner_review');
-  const remove = { action: 'unmount', slug: plan.slug, path: 'notes' };
-  expect((await preview(remove)).mode).toBe('owner_review');
-  const deletion = await prepare(remove);
-  expect((await decide(deletion.reviewUrl, 'week-' + team.id)).status).toBe(200);
-  expect(await mounted()).toBeNull();
-  const again = await ask(route);
-  expect(again.status, await again.clone().text()).toBe(200);
-  const receipt = await again.json<{ id: string }>();
-  expect((await poll(receipt.id)).state).toBe('completed');
-  expect(await mounted()).toBe(team.home);
-  expect((await ask(remove)).status).toBe(200);
-  expect(await mounted()).toBeNull();
-  const manage = '/review-agent/permissions';
-  expect(await (await get(manage)).text()).toContain('repeat-test');
-  expect(await (await get(manage, stranger.cookie)).text()).not.toContain('repeat-test');
-  const revoke = (cookie: string, origin = 'https://tendriller.dev') =>
-    req(manage, {
-      method: 'POST',
-      headers: { Cookie: cookie, Origin: origin },
-      body: 'revoke=' + first.id,
-      redirect: 'manual',
-    });
-  expect((await revoke(owner.cookie, 'https://other.example')).status).toBe(403);
-  await revoke(stranger.cookie);
-  expect((await preview(route)).mode).toBe('permitted');
-  await revoke(owner.cookie);
-  expect((await preview(route)).mode).toBe('owner_review');
-  expect((await ask(route)).status).toBe(202);
-  expect(await mounted()).toBeNull();
-  await db.prepare('UPDATE agent_team_permissions SET expires=0 WHERE id=?').bind(deletion.id).run();
-  expect((await preview(remove)).mode).toBe('owner_review');
-  await db
-    .prepare('UPDATE agent_team_permissions SET expires=? WHERE id=?')
-    .bind(Date.now() + 60000, deletion.id)
-    .run();
-  expect((await preview(remove)).mode).toBe('permitted');
-  await db
-    .prepare("INSERT INTO team_members(team_id,account_id,role,joined_at) VALUES (?,?,'owner',?)")
-    .bind(team.id, stranger.accountId, Date.now())
-    .run();
-  await db
-    .prepare("UPDATE team_members SET role='admin' WHERE team_id=? AND account_id=?")
-    .bind(team.id, owner.accountId)
-    .run();
-  expect((await preview(remove)).mode).toBe('owner_review');
-  await db
-    .prepare("UPDATE team_members SET role='owner' WHERE team_id=? AND account_id=?")
-    .bind(team.id, owner.accountId)
-    .run();
+it('hosted MCP grants share the exact same review and trusted delegation path', async () => {
+  const owner = await createAccountSession('mcp-delegation@tendriller.example');
+  const { token: agentToken } = await fixture(owner, 'scoped');
+  const page = await createOwnedPage(agentToken, 'MCP Target');
 
-  expect((await preview(remove)).mode).toBe('owner_review');
+  const grantId = crypto.randomUUID();
+  const now = Date.now();
+  await env.ACCOUNTS.prepare(
+    `INSERT INTO integration_oauth_grants(id, account_id, client_id, resource, scope, wrap_public_key, created_at, expires_at)
+     VALUES (?, ?, 'test-mcp-client', 'https://tendriller.dev/mcp', 'tendrils:list tendrils:create', ?, ?, ?)`,
+  ).bind(grantId, owner.accountId, 'a'.repeat(2368), now, now + 3600_000).run();
+
+  const { submitAgentAction } = await import('../src/agent-actions');
+  const pending = await submitAgentAction(
+    env,
+    { kind: 'mcp', id: grantId, principal: `mcp:${grantId}`, accountId: owner.accountId, label: 'test-mcp-client', delegation: 'scoped' },
+    { action: 'page.delete', params: { pageId: page.id } },
+  );
+  expect(pending.status).toBe(202);
+  const reviewUrl = pending.body.reviewUrl as string;
+
+  const approved = await req(reviewUrl, {
+    method: 'POST',
+    headers: { Cookie: owner.cookie, Origin: 'https://tendriller.dev' },
+    body: 'decision=trust',
+  });
+  expect(approved.status, await approved.clone().text()).toBe(200);
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page.id).first()).toBeNull();
+  const updatedGrant = await env.ACCOUNTS.prepare('SELECT delegation FROM integration_oauth_grants WHERE id=?').bind(grantId).first<{ delegation: string }>();
+  expect(updatedGrant?.delegation).toBe('trusted');
+
+  // Now approval-free for the next destructive action.
+  const page2 = await createOwnedPage(agentToken, 'MCP Target 2');
+  const immediate = await submitAgentAction(
+    env,
+    { kind: 'mcp', id: grantId, principal: `mcp:${grantId}`, accountId: owner.accountId, label: 'test-mcp-client', delegation: 'trusted' },
+    { action: 'page.delete', params: { pageId: page2.id } },
+  );
+  expect(immediate.status).toBe(200);
+  expect(immediate.body).toMatchObject({ state: 'completed', mode: 'trusted', result: { deleted: page2.id } });
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page2.id).first()).toBeNull();
+});
+
+it('decline, expiry, revocation and missing GitHub identity guard pending actions', async () => {
+  const owner = await createAccountSession('decline@release.example');
+  const { token, id, api, ask, prepare, get, decide, poll } = await fixture(owner);
+
+  // Missing GitHub @werg identity blocks team.releases check and review approval.
+  const blocked = await (await agentReq(token, 'POST', api + '/check', { action: 'team.releases', params: { slug: 'needs-gh', op: 'setup' } })).json<{ mode: string; reason: string }>();
+  expect(blocked).toMatchObject({ mode: 'blocked', reason: 'release_owner_required' });
+  const ghReq = await prepare({ action: 'team.releases', params: { slug: 'needs-gh', op: 'setup' } });
+  expect(await identityForReview(env, owner.accountId, '/review-agent/' + ghReq.id)).toMatchObject({ provider: 'github', subject: '603348' });
+  expect((await decide(ghReq.reviewUrl, 'approve')).status).toBe(403);
+  expect((await decide(ghReq.reviewUrl, 'deny')).status).toBe(200);
+  expect((await poll(ghReq.id)).state).toBe('declined');
+
+  // Expired request returns 410 and polls as expired.
+  const exp = await prepare({ action: 'team.create', params: { slug: 'exp-team' } });
+  await env.ACCOUNTS.prepare('UPDATE agent_actions SET expires=? WHERE id=?').bind(Date.now() - 1000, exp.id).run();
+  expect((await get(exp.reviewUrl)).status).toBe(410);
+  expect((await poll(exp.id)).state).toBe('expired');
+
+  // Revoking the agent invalidates pending reviews.
+  const rev = await prepare({ action: 'team.create', params: { slug: 'rev-team' } });
+  await env.ACCOUNTS.prepare('UPDATE agents SET revoked_at=? WHERE id=?').bind(Date.now(), id).run();
+  expect((await decide(rev.reviewUrl, 'approve')).status).toBe(404);
+  expect((await ask({ action: 'team.create', params: { slug: 'after-rev' } })).status).toBe(401);
 });

@@ -319,7 +319,7 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
     },
   };
   const os = createOsBridge(mockSession, { topic: 'os/desktop', writeTopics: ['mail', 'sudo'], domain: 'os' });
-  const first = await os.run('echo hello', { mode: 'auto' });
+  const first = await os.run('chronolog mail list', { mode: 'auto' });
   assert.equal(first.ok, true);
   assert.equal(first.stdout, 'hello\n');
   assert.deepEqual(seen, [
@@ -328,7 +328,7 @@ test('createOsBridge drops cross-domain writeTopics gracefully on legacy split-d
     ['os/desktop', 'vfs'],
   ]);
   // Subsequent runs remember the compatible writeTopics and never hit CROSS_DOMAIN_WRITE again.
-  const second = await os.run('echo again', { mode: 'auto' });
+  const second = await os.run('chronolog mail list', { mode: 'auto' });
   assert.equal(second.ok, true);
   assert.equal(seen.length, 4);
   assert.deepEqual(seen[3], ['os/desktop', 'vfs']);

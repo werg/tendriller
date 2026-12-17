@@ -53,7 +53,7 @@ export function desktopProcessViews({
     const submit = ({ updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
-      return { proc: await readDesktopProcess(session, win.pid, topic) };
+      return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
     };
     let controller;
     const operationJournal = win.isLocal ? null : createProcOutbox({

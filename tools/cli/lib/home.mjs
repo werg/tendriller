@@ -269,15 +269,58 @@ export async function teamCommand(workspace, args, flags, { signal } = {}) {
   }
 
   if (readHome) return callTeamApi(`pages/${encodeURIComponent(homeId)}/account/teams` + (action === 'show' ? '/' + encodeURIComponent(slug) : ''));
-  if (action === 'actions') return callTeamApi('requests');
-  if (action === 'request') return callTeamApi('requests/' + slug);
+  if (action === 'actions') return callTeamApi('actions');
+  if (action === 'request') return callTeamApi('actions/' + slug);
   if (!slug) throw failure('invalid_arguments', usage);
-  const review = fields => callTeamApi(flags.check ? 'requests/check' : 'requests', { action, slug, ...fields });
-  if (action === 'setup-releases') return review({});
-  if (action === 'create') return review({ name: flags.name, description: flags.description });
-  if (action === 'invite') return review({ role: flags.role ?? 'member', email: flags.email, label: flags.label });
-  if (action === 'mount') return review({ path: arg3, tendrilId: await resolvePageId(arg4), kind: flags.kind ?? 'page' });
-  if (action === 'unmount') return review({ path: arg3 });
-  if (action === 'transfer') return review({ pageId: await resolvePageId(arg3), path: flags.path, kind: flags.kind ?? 'page' });
+  const runAction = (name, params) => callTeamApi(flags.check ? 'actions/check' : 'actions', { action: name, params });
+  if (action === 'setup-releases') return runAction('team.releases', { slug, op: 'setup' });
+  if (action === 'create') return runAction('team.create', { slug, ...(flags.name !== undefined ? { name: flags.name } : {}), ...(flags.description !== undefined ? { description: flags.description } : {}) });
+  if (action === 'invite') return runAction('team.invite', { slug, role: flags.role ?? 'member', ...(flags.email !== undefined ? { email: flags.email } : {}), ...(flags.label !== undefined ? { label: flags.label } : {}) });
+  if (action === 'mount') return runAction('team.mount', { slug, path: arg3, tendrilId: await resolvePageId(arg4), kind: flags.kind ?? 'page' });
+  if (action === 'unmount') return runAction('team.unmount', { slug, path: arg3 });
+  if (action === 'transfer') return runAction('team.transfer', { slug, pageId: await resolvePageId(arg3), ...(flags.path !== undefined ? { path: flags.path } : {}), kind: flags.kind ?? 'page' });
   throw failure('invalid_arguments', usage);
+}
+
+/** Run `tendril action list | check <action> [--input JSON] | run <action> [--input JSON] | status <id> | delegation [scoped|review]`. */
+export async function actionCommand(workspace, args, flags, { signal } = {}) {
+  const [sub, target] = args;
+  const usage = 'Use: tendril action list | check <action> [--input JSON] | run <action> [--input JSON] | status <id> | delegation [scoped|review]';
+  if (!sub || !['list', 'check', 'run', 'status', 'delegation'].includes(sub)) throw failure('invalid_arguments', usage);
+  if (sub === 'delegation' && target !== undefined && !['scoped', 'review', 'trusted'].includes(target)) {
+    throw failure('invalid_arguments', 'Delegation must be scoped or review (only the owner can grant trusted).');
+  }
+  if (sub === 'status' && (!target || !/^[a-f0-9-]{36}$/.test(target))) throw failure('invalid_arguments', usage);
+  let params = {};
+  if (sub === 'check' || sub === 'run') {
+    if (!target) throw failure('invalid_arguments', usage);
+    if (flags.input !== undefined) {
+      try { params = JSON.parse(flags.input); } catch { throw failure('invalid_arguments', '--input must be valid JSON.'); }
+      if (!params || typeof params !== 'object' || Array.isArray(params)) throw failure('invalid_arguments', '--input must be a JSON object.');
+    }
+  }
+  const token = (await workspace.credential()).token;
+  const serviceOrigin = String(workspace.config?.service || workspace.service || '').replace(/\/+$/u, '');
+  if (!token || !serviceOrigin) {
+    throw failure('agent_credential_required', 'Workspace agent credential and service URL are required.');
+  }
+  async function callApi(path, method = 'GET', body = undefined) {
+    const res = await fetch(`${serviceOrigin}/api/agent/${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw failure(data?.error?.code || 'action_api_failed', data?.error?.message || `Action request failed (${res.status})`, 1);
+    return data;
+  }
+  if (sub === 'list') return callApi('actions');
+  if (sub === 'delegation') return target ? callApi('delegation', 'PATCH', { delegation: target }) : callApi('delegation');
+  if (sub === 'status') return callApi(`actions/${target}`);
+  return callApi(sub === 'check' ? 'actions/check' : 'actions', 'POST', { action: target, params });
 }

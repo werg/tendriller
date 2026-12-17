@@ -158,12 +158,31 @@ export function localSandboxExtensions({ app, names }) {
     const branch = await pending?.catch(() => null);
     await branch?.close();
   };
+  const slimSharedProc = proc => {
+    if (!proc || typeof proc !== 'object' || !Array.isArray(proc.stepHistory) || proc.stepHistory.length === 0) return proc;
+    return {
+      ...proc,
+      stepHistory: proc.stepHistory.map(item => (item && typeof item === 'object'
+        ? {
+          step: item.step,
+          ...(item.stepId !== undefined ? { stepId: item.stepId } : {}),
+          ...(item.checkpointRoot !== undefined ? { checkpointRoot: item.checkpointRoot } : {}),
+          ...(item.ramRoot !== undefined ? { ramRoot: item.ramRoot } : {}),
+          ...(item.timeMs !== undefined ? { timeMs: item.timeMs } : {}),
+        }
+        : item)),
+    };
+  };
   const canAuthorShared = async (targetTopics = ['procs']) => {
     if (app.can('write')) return true;
     const guests = guestsOf(app);
     if (!guests) return false;
     const guestAllowed = guests.who === 'anyone' || Boolean((await names?.state())?.signedIn);
-    return guestAllowed && (guests.topics === null || targetTopics.every(topic => guests.topics.includes(topic)));
+    if (!guestAllowed) return false;
+    if (guests.topics === null) return true;
+    return targetTopics.every(topic =>
+      guests.topics.includes(topic) ||
+      (isProcessTreeTopic(topic) && (guests.topics.includes('procs') || guests.topics.includes('proc-tree/'))));
   };
   const firstRejection = outcomes => {
     if (!Array.isArray(outcomes) || outcomes.length === 0) return 'empty_outcomes';
@@ -216,11 +235,12 @@ export function localSandboxExtensions({ app, names }) {
       return withAbort(abortToken, async signal => {
         // The process planner checks every outcome and any staged drive effects.
         // Other processes and topic states can stay in the worker.
-        const reply = result => {
+        const reply = (result, { slimHistory = false } = {}) => {
           if (!selectProcess) return result;
           const { topic, pid } = selectProcess;
           const state = result.states?.[topic];
-          const proc = state?.procs?.[pid];
+          const rawProc = state?.procs?.[pid];
+          const proc = slimHistory ? slimSharedProc(rawProc) : rawProc;
           return { outcomes: result.outcomes, states: { [topic]: {
             procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
           } } };
@@ -239,11 +259,11 @@ export function localSandboxExtensions({ app, names }) {
             ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
             ...(assumes !== undefined ? { assumes } : {}),
             ...(signal ? { signal } : {}),
-          }));
+          }), { slimHistory: true });
         }
         const probe = await app.branch({ domain, follow: false, scratchpad: true });
         try {
-          return reply(await probe.simulate({ updates, authorTimeMs, assumes, ...(signal ? { signal } : {}) }));
+          return reply(await probe.simulate({ updates, authorTimeMs, assumes, ...(signal ? { signal } : {}) }), { slimHistory: true });
         } finally {
           await probe.close().catch(() => {});
         }
@@ -283,7 +303,7 @@ export function localSandboxExtensions({ app, names }) {
           });
           const reason = firstRejection(res.outcomes);
           return {
-            proc: reason ? null : (res.states?.[topic]?.procs?.[pid] ?? null),
+            proc: reason ? null : slimSharedProc(res.states?.[topic]?.procs?.[pid] ?? null),
             batchResults: [{ batchId: b.batchId, accepted: !reason, conflict: Boolean(reason), reason, outcomes: res.outcomes }],
           };
         } catch (err) {

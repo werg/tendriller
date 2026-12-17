@@ -3,14 +3,14 @@ import type { Env } from '../env';
 export const releaseOwner = { provider: 'github', subject: '603348', label: 'GitHub @werg' } as const;
 
 export function requiredIdentity(action: string) {
-  return action === 'setup-releases' ? releaseOwner : null;
+  return action === 'team.releases' ? releaseOwner : null;
 }
 
 export async function identityForReview(env: Env, account: string, destination: string) {
   const match = /^\/review-agent\/([a-f0-9-]{36})$/.exec(destination);
   if (!match) return null;
   const row = await env.ACCOUNTS.prepare(
-    "SELECT intent FROM agent_requests WHERE id=? AND account_id=? AND state='pending' AND expires>?",
+    "SELECT intent FROM agent_actions WHERE id=? AND account_id=? AND state='pending' AND expires>?",
   ).bind(match[1], account, Date.now()).first<{intent: string}>();
   if (!row) return 'unavailable';
   return requiredIdentity(JSON.parse(row.intent).action) ?? 'unavailable';
