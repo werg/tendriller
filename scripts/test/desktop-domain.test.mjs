@@ -1368,3 +1368,51 @@ test('writeChunked stores large simulation snapshots in CAS (zero VFS chunk fact
   const legacy = new Uint8Array(await (await readChunks(os, 'legacy', 4, session)).arrayBuffer());
   assert.deepEqual(legacy, new Uint8Array([1, 2, 3, 4]));
 });
+
+test('wm.openWindow rejects clobbering a running terminal job and prefers evicting idle windows', async () => {
+  const wm = await loadWm();
+  const procTopics = {
+    'proc-tree/job-1': { procs: { 'job-1': { pid: 'job-1', status: 'waiting' } } },
+    'proc-tree/job-2': { procs: { 'job-2': { pid: 'job-2', status: 'waiting' } } },
+  };
+  const c = ctx({ admin: true, topics: procTopics });
+  let state = null;
+  const run = (author, args, updates, at, opId) => {
+    const t = { ...tx(author, 'openWindow', args, at, opId), updates, updateIndex: updates ? updates.length - 1 : 0 };
+    const r = wm.reduce(state, t, c);
+    if (r.ok) state = r.state;
+    return r;
+  };
+
+  assert.equal(run('ada', { id: 'sh-race', title: 'Terminal', kind: 'terminal' }, null, 1, 'op-0').ok, true);
+  const attach1 = run('ada', { id: 'sh-race', title: 'Terminal', kind: 'terminal', pid: 'job-1', expectedPid: null },
+    [{ topic: 'proc-tree/job-1' }, { topic: 'wm' }], 2, 'op-1');
+  assert.equal(attach1.ok, true);
+
+  // A concurrent launch attempting to overwrite sh-race with job-2 while job-1 is live is refused.
+  const clobber = run('bob', { id: 'sh-race', title: 'Terminal', kind: 'terminal', pid: 'job-2', expectedPid: null },
+    [{ topic: 'proc-tree/job-2' }, { topic: 'wm' }], 3, 'op-2');
+  assert.equal(clobber.ok, false);
+  assert.equal(clobber.code, 'wm:job_already_running');
+
+  // Even without expectedPid, overwriting an already-live terminal job is refused.
+  const clobberUnchecked = run('bob', { id: 'sh-race', title: 'Terminal', kind: 'terminal', pid: 'job-2' },
+    [{ topic: 'proc-tree/job-2' }, { topic: 'wm' }], 4, 'op-3');
+  assert.equal(clobberUnchecked.ok, false);
+  assert.equal(clobberUnchecked.code, 'wm:job_already_running');
+
+  // Opening 16 more idle terminals evicts idle windows first and preserves sh-race with its live job.
+  for (let i = 1; i <= 16; i++) {
+    const r = run('ada', { id: `sh-idle-${i}`, title: `Terminal ${i}`, kind: 'terminal' }, null, 10 + i, `op-idle-${i}`);
+    assert.equal(r.ok, true, `idle terminal ${i} opens`);
+  }
+  assert.ok(state.windows['sh-race'], 'live terminal sh-race must not be evicted while idle windows exist');
+  assert.equal(state.windows['sh-race'].pid, 'job-1');
+
+  // Once job-1 exits, a new job can attach cleanly.
+  procTopics['proc-tree/job-1'].procs['job-1'].status = 'exited';
+  const attachAfterExit = run('bob', { id: 'sh-race', title: 'Terminal', kind: 'terminal', pid: 'job-2', expectedPid: 'job-1' },
+    [{ topic: 'proc-tree/job-2' }, { topic: 'wm' }], 40, 'op-4');
+  assert.equal(attachAfterExit.ok, true);
+  assert.equal(state.windows['sh-race'].pid, 'job-2');
+});

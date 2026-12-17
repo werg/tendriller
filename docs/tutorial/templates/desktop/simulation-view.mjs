@@ -287,6 +287,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // and who watches. Names come from the window group's presence, else from the device key.
   const me = { author: session.identity.publicKey, client: tabId };
   const gated = Boolean(app.lobby);
+  const openCanvas = app.inputModel === 'open-canvas';
   let labels = new Map(), labelsAt = -Infinity, viewersOf = () => [];
   const refreshLabels = () => {
     if (performance.now() - labelsAt < 1000) return;
@@ -393,10 +394,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').disabled = !LIFE_STAMPS[name]?.turns;
     }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register, lifeAlive);
-    btn('pause').onclick = () => controls.action(root.dataset.paused === 'true' ? 'resume' : 'pause');
-    btn('step').onclick = () => controls.action('step');
-    btn('clear').onclick = () => controls.action('clear');
-    btn('speed').onchange = () => controls.action('speed', Number(btn('speed').value));
+    if (openCanvas) {
+      canvas.addEventListener('pointerdown', () => { void ensureOpenCanvasSeat(); }, true);
+    }
+    btn('pause').onclick = () => { void ensureOpenCanvasSeat(); controls.action(root.dataset.paused === 'true' ? 'resume' : 'pause'); };
+    btn('step').onclick = () => { void ensureOpenCanvasSeat(); controls.action('step'); };
+    btn('clear').onclick = () => { void ensureOpenCanvasSeat(); controls.action('clear'); };
+    btn('speed').onchange = () => { void ensureOpenCanvasSeat(); controls.action('speed', Number(btn('speed').value)); };
   } else controls = keyControls(canvas, app, register, () => resetTouch());
   // The canvas in words for screen readers, from the heads-up values and the lobby (game-descriptions.mjs, UX8b)
   const described = mountCanvasDescription(canvas, { kind: app.pointer === 'life' ? 'life' : 'doom', read: () => {
@@ -512,6 +516,22 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   // Play now combines a free seat with the existing local Start now choice.
   const quick = button('Play now', { variant: 'primary' });
   let joining = false, focusOnBoot = false;
+  async function ensureOpenCanvasSeat() {
+    if (!openCanvas || !canWrite() || seat >= 0 || joining || closed) return;
+    const slot = quickPlaySeat(lobby(), offered);
+    if (slot < 0) return;
+    joining = joined = true;
+    renderLobby();
+    try {
+      await setSeat({ id: current.id, slot, client: tabId, join: true, epoch: current.epoch });
+    } catch (e) {
+      joined = false;
+      report(e);
+    } finally {
+      joining = false;
+      renderLobby();
+    }
+  }
   const players = button('Players', { size: 'sm' });
   const options = button('More', { size: 'sm' });
   const extra = document.createElement('div');
@@ -569,8 +589,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     }
     root.dataset.role = view.role;
     root.dataset.started = String(view.started);
-    el('.sim-role').replaceChildren(badge(startOverride && view.seat >= 0 ? 'Playing as P' + (view.seat + 1) : view.headline, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
-    el('.sim-watching').hidden = view.role !== 'spectator' || canvas.hidden;
+    if (openCanvas) {
+      el('.sim-lobby').hidden = true;
+      const liveText = view.role === 'player' ? 'Live · draw to edit' : canWrite() ? 'Live · click to draw' : 'Watching';
+      el('.sim-role').replaceChildren(badge(liveText, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
+      el('.sim-watching').hidden = true;
+    } else {
+      el('.sim-role').replaceChildren(badge(startOverride && view.seat >= 0 ? 'Playing as P' + (view.seat + 1) : view.headline, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
+      el('.sim-watching').hidden = view.role !== 'spectator' || canvas.hidden;
+    }
     el('.sim-seats').replaceChildren(...view.cards.map(card => {
       const li = document.createElement('li');
       li.className = 'sim-seat' + (offered === card.slot ? ' offered' : '');
@@ -708,14 +735,33 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const queue = [];
     let pendingDurable = durable, vacant = current.seats.flatMap((s, i) => s ? [] : [i]);
     let group = null;
+    let lastSpectatorAt = -Infinity;
     try {
       group = joinSimulationGroup(session, current);
       group.open();
       viewersOf = () => group.viewers();
       labelsAt = -Infinity;
-      lifetime.addEventListener('abort', () => { group.close(); viewersOf = () => []; }, { once: true });
+      let watchTimer = null;
+      const announceWatcher = () => {
+        if (seat < 0 && !document.hidden && valid()) {
+          void group.signals.send('watch', { at: Date.now() }, { force: true }).catch(() => {});
+        }
+      };
+      if (seat < 0) {
+        announceWatcher();
+        watchTimer = setInterval(announceWatcher, 10_000);
+      }
+      lifetime.addEventListener('abort', () => {
+        if (watchTimer) clearInterval(watchTimer);
+        group.close();
+        viewersOf = () => [];
+      }, { once: true });
       void (async () => {
-        for await (const frame of group.signals.subscribe({ topics: ['sim'], signal: lifetime })) {
+        for await (const frame of group.signals.subscribe({ topics: ['sim', 'watch'], signal: lifetime })) {
+          if (frame.topic === 'watch') {
+            if (frame.authorId !== session.identity.publicKey) lastSpectatorAt = performance.now();
+            continue;
+          }
           const from = current.seats.findIndex(s => s?.author === frame.authorId);
           if (from < 0) continue;
           const facts = link.receive(frame.authorId, from, frame.payload);
@@ -878,12 +924,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         }
         root.dataset.sealed = step.sealed;
         if (step.rolledBack) root.dataset.rollback = step.rolledBack;
-        // Send this seat's unacknowledged inputs (at most ~18 fps) only when another viewer/peer
-        // is actually in this window and the tab is visible — never flood the relay while solo.
-        const hasRemoteViewer = peers.length > 0 || (group?.viewers?.()?.length ?? 0) > 0;
+        // Send this seat's unacknowledged inputs (at most ~18 fps) whenever a peer, spectator
+        // ('watch' signal), or presence viewer is in this window — never flood the relay while solo.
+        const hasRemoteViewer = peers.length > 0 || (performance.now() - lastSpectatorAt < 25_000) || (group?.viewers?.()?.length ?? 0) > 0;
         if (seat >= 0 && group && hasRemoteViewer && !document.hidden && step.tick - sent >= Math.ceil(profile.hz / 18)) {
           sent = step.tick;
-          void group.signals.send('sim', link.packet(step.tick, step.sealed)).catch(() => {});
+          void group.signals.send('sim', link.packet(step.tick, step.sealed), { bypassAloneGate: true }).catch(() => {});
         }
         if (seat >= 0) {
           committed = Math.max(committed, current.sim.sealed);
@@ -1109,6 +1155,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   });
   renderLobby();
   root.dataset.seat = '-1';
+  if (openCanvas && canWrite() && (current.owner === me.author || current.seats.every(s => !s))) {
+    void ensureOpenCanvasSeat();
+  }
   if (parked) status.textContent = 'Paused while the window is hidden';
   else void play();
   // Lazy by default: a spectator's engine stops while the window is off stage and boots again from

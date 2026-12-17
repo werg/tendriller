@@ -40,6 +40,7 @@ export function desktopProcessViews({
     previewDebounceMs = 0,
     previewMaxWaitMs = 160,
     orderedInput = false,
+    rebaseLineMode = false,
     holdForBarrier = false,
     onDisplayProc,
     onStatus,
@@ -82,6 +83,7 @@ export function desktopProcessViews({
       resolveConflict,
       operationJournal,
       orderedInput,
+      rebaseLineMode,
       allowOrdered,
       holdForBarrier,
       prepareOperation: async ({ operationId: id, ...attempt }) => {
@@ -344,6 +346,7 @@ export function desktopProcessViews({
       previewDebounceMs: isRawTui ? 70 : 0,
       previewMaxWaitMs: 170,
       orderedInput: true,
+      rebaseLineMode: Boolean(isJob && !isNano),
       holdForBarrier: isPiAgent,
       onDisplayProc: (proc, meta) => {
         latestDisplayProc = proc;
@@ -379,6 +382,10 @@ export function desktopProcessViews({
       const state = provisional.getState();
       if (heldLine(state) || state.staleDraft) return;
       const cur = (latestDisplayProc ?? procOf(win))?.tty;
+      // Cooked line-mode REPLs (e.g. Python, SQLite, bc) wrap locally in each viewer's xterm;
+      // committing shared resize steps on every peer focus/pane change only creates noisy steps
+      // and conflicts with active typists without changing REPL output.
+      if (!win.isLocal && getLineTty && cur?.echo && !cur.raw) return;
       const narrowerThanRemote = Boolean(cur?.cols && cols < cur.cols);
       if (!force && !isFocused(win.id) && !narrowerThanRemote) return;
       // Focus transfer, layout and ResizeObserver can all request the same

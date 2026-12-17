@@ -131,7 +131,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
+  let terminalJobUpdates, pythonTemplateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -199,9 +199,8 @@ const boot = async () => {
   const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
   // A visitor without a name shows a name from its device key, like "Calm Otter 3f", on every visit
   const shortWho = () => (names?.name || names?.account)?.slice(0, 14) || guestName(names?.alias) || 'Visitor';
-  // Queued launches replay privately: they were asked for before the workspace opened
-  let replayingQueue = false;
-  const sharedScope = () => canWrite() && !replayingQueue && $('app-scope').value === 'shared';
+  // Queued pre-connect launches honor the user's selected scope once the workspace opens.
+  const sharedScope = () => canWrite() && $('app-scope').value === 'shared';
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
   const localWindows = new Map();
@@ -651,7 +650,8 @@ const boot = async () => {
   const refusals = refusalLog();
   mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
-  const partHere = win => partOfWindow(win, { opened: openedHere,
+  const inlineGuiApps = new Set(guiCatalog.filter(app => app.bundleCost === 'inline').map(app => app.id));
+  const partHere = win => partOfWindow(win, { opened: openedHere, inlineApps: inlineGuiApps,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.mjs).
@@ -1127,9 +1127,32 @@ const boot = async () => {
         if (built) term.appendBlock({ text: built, meta: 'build' });
       }
     }
+    function findWarmPythonReplTemplate() {
+      const pyJob = snapshot.jobs?.find(j => j?.name === 'python3' || j?.name === 'python');
+      const expectedDesc = typeof pyJob?.descriptor === 'string' ? pyJob.descriptor : null;
+      for (const [treeTopic, tree] of Object.entries(snapshot.trees ?? {})) {
+        if (!treeTopic.startsWith('proc-tree/tpl-python-repl-')) continue;
+        for (const proc of Object.values(tree ?? {})) {
+          if (!proc || !proc.pid?.startsWith('tpl-python-repl-')) continue;
+          if (proc.status !== 'waiting' || proc.waitReason !== 'stdin') continue;
+          if (proc.lastInput != null || proc.inbox?.length) continue;
+          if (expectedDesc && proc.descriptorRef && proc.descriptorRef !== expectedDesc) continue;
+          if (typeof proc.stdout !== 'string' || !proc.stdout.endsWith('>>> ')) continue;
+          if (!member && proc.permissions?.fork !== 'anyone') continue;
+          return { topic: treeTopic, pid: proc.pid };
+        }
+      }
+      return null;
+    }
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
     async function startJob(argv, raw, promptLabel, { signal } = {}) {
+      if (jobPidHere && jobRunning(jobPidHere)) {
+        detached.delete(jobPidHere);
+        focusJobPid = jobPidHere;
+        followJob();
+        return;
+      }
       const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
@@ -1151,11 +1174,45 @@ const boot = async () => {
       } else {
         const permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
         signal?.throwIfAborted();
-        const updates = terminalJobUpdates({...job,permissions,win});
-        const op = await session.submit({domain:'os',operationId:`job.${win.id}.${pid}`,attest:true,updates,...(signal ? { signal } : {})});
-        const done = await op.materialized();
-        if (done.outcome !== 'accepted') throw jobFailure(done.rejectionCode ?? 'The program could not start.');
-        jobPidHere = pid;
+        const expectedPid = jobPidHere ?? null;
+        // Instant O(1) CoW fork when launching bare `python` / `python3` in `/mnt/shared` and a
+        // clean shared REPL template is already warmed (avoids ~20 s cold CPython boot).
+        const isBarePython = argv.length === 1 && (argv[0] === 'python' || argv[0] === 'python3') && cwd === '/mnt/shared';
+        const warmTpl = isBarePython && typeof pythonTemplateForkUpdates === 'function' ? findWarmPythonReplTemplate() : null;
+        let done = null;
+        if (warmTpl) {
+          const forkUpdates = pythonTemplateForkUpdates({
+            procTopic: warmTpl.topic, templatePid: warmTpl.pid, childPid: pid, permissions, win, expectedPid,
+          });
+          const forkOp = await session.submit({ domain: 'os', operationId: `job.tpl.${win.id}.${pid}`, attest: true, updates: forkUpdates, ...(signal ? { signal } : {}) });
+          done = await forkOp.materialized();
+          if (done.outcome === 'accepted') {
+            jobPidHere = pid;
+            procTopic = warmTpl.topic;
+          } else if (done.rejectionCode === 'wm:job_already_running') {
+            await live.refresh();
+            followJob();
+            return;
+          } else {
+            // Fall back cleanly to standard cold exec if the template became stale or denied.
+            done = null;
+          }
+        }
+        if (!done) {
+          const updates = terminalJobUpdates({...job,permissions,win,expectedPid});
+          const op = await session.submit({domain:'os',operationId:`job.${win.id}.${pid}`,attest:true,updates,...(signal ? { signal } : {})});
+          done = await op.materialized();
+          if (done.outcome !== 'accepted') {
+            if (done.rejectionCode === 'wm:job_already_running') {
+              await live.refresh();
+              followJob();
+              return;
+            }
+            throw jobFailure(done.rejectionCode ?? 'The program could not start.');
+          }
+          jobPidHere = pid;
+          procTopic = job.procTopic;
+        }
         await live.refresh();
       }
       followJob();
@@ -1168,9 +1225,13 @@ const boot = async () => {
       note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
       update(next) {
         if (next && (next.pid !== jobPidHere || next.procTopic !== procTopic)) {
+          const hadLive = Boolean(job && jobPidHere && jobRunning(jobPidHere));
           closeJobView();
           jobPidHere = next.pid ?? null;
           procTopic = next.procTopic;
+          if (hadLive && jobPidHere) {
+            toast(`Terminal attached to ${jobPidHere}.`, 'info');
+          }
         }
         receive();
         followJob();
@@ -1386,7 +1447,7 @@ const boot = async () => {
         },
         sharedScope, createTerminal: shared => {
           closeWelcome();
-          void openTerminal({shared}).catch(reportError);
+          void openTerminal({shared, forceNew: true}).catch(reportError);
         },
       });
     }
@@ -1957,18 +2018,28 @@ const boot = async () => {
     return launchProcApp(id, { kind: target.kind, ...(target.kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true }, args: [id] } : {}) });
   }
 
-  // A terminal in the default scope: shared with everyone on the page, or private to this browser
-  async function openTerminal({ shared = sharedScope() } = {}) {
+  // A terminal in the default scope: shared with everyone on the page, or private to this browser.
+  // Clicking Terminal in Shared mode focuses an existing shared terminal instead of spawning
+  // duplicates; `+ New shared terminal` (`forceNew: true`) opens an additional numbered terminal.
+  async function openTerminal({ shared = sharedScope(), forceNew = false } = {}) {
     forceTour = false;
     closeDesktopDock();
     if (!shared) {
+      const existingCount = [...localWindows.values()].filter(w => w.kind === 'terminal').length;
       const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
-      openLocalWorkspaceApp(id, 'Terminal', 'terminal');
+      openLocalWorkspaceApp(id, existingCount ? `Terminal ${existingCount + 1}` : 'Terminal', 'terminal');
       return id;
     }
+    const existingShared = allWindows().filter(w => w.kind === 'terminal' && !w.isLocal);
+    if (!forceNew && existingShared.length > 0) {
+      const target = existingShared.find(w => w.id === localFocusedId) ?? existingShared[existingShared.length - 1];
+      revealWindow(target.id, { focusInput: true });
+      return target.id;
+    }
     const id = `sh-${crypto.randomUUID().slice(0, 6)}`;
+    const title = existingShared.length ? `Terminal ${existingShared.length + 1}` : 'Terminal';
     localFocusedId = id;
-    await wmCommand('openWindow', { id, title: 'Terminal', kind: 'terminal' });
+    await wmCommand('openWindow', { id, title, kind: 'terminal' });
     return id;
   }
 
@@ -2337,7 +2408,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
-    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
+    ({terminalJobUpdates, pythonTemplateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
     const httpOrigins = runtime.rememberedOrigins(processStorage.storage);
@@ -2579,13 +2650,10 @@ const boot = async () => {
           const launches = [...startup.values()];
           startup.clear();
           queueMicrotask(() => {
-            replayingQueue = true;
-            try {
-              for (const button of launches) {
-                if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
-                else button.click();
-              }
-            } finally { replayingQueue = false; }
+            for (const button of launches) {
+              if (button.disabled) reportError(Error('A queued app is unavailable on the current machine.'));
+              else button.click();
+            }
             if (arrivingLink) {
               const link = arrivingLink;
               arrivingLink = null;

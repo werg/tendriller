@@ -2,11 +2,74 @@
 // new devices. It runs no process, network, compute or build service: every
 // browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
+import { guestsOf } from '@tendriller/kit/helpers/local-sandbox';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
+import { roomTemplatePermissions } from '@tendriller/kit/helpers/provisional-proc';
 import { importWasmOs, upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, topics } from './domain.mjs';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 export { definition, imports, topics };
+
+async function reconcileTemplatePermissions(app, topic, pid, desired) {
+  const existing = await app.query(topic, { query: 'get', arguments: { pid } }).catch(() => null);
+  if (!existing || existing.status !== 'waiting' || existing.lastInput != null || existing.inbox?.length) return false;
+  const cur = existing.permissions ?? {};
+  const matches = ['compute', 'deliver', 'signal', 'fork'].every(
+    action => JSON.stringify(cur[action] ?? null) === JSON.stringify(desired[action] ?? null),
+  );
+  if (matches) return false;
+  const op = await app.submit({
+    domain: 'os',
+    operationId: `tpl.perms.${pid}.${globalThis.crypto.randomUUID()}`,
+    attest: true,
+    updates: [{ topic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid, permissions: desired } } }],
+  });
+  const done = await op.materialized();
+  return done.outcome === 'accepted';
+}
+
+async function warmPythonReplTemplate(app, permissions, callerDir) {
+  const templatesMod = await importWasmOs('proc-templates.mjs', { callerDir });
+  if (typeof templatesMod.ensureWarmPythonRepl === 'function') {
+    return templatesMod.ensureWarmPythonRepl(app, { permissions });
+  }
+  // Compatible fallback when running against @chronolog/wasm-os@0.8.2 before ensureWarmPythonRepl ships.
+  const jobsMod = await importWasmOs('jobs.mjs', { callerDir });
+  const pyJob = app.session?.authority?.latest?.()?.registers?.bindings?.get('os/desktop')?.config?.jobs?.python3;
+  const resolved = typeof pyJob === 'string' ? pyJob : pyJob?.descriptor ?? null;
+  if (typeof resolved !== 'string' || !resolved.startsWith('cas:sha256-')) return { pid: null, skipped: 'no_python_job' };
+  const tplPid = `tpl-python-repl-${resolved.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
+  const topic = jobsMod.processTreeTopic(tplPid);
+  const isClean = proc => proc && proc.status === 'waiting' && proc.waitReason === 'stdin' &&
+    proc.lastInput == null && !proc.inbox?.length && typeof proc.stdout === 'string' && proc.stdout.endsWith('>>> ');
+  const existing = await app.query(topic, { query: 'get', arguments: { pid: tplPid } }).catch(() => null);
+  if (isClean(existing)) {
+    const permissionsUpdated = await reconcileTemplatePermissions(app, topic, tplPid, permissions);
+    return { pid: tplPid, topic, step: existing.step ?? null, reused: true, ready: true, ...(permissionsUpdated && { permissionsUpdated }) };
+  }
+  if (existing && existing.status !== 'exited' && existing.status !== 'killed') {
+    return { pid: tplPid, topic, step: existing.step ?? null, reused: false, skipped: 'dirty' };
+  }
+  const apply = async updates => {
+    const op = await app.submit({ domain: 'os', operationId: `python.prewarm.${globalThis.crypto.randomUUID()}`, attest: true, updates });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw new Error(String(done.rejectionCode ?? 'prewarm refused'));
+    await app.caughtUp?.();
+    return app.query(topic, { query: 'get', arguments: { pid: tplPid } }).catch(() => null);
+  };
+  const env = { ...jobsMod.pythonEnv(), ...(pyJob?.env && typeof pyJob.env === 'object' ? pyJob.env : {}) };
+  const argv = Array.isArray(pyJob?.argv) && pyJob.argv.length > 0 ? [...pyJob.argv] : [jobsMod.PYTHON_EXECUTABLE];
+  let proc = await apply(templatesMod.templateSpawnUpdates({
+    topic, pid: tplPid, descriptorRef: resolved, argv, env, cwd: '/mnt/shared',
+    maxFuel: jobsMod.PYTHON_FUEL, quantumFuel: jobsMod.PYTHON_FUEL, permissions,
+    ...(pyJob?.packages && typeof pyJob.packages === 'object' ? { packages: pyJob.packages } : {}),
+  }));
+  for (let q = 1; !isClean(proc) && q < (templatesMod.DEFAULT_TEMPLATE_START_QUANTA ?? 8); q++) {
+    if (!proc || proc.status === 'exited' || proc.status === 'killed' || proc.status === 'waiting') break;
+    proc = await apply([{ topic, command: 'step', input: { command: 'step', arguments: { pid: tplPid } } }]);
+  }
+  return { pid: tplPid, topic, step: proc?.step ?? null, reused: false, ready: isClean(proc) };
+}
 
 // The owner's device also brings the Desktop's OS to the image this release ships (the host's
 // shared root, or this checkout's image), so a page made with an older image gets new commands and
@@ -31,13 +94,25 @@ export const openPage = async context => {
       .then(result => { if (result.upgraded.length) context.report?.({ state: 'os_services_upgraded', topics: result.upgraded }); },
         error => context.report?.({ error: { code: 'os_services_upgrade_failed',
           message: `The Desktop's mail and root vote could not be upgraded: ${String(error?.message ?? error).slice(0, 300)}` } }))
-      // Pre-boot the shared CPython Notebook template once in the background so the very first
-      // browser user gets an instant O(1) CoW fork instead of a ~25s cold start.
+      // Pre-boot (and reconcile permissions on) the shared CPython Notebook and REPL templates
+      // using the room's actual guest policy so every visitor gets instant O(1) CoW forks.
       .then(async () => {
-        const { ensureWarmNotebookKernel } = await importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname });
-        return ensureWarmNotebookKernel(owner.app);
+        const tplPerms = roomTemplatePermissions(guestsOf(owner.app));
+        const [{ ensureWarmNotebookKernel }, { processTreeTopic }] = await Promise.all([
+          importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname }),
+          importWasmOs('jobs.mjs', { callerDir: import.meta.dirname }),
+        ]);
+        const kernel = await ensureWarmNotebookKernel(owner.app, { permissions: tplPerms });
+        if (kernel?.pid && kernel.reused && !kernel.permissionsUpdated) {
+          await reconcileTemplatePermissions(owner.app, processTreeTopic(kernel.pid), kernel.pid, tplPerms).catch(() => {});
+        }
+        return { kernel, tplPerms };
       })
-      .then(result => { if (result?.pid && !result.reused && result.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: result.pid }); },
+      .then(async ({ kernel, tplPerms }) => {
+        if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
+        const repl = await warmPythonReplTemplate(owner.app, tplPerms, import.meta.dirname);
+        if (repl?.pid && !repl.reused && repl.ready) context.report?.({ state: 'python_repl_warmed', pid: repl.pid });
+      },
         error => context.report?.({ state: 'notebook_kernel_warm_skipped', message: String(error?.message ?? error).slice(0, 200) }));
   }, 0);
   return owner;

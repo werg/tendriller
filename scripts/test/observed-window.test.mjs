@@ -20,6 +20,8 @@ test('only the window\'s opener, a seated player, or a visitor who chose it is p
   assert.equal(partOfWindow(game, { me: ['carol'] }), false, 'a spectator is not');
   assert.equal(partOfWindow({ ...win, pkg: {} }, { me: ['bob'] }), true, 'a package window keeps its own rules');
   assert.equal(partOfWindow({ ...win, isLocal: true }, { me: [] }), true);
+  assert.equal(partOfWindow({ ...win, appName: 'life' }, { me: ['bob'], inlineApps: new Set(['life', 'notebook']) }), true, 'inline apps mount without an opt-in Open gate');
+  assert.equal(partOfWindow({ ...win, appName: 'freedoom' }, { me: ['bob'], inlineApps: new Set(['life', 'notebook']) }), false, 'heavy external apps keep the opt-in Open gate');
   assert.deepEqual(observedSummary(win, { who: x => x }).slice(0, 1), ['Latest: Moved e4']);
   assert.match(observedSummary(win, { who: x => x })[1], /^Signed by ada .* not replayed here$/u);
   assert.deepEqual(observedSummary({ ...win, points: [], seats: [{ author: 'ada' }, null] }, { who: x => x }), ['1 of 2 seats taken', 'Opened by ada']);

@@ -374,18 +374,37 @@ const implementation = {
           if (owned >= (guest ? MAX_WINDOWS_PER_GUEST : MAX_WINDOWS_PER_USER)) return { ok: false, code: 'wm:window_limit' };
         }
         if (Object.keys(cur.windows).length >= MAX_WINDOWS) {
-          // The oldest unpinned window makes room; a guest's open only ever replaces its own
-          const evict = Object.values(cur.windows)
+          // The oldest unpinned window makes room; prefer windows without a live process so
+          // opening a new terminal never silently evicts an active shared REPL/program.
+          const isLiveWindow = w => {
+            if (!w?.pid || !w?.procTopic) return false;
+            const p = ctx.topic(w.procTopic)?.procs?.[w.pid];
+            return Boolean(p && p.status !== 'exited' && p.status !== 'killed');
+          };
+          const candidates = Object.values(cur.windows)
             .filter(w => !w.pinned && (!guest || w.owner === who))
-            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))[0];
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          const evict = candidates.find(w => !isLiveWindow(w)) ?? (guest ? null : candidates[0]);
           if (!evict) return { ok: false, code: guest ? 'wm:room_full' : 'too_many_windows' };
           delete cur.windows[evict.id];
         }
       }
       const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : kind;
-      // A caller cannot redirect a terminal by naming a different binding.
+      // A caller cannot redirect a terminal by naming a different binding, nor silently clobber
+      // an already-running foreground job in the same terminal window.
       // Resolve the process from the preceding update on this same atomic fact.
       const pid = typeof input.pid === 'string' ? input.pid.slice(0, 64) : (existing?.pid ?? null);
+      if (existing && existing.kind === 'terminal' && pid && pid !== existing.pid) {
+        if (input.expectedPid !== undefined && (existing.pid ?? null) !== input.expectedPid) {
+          return { ok: false, code: 'wm:job_already_running' };
+        }
+        if (existing.pid && existing.procTopic) {
+          const prevProc = ctx.topic(existing.procTopic)?.procs?.[existing.pid];
+          if (prevProc && prevProc.status !== 'exited' && prevProc.status !== 'killed') {
+            return { ok: false, code: 'wm:job_already_running' };
+          }
+        }
+      }
       const source = tx.updates?.[tx.updateIndex - 1]?.topic;
       let procTopic = existing?.pid === pid ? existing?.procTopic : undefined;
       if (input.procTopic !== undefined) return { ok:false, code:'wm:wrong_tree' };

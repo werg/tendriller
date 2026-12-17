@@ -19,6 +19,8 @@ export const simulations = [
     source: 'doom-source',
     parts: 5,
     licenses: 'freedoom-licenses',
+    inputModel: 'seats',
+    bundleCost: 'heavy-external',
     seats: 4,
     lobby: true,
     // The engine lists the sounds each tick starts; the page plays them from the WAD (doom-sound.mjs)
@@ -65,6 +67,8 @@ export const simulations = [
     title: 'Game of Life',
     runtime: 'fixed',
     engine: 'life-engine',
+    inputModel: 'open-canvas',
+    bundleCost: 'inline',
     parts: 0,
     seats: 4,
     hz: 12,
