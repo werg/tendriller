@@ -146,7 +146,7 @@ const boot = async () => {
     onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
   });
   const queuedControls = new Set([
-    'launch-demo', 'deck-launch-demo', 'open-local-shell', 'deck-open-shell', 'open-pi',
+    'launch-demo', 'open-local-shell', 'deck-open-shell', 'open-pi',
     'open-files', 'open-preview', 'open-connect-agent', 'open-connect-agent-side', 'open-forks',
   ]);
   let opening = 'connecting to workspace';
@@ -163,10 +163,10 @@ const boot = async () => {
     event.preventDefault();
     event.stopImmediatePropagation();
     if (failed) return;
-    if (button.id === 'launch-demo' || button.id === 'deck-launch-demo') {
+    if (button.id === 'launch-demo') {
       $('computer-section').scrollIntoView({block: 'start'});
     }
-    const aliases = { 'deck-launch-demo': 'launch-demo', 'deck-open-shell': 'open-local-shell',
+    const aliases = { 'deck-open-shell': 'open-local-shell',
       'open-connect-agent-side': 'open-connect-agent' };
     startup.set(aliases[button.id] || button.id, button);
     showOpening();
@@ -1374,6 +1374,7 @@ const boot = async () => {
       renderTasks($('window-tabs'), reconnecting ? lastWindows : all, {
         reconnecting, focused: reconnecting ? restoreFocus : focused, visibleIds, minimized,
         running: win => procRunning(procOf(win)), bindDrag,
+        welcomeOpen: readingWelcome, onWelcome: closeWelcome,
         select(id) {
           closeWelcome();
           if (reconnecting) { restoreFocus = id; return; }
@@ -2640,7 +2641,13 @@ const boot = async () => {
     failed = true;
     const discarded = startup.size;
     startup.clear();
-    showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : 'workspace unavailable');
+    if (error?.code === 'do_daily_quota_exceeded') {
+      showOpening('daily page service quota reached');
+      $('room-pill').textContent = 'Quota reached';
+      reportError(error);
+    } else {
+      showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : 'workspace unavailable');
+    }
     status.title = error?.message ?? String(error);
   }
 };

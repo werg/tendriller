@@ -748,7 +748,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     };
     // The connection readout: honest numbers from the live link and the engine's corrections
     const rollbacks = [];
-    let netAt = 0, heldNow = false;
+    let netAt = 0, heldNow = false, lastSnapDigest = null, hadInputSinceSnap = true;
+    const isNeutralInput = vector => Array.isArray(vector) && vector.every((v, i) => v === profile.neutral[i]);
     // Whether this seat writes the shared snapshots and tapes: the lowest seat whose holder is here
     const writer = () => {
       if (seat < 0) return false;
@@ -773,11 +774,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     };
     const snapshot = async tick => {
       snapping = true;
+      lastSnapTick = tick;
       try {
         const state = await worker.call('final', { tick });
         if (!state || !valid()) return;
         const packed = await encode(state.bytes);
         if (packed.blob.size > 4194304) return;
+        if (packed.digest === lastSnapDigest) { hadInputSinceSnap = false; return; }
         const file = 'sim-' + crypto.randomUUID();
         // A small picture of the view as this player sees it, signed with the snapshot write; a
         // visitor's window summary shows it before running anything (previews.mjs). Never state.
@@ -786,6 +789,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           wm: { command: 'simSnapshot', arguments: { id: current.id, tick, state: state.digest,
             point: { file, size: packed.blob.size, length: state.bytes.length, digest: packed.digest, gzip: packed.gzip } } } });
         await op.materialized();
+        lastSnapDigest = packed.digest;
+        hadInputSinceSnap = false;
       } finally { snapping = false; }
     };
     const compact = async () => {
@@ -840,6 +845,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           const sampledNow = [];
           for (let t = sampled + 1; t <= target; t++) {
             const vector = controls.sample();
+            if (!isNeutralInput(vector)) hadInputSinceSnap = true;
             own.set(t + profile.delay, vector);
             link.push(t + profile.delay, vector);
             queue.push([seat, t + profile.delay, vector]);
@@ -872,8 +878,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         }
         root.dataset.sealed = step.sealed;
         if (step.rolledBack) root.dataset.rollback = step.rolledBack;
-        // Send this seat's unacknowledged inputs, at most about 18 frames a second
-        if (seat >= 0 && group && step.tick - sent >= Math.ceil(profile.hz / 18)) {
+        // Send this seat's unacknowledged inputs (at most ~18 fps) only when another viewer/peer
+        // is actually in this window and the tab is visible — never flood the relay while solo.
+        const hasRemoteViewer = peers.length > 0 || (group?.viewers?.()?.length ?? 0) > 0;
+        if (seat >= 0 && group && hasRemoteViewer && !document.hidden && step.tick - sent >= Math.ceil(profile.hz / 18)) {
           sent = step.tick;
           void group.signals.send('sim', link.packet(step.tick, step.sealed)).catch(() => {});
         }
@@ -881,10 +889,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           committed = Math.max(committed, current.sim.sealed);
           while ((committed + 1) * S <= step.tick && committed <= current.sim.sealed + profile.lag) commit(committed++);
         }
-        const sim = current.sim, interval = (app.snapshotSeconds ?? 20) * profile.hz;
+        const sim = current.sim, interval = (app.snapshotSeconds ?? 60) * profile.hz;
         const latest = [...finals.keys()].at(-1) ?? 0;
         const backup = writer() ? 1 : 2;
-        if (seat >= 0 && !snapping && latest - lastSnapTick >= interval * backup && latest > sim.start * S)
+        if (seat >= 0 && !snapping && !document.hidden && (hadInputSinceSnap || lastSnapDigest === null) &&
+            latest - lastSnapTick >= interval * backup && latest > sim.start * S)
           void snapshot(latest).catch(() => {});
         if (seat >= 0 && !compacting && sim.sealed - sim.base >= 8 * backup) void compact().catch(() => {});
         renderStatus(step, peers.length, held);

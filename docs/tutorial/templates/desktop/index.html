@@ -1090,6 +1090,7 @@
     .tb-pinned { display: flex; gap: 2px; flex: none; padding: 0 6px; border-right: 1px solid var(--glass-line); }
     #taskbar .tb-pinned button, #taskbar .tb-pinned button:hover:not(:disabled) { width: 42px; height: 42px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 11px; background: transparent; }
     #taskbar .tb-pinned button:hover:not(:disabled) { background: var(--hover); }
+    #taskbar .tb-pinned button.active { background: color-mix(in srgb, var(--mint) 18%, transparent); box-shadow: inset 0 -2px 0 var(--mint); }
     #taskbar .tb-pinned button:disabled { opacity: .45; }
     .tb-pinned .app-icon { --s: 30px; transition: transform .15s; }
     .tb-pinned button:hover:not(:disabled) .app-icon { transform: translateY(-2px); }
@@ -1735,14 +1736,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
             </nav>
-            <section class="desk-widget deck-standby" aria-label="Clock and quick start">
+            <section class="desk-widget deck-standby" aria-label="Clock">
               <time class="widget-time" id="widget-time"></time>
               <span class="widget-date" id="widget-date"></span>
-              <p>Pick an app from <b>Apps</b> or the desktop, or open a few windows to look around.</p>
-              <div class="standby-actions">
-                <button type="button" id="deck-launch-demo" class="primary">Fork a running program</button>
-                <button type="button" data-open-apps>Browse apps</button>
-              </div>
             </section>
           </div>
         </main>
@@ -1810,6 +1806,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <button type="button" id="dock-toggle" aria-label="Apps" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h3v3H5zM10.5 4h3v3h-3zM16 4h3v3h-3zM5 10.5h3v3H5zM10.5 10.5h3v3h-3zM16 10.5h3v3h-3zM5 17h3v3H5zM10.5 17h3v3h-3zM16 17h3v3h-3z"/></svg><span>Apps</span></button>
         <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd>⌘K</kbd></button>
         <div class="tb-pinned" aria-label="Pinned apps">
+          <button type="button" id="tb-welcome" data-toggle-welcome title="Welcome" aria-label="Welcome" aria-pressed="false"><span class="app-icon" data-icon="home"></span></button>
           <button type="button" data-launch="open-local-shell" title="Terminal" aria-label="Terminal"><span class="app-icon" data-icon="terminal"></span></button>
           <button type="button" data-launch="open-files" title="Files" aria-label="Files"><span class="app-icon" data-icon="folder"></span></button>
           <button type="button" data-launch="open-pi" title="Pi Agent" aria-label="Pi Agent"><span class="app-icon" data-icon="pi"></span></button>
@@ -1836,6 +1833,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <a href="#overview">Start</a><a href="#featured-apps">Try</a><a href="#chronolog-crdt">How it works</a>
             </nav>
             <button type="button" class="welcome-enter" data-close-welcome>Enter desktop</button>
+            <button type="button" class="wm-ctl" id="welcome-minimize" data-close-welcome title="Minimize to taskbar" aria-label="Minimize welcome window">—</button>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
           </header>
           <div class="welcome-scroll">

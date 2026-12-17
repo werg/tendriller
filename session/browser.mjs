@@ -95,6 +95,7 @@ const endpointClosed = error => [error, error?.cause].some(value => value?.code 
 
 /** Whether a failed open may succeed by itself later (network, timeout, 408/429/5xx). */
 export function transientOpenError(error) {
+  if (error?.transient === false || errorCode(error) === 'do_daily_quota_exceeded') return false;
   if (TRANSIENT_CODES.has(errorCode(error))) return true;
   if (typeof error?.status === 'number') return error.status === 408 || error.status === 429 || error.status >= 500;
   return /Failed to fetch|NetworkError|Load failed|network connection|\((?:408|429|5\d\d)\)/u.test(errorText(error));

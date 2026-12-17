@@ -218,3 +218,15 @@ test('seat conflicts explain a recovery instead of a generic window failure', ()
   assert.match(friendlyError('wm:seat_changed').next, /Players/);
   assert.match(friendlyError('wm:seat_taken').title, /seat/);
 });
+
+test('429 do_daily_quota_exceeded is non-transient on boot and translates into plain English', async () => {
+  const { transientOpenError } = await import('../../session/browser.mjs');
+  const { fetchBootResponse } = await import('../../docs/tutorial/shared/helpers/boot-fetch.mjs');
+  const quotaErr = Object.assign(new Error('Daily page service quota reached.'), { code: 'do_daily_quota_exceeded', status: 429, transient: false });
+  assert.equal(transientOpenError(quotaErr), false, 'daily quota exceeded does not spin forever on Connecting');
+  assert.equal(transientOpenError(Object.assign(new Error('rate limited'), { code: 'rate_limited', status: 429 })), true, 'ordinary short rate_limited still retries');
+  assert.match(friendlyError(quotaErr).title, /Daily page service quota reached/u);
+  const res429 = new Response(JSON.stringify({ error: { code: 'do_daily_quota_exceeded', message: 'Daily page service quota reached.' } }), { status: 429, headers: { 'Content-Type': 'application/json' } });
+  await assert.rejects(fetchBootResponse('https://example.test/config', {}, { fetch: async () => res429 }),
+    err => err.code === 'do_daily_quota_exceeded' && err.transient === false && err.status === 429);
+});

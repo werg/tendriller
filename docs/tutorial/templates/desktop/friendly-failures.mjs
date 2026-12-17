@@ -32,6 +32,7 @@ const EXTRA_CODES = Object.freeze({
   LOG_OWNER_UNREACHABLE: { title: 'The workspace worker did not answer in time.', next: 'Reload the page and try again.', kind: 'network' },
   LOG_OWNER_CLOSED: { title: 'The workspace connection closed.', next: 'Reload the page to reconnect.', kind: 'unavailable' },
   host_unavailable: { title: 'The workspace host could not be reached.', next: 'Check your connection and try again.', kind: 'network' },
+  do_daily_quota_exceeded: { title: 'Daily page service quota reached.', next: 'Wait until UTC midnight or ask the page owner to check plan limits.', kind: 'unavailable' },
 });
 
 // Semantic UNIX-to-sandbox command hints (mirrors upstream `@chronolog/wasm-os/friendly-errors`
