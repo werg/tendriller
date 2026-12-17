@@ -1,5 +1,5 @@
 // Retain a complete immutable runtime graph in FILES before deploying its service.
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -92,11 +92,117 @@ async function listRetainedObjects({ config, configPath, bucket, prefixes, juris
   return retained;
 }
 
+async function runBounded(items, concurrency, task) {
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++];
+      await task(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
+/** Resolve and SHA-256-verify the externalized desktop JSON assets declared in the built kit. */
+export async function declaredDesktopAssets({
+  manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
+  sourceDir = join(root, 'docs/tutorial/templates/desktop'),
+} = {}) {
+  if (!existsSync(manifestPath)) return [];
+  const mod = await import(`${pathToFileURL(resolve(manifestPath)).href}?v=${Date.now()}`);
+  const entries = mod.EXTERNAL_DESKTOP_ASSETS;
+  if (!entries || typeof entries !== 'object') return [];
+  const files = [];
+  for (const [name, meta] of Object.entries(entries).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,199}$/u.test(name) || !/^[a-f0-9]{64}$/u.test(meta?.sha256 ?? '')) {
+      throw Error(`Invalid external desktop asset entry: ${name}`);
+    }
+    const path = resolve(sourceDir, name);
+    if (!path.startsWith(resolve(sourceDir) + '/')) throw Error(`Unsafe desktop asset path: ${name}`);
+    const bytes = readFileSync(path);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const etag = createHash('md5').update(bytes).digest('hex');
+    if (sha256 !== meta.sha256 || bytes.length !== meta.size || (meta.etag && etag !== meta.etag)) {
+      throw Error(`Desktop asset integrity check failed: ${name}`);
+    }
+    files.push({
+      name,
+      sha256,
+      key: `assets/${sha256}/${name}`,
+      path,
+      type: 'application/json',
+      size: bytes.length,
+      etag,
+    });
+  }
+  return files;
+}
+
+/** Retain all content-addressed external desktop assets (Freedoom, NetHack, Chess, 40 Puzzles) in R2. */
+export async function publishDesktopAssets({
+  configPath,
+  manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
+  sourceDir = join(root, 'docs/tutorial/templates/desktop'),
+  upload = uploadRuntimeFile,
+  list = listRetainedObjects,
+  concurrency = 6,
+} = {}) {
+  const files = await declaredDesktopAssets({ manifestPath, sourceDir });
+  if (!files.length) return { total: 0, uploaded: 0 };
+  configPath = resolve(configPath);
+  const { experimental_readRawConfig } = createRequire(import.meta.url)('wrangler');
+  const { rawConfig: config } = experimental_readRawConfig({ config: configPath });
+  const binding = config.r2_buckets?.find(entry => entry.binding === 'FILES');
+  const bucket = binding?.bucket_name;
+  if (!bucket) throw Error('The selected deployment has no FILES bucket.');
+  const destination = { bucket, remote: true, configPath, jurisdiction: binding.jurisdiction };
+  const retained = await list({ config, ...destination, prefixes: ['assets/'] });
+  const missing = files.filter(file => {
+    const object = retained.get(file.key);
+    return !object || object.http_metadata?.contentType !== file.type || object.size !== file.size || object.etag !== file.etag;
+  });
+  await runBounded(missing, concurrency, async file => {
+    await upload({ ...destination, ...file });
+  });
+  return { total: files.length, uploaded: missing.length };
+}
+
+/** Seed externalized desktop assets into local Wrangler R2 for `npm run dev` (fast-pathed by stamp). */
+export async function ensureLocalDesktopAssets({
+  bucket = 'tendriller-local-files',
+  manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
+  sourceDir = join(root, 'docs/tutorial/templates/desktop'),
+  configPath = join(root, 'server/wrangler.jsonc'),
+  stateDir = join(root, 'server/.wrangler/state/v3/r2'),
+  upload = uploadRuntimeFile,
+  concurrency = 6,
+} = {}) {
+  const files = await declaredDesktopAssets({ manifestPath, sourceDir });
+  if (!files.length) return { installed: 0, total: 0 };
+  const stampPath = join(stateDir, `${bucket}.desktop-assets.json`);
+  let installed = {};
+  try {
+    const raw = JSON.parse(readFileSync(stampPath, 'utf8'));
+    if (raw && typeof raw === 'object') installed = raw;
+  } catch { /* not seeded yet */ }
+  const missing = files.filter(file => installed[file.key] !== file.sha256);
+  if (!missing.length) return { installed: 0, total: files.length };
+  await runBounded(missing, concurrency, async file => {
+    await upload({ bucket, key: file.key, path: file.path, type: file.type, remote: false, configPath });
+  });
+  mkdirSync(stateDir, { recursive: true });
+  const wanted = Object.fromEntries(files.map(file => [file.key, file.sha256]));
+  writeFileSync(stampPath, JSON.stringify({ ...installed, ...wanted }, null, 2) + '\n');
+  return { installed: missing.length, total: files.length };
+}
+
 async function main() {
   const { values } = parseArgs({ options: { config: { type: 'string' } } });
   if (!values.config) throw Error('Usage: node scripts/publish-runtime.mjs --config server/wrangler.<environment>.jsonc');
-  const result = await publishRuntime({ configPath: resolve(root, values.config) });
-  console.log(`Retained runtime ${result.id} (${result.files} file uploads, ${result.resources} resource uploads).`);
+  const configPath = resolve(root, values.config);
+  const result = await publishRuntime({ configPath });
+  const desktop = await publishDesktopAssets({ configPath });
+  console.log(`Retained runtime ${result.id} (${result.files} file uploads, ${result.resources} resource uploads, ${desktop.uploaded}/${desktop.total} desktop assets).`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

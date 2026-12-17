@@ -4,7 +4,7 @@ import {
   createLiveLink, decodeRuns, encodeRuns, foldSegments, simulationLedger, simulationProfile,
 } from '@tendriller/kit/helpers/simulation-runtime';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
-import { unpackAsset, simulationData } from './app-assets.mjs';
+import { assetUrl, unpackAsset, simulationData } from './app-assets.mjs';
 import { desktopLinkPath } from './desktop-links.mjs';
 import { showInvite } from './invite.mjs';
 import { onSeatOffer, takeSeatOffer } from './seat-invites.mjs';
@@ -258,7 +258,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   el('.sim-help span').textContent = (app.pointer ? '' : 'Click the view for controls · ') + app.help;
   if (app.licenses) {
     el('.sim-help a').hidden = false;
-    el('.sim-help a').href = './' + app.licenses + '.json';
+    el('.sim-help a').href = assetUrl(app.licenses);
   }
   if (app.source) {
     btn('source').hidden = false;

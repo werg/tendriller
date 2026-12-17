@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { existsSync, readFileSync, appendFileSync } from "node:fs";
 import { createAttestationKey } from "./attestation-key.mjs";
 import { ensureLocalRuntimeResources } from "./install-runtime-resources.mjs";
+import { ensureLocalDesktopAssets } from "./publish-runtime.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const children = new Set();
@@ -90,6 +91,10 @@ try {
     const seeded = await ensureLocalRuntimeResources();
     if (seeded.installed > 0) {
       console.log(`Installed ${seeded.installed} pinned local speech/runtime resource(s) into local R2.`);
+    }
+    const desktopSeeded = await ensureLocalDesktopAssets();
+    if (desktopSeeded.installed > 0) {
+      console.log(`Installed ${desktopSeeded.installed} local desktop asset(s) into local R2.`);
     }
   } catch (error) {
     console.warn(`Warning: could not seed local speech/runtime resources (${error.message}). Voice recognition will stay unavailable until installed via scripts/install-runtime-resources.mjs.`);
