@@ -6,52 +6,36 @@ import { findWarmPythonReplTemplate } from './desktop-store.mjs';
 
 /**
  * Schedule a low-priority idle warm of `chronolog-shell.wasm` (CAS prefetch) and,
- * once a terminal mounts, the nested `chronolog-reducer:run` Worker (via an
- * ephemeral `:` run with an AbortSignal). Exposes `abort()` so any real user
- * command preempts an in-flight idle warm immediately instead of queueing behind it.
+ * once a terminal mounts, pre-spawn the nested `chronolog-reducer:run` Worker without
+ * running a command or taking the `os` domain lock.
  */
-export function createShellWarmer({ session, os, savesData, isHidden = () => document.hidden }) {
+export function createShellWarmer({ session, savesData, isHidden = () => document.hidden }) {
   let prefetchStarted = false;
   let workerWarmStarted = false;
-  let activeAbort = null;
-  function warm(branch = null, { prefetchOnly = false } = {}) {
+  let cancelled = false;
+  function warm(_branch = null, { prefetchOnly = false } = {}) {
     if (isHidden() || savesData()) return;
     if (!prefetchStarted) {
       prefetchStarted = true;
-      void session.extensions.call('os.prefetchShell', []).catch(() => { prefetchStarted = false; });
+      void session.extensions.call('os.prefetchShell', [{ warmWorker: false }]).catch(() => { prefetchStarted = false; });
     }
     if (prefetchOnly || workerWarmStarted) return;
     workerWarmStarted = true;
+    cancelled = false;
     const run = () => {
-      if (isHidden() || savesData()) {
+      if (cancelled || isHidden() || savesData()) {
         workerWarmStarted = false;
         return;
       }
-      // Passing an AbortSignal routes the idle warm through the same nested run-lane
-      // Worker that interactive terminal commands use, eliminating cold Worker spawn
-      // + Wasm compile on the visitor's first `ls`.
-      const warmAbort = new AbortController();
-      activeAbort = warmAbort;
-      void os.run(':', {
-        mode: 'ephemeral',
-        cwd: '/mnt/shared',
-        signal: warmAbort.signal,
-        ...(branch ? { branch } : {}),
-      }).catch(() => {
-        if (!warmAbort.signal.aborted) workerWarmStarted = false;
-      }).finally(() => {
-        if (activeAbort === warmAbort) activeAbort = null;
+      void session.extensions.call('os.prefetchShell', [{ warmWorker: true }]).catch(() => {
+        workerWarmStarted = false;
       });
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1_200 });
     else setTimeout(run, 250);
   }
   warm.abort = () => {
-    if (activeAbort) {
-      const ctrl = activeAbort;
-      activeAbort = null;
-      ctrl.abort();
-    }
+    cancelled = true;
   };
   return warm;
 }

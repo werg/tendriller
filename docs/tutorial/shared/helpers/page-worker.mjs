@@ -230,7 +230,7 @@ export function servePageWorker({
             const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
-            const more = extra ? extra({ app: opened.app, identity: opened.identity, names: opened.names, base: pageApiBase(configuration), configuration, sandbox, builtins }) : null;
+            const more = extra ? extra({ app: opened.app, identity: opened.identity, names: opened.names, base: pageApiBase(configuration), configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() }) : null;
             return {
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,

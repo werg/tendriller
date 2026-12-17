@@ -844,12 +844,14 @@ try {
     }));
     await runStage('app.files_open_file', () => measureAction(peerA, [], async t0 => {
       const win = peerA.page.locator('.wm-window[data-win-id="local-files"]');
-      const sharedDir = win.locator('.fe-node[data-fe-path="/shared"]').first();
-      if (await sharedDir.isVisible().catch(() => false)) await sharedDir.click();
       const fileRow = win.locator('.fe-node').filter({ hasText: /sales\.csv|README|\.(?:txt|md|py|json|js|mjs)$/i }).first();
+      if (!(await fileRow.isVisible().catch(() => false))) {
+        const sharedDir = win.locator('.fe-node[data-fe-path="/shared"]').first();
+        if (await sharedDir.isVisible().catch(() => false)) await sharedDir.click();
+      }
       await fileRow.waitFor({ state: 'visible', timeout: 10_000 });
       await fileRow.click();
-      await win.locator('textarea, pre, code, .fe-editor, .fe-preview').first().waitFor({ state: 'visible', timeout: 15_000 });
+      await win.locator('.cm-editor, textarea, pre, code, .fe-editor, .fe-preview').first().waitFor({ state: 'visible', timeout: 15_000 });
       return { actorMs: Math.round(performance.now() - t0) };
     }));
   }

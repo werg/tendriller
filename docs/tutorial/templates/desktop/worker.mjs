@@ -25,13 +25,13 @@ servePageWorker({
     mode: 'focused',
     always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs'],
   },
-  idlePrefetch: { budget: { totalBytes: 32 * 1024 * 1024 } },
+  idlePrefetch: { budget: { totalBytes: 16 * 1024 * 1024 } },
   // "Check the proof again" needs the process-proof verifier; it is fetched (and its digest
   // checked) only when a proof is first checked, never when the Desktop opens.
   processProofs: {
     loadVerifier: zkVerifierLoader({ url: new URL(sequenceVerifierUrl, self.location.href), sha256: SEQUENCE_VERIFIER_SHA256 }),
   },
-  extensions: ({ app }) => {
+  extensions: ({ app, warmRunLane }) => {
    return {
     methods: {
       'compute.grant': (bytes) => grantStep(app, bytes),
@@ -42,15 +42,18 @@ servePageWorker({
           app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
           build
         ),
-      'os.prefetchShell': () => {
+      'os.prefetchShell': ({ warmWorker = false } = {}) => {
+        if (warmWorker) warmRunLane?.();
         const binding = app.session.authority?.latest()?.registers?.bindings?.get('os/desktop');
-        if (!binding) return { queued: 0 };
+        if (!binding) return { queued: 0, workerWarmed: Boolean(warmWorker) };
         const refs = new Set();
         const addRef = value => {
           if (typeof value === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(value)) refs.add(value);
         };
+        // Prefetch ONLY the OS reducer module and shell descriptors (~3.5 MiB), never the full
+        // 32+ MiB `osImage` tree or optional job binaries (python3/nano/sqlite3/bc), which are
+        // fetched on demand via `os.prefetchProcess` when launched.
         addRef(binding.module);
-        addRef(binding.config?.osImage);
         for (const desc of Array.isArray(binding.config?.derive?.descriptors) ? binding.config.derive.descriptors : []) {
           if (typeof desc === 'string') addRef(desc);
           else if (desc && typeof desc === 'object') {
@@ -59,18 +62,9 @@ servePageWorker({
             addRef(desc.module);
           }
         }
-        // Also idle-prefetch common interactive job descriptors (python3, nano, sqlite3, bc)
-        // at lowest priority so they never compete with demand reads but are warm when opened.
-        const jobs = binding.config?.jobs;
-        if (jobs && typeof jobs === 'object') {
-          for (const name of ['python3', 'nano', 'sqlite3', 'bc']) {
-            const entry = jobs[name];
-            addRef(typeof entry === 'string' ? entry : entry?.descriptor);
-          }
-        }
         const list = [...refs];
         if (list.length) app.prefetch(list, { priority: 'idle' });
-        return { queued: list.length };
+        return { queued: list.length, workerWarmed: Boolean(warmWorker) };
       },
       'os.prefetchProcess': ({ descriptorRef, checkpointRoot, ramRoot, priority = 'high' } = {}) => {
         const refs = [];
