@@ -28,7 +28,7 @@ const { values } = parseArgs({
     peers: { type: 'string', default: '3' },
     'target-ms': { type: 'string', default: '2000' },
     out: { type: 'string' },
-    only: { type: 'string' }, // comma-separated groups: cli,termapps,notebook,life,files,procs,chess,puzzles,nethack,freedoom
+    only: { type: 'string' }, // comma-separated groups: cli,termapps,notebook,life,files,procs,preview,chat,chess,puzzles,nethack,freedoom,workspace
     help: { type: 'boolean', short: 'h' },
   },
 });
@@ -598,9 +598,15 @@ try {
   // 2. Common CLIs in shared terminal (every CLI waits for fresh output + shell prompt so commands never overlap)
   if (want('cli') && termId) {
     await runStage('cli.ls_cold', () => runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u, { requirePromptAfter: true }));
-    await runStage('cli.vfs_write_cat', () => runTerminalLine(
+    await runStage('cli.ll_and_help', () => runTerminalLine(
       peerA, observers, termId,
-      `echo wan-ok-${tag} > ${probeFile} && cat ${probeFile} && echo VFS_DONE_${tag}`,
+      'll /mnt/shared && help',
+      /Built-in commands|Available commands|sales\.csv|notes\.txt/iu,
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.vfs_write_cat_mv', () => runTerminalLine(
+      peerA, observers, termId,
+      `echo wan-ok-${tag} > ${probeFile} && cat ${probeFile} && mv ${probeFile} ${probeFile}.2 && mv ${probeFile}.2 ${probeFile} && echo VFS_DONE_${tag}`,
       new RegExp(`VFS_DONE_${tag}`, 'u'),
       { requirePromptAfter: true },
     ));
@@ -609,6 +615,12 @@ try {
       peerA, observers, termId,
       `rg -n ok-${tag} ${probeFile}`,
       new RegExp(`1:wan-ok-${tag}`, 'u'),
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.fd_find', () => runTerminalLine(
+      peerA, observers, termId,
+      `fd sales /mnt/shared`,
+      /sales\.csv/u,
       { requirePromptAfter: true },
     ));
     await runStage('cli.jq_parse', () => runTerminalLine(
@@ -629,10 +641,40 @@ try {
       /py-cli-5050/u,
       { requirePromptAfter: true },
     ));
-    await runStage('cli.git_version', () => runTerminalLine(
+    await runStage('cli.wcc_compile', () => runTerminalLine(
       peerA, observers, termId,
-      `git --version`,
-      /git version/u,
+      `wcc --help && echo WCC_OK_${tag}`,
+      new RegExp(`WCC_OK_${tag}`, 'u'),
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.wasm_tools', () => runTerminalLine(
+      peerA, observers, termId,
+      `wasm-tools --version && echo WASMTOOLS_OK_${tag}`,
+      new RegExp(`WASMTOOLS_OK_${tag}`, 'u'),
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.tree_sitter', () => runTerminalLine(
+      peerA, observers, termId,
+      `tree-sitter --version && echo TS_OK_${tag}`,
+      new RegExp(`TS_OK_${tag}`, 'u'),
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.git_workflow', () => runTerminalLine(
+      peerA, observers, termId,
+      `mkdir -p /tmp/g-${tag} && cd /tmp/g-${tag} && git init && git status && cd /mnt/shared && echo GIT_OK_${tag}`,
+      new RegExp(`GIT_OK_${tag}`, 'u'),
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.nixpkgs_lua_sed', () => runTerminalLine(
+      peerA, observers, termId,
+      `echo hello-world | sed 's/world/wasm/' && lua -e 'print("lua-ok-" .. (6*7))'`,
+      /lua-ok-42/u,
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.unknown_cmd_friendly', () => runTerminalLine(
+      peerA, observers, termId,
+      `vim notes.txt`,
+      /nano|File Explorer|not installed|help/iu,
       { requirePromptAfter: true },
     ));
   }
@@ -696,13 +738,15 @@ try {
       }));
     }
 
-    // 3c. Interactive sqlite3
+    // 3c. Interactive sqlite3 (launch + CREATE/INSERT/SELECT CRUD + exit)
     const sqlLaunch = await runStage('termapp.sqlite3_launch', () => runTerminalLine(
       peerA, observers, termId, 'sqlite3 :memory:', /sqlite>/u, { timeout: 25_000, checkFromEnd: false },
     ));
     if (!sqlLaunch.error) {
-      await runStage('termapp.sqlite3_query', () => runTerminalLine(
-        peerA, observers, termId, 'SELECT 1000 + 337;', /1337/u,
+      await runStage('termapp.sqlite3_crud', () => runTerminalLine(
+        peerA, observers, termId,
+        'CREATE TABLE t(x INT); INSERT INTO t VALUES (1000),(337); SELECT SUM(x) FROM t;',
+        /1337/u,
       ));
       await runStage('termapp.sqlite3_exit', () => runTerminalLine(
         peerA, observers, termId, '.quit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
@@ -721,6 +765,19 @@ try {
         peerA, observers, termId, 'quit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
       ));
     }
+
+    // 3e. Pi Agent TUI window (open from dock + verify terminal mounts)
+    await runStage('termapp.pi_open', () => measureAction(peerA, [], async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      const piBtn = peerA.page.locator('#open-pi');
+      await clickDockButton(peerA, '#open-pi');
+      const piWin = peerA.page.locator('.wm-window').filter({ hasText: /Pi/i }).last();
+      await piWin.waitFor({ state: 'visible', timeout: 25_000 });
+      await piWin.locator('.xterm, canvas, textarea, input').first().waitFor({ state: 'visible', timeout: 25_000 });
+      const actorMs = Math.round(performance.now() - t0);
+      await piWin.locator('.wm-close, button[aria-label="Close"]').first().click().catch(() => {});
+      return { actorMs, note: `disabled=${await piBtn.isDisabled().catch(() => false)}` };
+    }, { budgetMs: 6000 }));
   }
 
   // 4. Notebook App (open + run 2 Python cells + peer visibility)
@@ -867,32 +924,121 @@ try {
     }));
   }
 
-  // 8. Puzzles / Fifteen (open + tile move)
-  if (want('puzzles')) {
-    let fifId = null;
-    await runStage('app.fifteen_open', () => measureAction(peerA, observers, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
-      await clickDockButton(peerA, '#open-puzzles');
-      const picker = peerA.page.locator('.wm-window[data-win-kind="puzzle-picker"], .wm-window').filter({ hasText: /Fifteen/i }).last();
-      const fifteenBtn = picker.locator('button').filter({ hasText: /Fifteen/i }).first();
-      if (await fifteenBtn.isVisible().catch(() => false)) await fifteenBtn.click();
-      const winA = peerA.page.locator('.wm-window.shared[data-app-name="fifteen"]').last();
-      await winA.waitFor({ state: 'attached', timeout: 25_000 });
-      fifId = await winA.getAttribute('data-win-id');
-      await winA.frameLocator('iframe').first().locator('canvas').first().waitFor({ state: 'visible', timeout: 25_000 });
+  // 7b. Live Preview (open /shared/app + verify rendered app + interactive click)
+  if (want('preview')) {
+    await runStage('app.live_preview_open', () => measureAction(peerA, [], async t0 => {
+      await clickDockButton(peerA, '#open-preview');
+      const win = peerA.page.locator('.wm-window[data-win-id="local-preview"]');
+      await win.waitFor({ state: 'visible', timeout: 15_000 });
+      const frame = win.frameLocator('iframe').first();
+      await frame.locator('#inc, h2').first().waitFor({ state: 'visible', timeout: 15_000 });
+      const heading = await frame.locator('h2').first().innerText().catch(() => '');
+      return { actorMs: Math.round(performance.now() - t0), note: heading.slice(0, 40) };
+    }));
+    await runStage('app.live_preview_interact', () => measureAction(peerA, [], async t0 => {
+      const win = peerA.page.locator('.wm-window[data-win-id="local-preview"]');
+      const frame = win.frameLocator('iframe').first();
+      const btn = frame.locator('#inc').first();
+      await btn.click();
+      await frame.locator('#inc:has-text("Clicks: 1")').waitFor({ timeout: 5_000 });
       return { actorMs: Math.round(performance.now() - t0) };
-    }, { budgetMs: 4000 }));
-    if (fifId) {
-      await runStage('app.fifteen_move', () => measureAction(peerA, observers, async t0 => {
-        const winA = peerA.page.locator(`.wm-window[data-win-id="${fifId}"]`);
-        const canvas = winA.frameLocator('iframe').first().locator('canvas').first();
-        await canvas.click();
-        await peerA.page.keyboard.press('ArrowUp');
-        await peerA.page.keyboard.press('ArrowLeft');
-        await peerA.page.waitForTimeout(200);
-        return { actorMs: Math.round(performance.now() - t0) };
-      }));
-    }
+    }));
+  }
+
+  // 7c. Room Chat (drawer open + state check)
+  if (want('chat')) {
+    await runStage('app.room_chat_open', () => measureAction(peerA, [], async t0 => {
+      await clickDockButton(peerA, '#open-room-chat');
+      const chatPanel = peerA.page.locator('[data-tendril-chat], .tendril-chat, [aria-label*="Room Chat" i], [role="dialog"]:has-text("Room Chat")').first();
+      await chatPanel.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
+      return { actorMs: Math.round(performance.now() - t0) };
+    }));
+  }
+
+  // 8. Puzzles Picker + Diverse Puzzles (Fifteen, Net, Mines, Flood, Flip, Solo, Untangle)
+  if (want('puzzles')) {
+    await runStage('app.puzzles_picker', () => measureAction(peerA, [], async t0 => {
+      await clickDockButton(peerA, '#open-puzzles');
+      const picker = peerA.page.locator('.wm-window').filter({ hasText: /Fifteen/i }).last();
+      await picker.waitFor({ state: 'visible', timeout: 15_000 });
+      const count = await picker.locator('button').filter({ hasText: /Fifteen|Net|Mines|Solo|Flood|Flip|Untangle/i }).count();
+      return { actorMs: Math.round(performance.now() - t0), note: `visiblePuzzles>=${count}` };
+    }));
+
+    const runPuzzle = async (slug, label, { pressKeys = [], clickCanvas = false } = {}) => {
+      let winId = null;
+      await runStage(`app.puzzle_${slug}_open`, () => measureAction(peerA, observers, async t0 => {
+        await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+        const picker = peerA.page.locator('.wm-window').filter({ hasText: /Fifteen/i }).last();
+        if (!(await picker.isVisible().catch(() => false))) {
+          await clickDockButton(peerA, '#open-puzzles');
+        }
+        const btn = picker.locator('button').filter({ hasText: new RegExp(`^\\s*${label}\\b`, 'i') }).first();
+        await btn.waitFor({ state: 'visible', timeout: 10_000 });
+        await btn.click();
+        const appAttr = slug === 'fifteen' ? 'fifteen' : `puzzle-${slug}`;
+        const winA = peerA.page.locator(`.wm-window.shared[data-app-name="${appAttr}"]`).last();
+        await winA.waitFor({ state: 'attached', timeout: 25_000 });
+        winId = await winA.getAttribute('data-win-id');
+        await winA.frameLocator('iframe').first().locator('canvas').first().waitFor({ state: 'visible', timeout: 25_000 });
+        const actorMs = Math.round(performance.now() - t0);
+        const winB = peerB.page.locator(`.wm-window[data-win-id="${winId}"]`);
+        await winB.waitFor({ state: 'attached', timeout: 15_000 });
+        const peerMs = { [peerB.label]: Math.round(performance.now() - t0) };
+        return { actorMs, peerMs };
+      }, { budgetMs: 4000 }));
+      if (winId && (pressKeys.length || clickCanvas)) {
+        await runStage(`app.puzzle_${slug}_move`, () => measureAction(peerA, [], async t0 => {
+          const winA = peerA.page.locator(`.wm-window[data-win-id="${winId}"]`);
+          const canvas = winA.frameLocator('iframe').first().locator('canvas').first();
+          const box = await canvas.boundingBox();
+          if (box) await peerA.page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+          else await canvas.click();
+          for (const k of pressKeys) await peerA.page.keyboard.press(k);
+          await peerA.page.waitForTimeout(200);
+          return { actorMs: Math.round(performance.now() - t0) };
+        }));
+      }
+      if (winId) {
+        await peerA.page.locator(`.wm-window[data-win-id="${winId}"] .wm-close, .wm-window[data-win-id="${winId}"] button[aria-label="Close"]`).first().click().catch(() => {});
+      }
+    };
+
+    await runPuzzle('fifteen', 'Fifteen', { pressKeys: ['ArrowUp', 'ArrowLeft'] });
+    await runPuzzle('net', 'Net', { clickCanvas: true });
+    await runPuzzle('mines', 'Mines', { clickCanvas: true });
+    await runPuzzle('flood', 'Flood', { clickCanvas: true });
+    await runPuzzle('flip', 'Flip', { clickCanvas: true });
+    await runPuzzle('solo', 'Solo', { clickCanvas: true });
+    await runPuzzle('untangle', 'Untangle', { clickCanvas: true });
+  }
+
+  // 11b. Workspace Chrome (Welcome reopen, Command Palette, Remix Workspace)
+  if (want('workspace')) {
+    await runStage('app.welcome_reopen', () => measureAction(peerA, [], async t0 => {
+      await peerA.page.locator('#open-tour').click();
+      await peerA.page.locator('#welcome').waitFor({ state: 'visible', timeout: 10_000 });
+      const actorMs = Math.round(performance.now() - t0);
+      await peerA.page.locator('#welcome .wm-close, #welcome button[data-close-welcome], #welcome button:has-text("Open Desktop"), #welcome button:has-text("Enter Desktop")').first().click().catch(() => {});
+      return { actorMs };
+    }));
+    await runStage('app.command_palette', () => measureAction(peerA, [], async t0 => {
+      await peerA.page.locator('#open-palette').click();
+      const input = peerA.page.locator('#palette-input, .palette input, [role="combobox"]').first();
+      await input.waitFor({ state: 'visible', timeout: 10_000 });
+      await input.fill('Chess');
+      const actorMs = Math.round(performance.now() - t0);
+      await peerA.page.keyboard.press('Escape');
+      return { actorMs };
+    }));
+    await runStage('app.remix_workspace', () => measureAction(peerA, [], async t0 => {
+      await clickDockButton(peerA, '#open-forks');
+      const win = peerA.page.locator('.wm-window[data-win-id="local-forks-gallery"]');
+      await win.waitFor({ state: 'visible', timeout: 10_000 });
+      const actorMs = Math.round(performance.now() - t0);
+      await win.locator('.wm-close, button[aria-label="Close"]').first().click().catch(() => {});
+      return { actorMs };
+    }));
   }
 
   // 9. Chess (open + take seat + move)

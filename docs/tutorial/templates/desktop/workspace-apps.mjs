@@ -9,7 +9,10 @@ import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
 // Lazy-load CodeMirror 6 (~620 KiB) only when a visitor opens a text file to edit,
 // keeping the File Explorer directory tree instant (< 200 ms) on first open.
 let codeEditorModulePromise = null;
-const loadCodeEditor = () => (codeEditorModulePromise ??= import('@tendriller/kit/helpers/code-editor'));
+const loadCodeEditor = () => (codeEditorModulePromise ??= import('@tendriller/kit/helpers/code-editor').catch(error => {
+  codeEditorModulePromise = null;
+  throw error;
+}));
 
 /** A read-only comparison. Keep the last meaningful change through duplicate refreshes. */
 export function workspaceComparison(before, after, previous = null) {
@@ -431,7 +434,15 @@ export function createFileExplorer(container, {
         fileSubEl.textContent = 'Saving…';
         const done = await file.writeText(text, { ...fileRevision, mediaType: mediaTypeFor(selectedPath) });
         if (disposed || editor !== active) return;
-        const next = await savedFileRevision(session, file, done).catch(() => null);
+        let next;
+        try { next = await savedFileRevision(session, file, done); }
+        catch (error) {
+          if (!disposed && editor === active) {
+            fileRevision = null;
+            fileSubEl.textContent = 'Save accepted. Could not confirm the revision. Copy newer edits before reopening. ' + (error?.message ?? error);
+          }
+          return;
+        }
         if (disposed || editor !== active) return;
         if (!next) {
           fileRevision = null;
@@ -457,14 +468,20 @@ export function createFileExplorer(container, {
   const openFile = async path => {
     const seq = ++opening;
     const before = editor?.getValue();
-    let stat, snap;
+    const isSvg = /\.svg$/iu.test(path);
+    const isImg = isImagePath(path);
+    const isBin = isBinaryPath(path) && !isSvg;
+    let stat, snap, editorModule;
     try {
       const file = os.file(path);
-      if (!isBinaryPath(path) && !isImagePath(path) || (/\.svg$/iu.test(path) && svgSourceMode))
-        snap = await file.readSnapshot();
-      else stat = await file.stat();
+      if (isBin || (isImg && !(isSvg && svgSourceMode))) {
+        stat = await file.stat();
+      } else {
+        // Keep the current editor alive until both resources are available.
+        [snap, editorModule] = await Promise.all([file.readSnapshot(), loadCodeEditor()]);
+      }
     } catch (e) {
-      if (seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
+      if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
       return;
     }
     if (disposed || seq !== opening || before !== editor?.getValue()) return;
@@ -480,10 +497,6 @@ export function createFileExplorer(container, {
 
 
     filePathEl.textContent = path;
-    const isSvg = /\.svg$/iu.test(path);
-    const isImg = isImagePath(path);
-    const isBin = isBinaryPath(path) && !isSvg;
-
     svgToggleBtn.hidden = !isSvg;
     svgToggleBtn.textContent = svgSourceMode ? 'Preview' : 'Source';
     delBtn.hidden = false;
@@ -496,7 +509,10 @@ export function createFileExplorer(container, {
       viewerBody.replaceChildren();
       const mediaBox = document.createElement('div');
       mediaBox.className = 'fe-media';
-      const url = await os.blobUrl(path).catch(() => null);
+      const url = await os.blobUrl(path).catch(error => {
+        if (!disposed && seq === opening) fileSubEl.textContent = 'File content unavailable. ' + (error?.message ?? error);
+        return null;
+      });
       if (disposed || seq !== opening) return;
       if (url) {
         const img = document.createElement('img');
@@ -522,7 +538,10 @@ export function createFileExplorer(container, {
       dl.className = 'fe-download';
       dl.textContent = `Download ${path.split('/').pop()}`;
       dl.download = path.split('/').pop() || 'file';
-      const url = await os.blobUrl(path).catch(() => null);
+      const url = await os.blobUrl(path).catch(error => {
+        if (!disposed && seq === opening) fileSubEl.textContent = 'File content unavailable. ' + (error?.message ?? error);
+        return null;
+      });
       if (disposed || seq !== opening) return;
       if (url) dl.href = url;
       binBox.append(msg, dl);
@@ -538,8 +557,7 @@ export function createFileExplorer(container, {
     const edHost = document.createElement('div');
     edHost.className = 'fe-editor-host';
     viewerBody.replaceChildren(edHost);
-    const { createCodeEditor } = await loadCodeEditor();
-    if (disposed || seq !== opening || selectedPath !== path) return;
+    const { createCodeEditor } = editorModule;
     editor = createCodeEditor(edHost, {
       value: text ?? '',
       language: path,

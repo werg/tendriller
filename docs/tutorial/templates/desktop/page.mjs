@@ -323,14 +323,27 @@ const boot = async () => {
   const desktop = $('desktop');
   const presenceEl = $('presence-list');
 
+  const warningTimes = new Map();
+  function backgroundError(error, operation) {
+    if (error?.name === 'AbortError' || error?.code === 'kernel:interrupted') return;
+    console.warn(operation, error);
+    // Repeated change notifications can encounter the same offline worker.
+    const now = Date.now();
+    if (now - (warningTimes.get(operation) ?? 0) < 30_000) return;
+    warningTimes.set(operation, now);
+    const detail = friendlyError(error)?.title ?? error?.message ?? String(error);
+    toast(`${operation} failed. ${String(detail).slice(0, 240)}`, { tone: 'warn' });
+  }
+  const warnOn = operation => error => backgroundError(error, operation);
+
   const editMode = $('shared-edit-mode');
   const previewUntilDone = () => editMode.value === 'preview';
   const draftCache = {};
-  try { if (sessionStorage.getItem('desktop.shared-edits') === 'preview') editMode.value = 'preview'; } catch {}
+  try { if (sessionStorage.getItem('desktop.shared-edits') === 'preview') editMode.value = 'preview'; } catch (error) { backgroundError(error, 'Reading editor preferences'); }
   // Mounted views retain their mode until they close. Keep serving their file versions.
   let needFileVersions = previewUntilDone();
   editMode.onchange = () => {
-    try { sessionStorage.setItem('desktop.shared-edits', editMode.value); } catch {}
+    try { sessionStorage.setItem('desktop.shared-edits', editMode.value); } catch (error) { backgroundError(error, 'Saving editor preferences'); }
     if (previewUntilDone()) {
       needFileVersions = true;
       void live?.refresh().catch(reportError);
@@ -342,12 +355,11 @@ const boot = async () => {
   let prefetchProcess = null;
   let lastWelcomeVfsKey = null;
   const derive = view => {
-    snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session });
+    snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
     return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions });
   };
 
   const reportError = error => void showFailure(error, { status: $('status') });
-
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
@@ -550,9 +562,9 @@ const boot = async () => {
 
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
     if (!workspaceReady) return;
-    void session.presence.set('who', { label: shortWho(), kind: 'human' }).catch(() => {});
+    void session.presence.set('who', { label: shortWho(), kind: 'human' }).catch(warnOn('Updating presence'));
     void session.presence.set('activity', { phase, ...(path ? { path: String(path).slice(0, 256) } : {}),
-      ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }).catch(() => {});
+      ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }).catch(warnOn('Sharing workspace activity'));
   }
 
   function renderPresenceList() {
@@ -685,7 +697,7 @@ const boot = async () => {
       claims: key => buildsNow().claims(key) },
     image: async () => {
       const view = await session.readView();
-      try { return await view.query(OS_TOPIC, { query: 'image' }).catch(() => null); } finally { view.release?.(); }
+      try { return await view.query(OS_TOPIC, { query: 'image' }); } finally { view.release?.(); }
     },
   });
   const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
@@ -709,7 +721,7 @@ const boot = async () => {
     demoAssetsPrefetched = true;
     const run = () => {
       if (document.hidden || savesData()) { demoAssetsPrefetched = false; return; }
-      for (const id of ['life', 'fifteen']) void builtin(id).catch(() => {});
+      for (const id of ['life', 'fifteen']) void builtin(id).catch(warnOn('Demo asset prefetch'));
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2_500 });
     else setTimeout(run, 800);
@@ -815,7 +827,7 @@ const boot = async () => {
           const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
           const entries = branch ? await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } }) : await os.tree(vfsPath).list();
           for (const entry of entries) candidates.add(entry.name ?? entry.path.split('/').pop());
-        } catch {}
+        } catch (error) { backgroundError(error, 'Reading terminal completions'); }
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
       },
       onSubmit: raw => progress('Terminal', async report => {
@@ -1497,11 +1509,11 @@ const boot = async () => {
         // A shared window's live group: drafts, cursors and previews go to whoever else has it open
         let group = null;
         if (!win.isLocal && !tool) {
-          try { group = joinWindowGroup(session, { id: win.id }); } catch { /* No live signals: saves still sync */ }
+          try { group = joinWindowGroup(session, { id: win.id }); } catch (error) { backgroundError(error, 'Joining window signals'); }
         }
         let processGroup = null;
         if (!win.isLocal && !tool && win.pid && ['tui', 'canvas', 'view', 'terminal', 'notebook'].includes(win.kind)) {
-          try { processGroup = joinProcessGroup(session, processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic)); } catch { /* Process group affinity is optional. */ }
+          try { processGroup = joinProcessGroup(session, processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic)); } catch (error) { backgroundError(error, 'Joining process signals'); }
         }
         const viewersEl = document.createElement('span');
         viewersEl.className = 'wm-viewers';
@@ -1722,14 +1734,14 @@ const boot = async () => {
       if (!win.isLocal && ['tui', 'canvas', 'view', 'terminal', 'notebook'].includes(win.kind)) {
         let desiredTopic = null;
         if (win.pid) {
-          try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic); } catch { desiredTopic = null; }
+          try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic); } catch (error) { backgroundError(error, 'Finding process signals'); desiredTopic = null; }
         }
         const expectedTopic = desiredTopic ? resolveProcessTreeTopic(desiredTopic) : null;
         if ((entry.processGroup?.topic ?? null) !== expectedTopic) {
           entry.processGroup?.close();
           entry.processGroup = null;
           if (desiredTopic) {
-            try { entry.processGroup = joinProcessGroup(session, desiredTopic); } catch { /* Process group affinity is optional. */ }
+            try { entry.processGroup = joinProcessGroup(session, desiredTopic); } catch (error) { backgroundError(error, 'Joining process signals'); }
           }
         }
       }
@@ -2185,7 +2197,7 @@ const boot = async () => {
   followDeepLink();
   addEventListener('hashchange', followDeepLink);
   const warmLink = link => {
-    if (!document.hidden && !savesData()) void warmLinkedApp(link).catch(() => {});
+    if (!document.hidden && !savesData()) void warmLinkedApp(link).catch(warnOn('Linked app prefetch'));
   };
   let arrivingLink = readLink();
   warmLink(arrivingLink);
@@ -2255,7 +2267,7 @@ const boot = async () => {
     }, 120);
   });
   const flushAllProvisional = () => {
-    for (const entry of mounted.values()) void entry.controller?.flush?.({ background: true }).catch(() => {});
+    for (const entry of mounted.values()) void entry.controller?.flush?.({ background: true }).catch(warnOn('Saving pending edits'));
   };
   window.addEventListener('pagehide', flushAllProvisional);
   document.addEventListener('visibilitychange', () => {
@@ -2429,8 +2441,8 @@ const boot = async () => {
       writeTopics: ['mail', 'sudo'], domain: 'os',
     });
     admissionCache = createAdmissionCache(session);
-    shellWarmer = createShellWarmer({ session, os, savesData });
-    prefetchProcess = createProcessPrefetcher(session, { savesData });
+    shellWarmer = createShellWarmer({ session, os, savesData, onError: backgroundError });
+    prefetchProcess = createProcessPrefetcher(session, { savesData, onError: backgroundError });
     // Owner/admin inline Welcome copy editor backed by admin-only /system/welcome-copy.json (vfs:admin_only).
     if ($('welcome')) {
       void loadInlineCopy().then(({ mountInlineCopy, vfsCopyStorage }) => {
@@ -2441,8 +2453,8 @@ const boot = async () => {
           buttonHost: $('welcome-copy-slot'),
           onStatus: (msg, tone) => toast(msg, { tone: tone === 'warn' ? 'warn' : 'ok' }),
         });
-        void welcomeCopy.refresh();
-      }).catch(() => {});
+        return welcomeCopy.refresh();
+      }).catch(warnOn('Loading welcome text'));
     }
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
       allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads,
@@ -2454,6 +2466,7 @@ const boot = async () => {
       kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t], pid)) ?? processTreeTopic(pid);
     notebookKernel = notebookKernels({
       topicFor: kernelTopic,
+      onError: backgroundError,
       onTree(mode, pid, topic) { if (mode === 'shared') kernelTopics.set(pid, topic); },
       rootPidFor: pid => processGroupRoot(pid, snapshot.trees?.[kernelTopic('shared', pid)], kernelTopic('shared', pid)),
       topic: PROCS_TOPIC,
@@ -2474,7 +2487,7 @@ const boot = async () => {
       autoCoprocess: () => canWrite(),
       // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked.
       async trust(mode, { by, mine }) {
-        const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(() => null) : null;
+        const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(error => { backgroundError(error, 'Reading process attestation'); return null; }) : null;
         const b = trustBadge({ signer: by, mine: mine || mode === 'private', attestation }, { name: desktopTrust.name });
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
       },
@@ -2519,7 +2532,7 @@ const boot = async () => {
             if (tpl) prefetchProcess?.(tpl, { priority: 'high' });
           }
           if (canWrite() && kernelDesc) {
-            void notebookKernel?.warmTemplate?.('shared').catch(() => {});
+            void notebookKernel?.warmTemplate?.('shared').catch(warnOn('Notebook warm-up'));
           }
         }
       },
@@ -2572,12 +2585,15 @@ const boot = async () => {
 
 
     // Pi's private scratchpad and descriptor load when someone reaches for Pi, not for every visitor.
-    let sandboxWarmed = false;
+    let warmedPiDescriptor = null;
     const warmPi = () => {
       const descriptorRef = snapshot.wm?.apps?.pi?.descriptorRef;
-      if (sandboxWarmed || !workspaceReady || !descriptorRef || savesData()) return;
-      sandboxWarmed = true;
-      void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs: [descriptorRef] }]).catch(() => {});
+      if (warmedPiDescriptor === descriptorRef || !workspaceReady || !descriptorRef || savesData()) return;
+      warmedPiDescriptor = descriptorRef;
+      void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs: [descriptorRef] }]).catch(error => {
+        if (warmedPiDescriptor === descriptorRef) warmedPiDescriptor = null;
+        backgroundError(error, 'Pi warm-up');
+      });
     };
     for (const launcher of [$('open-pi'), ...document.querySelectorAll('[data-quick-exp="pi"]')]) {
       launcher?.addEventListener('pointerenter', warmPi);
@@ -2589,13 +2605,19 @@ const boot = async () => {
       readView: options => session.readView(workspaceReady ? options : { ...options, provisional: false }),
     }, derive, {
       onError(err) {
+        console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
         else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }
       },
     });
+    let accessRefreshInFlight = null;
+    let accessRefreshPending = false;
+    let announcedLabel;
     live.subscribe(snap => {
       if (snap?.value) {
+        const changedAuthority = workspaceReady && snapshot.authorityRoot !== snap.value.authorityRoot;
         snapshot = snap.value;
+        if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
         egress?.setTrees(snapshot.trees);
         revision = snap.revision;
         index.record(snapshot.wm?.list);
@@ -2603,15 +2625,17 @@ const boot = async () => {
         notebookKernel?.notifyProcessChange?.();
         if (welcomeCopy && (lastWelcomeVfsKey === null || snapshot.vfsLastOpId === null || snapshot.vfsLastOpId !== lastWelcomeVfsKey)) {
           lastWelcomeVfsKey = snapshot.vfsLastOpId ?? null;
-          void welcomeCopy.refresh();
+          void Promise.resolve(welcomeCopy.refresh()).catch(warnOn('Refreshing welcome text'));
         }
         if (!workspaceReady) {
           workspaceReady = true;
-          // Warm the OS shell reducer & Wasm module during browser idle time so the first shell command has 0 cold-compile latency.
+          // Warm the OS shell reducer, WASI shell descriptor, VFS /shared dentries & run-lane Worker
+          // during browser idle time so the very first cold `ls` runs with 0 cold-download latency.
           if (!savesData()) {
             const scheduleIdle = globalThis.requestIdleCallback ?? (fn => setTimeout(fn, 150));
             scheduleIdle(() => {
-              void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(() => {});
+              void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(warnOn('Sandbox warm-up'));
+              shellWarmer?.(null, { prefetchOnly: false });
             });
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
@@ -2669,34 +2693,49 @@ const boot = async () => {
       }
     });
 
-    let lastAccessStatusKey = null;
-    let accessRefreshInFlight = null;
+    const accessKey = st => `${Boolean(st?.canAuthor)}|${st?.network ?? st?.connected ?? st?.online}|${Boolean(st?.signalStream)}`;
+    let lastAccessStatusKey = accessKey(session.status);
+    let previousStatus = {};
+    function reportSessionErrors(st) {
+      for (const [field, operation] of [['contentPublishError', 'Publishing local content'], ['lastPrefetchError', 'Background download'], ['syncError', 'Workspace sync']]) {
+        if (st?.[field] && st[field] !== previousStatus?.[field]) backgroundError(Error(st[field]), operation);
+      }
+      previousStatus = st;
+    }
+    reportSessionErrors(session.status);
     session.onStatus?.(st => {
+      reportSessionErrors(st);
       const nextMember = Boolean(st?.canAuthor);
       member = nextMember;
       // Avoid firing name.state + admission.state RPCs on every routine push/pull sync tick.
       // Only re-fetch access when authoring capability, connection readiness, or authority changes.
-      const key = `${nextMember ? 1 : 0}|${st?.connected ? 1 : 0}|${st?.authorityRoot ?? ''}`;
+      const key = accessKey(st);
       if (key === lastAccessStatusKey) return;
       lastAccessStatusKey = key;
-      void refreshAccess();
+      void refreshAccess().catch(warnOn('Refreshing workspace access'));
     });
 
-    let announcedLabel;
     async function refreshAccess() {
-      if (accessRefreshInFlight) return accessRefreshInFlight;
+      admissionCache.set(null);
+      if (accessRefreshInFlight) {
+        accessRefreshPending = true;
+        return accessRefreshInFlight;
+      }
       accessRefreshInFlight = (async () => {
-        const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
-        admissionCache?.set(admission);
-        names = pageName;
+        const [pageName, admission] = await Promise.all([
+          session.extensions.call('name.state', []).catch(warnOn('Refreshing display name')),
+          admissionCache.ensure().catch(warnOn('Refreshing room permissions')),
+        ]);
+        if (accessRefreshPending) return;
+        names = pageName ?? null;
         egress?.setOwner(names?.account || session.publicKeyHex);
         administrator = Boolean(admission?.administrator);
         welcomeCopy?.syncRole();
         if (!administrator) osUpdate = false;
         else void osUpdateAvailable(session).then(available => {
           if (available !== osUpdate) { osUpdate = available; renderStatus(); }
-        }).catch(() => {});
-        rebasing.update(admission);
+        }).catch(warnOn('Checking for OS updates'));
+        rebasing.update(admission ?? null);
         publicWorkspace = Boolean(admission?.canOpenAccess);
         if (publicWorkspace && signedIn() && !cloudChecked) {
           cloudChecked = true;
@@ -2713,12 +2752,18 @@ const boot = async () => {
           announcedLabel = shortWho();
           announceSelf('online', { summary: 'in workspace' });
         }
-      })().finally(() => { accessRefreshInFlight = null; });
+      })().finally(() => {
+        accessRefreshInFlight = null;
+        if (accessRefreshPending) {
+          accessRefreshPending = false;
+          return refreshAccess();
+        }
+      });
       return accessRefreshInFlight;
     }
     window.addEventListener('online', () => { if (publicWorkspace && signedIn()) void roomAgent.checkCloud(); });
     window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
-    void refreshAccess();
+    void refreshAccess().catch(warnOn('Refreshing workspace access'));
     syncWindows();
     renderStatus();
     await initialDesktopSnapshot(live, session);

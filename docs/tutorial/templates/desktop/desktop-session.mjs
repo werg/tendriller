@@ -15,17 +15,6 @@ export const { terminalJobUpdates, roomProcessPermissions, submitProcessWindow }
 export const roomTemplatePermissions = provisionalProc.roomTemplatePermissions ?? ((guests, rules) => ({
   ...roomProcessPermissions(guests, rules), deliver: 'admins', signal: 'admins',
 }));
-export const pythonTemplateForkUpdates = provisionalProc.pythonTemplateForkUpdates ?? (({ procTopic, templatePid, childPid, permissions, win, expectedPid }) => {
-  const updates = [{ topic: procTopic, command: 'fork', input: { command: 'fork', arguments: { pid: templatePid, childPid } } }];
-  if (permissions) {
-    updates.push({ topic: procTopic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid: childPid, permissions } } });
-  }
-  if (win) {
-    updates.push({ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
-      id: win.id, title: win.title, kind: 'terminal', pid: childPid, appName: 'python',
-      ...(expectedPid !== undefined && { expectedPid }),
-    } } });
-  }
-  return updates;
-});
+// A kit without a template helper takes the ordinary atomic OS exec path.
+export const pythonTemplateForkUpdates = provisionalProc.pythonTemplateForkUpdates;
 export { startHttpEgress, httpPrompter, rememberedOrigins } from '@tendriller/kit/helpers/http-egress';

@@ -14,6 +14,19 @@ import { fileVersions } from './startup.mjs';
 
 const BACKGROUND_PROC_TOPIC_RE = /^proc-tree\/(?:tpl-python-kernel-|tpl-python-repl-|nb-)/u;
 const PROC_TOPIC_RE = /^proc-tree\//u;
+const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
+const MAX_BATCH = 128;
+
+// The packaged reader predates automatic chunking. Keep every request on
+// the same pinned view, including on clients running that version.
+async function queryBatches(view, requests) {
+  if (requests.length <= MAX_BATCH) return view.queryMany(requests);
+  const results = [];
+  for (let i = 0; i < requests.length; i += MAX_BATCH) {
+    results.push(...await view.queryMany(requests.slice(i, i + MAX_BATCH)));
+  }
+  return results;
+}
 
 /** True when a `stepHistory` entry already carries renderable historical output. */
 export function stepHasContent(entry) {
@@ -24,16 +37,14 @@ export function stepHasContent(entry) {
 /** Strip bulky historical `stdout`/`frame` payloads from `stepHistory` while keeping all rebase/timeline/scrubber refs. */
 export function slimStepHistory(history) {
   if (!Array.isArray(history) || history.length === 0) return history;
-  let changed = false;
-  const out = new Array(history.length);
+  let out = null;
   for (let i = 0; i < history.length; i += 1) {
     const item = history[i];
     if (!item || typeof item !== 'object') {
-      out[i] = item;
       continue;
     }
     if (Object.hasOwn(item, 'stdout') || Object.hasOwn(item, 'frame')) {
-      changed = true;
+      out ??= history.slice();
       out[i] = {
         step: item.step,
         ...(item.stepId !== undefined ? { stepId: item.stepId } : {}),
@@ -41,11 +52,9 @@ export function slimStepHistory(history) {
         ...(item.ramRoot !== undefined ? { ramRoot: item.ramRoot } : {}),
         ...(item.timeMs !== undefined ? { timeMs: item.timeMs } : {}),
       };
-    } else {
-      out[i] = item;
     }
   }
-  return changed ? out : history;
+  return out ?? history;
 }
 
 /** Project one process record to slim `stepHistory` refs while keeping its live `stdout`/`frame` intact. */
@@ -75,42 +84,91 @@ function safeTopicKey(view, topic) {
   try {
     const lastOp = view.topicLastOpId(topic);
     return `${view.bindingsRoot ?? ''}|${view.authorityRoot ?? ''}|${lastOp ?? 'null'}`;
-  } catch {
+  } catch (error) {
+    if (error?.message !== 'UNKNOWN_TOPIC:' + topic) throw error;
     return null;
   }
+}
+
+// Older images return only names. Keep that public shape for command completion.
+function projectJobs(raw) {
+  const names = [];
+  const descriptors = Object.create(null);
+  for (const job of Array.isArray(raw) ? raw : []) {
+    if (typeof job === 'string') names.push(job);
+    else if (typeof job?.name === 'string') {
+      names.push(job.name);
+      if (typeof job.descriptor === 'string') descriptors[job.name] = job.descriptor;
+    }
+  }
+  return { names, descriptors };
 }
 
 /**
  * Create a stateful incremental desktop snapshot reader backed by upstream `createTopicReader`.
  * Unchanged topics are served directly from cache (0 Worker RPCs, 0 QuickJS calls); changed
- * topics are fetched together in ONE batched `view.queryMany(...)` Worker RPC.
+ * topics share a single Worker RPC up to the per-request query limit.
  */
-export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache = null, session = null } = {}) {
+export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache = null, session = null, onError = (error, label) => console.warn(label, error) } = {}) {
+  let state = snapshotState(osTopic, draftCache, session, onError);
+  let pending = null;
+  return {
+    reset() {
+      // Old reads can finish for their callers without repopulating the new cache.
+      state = snapshotState(osTopic, draftCache, session, onError);
+      pending = null;
+    },
+    get stats() { return state.stats; },
+    read(view, options) {
+      // Assemble in request order. The common uncontended read starts immediately.
+      const current = state;
+      const run = () => current.read(view, options);
+      const result = pending ? pending.then(run, run) : run();
+      pending = result;
+      const release = () => { if (pending === result) pending = null; };
+      result.then(release, release);
+      return result;
+    },
+  };
+}
+
+function snapshotState(osTopic, draftCache, session, onError) {
+  let ephemeral = 0;
   let activeInspect = false;
   let activeNeedFileVersions = false;
   let prevValues = new Map();
+  let prevWmKey = null;
   let prevVfsKey = null;
   let processReadsVal = null;
   let prevNeedFileVersions = false;
 
+  const baseSpecs = [
+    { topic: 'wm', key: 'wm', input: { query: 'wm', arguments: {} }, project: raw => raw ?? { windows: {}, list: [], apps: {} } },
+    { topic: osTopic, key: 'os:env', input: { query: 'environment' } },
+    { topic: osTopic, key: 'os:jobs', input: { query: 'jobs', includeDescriptors: true }, project: projectJobs, cacheFallback: false, fallback: error => { onError(error, 'Reading available jobs'); return projectJobs(null); } },
+    { topic: 'os/journals', key: 'os/journals', input: null },
+  ];
+
   const reader = createTopicReader({
     localKey: () => `${activeInspect ? 1 : 0}:${activeNeedFileVersions ? 1 : 0}`,
     queries: view => {
-      const specs = [
-        { topic: 'wm', key: 'wm', input: { query: 'wm', arguments: {} }, project: raw => raw ?? { windows: {}, list: [], apps: {} } },
-        { topic: osTopic, key: 'os:env', input: { query: 'environment' } },
-        { topic: osTopic, key: 'os:jobs', input: { query: 'jobs' }, project: raw => (Array.isArray(raw) ? raw : []), fallback: [] },
-        { topic: 'os/journals', key: 'os/journals', input: null },
-      ];
+      const specs = baseSpecs.slice();
       if (activeInspect) {
-        specs.push({ topic: 'db', key: 'db', input: null, optional: true, fallback: null });
+        specs.push({ topic: 'db', key: 'db', input: null, optional: true, cacheFallback: false, fallback: error => {
+          if (error?.message !== 'UNKNOWN_TOPIC:db') onError(error, 'Reading database status');
+          return null;
+        } });
       }
+      // When the window list can change, batch all candidates with wm. Otherwise
+      // only visible windows and background kernels need live process data.
+      const stableWindows = prevWmKey !== null && safeTopicKey(view, 'wm') === prevWmKey;
       for (const topic of view.topics ?? []) {
         if (PROC_TOPIC_RE.test(topic)) {
+          if (stableWindows && !prevValues.has(`tree:${topic}`) && !BACKGROUND_PROC_TOPIC_RE.test(topic)) continue;
           specs.push({
             topic,
             key: `tree:${topic}`,
-            input: { query: 'list', arguments: { history: 'refs' } },
+            input: TREE_QUERY,
             project: res => slimProcessTree(res?.procs ?? {}),
           });
         }
@@ -120,7 +178,7 @@ export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache
     assemble: async (view, values) => {
       const wm = values.get('wm') ?? { windows: {}, list: [], apps: {} };
       const osState = values.get('os:env') ?? null;
-      const jobs = values.get('os:jobs') ?? [];
+      const jobs = values.get('os:jobs');
       const journals = values.get('os/journals') ?? null;
       const db = activeInspect ? (values.get('db') ?? null) : null;
       const dbRoot = activeInspect ? (db?.dbRoot ?? null) : null;
@@ -143,7 +201,7 @@ export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache
       if (missingTopics.length > 0) {
         const extra = await Promise.all(
           missingTopics.map(topic =>
-            view.query(topic, { query: 'list', arguments: { history: 'refs' } })
+            view.query(topic, TREE_QUERY)
               .then(res => [topic, slimProcessTree(res?.procs ?? {})]),
           ),
         );
@@ -172,18 +230,22 @@ export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache
         processReadsVal = null;
       }
 
-      prevValues = new Map(values);
-      for (const topic of missingTopics) prevValues.set(`tree:${topic}`, trees[topic]);
+      prevValues = new Map([['wm', wm], ['os:env', osState], ['os:jobs', jobs], ['os/journals', journals]]);
+      if (activeInspect) prevValues.set('db', db);
+      for (const topic of wantedTreeTopics) prevValues.set(`tree:${topic}`, trees[topic]);
+      prevWmKey = safeTopicKey(view, 'wm');
       prevVfsKey = nextVfsKey;
       prevNeedFileVersions = activeNeedFileVersions;
 
       return {
+        authorityRoot: view.authorityRoot ?? null,
         wm,
         trees,
         journals,
         processReads: processReadsVal,
         os: osState,
-        jobs,
+        jobs: jobs.names,
+        jobDescriptors: jobs.descriptors,
         dbRoot,
         vfsLastOpId: nextVfsKey,
         changedTopics,
@@ -192,13 +254,6 @@ export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache
   });
 
   return {
-    reset() {
-      reader.clear();
-      prevValues.clear();
-      prevVfsKey = null;
-      processReadsVal = null;
-      prevNeedFileVersions = false;
-    },
     get stats() {
       return reader.stats;
     },
@@ -206,17 +261,18 @@ export function createDesktopSnapshotReader({ osTopic = 'os/desktop', draftCache
       activeInspect = Boolean(inspect);
       activeNeedFileVersions = Boolean(needFileVersions);
       // Views without a real stateRoot (synthetic mocks in unit tests) bypass root-level memoization.
-      const normalized = typeof view?.stateRoot === 'string' && view.stateRoot
+      const hasRoot = typeof view?.stateRoot === 'string' && view.stateRoot;
+      const large = typeof view?.queryMany === 'function' && view.topics?.length > MAX_BATCH - 5;
+      const normalized = hasRoot && !large
         ? view
         : {
-            ...view,
-            stateRoot: `ephemeral:${Math.random()}`,
+            stateRoot: hasRoot ? view.stateRoot : `ephemeral:${++ephemeral}`,
             bindingsRoot: view?.bindingsRoot ?? '',
             authorityRoot: view?.authorityRoot ?? null,
             topics: view?.topics ?? [],
             topicLastOpId: typeof view?.topicLastOpId === 'function' ? t => view.topicLastOpId(t) : () => null,
             query: (t, i) => view.query(t, i),
-            ...(typeof view?.queryMany === 'function' ? { queryMany: reqs => view.queryMany(reqs) } : {}),
+            ...(typeof view?.queryMany === 'function' ? { queryMany: reqs => queryBatches(view, reqs) } : {}),
           };
       return reader.derive(normalized);
     },
@@ -233,7 +289,8 @@ export function createAdmissionCache(session) {
   let inflight = null;
   return {
     set(admission) {
-      if (admission && typeof admission === 'object') current = admission;
+      inflight = null;
+      current = admission && typeof admission === 'object' ? admission : null;
     },
     get() {
       return current;
@@ -241,12 +298,13 @@ export function createAdmissionCache(session) {
     async ensure() {
       if (current) return current;
       if (!inflight) {
-        inflight = Promise.resolve(session.extensions.call('admission.state', []))
+        const request = Promise.resolve(session.extensions.call('admission.state', []))
           .then(res => {
-            if (res && typeof res === 'object') current = res;
+            if (inflight === request && res && typeof res === 'object') current = res;
             return current;
           })
-          .finally(() => { inflight = null; });
+          .finally(() => { if (inflight === request) inflight = null; });
+        inflight = request;
       }
       return inflight;
     },
@@ -265,9 +323,9 @@ export function findWarmProcessTemplate(trees, topicPrefix, { descriptorRef = nu
       if (!proc || !proc.pid) continue;
       if (proc.status !== 'waiting' || (proc.waitReason !== 'stdin' && proc.waitReason !== 'input')) continue;
       if (proc.lastInput != null || proc.inbox?.length) continue;
-      if (descriptorRef && proc.descriptorRef && proc.descriptorRef !== descriptorRef) continue;
+      if (descriptorRef && proc.descriptorRef !== descriptorRef) continue;
       if (!member && proc.permissions?.fork !== 'anyone') continue;
-      if (typeof readyCheck === 'function' && !readyCheck(proc)) continue;
+      if (typeof readyCheck === 'function' && !readyCheck(proc, treeTopic)) continue;
       return { topic: treeTopic, pid: proc.pid };
     }
   }
@@ -275,12 +333,16 @@ export function findWarmProcessTemplate(trees, topicPrefix, { descriptorRef = nu
 }
 
 /** Locate a clean, warmed shared Python REPL template ready for O(1) CoW fork. */
-export function findWarmPythonReplTemplate(snapshot, { member = false } = {}) {
-  const pyJob = snapshot?.jobs?.find(j => j?.name === 'python3' || j?.name === 'python');
-  const descriptorRef = typeof pyJob?.descriptor === 'string' ? pyJob.descriptor : null;
+export function findWarmPythonReplTemplate(snapshot, { member = false, program = 'python3' } = {}) {
+  const pyJob = snapshot?.jobs?.find(j => j?.name === program || j === program);
+  if (!pyJob) return null;
+  const descriptorRef = snapshot?.jobDescriptors?.[program] ?? pyJob.descriptor ?? snapshot?.os?.packages?.[program]?.job ?? null;
+  // A legacy name-only image cannot disambiguate templates left by an upgrade.
+  if (!descriptorRef && Object.keys(snapshot.trees ?? {}).filter(t => t.startsWith('proc-tree/tpl-python-repl-')).length > 1) return null;
   return findWarmProcessTemplate(snapshot?.trees, 'proc-tree/tpl-python-repl-', {
     descriptorRef,
     member,
-    readyCheck: proc => proc.pid?.startsWith('tpl-python-repl-') && typeof proc.stdout === 'string' && proc.stdout.endsWith('>>> '),
+    readyCheck: (proc, topic) => topic === 'proc-tree/' + proc.pid && proc.tty?.raw !== true &&
+      (proc.cwd == null || proc.cwd === '/mnt/shared') && typeof proc.stdout === 'string' && proc.stdout.endsWith('>>> '),
   });
 }

@@ -1,3 +1,4 @@
+import { queueProcessPrefetch } from './process-prefetch.mjs';
 import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { localSandboxExtensions } from '@tendriller/kit/helpers/local-sandbox';
@@ -42,38 +43,47 @@ servePageWorker({
           app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
           build
         ),
-      'os.prefetchShell': ({ warmWorker = false } = {}) => {
-        if (warmWorker) warmRunLane?.();
+      'os.prefetchShell': async ({ warmWorker = false } = {}) => {
+        const workerWarmed = Boolean(warmWorker && warmRunLane);
+        if (workerWarmed) await warmRunLane();
         const binding = app.session.authority?.latest()?.registers?.bindings?.get('os/desktop');
-        if (!binding) return { queued: 0, workerWarmed: Boolean(warmWorker) };
-        const refs = new Set();
-        const addRef = value => {
-          if (typeof value === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(value)) refs.add(value);
-        };
-        // Prefetch ONLY the OS reducer module and shell descriptors (~3.5 MiB), never the full
-        // 32+ MiB `osImage` tree or optional job binaries (python3/nano/sqlite3/bc), which are
-        // fetched on demand via `os.prefetchProcess` when launched.
-        addRef(binding.module);
-        for (const desc of Array.isArray(binding.config?.derive?.descriptors) ? binding.config.derive.descriptors : []) {
-          if (typeof desc === 'string') addRef(desc);
-          else if (desc && typeof desc === 'object') {
-            addRef(desc.ref);
-            addRef(desc.program);
-            addRef(desc.module);
+        if (!binding) return { queued: 0, workerWarmed };
+        const descriptors = Array.isArray(binding.config?.derive?.descriptors) ? binding.config.derive.descriptors : [];
+        const shellDesc = descriptors.find(d => typeof d === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(d))
+          ?? (descriptors[0] && typeof descriptors[0] === 'object' ? (descriptors[0].ref ?? null) : null);
+        // Fetch ONLY the shell program closure (chronolog-shell.wasm ~567 KiB), /pkg/* manifest roots
+        // alone (never unused 32+ MiB package bodies), and the VFS Prolly index + /shared dentries
+        // (never file bodies) so cold `ls` finishes in 1 pass with zero Wasm restarts.
+        let driveRoot = null;
+        let driveFailure = null;
+        if (shellDesc && typeof app.prefetchWasiDescriptor === 'function') {
+          try {
+            const root = await app.query('vfs', { query: 'treeRoot', arguments: {} });
+            if (typeof root === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(root)) driveRoot = root;
+          } catch (error) {
+            driveFailure = new Error('Could not prefetch the file tree. ' + (error?.message ?? error), { cause: error });
           }
         }
-        const list = [...refs];
-        if (list.length) app.prefetch(list, { priority: 'idle' });
-        return { queued: list.length, workerWarmed: Boolean(warmWorker) };
-      },
-      'os.prefetchProcess': ({ descriptorRef, checkpointRoot, ramRoot, priority = 'high' } = {}) => {
-        const refs = [];
-        for (const value of [descriptorRef, checkpointRoot, ramRoot]) {
-          if (typeof value === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(value)) refs.push(value);
+        let queued = 0;
+        if (typeof binding.module === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(binding.module)) {
+          app.prefetch([binding.module], { priority: 'idle' });
+          queued += 1;
         }
-        if (refs.length) app.prefetch(refs, { priority: priority === 'idle' ? 'idle' : 'high' });
-        return { queued: refs.length };
+        if (shellDesc && typeof app.prefetchWasiDescriptor === 'function') {
+          app.prefetchWasiDescriptor({
+            descriptorRef: shellDesc.startsWith('cas:sha256-') ? shellDesc : 'cas:sha256-' + shellDesc,
+            driveRoot,
+            driveDirs: ['/', '/shared'],
+            priority: 'explicit',
+          });
+          queued += 1;
+        } else if (shellDesc) {
+          queued += queueProcessPrefetch(app, { descriptorRef: shellDesc }).queued;
+        }
+        if (driveFailure) throw driveFailure;
+        return { queued, workerWarmed, hasDriveRoot: Boolean(driveRoot) };
       },
+      'os.prefetchProcess': request => queueProcessPrefetch(app, request),
       'os.installWasiTool': async ({ name, bytes, description = '' }) => {
         const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         const entryPath = `bin/${name}.wasm`;
