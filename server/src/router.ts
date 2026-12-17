@@ -303,6 +303,7 @@ async function routeInner(
 
   const rootRuntime = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(path);
   const rootSdk = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(path);
+  const rootHomeBundle = /^\/_tendril\/home-bundle\/([A-Za-z0-9_./-]+)$/.exec(path);
   const rootBrand = path === '/favicon.ico' || /^\/_tendril\/brand\/(logo\.(png|webp)|icon-(64|180|192|512)\.png|favicon\.ico)$/.test(path);
   const rootIconBlob = /^\/_tendril\/icon-blob\/([a-z2-7]{12})\/([A-Za-z0-9_-]{1,64})\/([a-f0-9]{32})\/(icon\.svg|icon-maskable\.svg|any-192\.png|any-512\.png|maskable-512\.png|authored)$/.exec(path);
   const publicRead = (req.method === 'GET' || req.method === 'HEAD') && req.headers.get('Upgrade')?.toLowerCase() !== 'websocket';
@@ -351,6 +352,14 @@ async function routeInner(
       return out;
     }
     return res;
+  }
+  if (!onPagesDomain && publicRead && rootHomeBundle && !rootHomeBundle[1].split("/").includes("..")) {
+    const response = await asset(env, url, path, {
+      "Access-Control-Allow-Origin": "*",
+      "X-Content-Type-Options": "nosniff",
+    }, req);
+    if (req.method === "HEAD") { await response.body?.cancel(); return new Response(null, response); }
+    return response;
   }
   if (publicRead && rootIconBlob) {
     const [, tid, tag, sig, file] = rootIconBlob;

@@ -48,4 +48,22 @@ describe('hosted cloud MCP sandbox tools & /_tendril/sdk/* runtime bundle', () =
     expect(pageChunkRes.headers.get('access-control-allow-origin')).toBe('*');
     await pageChunkRes.body?.cancel();
   });
+
+  it('serves /_tendril/home-bundle/manifest.json and bundle assets with CORS on the service origin', async () => {
+    const origin = env.PUBLIC_BASE ?? 'https://tendriller.dev';
+    const manifestRes = await route(new Request(`${origin}/_tendril/home-bundle/manifest.json`), env);
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.headers.get('access-control-allow-origin')).toBe('*');
+    const manifest = await manifestRes.json() as { format: string; files: Array<{ path: string }> };
+    expect(manifest.format).toBe('tendriller-home-bundle/v1');
+    expect(manifest.files.some(f => f.path === 'index.html')).toBe(true);
+
+    const htmlRes = await route(new Request(`${origin}/_tendril/home-bundle/index.html`), env);
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get('access-control-allow-origin')).toBe('*');
+    await htmlRes.body?.cancel();
+
+    const traversalRes = await route(new Request(`${origin}/_tendril/home-bundle/../secret`), env);
+    expect(traversalRes.status).toBe(404);
+  });
 });
