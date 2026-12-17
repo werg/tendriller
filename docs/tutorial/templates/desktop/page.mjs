@@ -2649,40 +2649,52 @@ const boot = async () => {
       }
     });
 
+    let lastAccessStatusKey = null;
+    let accessRefreshInFlight = null;
     session.onStatus?.(st => {
-      member = Boolean(st?.canAuthor);
+      const nextMember = Boolean(st?.canAuthor);
+      member = nextMember;
+      // Avoid firing name.state + admission.state RPCs on every routine push/pull sync tick.
+      // Only re-fetch access when authoring capability, connection readiness, or authority changes.
+      const key = `${nextMember ? 1 : 0}|${st?.connected ? 1 : 0}|${st?.authorityRoot ?? ''}`;
+      if (key === lastAccessStatusKey) return;
+      lastAccessStatusKey = key;
       void refreshAccess();
     });
 
     let announcedLabel;
     async function refreshAccess() {
-      const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
-      admissionCache?.set(admission);
-      names = pageName;
-      egress?.setOwner(names?.account || session.publicKeyHex);
-      administrator = Boolean(admission?.administrator);
-      welcomeCopy?.syncRole();
-      if (!administrator) osUpdate = false;
-      else void osUpdateAvailable(session).then(available => {
-        if (available !== osUpdate) { osUpdate = available; renderStatus(); }
-      }).catch(() => {});
-      rebasing.update(admission);
-      publicWorkspace = Boolean(admission?.canOpenAccess);
-      if (publicWorkspace && signedIn() && !cloudChecked) {
-        cloudChecked = true;
-        void roomAgent.checkCloud();
-      }
-      pageAccess = admission?.access ?? null;
-      anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
-      syncHttpEgress();
-      syncWindows();
-      syncRoomChat();
-      renderStatus();
-      accessReady();
-      if (announcedLabel !== shortWho()) {
-        announcedLabel = shortWho();
-        announceSelf('online', { summary: 'in workspace' });
-      }
+      if (accessRefreshInFlight) return accessRefreshInFlight;
+      accessRefreshInFlight = (async () => {
+        const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
+        admissionCache?.set(admission);
+        names = pageName;
+        egress?.setOwner(names?.account || session.publicKeyHex);
+        administrator = Boolean(admission?.administrator);
+        welcomeCopy?.syncRole();
+        if (!administrator) osUpdate = false;
+        else void osUpdateAvailable(session).then(available => {
+          if (available !== osUpdate) { osUpdate = available; renderStatus(); }
+        }).catch(() => {});
+        rebasing.update(admission);
+        publicWorkspace = Boolean(admission?.canOpenAccess);
+        if (publicWorkspace && signedIn() && !cloudChecked) {
+          cloudChecked = true;
+          void roomAgent.checkCloud();
+        }
+        pageAccess = admission?.access ?? null;
+        anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
+        syncHttpEgress();
+        syncWindows();
+        syncRoomChat();
+        renderStatus();
+        accessReady();
+        if (announcedLabel !== shortWho()) {
+          announcedLabel = shortWho();
+          announceSelf('online', { summary: 'in workspace' });
+        }
+      })().finally(() => { accessRefreshInFlight = null; });
+      return accessRefreshInFlight;
     }
     window.addEventListener('online', () => { if (publicWorkspace && signedIn()) void roomAgent.checkCloud(); });
     window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });

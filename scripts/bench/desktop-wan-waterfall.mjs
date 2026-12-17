@@ -1,18 +1,14 @@
 #!/usr/bin/env node
-// Multi-browser WAN waterfall benchmark & profiler for Chronolog OS Desktop.
+// Comprehensive multi-browser WAN waterfall benchmark & profiler for Chronolog OS Desktop.
 //
 // Runs 2..6 isolated cold anonymous browser contexts simultaneously under CDP WAN
-// emulation (default 100 ms RTT, 10 Mbps down / 4 Mbps up) and captures a full
-// per-stage waterfall for realistic concurrent multi-peer interactions:
-//   1. Cold multi-browser arrival & hydration
-//   2. First (cold) `ls`, VFS file write + read (`echo > file && cat`), and warm `ls` + peer sync
-//   3. Shared Python REPL launch (O(1) warm template fork vs cold boot), interdependent
-//      multi-peer calculations while another peer resizes, and warm REPL step latency
-//   4. Live Game of Life open-canvas draw & multi-browser spectator streaming (Hz + background RPC rate)
-//   5. Concurrent shell command while Game of Life ticks in the background
+// emulation (default 100 ms RTT, 10 Mbps down / 4 Mbps up) and measures EVERY supported
+// Desktop app, interactive terminal app, and common CLI across multiple realistic actions
+// with an explicit sub-2000 ms latency target scorecard.
 //
-// For every stage, reports:
+// For every action, captures:
 //   - Actor paint latency & Peer B/C receive-to-paint latency (ms)
+//   - Pass/Over vs --target-ms (default 2000 ms)
 //   - Worker/MessagePort RPC count, wall time, per-method breakdown & bytes transferred
 //   - CAS `/getContent` fetches (count, bytes, ms)
 //   - DO / host HTTP requests (by endpoint) & WebSocket frames/bytes
@@ -30,15 +26,15 @@ const { values } = parseArgs({
     'down-mbps': { type: 'string', default: '10' },
     'up-mbps': { type: 'string', default: '4' },
     peers: { type: 'string', default: '3' },
+    'target-ms': { type: 'string', default: '2000' },
     out: { type: 'string' },
-    'skip-python': { type: 'boolean', default: false },
-    'skip-life': { type: 'boolean', default: false },
+    only: { type: 'string' }, // comma-separated groups: cli,termapps,notebook,life,files,procs,chess,puzzles,nethack,freedoom
     help: { type: 'boolean', short: 'h' },
   },
 });
 
 if (values.help) {
-  console.log(`Usage: node scripts/bench/desktop-wan-waterfall.mjs [--url URL] [--rtt 100] [--peers 3] [--out report.json]`);
+  console.log(`Usage: node scripts/bench/desktop-wan-waterfall.mjs [--url URL] [--rtt 100] [--peers 3] [--target-ms 2000] [--only cli,termapps,...] [--out report.json]`);
   process.exit(0);
 }
 
@@ -47,11 +43,13 @@ const rttMs = Number(values.rtt);
 const downBps = Math.round((Number(values['down-mbps']) * 1024 * 1024) / 8);
 const upBps = Math.round((Number(values['up-mbps']) * 1024 * 1024) / 8);
 const peerCount = Math.max(2, Math.min(6, Number(values.peers) || 3));
+const targetMs = Number(values['target-ms']) || 2000;
+const onlyGroups = values.only ? new Set(values.only.split(',').map(s => s.trim()).filter(Boolean)) : null;
+const want = group => !onlyGroups || onlyGroups.has(group);
 const isLocal = targetUrl.hostname === '127.0.0.1' || targetUrl.hostname === 'localhost' || targetUrl.hostname.endsWith('.localhost');
 
-// Injected into every browser context before page scripts run: intercepts Chronolog's
-// `chronolog/log-owner/v1` RPC messages across both Worker and MessagePort transports
-// and tracks main-thread Long Tasks without modifying application code.
+// Injected before page scripts run: intercepts Chronolog's `chronolog/log-owner/v1` RPC
+// traffic across Worker and MessagePort transports + main-thread Long Tasks.
 const WATERFALL_INIT_SCRIPT = () => {
   const PROTO = 'chronolog/log-owner/v1';
   const pending = new Map();
@@ -65,7 +63,6 @@ const WATERFALL_INIT_SCRIPT = () => {
     methods: Object.create(null),
     longTaskCount: 0,
     longTaskMs: 0,
-    events: [],
   };
 
   function estimateBytes(value, depth = 0) {
@@ -123,8 +120,7 @@ const WATERFALL_INIT_SCRIPT = () => {
     state.toWorkerCount += 1;
     state.toWorkerBytes += bytes;
     if (msg.protocol === PROTO && typeof msg.id === 'number' && typeof msg.method === 'string') {
-      const label = methodLabel(msg);
-      pending.set(msg.id, { label, start: performance.now(), reqBytes: bytes });
+      pending.set(msg.id, { label: methodLabel(msg), start: performance.now(), reqBytes: bytes });
     }
   }
 
@@ -145,9 +141,6 @@ const WATERFALL_INIT_SCRIPT = () => {
       if (elapsed > b.maxMs) b.maxMs = elapsed;
       b.reqBytes += rec.reqBytes;
       b.resBytes += bytes;
-      if (state.events.length < 4000) {
-        state.events.push({ t: Math.round(rec.start), m: rec.label, ms: Math.round(elapsed * 10) / 10, resB: bytes });
-      }
     }
   }
 
@@ -171,9 +164,7 @@ const WATERFALL_INIT_SCRIPT = () => {
     const origAdd = proto?.addEventListener;
     if (typeof origAdd === 'function') {
       proto.addEventListener = function wrappedAdd(type, listener, options) {
-        if (type === 'message' && listener) {
-          origAdd.call(this, 'message', handleMessageEvent);
-        }
+        if (type === 'message' && listener) origAdd.call(this, 'message', handleMessageEvent);
         return origAdd.call(this, type, listener, options);
       };
     }
@@ -184,9 +175,7 @@ const WATERFALL_INIT_SCRIPT = () => {
         enumerable: desc.enumerable,
         get: desc.get,
         set(fn) {
-          if (typeof fn === 'function') {
-            this.addEventListener('message', handleMessageEvent);
-          }
+          if (typeof fn === 'function') this.addEventListener('message', handleMessageEvent);
           return desc.set.call(this, fn);
         },
       });
@@ -260,7 +249,7 @@ async function openInstrumentedPeer(browser, label) {
   });
   await context.addInitScript(WATERFALL_INIT_SCRIPT);
   const page = await context.newPage();
-  page.setDefaultTimeout(90_000);
+  page.setDefaultTimeout(45_000);
 
   const cdp = await context.newCDPSession(page);
   await cdp.send('Network.enable');
@@ -345,9 +334,7 @@ function diffCounters(before, after) {
   for (const k of kinds) {
     const b = before.byKind?.[k] ?? { count: 0, bytes: 0, ms: 0 };
     const a = after.byKind?.[k] ?? { count: 0, bytes: 0, ms: 0 };
-    if (a.count > b.count) {
-      byKind[k] = { count: a.count - b.count, bytes: a.bytes - b.bytes, ms: a.ms - b.ms };
-    }
+    if (a.count > b.count) byKind[k] = { count: a.count - b.count, bytes: a.bytes - b.bytes, ms: a.ms - b.ms };
   }
   const methods = {};
   if (before.worker && after.worker) {
@@ -382,6 +369,35 @@ function diffCounters(before, after) {
   };
 }
 
+function topMethods(methods, limit = 4) {
+  return Object.entries(methods ?? {})
+    .sort((a, b) => b[1].ms - a[1].ms || b[1].resBytes - a[1].resBytes)
+    .slice(0, limit)
+    .map(([m, v]) => `${m} x${v.count} (${v.ms}ms, ${Math.round(v.resBytes / 1024)}KiB)`)
+    .join(', ');
+}
+
+function logStage(name, res) {
+  if (res.error) {
+    console.log(`[FAIL] ${name}: ${res.error}`);
+    return;
+  }
+  const ms = res.actorMs ?? res.ms ?? 0;
+  const budget = res.budgetMs ?? targetMs;
+  const badge = ms <= budget ? 'PASS' : 'OVER';
+  const peersStr = res.peerMs ? ' ' + Object.entries(res.peerMs).map(([k, v]) => `${k}=${v}ms`).join(' ') : '';
+  const extra = res.note ? ` (${res.note})` : '';
+  const a = res.actor;
+  const stats = a
+    ? ` | rpcs=${a.rpcCount} (${a.rpcMs}ms, fromW=${Math.round(a.fromWorkerBytes / 1024)}KiB) http=${a.httpCount} cas=${a.byKind['cas:getContent']?.count ?? 0} ws=${a.wsSentFrames}/${a.wsRecvFrames} lt=${a.longTaskMs}ms`
+    : '';
+  console.log(`[${badge}] ${name}: actor=${ms}ms${peersStr}${extra}${stats}`);
+  if (a) {
+    const top = topMethods(a.methods);
+    if (top) console.log(`       RPCs: ${top}`);
+  }
+}
+
 async function bootPeer(peer) {
   const start = performance.now();
   await peer.page.goto(targetUrl.href, { waitUntil: 'domcontentloaded' });
@@ -398,257 +414,560 @@ async function bootPeer(peer) {
   return { interactiveMs, readyMs, counters: await peer.capture() };
 }
 
+async function clickDockButton(peer, selector) {
+  const { page } = peer;
+  if (await page.locator('#welcome-close').isVisible().catch(() => false)) {
+    await page.locator('#welcome-close').click().catch(() => {});
+  }
+  if (!(await page.locator('#sidebar').isVisible().catch(() => false))) {
+    await page.locator('#dock-toggle').click().catch(() => {});
+  }
+  const btn = page.locator(selector).first();
+  await btn.waitFor({ state: 'visible', timeout: 10_000 });
+  await btn.click();
+}
+
 async function ensureSharedTerminal(peer, { forceNew = false } = {}) {
   const { page } = peer;
   if (await page.locator('#welcome-close').isVisible().catch(() => false)) {
     await page.locator('#welcome-close').click().catch(() => {});
   }
   await page.locator('#scope-btn-shared').click().catch(() => {});
-  if (!forceNew) {
-    const existing = page.locator('.wm-window.shared[data-win-kind="terminal"]').last();
-    if ((await existing.count()) > 0) {
-      const id = await existing.getAttribute('data-win-id');
-      await existing.locator('.wm-titlebar').click().catch(() => {});
-      await existing.locator('.xterm:visible').first().waitFor({ timeout: 20_000 });
-      return { id, win: existing };
-    }
-  }
   const prevIds = await page.locator('.wm-window.shared[data-win-kind="terminal"]').evaluateAll(els => els.map(e => e.dataset.winId));
+  if (!forceNew && prevIds.length > 0) {
+    const id = prevIds.at(-1);
+    const win = page.locator(`.wm-window[data-win-id="${id}"]`);
+    await win.locator('.wm-titlebar').click().catch(() => {});
+    await win.locator('.xterm:visible').last().waitFor({ timeout: 20_000 });
+    return { id, win };
+  }
   if (!(await page.locator('#sidebar').isVisible().catch(() => false))) {
     await page.locator('#dock-toggle').click().catch(() => {});
   }
-  const btn = forceNew && (await page.locator('#new-shared-shell').isVisible().catch(() => false))
-    ? page.locator('#new-shared-shell')
-    : page.locator('#open-local-shell');
-  await btn.click();
+  const newBtn = page.locator('#new-shared-shell');
+  if (forceNew && (await newBtn.isVisible().catch(() => false))) {
+    await newBtn.click();
+  } else {
+    await page.locator('#open-local-shell').click();
+  }
   const id = await page.waitForFunction(old => {
     const els = [...document.querySelectorAll('.wm-window.shared[data-win-kind="terminal"]')];
     const fresh = els.find(el => !old.includes(el.dataset.winId));
     return fresh ? fresh.dataset.winId : (els.at(-1)?.dataset.winId ?? false);
   }, prevIds, { timeout: 20_000 }).then(h => h.jsonValue());
   const win = page.locator(`.wm-window[data-win-id="${id}"]`);
-  await win.locator('.xterm:visible').first().waitFor({ timeout: 20_000 });
+  await win.locator('.xterm:visible').last().waitFor({ timeout: 20_000 });
   return { id, win };
 }
 
-async function waitForWindowText(peer, winId, pattern, timeout = 35_000) {
+async function readWindowScreenText(peer, winId) {
+  return peer.page.evaluate(id => {
+    const el = document.querySelector(`.wm-window[data-win-id="${id}"]`);
+    if (!el) return '';
+    // Normalize non-breaking spaces that xterm renders in spans.
+    return [...el.querySelectorAll('.cterm-screen, .xterm-rows')]
+      .map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' '))
+      .join('\n');
+  }, winId);
+}
+
+async function waitForWindowText(peer, winId, pattern, { timeout = 30_000, fromOffset = 0, requirePromptAfter = false } = {}) {
   const win = peer.page.locator(`.wm-window[data-win-id="${winId}"]`);
   await win.waitFor({ state: 'attached', timeout });
-  await win.locator('.cterm-screen, .xterm-rows').first().waitFor({ state: 'attached', timeout });
-  await peer.page.waitForFunction(({ id, source, flags }) => {
+  await peer.page.waitForFunction(({ id, source, flags, offset, needPrompt }) => {
     const el = document.querySelector(`.wm-window[data-win-id="${id}"]`);
     if (!el) return false;
     const re = new RegExp(source, flags);
-    const screenText = [...el.querySelectorAll('.cterm-screen, .xterm-rows')].map(n => n.textContent ?? '').join('\n');
-    return re.test(screenText);
-  }, { id: winId, source: pattern.source, flags: pattern.flags }, { timeout });
+    // Inspect only visible terminal panes (avoids matching hidden shell behind a live job, or vice versa).
+    const panes = [...el.querySelectorAll('.cterm-screen, .xterm-rows')].filter(n => {
+      const box = n.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    });
+    const sourceNodes = panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')];
+    const full = sourceNodes.map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' ')).join('\n');
+    const slice = offset > 0 && offset < full.length ? full.slice(offset) : full;
+    const match = re.exec(slice);
+    if (!match) return false;
+    if (!needPrompt) return true;
+    const afterMatch = slice.slice(match.index + match[0].length);
+    return /(?:shared|local):\/[^\n]*\$\s*$/u.test(afterMatch) || /\$\s*$/u.test(afterMatch.trimEnd());
+  }, { id: winId, source: pattern.source, flags: pattern.flags, offset: fromOffset, needPrompt: requirePromptAfter }, { timeout });
 }
 
-async function runTerminalLine(actor, observers, winId, line, expectRegex, timeout = 45_000) {
-  const win = actor.page.locator(`.wm-window[data-win-id="${winId}"]`);
-  await win.locator('.xterm:visible').last().click();
-  await actor.page.keyboard.type(line);
+async function measureAction(actor, observers, fn, { budgetMs = targetMs } = {}) {
   const beforeActor = await actor.capture();
   const beforeObs = await Promise.all(observers.map(o => o.capture()));
   const t0 = performance.now();
-  await actor.page.keyboard.press('Enter');
-  await waitForWindowText(actor, winId, expectRegex, timeout);
-  const actorMs = Math.round(performance.now() - t0);
-  const peerMs = {};
-  await Promise.all(observers.map(async obs => {
-    await waitForWindowText(obs, winId, expectRegex, timeout);
-    peerMs[obs.label] = Math.round(performance.now() - t0);
-  }));
+  const out = await fn(t0);
+  const actorMs = out?.actorMs ?? Math.round(performance.now() - t0);
   const afterActor = await actor.capture();
   const afterObs = await Promise.all(observers.map(o => o.capture()));
   return {
     actorMs,
-    peerMs,
+    peerMs: out?.peerMs ?? {},
+    budgetMs,
+    pass: actorMs <= budgetMs,
+    ...(out?.note ? { note: out.note } : {}),
+    ...(out?.extra ? out.extra : {}),
     actor: diffCounters(beforeActor, afterActor),
     observers: Object.fromEntries(observers.map((o, i) => [o.label, diffCounters(beforeObs[i], afterObs[i])])),
   };
 }
 
-function topMethods(methods, limit = 5) {
-  return Object.entries(methods ?? {})
-    .sort((a, b) => b[1].ms - a[1].ms || b[1].resBytes - a[1].resBytes)
-    .slice(0, limit)
-    .map(([m, v]) => `${m} x${v.count} (${v.ms}ms, ${Math.round(v.resBytes / 1024)}KiB)`)
-    .join(', ');
-}
-
-function printSummary(report) {
-  console.log(`\n=== Chronolog OS WAN Waterfall (${report.config.url} | RTT=${report.config.rttMs}ms | Peers=${report.config.peers}) ===`);
-  for (const b of report.boot) {
-    console.log(
-      `[boot ${b.label}] interactive=${b.interactiveMs}ms ready=${b.readyMs}ms ` +
-      `http=${b.counters.httpCount} (${Math.round(b.counters.httpBytes / 1024)}KiB) ` +
-      `cas=${b.counters.byKind['cas:getContent']?.count ?? 0} ` +
-      `rpcs=${b.counters.worker?.rpcCompleted ?? 0} fromWorker=${Math.round((b.counters.worker?.fromWorkerBytes ?? 0) / 1024)}KiB ` +
-      `longTasks=${b.counters.worker?.longTaskCount ?? 0} (${b.counters.worker?.longTaskMs ?? 0}ms)`,
-    );
-  }
-  for (const [name, s] of Object.entries(report.scenarios)) {
-    if (!s || s.skipped) {
-      console.log(`[${name}] SKIPPED (${s?.reason ?? ''})`);
-      continue;
+async function runTerminalLine(actor, observers, winId, line, expectRegex, { timeout = 35_000, waitPeers = true, budgetMs = targetMs, requirePromptAfter = false, checkFromEnd = true } = {}) {
+  const win = actor.page.locator(`.wm-window[data-win-id="${winId}"]`);
+  await win.locator('.xterm:visible').last().click();
+  await actor.page.keyboard.type(line);
+  const actorOffset = checkFromEnd ? (await readWindowScreenText(actor, winId)).length : 0;
+  const obsOffsets = checkFromEnd ? await Promise.all(observers.map(o => readWindowScreenText(o, winId).then(t => t.length))) : observers.map(() => 0);
+  return measureAction(actor, observers, async t0 => {
+    await actor.page.keyboard.press('Enter');
+    await waitForWindowText(actor, winId, expectRegex, { timeout, fromOffset: actorOffset, requirePromptAfter });
+    const actorMs = Math.round(performance.now() - t0);
+    const peerMs = {};
+    if (waitPeers) {
+      await Promise.all(observers.map(async (obs, idx) => {
+        await waitForWindowText(obs, winId, expectRegex, { timeout, fromOffset: obsOffsets[idx], requirePromptAfter: false });
+        peerMs[obs.label] = Math.round(performance.now() - t0);
+      }));
     }
-    if (s.actorMs !== undefined) {
-      const peersStr = Object.entries(s.peerMs ?? {}).map(([k, v]) => `${k}=${v}ms`).join(' ');
-      console.log(
-        `[${name}] actor=${s.actorMs}ms ${peersStr} | ` +
-        `rpcs=${s.actor.rpcCount} (${s.actor.rpcMs}ms, fromWorker=${Math.round(s.actor.fromWorkerBytes / 1024)}KiB) | ` +
-        `http=${s.actor.httpCount} cas=${s.actor.byKind['cas:getContent']?.count ?? 0} ws=${s.actor.wsSentFrames}/${s.actor.wsRecvFrames} | ` +
-        `longTasks=${s.actor.longTaskCount} (${s.actor.longTaskMs}ms)`,
-      );
-      const top = topMethods(s.actor.methods);
-      if (top) console.log(`    top RPCs: ${top}`);
-    } else if (name === 'gameOfLifeLive') {
-      console.log(
-        `[gameOfLifeLive] seat=${s.seat} lobbyHidden=${s.lobbyHidden} openGateOnPeer=${s.openGateOnPeer} ` +
-        `peerHz=${s.peerHz} (ticks ${s.tickBefore}->${s.tickAfter} in ${s.sampleMs}ms) | ` +
-        `peerBgRpcs/s=${s.peerBgRpcsPerSec} peerFromWorkerKiB/s=${s.peerFromWorkerKiBPerSec}`,
-      );
-      const top = topMethods(s.peerBg.methods);
-      if (top) console.log(`    peer bg RPCs: ${top}`);
-    }
-  }
-  const allErrors = report.errors;
-  console.log(`[errors] total=${allErrors.length}${allErrors.length ? ' -> ' + JSON.stringify(allErrors) : ''}\n`);
+    return { actorMs, peerMs };
+  }, { budgetMs });
 }
 
 const browser = await chromium.launch(isLocal ? fixtureBrowserOptions() : {});
 const peers = [];
 const report = {
   timestamp: new Date().toISOString(),
-  config: { url: targetUrl.href, rttMs, downMbps: Number(values['down-mbps']), upMbps: Number(values['up-mbps']), peers: peerCount },
+  config: { url: targetUrl.href, rttMs, downMbps: Number(values['down-mbps']), upMbps: Number(values['up-mbps']), peers: peerCount, targetMs },
   boot: [],
-  scenarios: {},
+  actions: {},
   errors: [],
 };
+
+async function runStage(name, fn) {
+  try {
+    const res = await fn();
+    report.actions[name] = res;
+    logStage(name, res);
+    return res;
+  } catch (err) {
+    const res = { error: String(err?.message ?? err).split('\n')[0], pass: false };
+    report.actions[name] = res;
+    logStage(name, res);
+    return res;
+  }
+}
 
 try {
   // 1. Cold multi-browser arrival
   for (let i = 0; i < peerCount; i++) {
     peers.push(await openInstrumentedPeer(browser, `peer${i + 1}`));
   }
+  console.log(`\n=== Chronolog OS WAN Waterfall (${targetUrl.href} | RTT=${rttMs}ms | Peers=${peerCount} | Target<${targetMs}ms) ===`);
   const boots = await Promise.all(peers.map(p => bootPeer(p)));
   report.boot = boots.map((b, i) => ({ label: peers[i].label, ...b }));
+  for (const b of report.boot) {
+    console.log(
+      `[BOOT] ${b.label}: interactive=${b.interactiveMs}ms ready=${b.readyMs}ms | ` +
+      `http=${b.counters.httpCount} (${Math.round(b.counters.httpBytes / 1024)}KiB) ` +
+      `cas=${b.counters.byKind['cas:getContent']?.count ?? 0} ` +
+      `rpcs=${b.counters.worker?.rpcCompleted ?? 0} fromW=${Math.round((b.counters.worker?.fromWorkerBytes ?? 0) / 1024)}KiB ` +
+      `lt=${b.counters.worker?.longTaskMs ?? 0}ms`,
+    );
+  }
 
   const [peerA, peerB, ...restPeers] = peers;
   const observers = [peerB, ...restPeers];
-
-  // Focus/open a shared terminal on Peer A and ensure Peer B/C also render it
-  const { id: termId } = await ensureSharedTerminal(peerA, { forceNew: true });
-  await Promise.all(observers.map(obs => obs.page.locator(`.wm-window[data-win-id="${termId}"]`).waitFor({ state: 'attached', timeout: 30_000 })));
-
-  // 2a. First (cold) ls + peer sync
   const tag = randomUUID().slice(0, 8);
-  report.scenarios.coldLs = await runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u);
-
-  // 2b. VFS write + read + peer sync
   const probeFile = `/mnt/shared/.wan-probe-${tag}.txt`;
-  report.scenarios.vfsWriteAndRead = await runTerminalLine(
-    peerA, observers, termId,
-    `echo wan-ok-${tag} > ${probeFile} && cat ${probeFile}`,
-    new RegExp(`wan-ok-${tag}`, 'u'),
-  );
+  const nanoFile = `/mnt/shared/.wan-nano-${tag}.txt`;
 
-  // 2c. Warm ls
-  report.scenarios.warmLs = await runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u);
+  let termId = null;
+  if (want('cli') || want('termapps')) {
+    const opened = await ensureSharedTerminal(peerA, { forceNew: true });
+    termId = opened.id;
+    await Promise.all(observers.map(obs => obs.page.locator(`.wm-window[data-win-id="${termId}"]`).waitFor({ state: 'attached', timeout: 20_000 })));
+  }
 
-  // 3. Shared Python REPL: launch (O(1) warm fork vs cold) + multi-peer interdependent lines + resize
-  if (!values['skip-python']) {
-    report.scenarios.pythonLaunch = await runTerminalLine(peerA, observers, termId, 'python', />>> /u, 60_000);
-
-    // Peer A sets x = 12345; x * 2
-    report.scenarios.pythonLineA = await runTerminalLine(peerA, observers, termId, 'x = 12345; x * 2', /24690/u, 45_000);
-
-    // Peer B resizes viewport (tests cooked line-mode resize resilience) then computes x + 7!
-    await peerB.page.setViewportSize({ width: 1120, height: 780 });
-    await peerB.page.waitForTimeout(250);
-    report.scenarios.pythonLineB = await runTerminalLine(peerB, [peerA, ...restPeers], termId, 'x + 7', /12352/u, 45_000);
-
-    // Check zero staleDraft notices on Peer B & Peer A
-    const staleNotices = await Promise.all([peerA, peerB].map(p =>
-      p.page.locator(`.wm-window[data-win-id="${termId}"]`).innerText().then(t => /Input refused/u.test(t)).catch(() => false),
+  // 2. Common CLIs in shared terminal (every CLI waits for fresh output + shell prompt so commands never overlap)
+  if (want('cli') && termId) {
+    await runStage('cli.ls_cold', () => runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u, { requirePromptAfter: true }));
+    await runStage('cli.vfs_write_cat', () => runTerminalLine(
+      peerA, observers, termId,
+      `printf '%s-%s\\n' wan ok-${tag} > ${probeFile} && cat ${probeFile}`,
+      new RegExp(`wan-ok-${tag}`, 'u'),
+      { requirePromptAfter: true },
     ));
-    report.scenarios.pythonLineB.staleDraftRefusals = staleNotices.filter(Boolean).length;
-
-    // Peer A runs warm line then exits cleanly
-    report.scenarios.pythonWarmLine = await runTerminalLine(peerA, observers, termId, 'sum(range(1000))', /499500/u, 45_000);
-    report.scenarios.pythonExit = await runTerminalLine(peerA, observers, termId, '.exit', /Back in the shell|\$/u, 30_000);
-  } else {
-    report.scenarios.pythonLaunch = { skipped: true, reason: '--skip-python' };
+    await runStage('cli.ls_warm', () => runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u, { requirePromptAfter: true }));
+    await runStage('cli.rg_search', () => runTerminalLine(
+      peerA, observers, termId,
+      `rg -n ok-${tag} ${probeFile}`,
+      new RegExp(`1:wan-ok-${tag}`, 'u'),
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.jq_parse', () => runTerminalLine(
+      peerA, observers, termId,
+      `echo '{"a":21,"b":2}' | jq '.a * .b'`,
+      /\b42\b/u,
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.js_eval', () => runTerminalLine(
+      peerA, observers, termId,
+      `js -e "console.log('js-' + 'ok-' + (6 * 7))"`,
+      /js-ok-42/u,
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.python_oneshot', () => runTerminalLine(
+      peerA, observers, termId,
+      `python -c "print('py' + '-cli-' + str(sum(range(101))))"`,
+      /py-cli-5050/u,
+      { requirePromptAfter: true },
+    ));
+    await runStage('cli.git_version', () => runTerminalLine(
+      peerA, observers, termId,
+      `git --version`,
+      /git version/u,
+      { requirePromptAfter: true },
+    ));
   }
 
-  // 4. Live Game of Life open-canvas draw & multi-browser spectator streaming
-  if (!values['skip-life']) {
-    let lifeWinA = peerA.page.locator('.wm-window.shared[data-win-app="life"]').first();
-    if ((await lifeWinA.count()) === 0) {
-      if (!(await peerA.page.locator('#sidebar').isVisible().catch(() => false))) {
-        await peerA.page.locator('#dock-toggle').click().catch(() => {});
+  // 3. Interactive Terminal Apps (Python REPL, Nano, SQLite3, bc)
+  if (want('termapps') && termId) {
+    // 3a. Python REPL (warm CoW template fork + multi-peer interdependent lines + resize)
+    const pyLaunch = await runStage('termapp.python_launch', () => runTerminalLine(
+      peerA, observers, termId, 'python', />>>(?:\s|$)/u, { timeout: 45_000, checkFromEnd: false },
+    ));
+    if (!pyLaunch.error) {
+      await runStage('termapp.python_expr_peerA', () => runTerminalLine(
+        peerA, observers, termId, 'x = 12345; x * 2', /24690/u,
+      ));
+      await peerB.page.setViewportSize({ width: 1120, height: 780 });
+      await peerB.page.waitForTimeout(200);
+      await runStage('termapp.python_resize_expr_peerB', async () => {
+        const r = await runTerminalLine(peerB, [peerA, ...restPeers], termId, 'x + 7', /12352/u);
+        const refused = await peerB.page.locator(`.wm-window[data-win-id="${termId}"]`).innerText().then(t => /Input refused/u.test(t)).catch(() => false);
+        r.note = refused ? 'STALE_DRAFT_REFUSED' : '0 refusals';
+        return r;
+      });
+      await runStage('termapp.python_warm_expr', () => runTerminalLine(
+        peerA, observers, termId, 'sum(range(1000))', /499500/u,
+      ));
+      await runStage('termapp.python_exit', () => runTerminalLine(
+        peerA, observers, termId, '.exit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
+      ));
+    }
+
+    // 3b. GNU Nano (open + type + exit without save)
+    const nanoOpen = await runStage('termapp.nano_open', () => runTerminalLine(
+      peerA, observers, termId, `nano ${nanoFile}`, /GNU nano/u, { timeout: 30_000, checkFromEnd: false },
+    ));
+    if (!nanoOpen.error) {
+      await runStage('termapp.nano_type', () => measureAction(peerA, observers, async t0 => {
+        const win = peerA.page.locator(`.wm-window[data-win-id="${termId}"]`);
+        await win.locator('.xterm:visible').last().click();
+        await peerA.page.keyboard.type(`nano-marker-${tag}`);
+        await waitForWindowText(peerA, termId, new RegExp(`nano-marker-${tag}`, 'u'), { timeout: 20_000 });
+        const actorMs = Math.round(performance.now() - t0);
+        const peerMs = {};
+        await Promise.all(observers.map(async obs => {
+          await waitForWindowText(obs, termId, new RegExp(`nano-marker-${tag}`, 'u'), { timeout: 20_000 });
+          peerMs[obs.label] = Math.round(performance.now() - t0);
+        }));
+        return { actorMs, peerMs };
+      }));
+      await runStage('termapp.nano_exit', () => measureAction(peerA, observers, async t0 => {
+        const win = peerA.page.locator(`.wm-window[data-win-id="${termId}"]`);
+        await win.locator('.xterm:visible').last().click();
+        await peerA.page.keyboard.press('Control+x');
+        const noBtn = win.locator('.nano-exit button').filter({ hasText: /N · No|Discard/i }).first();
+        if (await noBtn.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)) {
+          await noBtn.click();
+        } else {
+          await peerA.page.keyboard.press('n');
+        }
+        await waitForWindowText(peerA, termId, /Back in the shell|shared:\/mnt/u, { timeout: 20_000 });
+        return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
+      }));
+    }
+
+    // 3c. Interactive sqlite3
+    const sqlLaunch = await runStage('termapp.sqlite3_launch', () => runTerminalLine(
+      peerA, observers, termId, 'sqlite3 :memory:', /sqlite>/u, { timeout: 25_000, checkFromEnd: false },
+    ));
+    if (!sqlLaunch.error) {
+      await runStage('termapp.sqlite3_query', () => runTerminalLine(
+        peerA, observers, termId, 'SELECT 1000 + 337;', /1337/u,
+      ));
+      await runStage('termapp.sqlite3_exit', () => runTerminalLine(
+        peerA, observers, termId, '.quit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
+      ));
+    }
+
+    // 3d. Interactive bc
+    const bcLaunch = await runStage('termapp.bc_launch', () => runTerminalLine(
+      peerA, observers, termId, 'bc', /bc|warranty|Copyright/iu, { timeout: 25_000, checkFromEnd: false },
+    ));
+    if (!bcLaunch.error) {
+      await runStage('termapp.bc_eval', () => runTerminalLine(
+        peerA, observers, termId, '2^10', /1024/u,
+      ));
+      await runStage('termapp.bc_exit', () => runTerminalLine(
+        peerA, observers, termId, 'quit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
+      ));
+    }
+  }
+
+  // 4. Notebook App (open + run 2 Python cells + peer visibility)
+  if (want('notebook')) {
+    let nbId = null;
+    await runStage('app.notebook_open', () => measureAction(peerA, observers, async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      const prev = await peerA.page.locator('.wm-window.shared[data-app-name="notebook"]').evaluateAll(els => els.map(e => e.dataset.winId));
+      await clickDockButton(peerA, '#open-notebook');
+      nbId = await peerA.page.waitForFunction(old => {
+        const els = [...document.querySelectorAll('.wm-window.shared[data-app-name="notebook"]')];
+        const fresh = els.find(e => !old.includes(e.dataset.winId)) ?? els.at(-1);
+        return fresh?.dataset.winId ?? false;
+      }, prev, { timeout: 20_000 }).then(h => h.jsonValue());
+      const winA = peerA.page.locator(`.wm-window[data-win-id="${nbId}"]`);
+      const frameA = winA.frameLocator('iframe').first();
+      await frameA.locator('button:has-text("Run"), .run-btn, [data-action="run"]').first().waitFor({ state: 'visible', timeout: 20_000 });
+      const actorMs = Math.round(performance.now() - t0);
+      const peerMs = {};
+      const winB = peerB.page.locator(`.wm-window[data-win-id="${nbId}"]`);
+      await winB.waitFor({ state: 'attached', timeout: 15_000 });
+      const hasOpenGate = await winB.locator('button:has-text("Open")').isVisible().catch(() => false);
+      peerMs[peerB.label] = Math.round(performance.now() - t0);
+      return { actorMs, peerMs, note: `openGateOnPeer=${hasOpenGate}` };
+    }));
+    if (nbId) {
+      const runNbCell = async (code, expectText) => measureAction(peerA, observers, async t0 => {
+        const winA = peerA.page.locator(`.wm-window[data-win-id="${nbId}"]`);
+        const frameA = winA.frameLocator('iframe').first();
+        const ta = frameA.locator('textarea').first();
+        await ta.fill(code);
+        await frameA.locator('button:has-text("Run")').first().click();
+        await frameA.locator(`text=${expectText}`).first().waitFor({ timeout: 35_000 });
+        const actorMs = Math.round(performance.now() - t0);
+        const peerMs = {};
+        const winB = peerB.page.locator(`.wm-window[data-win-id="${nbId}"]`);
+        const frameB = winB.frameLocator('iframe').first();
+        await frameB.locator(`text=${expectText}`).first().waitFor({ timeout: 25_000 });
+        peerMs[peerB.label] = Math.round(performance.now() - t0);
+        return { actorMs, peerMs };
+      });
+      await runStage('app.notebook_cell1_cold', () => runNbCell(`print("nb-a-${tag}", 100 + 234)`, `nb-a-${tag} 334`));
+      await runStage('app.notebook_cell2_warm', () => runNbCell(`print("nb-b-${tag}", 334 * 2)`, `nb-b-${tag} 668`));
+    }
+  }
+
+  // 5. Game of Life (open + draw/step + live multi-browser Hz & background RPC rate)
+  if (want('life')) {
+    let lifeId = null;
+    await runStage('app.life_open', () => measureAction(peerA, observers, async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      let winA = peerA.page.locator('.wm-window.shared[data-app-name="life"]').first();
+      if ((await winA.count()) === 0) {
+        await clickDockButton(peerA, '#open-life');
+        await winA.waitFor({ state: 'attached', timeout: 20_000 });
       }
-      const lifeBtn = peerA.page.locator('#sidebar button, [data-app="life"]').filter({ hasText: /Game of Life|Life/i }).first();
-      if ((await lifeBtn.count()) > 0) await lifeBtn.click();
+      lifeId = await winA.getAttribute('data-win-id');
+      await winA.locator('canvas').first().waitFor({ state: 'visible', timeout: 20_000 });
+      const actorMs = Math.round(performance.now() - t0);
+      const winB = peerB.page.locator(`.wm-window[data-win-id="${lifeId}"]`);
+      await winB.locator('canvas').first().waitFor({ state: 'visible', timeout: 20_000 });
+      const peerMs = { [peerB.label]: Math.round(performance.now() - t0) };
+      const openGate = await winB.locator('button:has-text("Open")').isVisible().catch(() => false);
+      const lobbyHidden = await winA.evaluate(el => el.querySelector('.sim-lobby')?.hidden ?? true).catch(() => null);
+      return { actorMs, peerMs, note: `lobbyHidden=${lobbyHidden} openGateOnPeer=${openGate}` };
+    }));
+    if (lifeId) {
+      await runStage('app.life_draw_and_stream', () => measureAction(peerA, observers, async t0 => {
+        const winA = peerA.page.locator(`.wm-window[data-win-id="${lifeId}"]`);
+        const winB = peerB.page.locator(`.wm-window[data-win-id="${lifeId}"]`);
+        // Click Soup / Play if available and draw a stroke on canvas
+        const soup = winA.locator('button').filter({ hasText: /Soup|Random/i }).first();
+        if (await soup.isVisible().catch(() => false)) await soup.click().catch(() => {});
+        const play = winA.locator('button').filter({ hasText: /^Play$|^Resume$/i }).first();
+        if (await play.isVisible().catch(() => false)) await play.click().catch(() => {});
+        const canvas = winA.locator('canvas').first();
+        const box = await canvas.boundingBox();
+        if (box) {
+          await peerA.page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4);
+          await peerA.page.mouse.down();
+          await peerA.page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 5 });
+          await peerA.page.mouse.up();
+        }
+        const actorMs = Math.round(performance.now() - t0);
+        const readGen = async loc => {
+          const txt = await loc.innerText().catch(() => '');
+          const m = /(?:Generation|Gen|Tick)\s*[:#]?\s*(\d+)/iu.exec(txt);
+          return m ? Number(m[1]) : null;
+        };
+        const bgBefore = await peerB.capture();
+        const g1 = await readGen(winB);
+        await peerB.page.waitForTimeout(3000);
+        const g2 = await readGen(winB);
+        const bgAfter = await peerB.capture();
+        const bg = diffCounters(bgBefore, bgAfter);
+        const hz = g1 != null && g2 != null ? Math.round(((g2 - g1) / 3) * 10) / 10 : null;
+        const rps = Math.round((bg.rpcCount / 3) * 10) / 10;
+        const kibs = Math.round((bg.fromWorkerBytes / 1024 / 3) * 10) / 10;
+        return {
+          actorMs,
+          peerMs: {},
+          note: `peerHz=${hz} (${g1}->${g2}) bgRpcs/s=${rps} bgFromW=${kibs}KiB/s`,
+          extra: { peerHz: hz, peerBgRpcsPerSec: rps, peerFromWorkerKiBPerSec: kibs, peerBg: bg },
+        };
+      }));
     }
-    if ((await lifeWinA.count()) > 0 || (await lifeWinA.waitFor({ state: 'attached', timeout: 15_000 }).then(() => true, () => false))) {
-      const lifeId = await lifeWinA.getAttribute('data-win-id');
-      const lifeWinB = peerB.page.locator(`.wm-window[data-win-id="${lifeId}"]`);
-      await lifeWinB.waitFor({ state: 'attached', timeout: 20_000 });
-      // Ensure Game of Life is playing on Peer A
-      const playBtn = lifeWinA.locator('button').filter({ hasText: /^Play$/i }).first();
-      if (await playBtn.isVisible().catch(() => false)) await playBtn.click().catch(() => {});
-      await peerA.page.waitForTimeout(500);
-
-      const meta = await lifeWinA.evaluate(el => ({
-        lobbyHidden: el.querySelector('.sim-lobby')?.hidden ?? true,
-        seat: el.dataset.seat ?? el.querySelector('[data-seat]')?.dataset.seat ?? 'auto',
-      })).catch(() => ({ lobbyHidden: null, seat: null }));
-      const openGateOnPeer = await lifeWinB.locator('button:has-text("Open")').isVisible().catch(() => false);
-
-      const readTick = async winLoc => {
-        const txt = await winLoc.innerText().catch(() => '');
-        const m = /\b(?:gen|tick|step)\s*[:#]?\s*(\d+)/iu.exec(txt);
-        return m ? Number(m[1]) : null;
-      };
-      const beforeBg = await peerB.capture();
-      const tickBefore = await readTick(lifeWinB);
-      const sampleMs = 3000;
-      await peerB.page.waitForTimeout(sampleMs);
-      const tickAfter = await readTick(lifeWinB);
-      const afterBg = await peerB.capture();
-      const peerBg = diffCounters(beforeBg, afterBg);
-      const deltaTicks = tickBefore != null && tickAfter != null ? Math.max(0, tickAfter - tickBefore) : null;
-      report.scenarios.gameOfLifeLive = {
-        ...meta,
-        openGateOnPeer,
-        tickBefore,
-        tickAfter,
-        sampleMs,
-        peerHz: deltaTicks != null ? Math.round((deltaTicks / (sampleMs / 1000)) * 10) / 10 : null,
-        peerBgRpcsPerSec: Math.round((peerBg.rpcCount / (sampleMs / 1000)) * 10) / 10,
-        peerFromWorkerKiBPerSec: Math.round((peerBg.fromWorkerBytes / 1024 / (sampleMs / 1000)) * 10) / 10,
-        peerBg,
-      };
-    } else {
-      report.scenarios.gameOfLifeLive = { skipped: true, reason: 'life launcher not found' };
-    }
-  } else {
-    report.scenarios.gameOfLifeLive = { skipped: true, reason: '--skip-life' };
   }
 
-  // 5. Concurrent shell read + cleanup while room is busy
-  report.scenarios.busyRoomCleanup = await runTerminalLine(
-    peerB, [peerA, ...restPeers], termId,
-    `cat ${probeFile} && rm -f ${probeFile} && echo cleaned-${tag}`,
-    new RegExp(`cleaned-${tag}`, 'u'),
-  );
+  // 6. Files Explorer (open + preview file)
+  if (want('files')) {
+    await runStage('app.files_open', () => measureAction(peerA, [], async t0 => {
+      await clickDockButton(peerA, '#open-files');
+      const win = peerA.page.locator('.wm-window[data-win-id="local-files"]');
+      await win.waitFor({ state: 'visible', timeout: 15_000 });
+      await win.locator('button, li, tr').filter({ hasText: /sales\.csv|apps|README|shared/i }).first().waitFor({ timeout: 15_000 });
+      return { actorMs: Math.round(performance.now() - t0) };
+    }));
+    await runStage('app.files_open_file', () => measureAction(peerA, [], async t0 => {
+      const win = peerA.page.locator('.wm-window[data-win-id="local-files"]');
+      const fileRow = win.locator('button, li, tr').filter({ hasText: /sales\.csv|README/i }).first();
+      await fileRow.click();
+      await win.locator('textarea, pre, code').first().waitFor({ state: 'visible', timeout: 15_000 });
+      return { actorMs: Math.round(performance.now() - t0) };
+    }));
+  }
+
+  // 7. Process Manager (open + live table populated)
+  if (want('procs')) {
+    await runStage('app.procs_open', () => measureAction(peerA, [], async t0 => {
+      await clickDockButton(peerA, '#open-procs');
+      const win = peerA.page.locator('.wm-window[data-win-id="local-procs"]');
+      await win.locator('table.proc-table tbody tr').first().waitFor({ state: 'visible', timeout: 15_000 });
+      const rows = await win.locator('table.proc-table tbody tr').count();
+      return { actorMs: Math.round(performance.now() - t0), note: `rows=${rows}` };
+    }));
+  }
+
+  // 8. Puzzles / Fifteen (open + tile move)
+  if (want('puzzles')) {
+    let fifId = null;
+    await runStage('app.fifteen_open', () => measureAction(peerA, observers, async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      await clickDockButton(peerA, '#open-puzzles');
+      const picker = peerA.page.locator('.wm-window[data-win-kind="puzzle-picker"], .wm-window').filter({ hasText: /Fifteen/i }).last();
+      const fifteenBtn = picker.locator('button').filter({ hasText: /Fifteen/i }).first();
+      if (await fifteenBtn.isVisible().catch(() => false)) await fifteenBtn.click();
+      const winA = peerA.page.locator('.wm-window.shared[data-app-name="fifteen"]').last();
+      await winA.waitFor({ state: 'attached', timeout: 25_000 });
+      fifId = await winA.getAttribute('data-win-id');
+      await winA.frameLocator('iframe').first().locator('canvas').first().waitFor({ state: 'visible', timeout: 25_000 });
+      return { actorMs: Math.round(performance.now() - t0) };
+    }, { budgetMs: 4000 }));
+    if (fifId) {
+      await runStage('app.fifteen_move', () => measureAction(peerA, observers, async t0 => {
+        const winA = peerA.page.locator(`.wm-window[data-win-id="${fifId}"]`);
+        const canvas = winA.frameLocator('iframe').first().locator('canvas').first();
+        await canvas.click();
+        await peerA.page.keyboard.press('ArrowUp');
+        await peerA.page.keyboard.press('ArrowLeft');
+        await peerA.page.waitForTimeout(200);
+        return { actorMs: Math.round(performance.now() - t0) };
+      }));
+    }
+  }
+
+  // 9. Chess (open + take seat + move)
+  if (want('chess')) {
+    let chessId = null;
+    await runStage('app.chess_open', () => measureAction(peerA, observers, async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      await clickDockButton(peerA, '#open-chess');
+      const winA = peerA.page.locator('.wm-window.shared[data-app-name="chess"]').last();
+      await winA.waitFor({ state: 'attached', timeout: 25_000 });
+      chessId = await winA.getAttribute('data-win-id');
+      await winA.frameLocator('iframe').first().locator('canvas, svg, .board, [data-square]').first().waitFor({ state: 'visible', timeout: 25_000 });
+      return { actorMs: Math.round(performance.now() - t0) };
+    }, { budgetMs: 4000 }));
+    if (chessId) {
+      await runStage('app.chess_take_seat', () => measureAction(peerA, observers, async t0 => {
+        const winA = peerA.page.locator(`.wm-window[data-win-id="${chessId}"]`);
+        const whiteBtn = winA.locator('button').filter({ hasText: /White|Sit|Join/i }).first();
+        if (await whiteBtn.isVisible().catch(() => false)) await whiteBtn.click();
+        await peerA.page.waitForTimeout(300);
+        return { actorMs: Math.round(performance.now() - t0) };
+      }));
+    }
+  }
+
+  // 10. NetHack (cold external bundle open + 1 move turn)
+  if (want('nethack')) {
+    let nhId = null;
+    await runStage('app.nethack_open', () => measureAction(peerA, [], async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      await clickDockButton(peerA, '#open-nethack');
+      const winA = peerA.page.locator('.wm-window.shared[data-app-name="nethack"]').last();
+      await winA.waitFor({ state: 'attached', timeout: 30_000 });
+      nhId = await winA.getAttribute('data-win-id');
+      await winA.frameLocator('iframe').first().locator('canvas, pre, .screen, #nethack').first().waitFor({ state: 'visible', timeout: 30_000 });
+      return { actorMs: Math.round(performance.now() - t0) };
+    }, { budgetMs: 6000 }));
+    if (nhId) {
+      await runStage('app.nethack_turn', () => measureAction(peerA, [], async t0 => {
+        const winA = peerA.page.locator(`.wm-window[data-win-id="${nhId}"]`);
+        await winA.locator('iframe').first().click();
+        await peerA.page.keyboard.press('l');
+        await peerA.page.waitForTimeout(250);
+        return { actorMs: Math.round(performance.now() - t0) };
+      }));
+    }
+  }
+
+  // 11. Freedoom (cold external asset integrity + render)
+  if (want('freedoom')) {
+    await runStage('app.freedoom_open', () => measureAction(peerA, [], async t0 => {
+      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+      await clickDockButton(peerA, '#open-freedoom');
+      const winA = peerA.page.locator('.wm-window.shared[data-app-name="freedoom"]').last();
+      await winA.waitFor({ state: 'attached', timeout: 35_000 });
+      await winA.locator('canvas').first().waitFor({ state: 'visible', timeout: 35_000 });
+      return { actorMs: Math.round(performance.now() - t0) };
+    }, { budgetMs: 10_000 }));
+  }
+
+  // 12. Busy-room cleanup in shared terminal from Peer B
+  if (want('cli') && termId) {
+    await runStage('cli.busy_room_cleanup', () => runTerminalLine(
+      peerB, [peerA, ...restPeers], termId,
+      `rm -f ${probeFile} ${nanoFile} && echo cleaned-${tag}`,
+      new RegExp(`cleaned-${tag}`, 'u'),
+    ));
+  }
 
   for (const p of peers) {
     for (const err of p.net.pageErrors) report.errors.push({ peer: p.label, error: err });
   }
-  printSummary(report);
+
+  // Scorecard summary
+  const entries = Object.entries(report.actions);
+  const passed = entries.filter(([, v]) => v.pass).length;
+  const over = entries.filter(([, v]) => !v.pass && !v.error);
+  const failed = entries.filter(([, v]) => v.error);
+  console.log(`\n=== SCORECARD: ${passed}/${entries.length} within budget | ${over.length} OVER budget | ${failed.length} FAILED | ${report.errors.length} pageErrors ===`);
+  if (over.length) {
+    console.log('Over budget:');
+    for (const [k, v] of over.sort((a, b) => (b[1].actorMs ?? 0) - (a[1].actorMs ?? 0))) {
+      console.log(`  - ${k}: ${v.actorMs}ms (target <= ${v.budgetMs}ms)`);
+    }
+  }
+  if (report.errors.length) {
+    console.log('Page errors:', JSON.stringify(report.errors.slice(0, 5)));
+  }
+
   if (values.out) {
     await writeFile(values.out, JSON.stringify(report, null, 2));
     console.log(`Saved waterfall report to ${values.out}`);
