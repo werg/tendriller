@@ -832,7 +832,7 @@ const vfsChange = (command, args) => ({ topic: 'vfs', command, input: { command,
 
 async function nanoDraft(t, { root = false } = {}) {
   const { app } = await makeLog(t, { nano: root ? 'root' : 'shared' });
-  const read = () => readDesktopProcessBasis(app, pid);
+  const read = () => readDesktopProcessBasis(app, pid, {}, 'procs');
   const original = await read();
   const options = { id: 'proc.nano', scope: app.applicationId, pid, expected: procBasis(original.proc),
     conditional: true, expectedReads: original.reads, ordered: true, read, simulate: input => app.simulate(input),
@@ -1320,11 +1320,36 @@ test('a guarded interaction prepares one fact without speculative RPCs or retypi
     authorTimeMs:frozenNow,ordered:true,read:async()=>({proc}),simulate:()=>assert.fail('preflight repeated'),...overrides});
   const task=await plan();
   const result=task.intent.submission.updates;
-  assert.deepEqual(result.map(u=>u.command),['interact','interact','interact','applyFrom']);
-  assert.deepEqual(result.slice(0,3).map(u=>u.input.arguments.data),['hello','?','y']);
+  assert.deepEqual(result.map(u=>u.command),['interact','applyFrom']);
+  assert.deepEqual(result[0].input.arguments.steps.map(step=>step.data),['hello','?','y']);
   assert.equal(result[0].input.arguments.inputAfter,'last');
   assert.equal(result[0].input.arguments.expectedProcess.stateRoot,proc.stateRoot);
   await assert.rejects(plan({read:async()=>({proc:{...proc,step:5}})}),/prompt_changed/);
   await assert.rejects(plan({read:async()=>({proc:{...proc,fileGuard:{path:'/other'}}})}),/file_changed/);
   assert.throws(()=>buildProcUpdates(pid,[...ops,{opKind:'stdin',data:'after'}]),/prompt_changed/);
+});
+
+test('a process journal, guarded input and staged save all stay on the selected tree', async () => {
+  const pid = 'child', topic = 'proc-tree/root', scope = 'app';
+  const proc = { pid, incarnation: 1, step: 4, stateRoot: 'before', lastInput: 'op3' };
+  const ops = [{ opKind: 'deliver', data: 'hi', kind: 'stdin' }];
+  const updates = buildProcUpdates(pid, ops, { topic });
+  const task = await planProcOperation({
+    id:'input.tree',scope,pid,topic,authorTimeMs:100,ordered:true,expected:procBasis(proc),
+    read:async()=>({proc,reads:{}}),updates,
+    simulate:async spec=>({
+      outcomes: spec.updates.map(()=>({outcome:'accepted'})),
+      states:{[topic]:{procs:{[pid]:proc},driveOutput:{commands:[{command:'writeFile',arguments:{path:'/shared/foo'}}]}}},
+    }),
+    conditional:true,expectedReads:{},
+  });
+  const seen=[];
+  const opts={scope,pid,storage:webStorage(),key:'tree',submit:async spec=>{seen.push(spec);return {outcome:'accepted'};}};
+  await createProcOutbox({...opts,topic}).send(task);
+  assert.equal(seen[0].updates[0].topic,topic);
+  assert.equal(seen[0].updates[0].input.arguments.inputAfter,'op3');
+  assert.equal(seen[0].updates[1].command,'assertReads');
+  assert.equal(seen[0].updates.at(-1).input.arguments.topic,topic);
+  await assert.rejects(createProcOutbox({...opts,key:'wrong',topic:'proc-tree/other'}).send(task),/scope mismatch/);
+  assert.equal(seen.length,1);
 });

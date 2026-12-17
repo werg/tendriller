@@ -151,7 +151,7 @@ export async function desktopBench(name,flags,signal) {
   if (!existsSync(script)) throw Error('The benchmark requires the Tendriller development checkout.');
   const peers=Number(flags.peers ?? 16);
   const args=['--import',join(dir,'local-network.mjs'),script,'--workspace',join(dir,'application'),
-    '--scenario',flags.scenario ?? 'all','--peers',String(peers),'--workers',flags.workers ?? String(Math.min(4,peers)),
+    '--transport',flags.transport ?? 'p2p','--scenario',flags.scenario ?? 'all','--peers',String(peers),'--workers',flags.workers ?? String(Math.min(4,peers)),
     '--runs',flags.runs ?? '1'];
   if (flags.out) args.push('--out',resolve(flags.out));
   if (flags.budget) args.push('--budget',resolve(flags.budget));

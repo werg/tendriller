@@ -45,7 +45,12 @@ const point = id => ({ id, file: id, parent: null, path: '/', size: 2, length: 2
 // Each check names its designated assertion; a mutation counts only when that one fails.
 const checks = {
   async demoClose(wm) {
-    const open = (state, args) => wm.reduce(state, tx(ADMIN, 'openWindow', args), ctx()).state;
+    const open = (state, args) => {
+      const request = tx(ADMIN, 'openWindow', args);
+      if (!args.pid) return wm.reduce(state, request, ctx()).state;
+      return wm.reduce(state, {...request, updateIndex:1, updates:[{topic:'proc-tree/' + args.pid},{topic:'wm'}]},
+        {...ctx(), topic: () => ({procs:{[args.pid]:{pid:args.pid}}})}).state;
+    };
     const args = { id: 'terminal', pid: 'job' };
     const close = { id: args.id, order: 1 };
     const ordinary = open(null, args);
@@ -109,7 +114,9 @@ const checks = {
   },
   async unsupported(wm) {
     let s = wm.reduce(null, tx(ADMIN, 'openWindow', { id: 'sh', kind: 'terminal' }), ctx()).state;
-    s = wm.reduce(s, tx(ADMIN, 'openWindow', { id: 'p', kind: 'tui', pid: 'pi-1' }), ctx()).state;
+    s = wm.reduce(s, { ...tx(ADMIN, 'openWindow', { id: 'p', kind: 'tui', pid: 'pi-1' }),
+      updateIndex:1, updates:[{topic:'proc-tree/pi-1'}, {topic:'wm'}] },
+      { ...ctx(), topic: () => ({procs:{'pi-1':{pid:'pi-1'}}}) }).state;
     // A terminal's commands and a process's input bypass the wm topic: the flag is refused, not faked
     assert.equal(wm.reduce(s, tx(ADMIN, 'setWindowAccess', { id: 'sh', guests: 'read' }), ctx()).code, 'wm:access_unsupported', 'a terminal window cannot be made watch-only here');
     assert.equal(wm.reduce(s, tx(ADMIN, 'setWindowAccess', { id: 'p', guests: 'read' }), ctx()).code, 'wm:access_unsupported', 'a process window cannot be made watch-only here');
@@ -413,28 +420,28 @@ test('the panel says who each visitor is and what they may do, from the page rul
     people: [{ device: guestKey, label: 'Page Owner' }, { device: memberKey, label: 'Ada' }, { device: me, label: 'me' }, { device: 'not-a-key', label: 'x' }],
     admission: { ...base, administrator: true, members: [{ publicKey: memberKey }], banned: [bannedKey] },
     wm: { windows: { a: { id: 'a', title: 'Shell', owner: guestKey }, b: { id: 'b', owner: memberKey, seats: [{ author: guestKey }, null] } } },
-    procs: { p1: { pid: 'p1', owner: guestKey, status: 'yielded' }, p2: { pid: 'p2', owner: guestKey, status: 'exited' } },
+    procs: { p1: { pid: 'p1', procTopic: 'proc-tree/root', owner: guestKey, status: 'yielded' }, p2: { pid: 'p2', owner: guestKey, status: 'exited' } },
   });
   assert.deepEqual(list.map(g => [g.key, g.name, g.says, g.banned, g.windows, g.seats, g.pids]), [
-    [guestKey, m.nameOfKey(guestKey), 'Page Owner', false, ['Shell'], 1, ['p1']],
+    [guestKey, m.nameOfKey(guestKey), 'Page Owner', false, ['Shell'], 1, [{pid:'p1', procTopic:'proc-tree/root'}]],
     [bannedKey, m.nameOfKey(bannedKey), null, true, [], 0, []],
   ]);
 
   // Terminals off: every bound topic but the program topics; on: every topic
-  const bindings = { domains: [{ topics: ['wm', 'vfs', 'procs', 'os/desktop', 'os/journals', 'mail'] }, { topics: ['db'] }] };
+  const bindings = { domains: [{ topics: ['wm', 'vfs', 'proc-tree', 'proc-tree/root', 'os/desktop', 'os/journals', 'mail'] }, { topics: ['db'] }] };
   assert.deepEqual(m.guestTopics(bindings, false), ['db', 'mail', 'vfs', 'wm']);
   assert.equal(m.guestTopics(bindings, true), null);
-  assert.deepEqual(m.kickUpdates(guestKey, ['p1']).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL' } });
+  assert.deepEqual(m.kickUpdates(guestKey, [{pid:'p1', procTopic:'proc-tree/root'}]).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL' } });
   assert.equal(m.moderationRefusal('rejected: wm:guest_read_only'), 'An administrator made this window watch-only for guests.');
   assert.equal(m.moderationRefusal('quota'), 'Too many changes this minute. Wait a moment and try again.');
   assert.equal(m.moderationRefusal('wm:gui_stale'), null);
 
   // A program window: watch-only is typing and Ctrl-C for members (the process tree's setPermissions)
-  assert.deepEqual(m.processAccessUpdate('p1', true).input, { command: 'setPermissions', arguments: { pid: 'p1', permissions: { deliver: 'members', signal: 'members' } } });
+  assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, true).input, { command: 'setPermissions', arguments: { pid: 'p1', permissions: { deliver: 'members', signal: 'members' } } });
   const { roomProcessPermissions } = await import('@tendriller/kit/helpers/provisional-proc');
-  assert.deepEqual(m.processAccessUpdate('p1', false, roomProcessPermissions(anyone)).input.arguments.permissions, { deliver: 'anyone', signal: 'owner' },
+  assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, false, roomProcessPermissions(anyone)).input.arguments.permissions, { deliver: 'anyone', signal: 'owner' },
     'opening it again gives back the page\'s rules for guests');
-  assert.deepEqual(m.processAccessUpdate('p1', false, roomProcessPermissions(null)).input.arguments.permissions, { deliver: 'writers', signal: 'writers' });
+  assert.deepEqual(m.processAccessUpdate({pid:'p1',procTopic:'proc-tree/root'}, false, roomProcessPermissions(null)).input.arguments.permissions, { deliver: 'writers', signal: 'writers' });
   assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'members', compute: 'anyone' } }), true);
   assert.equal(m.processWatchOnly({ permissions: { deliver: 'members', signal: 'anyone' } }), false, 'a guest who can still stop it is not only watching');
   assert.equal(m.moderationRefusal('rejected: proc:deliver_denied'), 'An administrator made this window watch-only for guests.');

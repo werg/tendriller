@@ -16,7 +16,8 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
-import { joinWindowGroup } from '@tendriller/kit/helpers/window-group';
+import { isProcessTreeTopic, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { joinWindowGroup, joinProcessGroup, processGroupRoot } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { closeWelcome, mountDesktopShell } from './desktop-shell.mjs';
@@ -108,7 +109,7 @@ function mountLazyController(body, loader, label = 'Loading…') {
 
 const $ = id => document.getElementById(id);
 const OS_TOPIC = 'os/desktop';
-const PROCS_TOPIC = 'procs';
+const PROCS_TOPIC = 'proc-tree';
 const bytesToBase64 = bytes => {
   let text = '';
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -128,7 +129,7 @@ const boot = async () => {
   await untilLocalOpen();
   const status = $('status');
   let session, os, configuration, signInUrl, processStorage;
-  let terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
+  let terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
   let workspaceReady = false;
   const startup = new Map();
@@ -187,7 +188,7 @@ const boot = async () => {
   let snapshot = {
     wm: { windows: {}, list: [], apps: {} },
     os: null,
-    procs: {},
+    trees: {},
     mail: [],
     sudo: [],
   };
@@ -202,7 +203,15 @@ const boot = async () => {
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
   const localWindows = new Map();
   let localSandboxBranch = null;
-  let localProcs = {};
+  const localTrees = new Map();
+  const localTopicFor = pid => {
+    for (const [topic, tree] of localTrees) if (Object.hasOwn(tree, pid)) return topic;
+    return processTreeTopic(pid);
+  };
+  const localProcesses = () => [...localTrees].flatMap(([procTopic, tree]) =>
+    Object.values(tree).map(proc => ({ ...proc, procTopic })));
+  const sharedProcesses = () => Object.entries(snapshot.trees ?? {}).flatMap(([procTopic, tree]) =>
+    Object.values(tree).map(proc => ({ ...proc, procTopic })));
   let localFocusedId = null;
   let forceTour = false;
   let autoDemoStarted = welcomeOnArrival;
@@ -222,9 +231,10 @@ const boot = async () => {
         const reason = procFailureReason(res.outcomes);
         throw Object.assign(new Error(reason), { outcome: 'rejected' });
       }
-      const nextProcs = res.states?.[PROCS_TOPIC]?.procs
-        ?? (await branch.query(PROCS_TOPIC, { query: 'list', arguments: {} }).catch(() => null))?.procs;
-      if (nextProcs) localProcs = nextProcs;
+      for (const topic of new Set(batch.map(u => u.topic).filter(isProcessTreeTopic))) {
+        const tree = res.states?.[topic]?.procs ?? (await branch.query(topic, { query: 'list', arguments: {} })).procs;
+        localTrees.set(topic, tree);
+      }
       return res;
     };
     const res = await runBatch(updates);
@@ -233,9 +243,9 @@ const boot = async () => {
     return res;
   }
 
-  async function submitLocalProc(command, args) {
+  async function submitLocalProc(command, args, topic = processTreeTopic(args.pid)) {
     return submitLocalProcBatch(
-      [{ topic: PROCS_TOPIC, command, input: { command, arguments: args } }],
+      [{ topic, command, input: { command, arguments: args } }],
     );
   }
 
@@ -252,31 +262,13 @@ const boot = async () => {
       entry: '_start',
       wasi: true,
     }),
-    deliver: (pid, { kind = 'message', data, step = true } = {}) => submitLocalProc('deliver', {
-      pid,
-      kind,
-      data: typeof data === 'string' ? data : JSON.stringify(data),
-      step,
-    }),
-    flushVfs: () => submitLocalProcBatch([
-      { topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: PROCS_TOPIC } } },
-    ]).catch(() => {}),
-    deliverBatch: (pid, items) => submitLocalProcBatch(
-      items.map(({ kind = 'message', data, step = true }) => ({
-        topic: PROCS_TOPIC,
-        command: 'deliver',
-        input: { command: 'deliver', arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step } },
-      })),
-    ),
     submitBatch: submitLocalProcBatch,
-    signal: (pid, signal = 'SIGINT', { step = true } = {}) => submitLocalProc('signal', { pid, signal, step }),
-    resize: (pid, cols, rows, { step = true } = {}) => submitLocalProc('resize', { pid, cols, rows, step }),
-    kill: pid => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }),
+    kill: (pid, topic) => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }, topic),
   };
 
-  const wake = args => [{topic: PROCS_TOPIC,command:'step',input:{command:'step',arguments:args}}];
-  async function dispatchWake(args,isLocal){
-    const updates=wake(args), options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
+  const wake = (args,topic) => [{topic,command:'step',input:{command:'step',arguments:args}}];
+  async function dispatchWake(args,isLocal,topic){
+    const updates=wake(args,topic), options={authorTimeMs:Date.now(),operationId:'wake.'+crypto.randomUUID()};
     if(isLocal)await submitLocalProcBatch(updates,options);
     else {
       await os.job.submitBatch(updates,options);
@@ -284,31 +276,37 @@ const boot = async () => {
     }
   }
   const localClock = processScheduler({
-    dispatch:args=>dispatchWake(args,true),
+    dispatch:(args,signal,topic)=>dispatchWake(args,true,topic),
     onError:e=>console.warn('Private continuation',e.message)
   });
   const sharedClock = processScheduler({
     delay:450,
-    dispatch:args=>dispatchWake(args,false),
+    dispatch:(args,signal,topic)=>dispatchWake(args,false,topic),
     onError:e=>{if(!/continuation_fenced|deadline_not_due|terminated/.test(e.message))console.warn('Shared continuation',e.message);}
   });
   // The shared processes whose windows this tab shows (syncWindows keeps it).
-  let shownPids = new Set();
+  let shownPids = new Map();
   function scheduleProcesses(){
     const visible=document.visibilityState==='visible';
-    localClock.update(visible?localProcs:{});
+    localClock.update(visible ? Object.fromEntries(localProcesses().map(p => [p.procTopic + '/' + p.pid, p])) : {});
     // Lazy by default: a shared process steps on the device that shows it or started it. Others'
     // background processes are folded from their signed steps and never run here.
-    const mine = wakeableHere(snapshot.procs, { shown: shownPids, publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
+    const mine = Object.create(null);
+    for (const [procTopic, tree] of Object.entries(snapshot.trees ?? {})) {
+      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), publicKeyHex: session?.publicKeyHex ?? null, principal: names?.account ?? null });
+      for (const proc of Object.values(active)) mine[procTopic + '/' + proc.pid] = { ...proc, procTopic };
+    }
     sharedClock.update(visible && canWrite()?mine:{});
   }
-  const procOf = win => (win?.isLocal ? localProcs[win.pid] : snapshot.procs?.[win?.pid]);
+  const procOf = win => (win?.isLocal ? localTrees.get(win.procTopic)?.[win.pid] : snapshot.trees?.[win?.procTopic]?.[win?.pid]);
   const jobFor = win => (win?.isLocal ? localJob : os.job);
   async function refreshProc(win) {
     if (!win || win.isLocal) return;
-    const proc = await readDesktopProcess(session, win.pid);
+    const proc = await readDesktopProcess(session, win.pid, win.procTopic);
     if (proc && typeof proc === 'object') {
-      snapshot.procs = { ...snapshot.procs, [win.pid]: proc };
+      if (win.procTopic) {
+        snapshot.trees = { ...snapshot.trees, [win.procTopic]: { ...snapshot.trees?.[win.procTopic], [win.pid]: proc } };
+      }
       mounted.get(win.id)?.controller?.update?.();
       return;
     }
@@ -332,7 +330,7 @@ const boot = async () => {
       void live?.refresh().catch(reportError);
     }
   };
-  const derive = view => desktopSnapshot(view, OS_TOPIC, PROCS_TOPIC, $('workspace-inspector').open,
+  const derive = view => desktopSnapshot(view, OS_TOPIC, $('workspace-inspector').open,
     needFileVersions ? draftCache : null, session);
 
   const reportError = error => void showFailure(error, { status: $('status') });
@@ -371,11 +369,11 @@ const boot = async () => {
       kind: win.kind, appName: win.appName, pid: childPid,
     };
     if (win.isLocal) {
-      await submitLocalProc('fork', args);
-      openLocalWorkspaceApp(window.id, window.title, win.kind, window);
+      await submitLocalProc('fork', args, win.procTopic);
+      openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
     } else {
       localFocusedId = window.id;
-      await submitProcAndWindow(command('procs', 'fork', args), window);
+      await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(win.pid), 'fork', args), window);
     }
   }
 
@@ -411,13 +409,13 @@ const boot = async () => {
       if (localFocusedId === win.id) localFocusedId = null;
       // The window goes at once; its process ends as the private sandbox folds the signal, which
       // may wait behind a run there, so the close never waits on it
-      if (ends) void localJob.kill(win.pid).catch(reportError);
+      if (ends) void localJob.kill(win.pid, win.procTopic).catch(reportError);
       return;
     }
     const target = { id: win.id, order: win.order };
     if (!ends || !ownsWindowAndJob(win)) return wmCommand('closeWindow', target);
     try {
-      await submitShared([command('wm', 'closeWindow', { ...target, pid: win.pid }), command(PROCS_TOPIC, 'signal', { pid: win.pid, signal: 'SIGKILL' })]);
+      await submitShared([command('wm', 'closeWindow', { ...target, pid: win.pid }), command(win.procTopic ?? processTreeTopic(win.pid), 'signal', { pid: win.pid, signal: 'SIGKILL' })]);
     } catch (error) {
       // Someone else's process: close the window only. Process Manager lists the process without one.
       if (!/denied|permission|unauthori[sz]ed/i.test(error.message)) throw error;
@@ -443,7 +441,7 @@ const boot = async () => {
     await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
     const pid = `${win.pid.slice(0, 40)}-s${crypto.randomUUID().slice(0, 5)}`;
     localFocusedId = `win-${pid}`;
-    await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, control: 'room', window: {
+    await session.extensions.call('sandbox.shareDesktopProcess', [{ sourcePid: win.pid, sourceTopic: win.procTopic, control: 'room', window: {
       pid, appName: win.appName, kind: win.kind, title: `${win.appName || win.kind} · shared copy`,
     } }]);
     await live.refresh();
@@ -677,7 +675,7 @@ const boot = async () => {
     },
   });
   const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
-    target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: PROCS_TOPIC } : null });
+    target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: win.procTopic ?? processTreeTopic(win.pid) } : null });
   function focusAnyWindow(win) {
     if (win.kind === 'gui') openedHere.add(win.id);
     minimized.delete(win.id);
@@ -995,12 +993,13 @@ const boot = async () => {
     // same screen, and either kind of window can fork it while it waits.
     let job = null;
     let jobPidHere = win.pid ?? null;
+    let procTopic = win.procTopic;
     // A peer can start a job in this same window. Only transfer the keyboard
     // for a local launch while the initiating shell still owns it.
     let focusJobPid = null;
     const detached = new Set();
     const jobPid = () => jobPidHere;
-    const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid }) : null;
+    const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid, procTopic }) : null;
     const jobRunning = pid => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
     function closeJobView() {
       if (!job) return;
@@ -1038,7 +1037,8 @@ const boot = async () => {
         try {
           await job?.view.flush({ requireSaved:true });
           if (job?.pid !== pid) return;
-          await jobFor(win).kill(pid);
+          if (win.isLocal) await localJob.kill(pid, procTopic);
+          else await submitShared([command(procTopic, 'signal', { pid, signal: 'SIGKILL' })]);
           if (!win.isLocal) await live.refresh();
         } catch (error) { reportError(error); }
       };
@@ -1051,7 +1051,7 @@ const boot = async () => {
       quickBar.hidden = termHost.hidden = true;
       jobHost.hidden = false;
       const proc = jobProc(pid);
-      const view = mountTuiBody({ id: win.id, isLocal: win.isLocal, pid, kind: 'tui', job: true,
+      const view = mountTuiBody({ id: win.id, isLocal: win.isLocal, pid, procTopic, kind: 'tui', job: true,
         appName: proc?.argv?.[0] ?? null, title: win.title }, inner, {onSyncStatus});
       job = { pid, view };
       view.fit?.();
@@ -1078,11 +1078,11 @@ const boot = async () => {
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
     async function startJob(argv, raw, promptLabel) {
-      const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID().slice(0, 5)}`;
+      const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
       const size = term.getSize();
       const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
-      const job = {topic:OS_TOPIC,pid,argv,cwd,tty};
+      const job = {topic:OS_TOPIC,procTopic:processTreeTopic(pid),pid,argv,cwd,tty};
       focusJobPid = pid;
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
@@ -1092,8 +1092,9 @@ const boot = async () => {
           throw error;
         }
         jobPidHere = pid;
+        procTopic = job.procTopic;
         const local = localWindows.get(win.id);
-        if (local) localWindows.set(win.id, { ...local, pid, appName: argv[0].slice(0, 64) });
+        if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: argv[0].slice(0, 64) });
         syncWindows();
       } else {
         const permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
@@ -1113,7 +1114,11 @@ const boot = async () => {
       runCommand: cmd => void term.runCommand(cmd),
       note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
       update(next) {
-        if (next && next.pid !== jobPidHere) jobPidHere = next.pid ?? null;
+        if (next && (next.pid !== jobPidHere || next.procTopic !== procTopic)) {
+          closeJobView();
+          jobPidHere = next.pid ?? null;
+          procTopic = next.procTopic;
+        }
         receive();
         followJob();
       },
@@ -1140,8 +1145,8 @@ const boot = async () => {
     return {
       update() {
         const all = [
-          ...Object.values(snapshot.procs ?? {}).map(p => ({ ...p, isLocal: false })),
-          ...Object.values(localProcs).map(p => ({ ...p, isLocal: true })),
+          ...sharedProcesses().map(p => ({ ...p, isLocal: false })),
+          ...localProcesses().map(p => ({ ...p, isLocal: true })),
         ];
         // Ended processes keep their history for forks, but are no longer running
         const procs = all.filter(procRunning);
@@ -1151,7 +1156,7 @@ const boot = async () => {
         const windows = allWindows();
         const rows = procs.map(p => {
           const tr = document.createElement('tr');
-          const shown = windows.find(w => w.pid === p.pid && w.isLocal === p.isLocal);
+          const shown = windows.find(w => w.pid === p.pid && w.procTopic === p.procTopic && w.isLocal === p.isLocal);
           for (const val of [String(p.pid ?? ''), p.isLocal ? 'Private' : 'Shared', String(p.status ?? ''), String(p.step ?? 0),
             String(p.waitReason ?? '—'), shown ? displayTitle(shown) : 'None']) {
             const td = document.createElement('td');
@@ -1164,11 +1169,11 @@ const boot = async () => {
             const forkBtn = document.createElement('button');
             forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
             const kind = p.frame?.format === 'chronolog-view/v1' ? 'view' : p.frame ? 'canvas' : 'tui';
-            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, kind, isLocal: p.isLocal });
+            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, procTopic: p.procTopic, kind, isLocal: p.isLocal });
             const killBtn = document.createElement('button');
             killBtn.type = 'button'; killBtn.textContent = 'End';
             killBtn.title = 'Stop this process now';
-            killBtn.onclick = () => void (p.isLocal ? localJob : os.job).kill(p.pid).then(() => (p.isLocal ? null : live.refresh()));
+            killBtn.onclick = () => void (p.isLocal ? localJob.kill(p.pid, p.procTopic) : submitShared([command(p.procTopic, 'signal', { pid:p.pid, signal:'SIGKILL', step:true })])).then(() => (p.isLocal ? null : live.refresh()));
             cell.append(forkBtn, ' ', killBtn);
           }
           return tr;
@@ -1337,6 +1342,7 @@ const boot = async () => {
         demand.get(id)?.close();
         entry.controller.destroy?.();
         entry.presenceUi?.destroy();
+        entry.processGroup?.close();
         entry.group?.close();
         removeWindowAnimated(entry.el);
         mounted.delete(id);
@@ -1409,6 +1415,10 @@ const boot = async () => {
         let group = null;
         if (!win.isLocal && !tool) {
           try { group = joinWindowGroup(session, { id: win.id }); } catch { /* No live signals: saves still sync */ }
+        }
+        let processGroup = null;
+        if (!win.isLocal && !tool && win.pid && ['tui', 'canvas', 'view', 'terminal', 'notebook'].includes(win.kind)) {
+          try { processGroup = joinProcessGroup(session, processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic)); } catch { /* Process group affinity is optional. */ }
         }
         const viewersEl = document.createElement('span');
         viewersEl.className = 'wm-viewers';
@@ -1574,9 +1584,9 @@ const boot = async () => {
         }
         // Process windows mount when first shown (observed-window.mjs)
         else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body, onSyncStatus));
-        else if (win.kind === 'tui') controller = mountWhenShown(() => mountTuiBody(win, body, { onSyncStatus, group }));
-        else if (win.kind === 'canvas') controller = mountWhenShown(() => mountCanvasBody(win, body, { onSyncStatus, group }));
-        else if (win.kind === 'view') controller = mountWhenShown(() => mountViewBody(win, body, { onSyncStatus, group }));
+        else if (win.kind === 'tui') controller = mountWhenShown(() => mountTuiBody(win, body, { onSyncStatus, group: processGroup }));
+        else if (win.kind === 'canvas') controller = mountWhenShown(() => mountCanvasBody(win, body, { onSyncStatus, group: processGroup }));
+        else if (win.kind === 'view') controller = mountWhenShown(() => mountViewBody(win, body, { onSyncStatus, group: processGroup }));
         else if (win.kind === 'forks-gallery') controller = mountLazyController(body, async () => {
           const { mountPageForks } = await loadForksView();
           const pad = document.createElement('div');
@@ -1610,7 +1620,7 @@ const boot = async () => {
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
-        entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, viewersEl };
+        entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
         mounted.set(win.id, entry);
       }
 
@@ -1625,11 +1635,30 @@ const boot = async () => {
       }
       // Acting on a window: it is focused here, and for a shared app, this visitor is part of it
       windowView(win).set({ visible: !shouldHide, interacting: !shouldHide && win.id === focused && (win.kind !== 'gui' || partHere(win)) });
-      // In the window's group while it is shown here
-      if (entry.group && entry.group.isOpen === shouldHide) {
-        if (shouldHide) entry.group.hide(); else entry.group.open();
-        renderViewers(entry);
+      // Keep per-process topic affinity aligned when a terminal or notebook attaches/detaches a job.
+      if (!win.isLocal && ['tui', 'canvas', 'view', 'terminal', 'notebook'].includes(win.kind)) {
+        let desiredTopic = null;
+        if (win.pid) {
+          try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic); } catch { desiredTopic = null; }
+        }
+        const expectedTopic = desiredTopic ? resolveProcessTreeTopic(desiredTopic) : null;
+        if ((entry.processGroup?.topic ?? null) !== expectedTopic) {
+          entry.processGroup?.close();
+          entry.processGroup = null;
+          if (desiredTopic) {
+            try { entry.processGroup = joinProcessGroup(session, desiredTopic); } catch { /* Process group affinity is optional. */ }
+          }
+        }
       }
+      // In the window's group and process interest group while it is shown here
+      let groupToggled = false;
+      for (const membership of [entry.group, entry.processGroup]) {
+        if (membership && membership.isOpen === shouldHide) {
+          if (shouldHide) membership.hide(); else membership.open();
+          groupToggled = true;
+        }
+      }
+      if (groupToggled) renderViewers(entry);
       const slotIdx = stageOrder.indexOf(win.id);
       entry.el.style.order = slotIdx >= 0 ? String(slotIdx) : '';
       if (wasHidden && !shouldHide) {
@@ -1661,7 +1690,11 @@ const boot = async () => {
       entry.controller.update?.(win);
     }
     renderInspector(all.find(w => w.id === focused));
-    shownPids = new Set(all.filter(w => !w.isLocal && w.pid && visibleIds.has(w.id)).map(w => w.pid));
+    shownPids = new Map();
+    for (const w of all) if (!w.isLocal && w.pid && visibleIds.has(w.id)) {
+      if (!shownPids.has(w.procTopic)) shownPids.set(w.procTopic, new Set());
+      shownPids.get(w.procTopic).add(w.pid);
+    }
     scheduleProcesses();
   }
 
@@ -1823,7 +1856,7 @@ const boot = async () => {
       const id = `local-${pid}`;
       try {
         await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty, args });
-        openLocalWorkspaceApp(id, appName, kind, { appName, pid });
+        openLocalWorkspaceApp(id, appName, kind, { appName, pid, procTopic: processTreeTopic(pid) });
         return { pid, isLocal: true };
       } catch (err) {
         console.error('[sandbox launch failed]', appName, err);
@@ -1836,7 +1869,7 @@ const boot = async () => {
     try {
       const admission = await session.extensions.call('admission.state', []);
       await submitProcAndWindow(
-        command(PROCS_TOPIC, 'spawn', {
+        command(processTreeTopic(pid), 'spawn', {
           pid,
           descriptorRef: appSpec.descriptorRef,
           lifecycle: 'resident',
@@ -2250,7 +2283,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
-    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, classifyEffectCommand} = runtime);
+    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
     const httpOrigins = runtime.rememberedOrigins(processStorage.storage);
@@ -2299,7 +2332,7 @@ const boot = async () => {
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {
-      topic: OS_TOPIC, procTopic: PROCS_TOPIC, vfsTopic: 'vfs',
+      topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic, vfsTopic: 'vfs',
       writeTopics: ['mail', 'sudo'], domain: 'os',
     });
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
@@ -2307,7 +2340,13 @@ const boot = async () => {
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
     }));
+    const kernelTopics = new Map();
+    const kernelTopic = (mode, pid) => mode === 'private' ? localTopicFor(pid) :
+      kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t], pid)) ?? processTreeTopic(pid);
     notebookKernel = notebookKernels({
+      topicFor: kernelTopic,
+      onTree(mode, pid, topic) { if (mode === 'shared') kernelTopics.set(pid, topic); },
+      rootPidFor: pid => processGroupRoot(pid, snapshot.trees?.[kernelTopic('shared', pid)], kernelTopic('shared', pid)),
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
       simulate: simulateSubmission,
@@ -2318,7 +2357,7 @@ const boot = async () => {
       readFile: async (mode, path) => mode === 'shared' ? os.file(path).readBytes() : null,
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
-      list: async mode => (mode === 'private' ? localProcs : snapshot.procs) ?? {},
+      list: async mode => Object.fromEntries((mode === 'private' ? localProcesses() : sharedProcesses()).map(p => [p.pid, p])),
       deviceKey: () => session?.publicKeyHex ?? null,
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
@@ -2331,8 +2370,13 @@ const boot = async () => {
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
       },
       async read(mode, pid) {
-        if (mode === 'private') return { proc: localProcs[pid] ?? null };
-        return { proc: await readDesktopProcess(session, pid) };
+        if (mode === 'private') return { proc: localTrees.get(localTopicFor(pid))?.[pid] ?? null };
+        const topic = kernelTopic(mode, pid);
+        try { return { proc: await readDesktopProcess(session, pid, topic) }; }
+        catch (error) {
+          if (error.message === 'SESSION_TOPIC_NOT_QUERYABLE:' + topic || error.message === 'UNKNOWN_TOPIC:' + topic) return { proc:null };
+          throw error;
+        }
       },
     });
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
@@ -2431,6 +2475,7 @@ const boot = async () => {
     live.subscribe(snap => {
       if (snap?.value) {
         snapshot = snap.value;
+        egress?.setTrees(snapshot.trees);
         revision = snap.revision;
         index.record(snapshot.wm?.list);
         together?.changed();
@@ -2451,7 +2496,7 @@ const boot = async () => {
           performance.mark('desktop.session-ready');
           startPresence();
           // Who can do what, and administrators' moderation (reads the page's rules only when opened)
-          mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => snapshot.procs, onChanged: () => void live.refresh() });
+          mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => Object.fromEntries(sharedProcesses().map(p => [p.procTopic + '/' + p.pid, p])), onChanged: () => void live.refresh() });
           timeTravel.attach({
             session: attachment.session, windows: allWindows, procOf,
             focusWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); return Boolean(win); },

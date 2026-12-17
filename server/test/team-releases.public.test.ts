@@ -7,6 +7,7 @@ import { sha256Hex } from '../src/ids';
 import { inDO, req } from './helpers';
 import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
+import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { verifyExportedViewCutQuorum, deriveInitialQuorumFromGenesis } from '@chronolog/peer-session';
 
 async function createAccountSession(email: string, subject = crypto.randomUUID()) {
@@ -81,6 +82,26 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
   expect(await resumed.json()).toMatchObject({ next: 2, staged: { 'chronolog-os': { source: 'a'.repeat(40) } } });
   const decision = await log.readExportedView(pins['chronolog-os']!, 'channel/decision-1', { limit: 1 });
   expect(decision.cut?.auth.kind).toBe('quorum');
+  await inDO(id, async (t) => {
+    const logs = new TeamLogs(t);
+    const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+    const leafBytes = new TextEncoder().encode('home-leaf');
+    const leafHash = computeCasHash(leafBytes, []);
+    const rootBytes = new TextEncoder().encode('home-root');
+    const rootHash = computeCasHash(rootBytes, [leafHash]);
+    const brokenBytes = new TextEncoder().encode('home-broken');
+    const brokenHash = computeCasHash(brokenBytes, ['b'.repeat(64)]);
+    await logs.home(
+      [
+        [leafHash, toB64(encodeCasNode(leafBytes, []))],
+        [rootHash, toB64(encodeCasNode(rootBytes, [leafHash]))],
+      ],
+      rootHash
+    );
+    await expect(
+      logs.home([[brokenHash, toB64(encodeCasNode(brokenBytes, ['b'.repeat(64)]))]], brokenHash)
+    ).rejects.toThrow('Incomplete Home tree');
+  });
   const published = await inDO(id, async (t) => {
     const logs = new TeamLogs(t);
     await logs.sign('chronolog', 'production', [{ key: 'test', version: '1.0.0' }]);

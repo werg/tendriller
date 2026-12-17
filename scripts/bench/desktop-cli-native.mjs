@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { recoveryStore } from '../../tools/cli/lib/terminal-pending.mjs';
 import { savedAndExited } from './desktop-replicas.mjs';
 
 const elapsed = start => Math.round(performance.now()-start);
@@ -29,6 +30,7 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
     commands:spec.updates.map(u=>u.topic+'.'+u.command)});
   const session = {
     extensions:s.extensions,
+    interests:s.interests,
     grants:s.grants?.bind(s),
     onChange:s.onChange?.bind(s),
     query:(topic,args)=>stage('query',{topic,query:args.query},()=>s.query(topic,args)),
@@ -40,13 +42,24 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
       if (sample) Object.assign(sample,{callerId:details.callerId,operationId:details.operationId,submitMs:elapsed(start)});
       return {async materialized(){
         const result=await stage('materialized',details,()=>op.materialized());
-        if (sample) sample.materializedMs=elapsed(start);
+        if (sample) Object.assign(sample,{materializedMs:elapsed(start),factId:result.opId});
         return result;
       }};
     },
   };
   const timer=setTimeout(()=>controller.abort(),timeoutMs);
-  const job=commandJob({session,win,argv:['nano',file],cwd:'/mnt/shared',input,out,
+  // The shell can accept typeahead once the exact submission is recoverable.
+  // Time that separately, and still require the local exit and the file.
+  const recovery = recoveryStore(s);
+  let pending;
+  function onPending(request) {
+    if (!recovery) return false;
+    const record = recovery.record(request);
+    pending = {record,done:request.done};
+    request.done.catch(()=>{});
+    return true;
+  }
+  const job=commandJob({session,win,onPending,argv:['nano',file],cwd:'/mnt/shared',input,out,
     signal:controller.signal,onReady:ready.resolve});
   try {
     await Promise.race([ready.promise,job.then(()=>{throw Error('CLI exited before Nano was ready');})]);
@@ -76,6 +89,11 @@ export async function cliNano({s,win,run,measure,scope,timeoutMs}) {
         row.stages=stages=[];
         input.write('\r');
         const result=await job;
+        if (result.pending) {
+          row.handoffMs=elapsed(start);
+          await pending.done;
+          pending.record.remove();
+        }
         row.cliExitMs=elapsed(start);
         controller.signal.throwIfAborted();
         assert.equal(result.exitCode,0);

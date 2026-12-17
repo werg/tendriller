@@ -82,11 +82,11 @@ export function processScheduler({
         lane.close();
         lanes.delete(pid);
       }
-    for (const proc of Object.values(procs)) {
+    for (const [key, proc] of Object.entries(procs)) {
       const wake = processWake(proc, time);
       if (wake?.at !== undefined) at = Math.min(at, wake.at);
-      if (wake?.args && !lanes.has(proc.pid)) lanes.set(proc.pid, dispatchLatest(onError, retry));
-      lanes.get(proc.pid)?.update(wake?.key ?? null, (signal) => dispatch(wake.args, signal));
+      if (wake?.args && !lanes.has(key)) lanes.set(key, dispatchLatest(onError, retry));
+      lanes.get(key)?.update(wake?.key ?? null, (signal) => dispatch(wake.args, signal, proc.procTopic));
     }
     if (at !== Infinity) timer = set(() => update(snapshot), Math.min(2147483647, Math.max(1, at - time)));
   }

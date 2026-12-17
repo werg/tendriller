@@ -1,3 +1,4 @@
+import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { catalog } from './gui-catalog.mjs';
 
 // A hint for navigation while the worker opens its durable replica. Never
@@ -42,24 +43,30 @@ export function canWarm({size,visible,connection}) {
 
 // The shell needs packages and job names, never the OS command/result history.
 // Reading the database for a closed inspector can load SQLite on the first frame.
-export async function desktopSnapshot(view, osTopic, procsTopic, inspect, draftCache = null, session) {
-  const [wmRaw, osState, procState, db, journals, jobs] = await Promise.all([
+export async function desktopSnapshot(view, osTopic, inspect, draftCache = null, session) {
+  const [wmRaw, osState, db, journals, jobs] = await Promise.all([
     view.query('wm', { query: 'wm', arguments: {} }),
     view.query(osTopic, { query: 'environment' }),
-    view.query(procsTopic, { query: 'list', arguments: {} }),
     inspect ? view.query('db', null).catch(() => null) : null,
     view.query('os/journals',null),
     view.query(osTopic, { query: 'jobs' }).catch(() => []),
   ]);
   const wm = wmRaw ?? { windows: {}, list: [], apps: {} };
+  // Read each visible binding once from the same immutable view as the WM.
+  // PIDs are unique within a tree only.
+  const topics = new Set((wm.list ?? []).map(win => win.procTopic).filter(Boolean));
+  for (const topic of view.topics ?? []) {
+    if (/^proc-tree\/(?:tpl-python-kernel-|nb-)/u.test(topic)) topics.add(topic);
+  }
+  const trees = Object.fromEntries(await Promise.all([...topics].map(async topic =>
+    [topic, (await view.query(topic, { query: 'list', arguments: {} }))?.procs ?? {}])));
   const processReads = draftCache ? await fileVersions(view, draftCache, session) : null;
-  return { wm, journals, processReads, os: osState, jobs: Array.isArray(jobs) ? jobs : [], procs: procState?.procs ?? {}, dbRoot: db?.dbRoot ?? null };
+  return { wm, trees, journals, processReads, os: osState, jobs: Array.isArray(jobs) ? jobs : [], dbRoot: db?.dbRoot ?? null };
 }
 
-// Opening a remote readView copies every topic's state to the tab. A single PID
-// needs one worker query, on the reader the caller selected.
-export function readDesktopProcess(reader, pid) {
-  return reader.query('procs', { query: 'get', arguments: { pid } });
+// A single PID needs one worker query on the reader the caller selected.
+export function readDesktopProcess(reader, pid, topic = processTreeTopic(pid)) {
+  return reader.query(topic, { query: 'get', arguments: { pid } });
 }
 
 export function shouldFocusJob(initiatedPid, mountedPid, shellFocused) {
@@ -83,10 +90,10 @@ async function fileVersions(view, cache, session) {
   return reads;
 }
 
-export async function readDesktopProcessBasis(session, pid, cache = {}) {
+export async function readDesktopProcessBasis(session, pid, cache = {}, topic = processTreeTopic(pid)) {
   const view = await session.readView();
   try {
-    const proc = await readDesktopProcess(view, pid);
+    const proc = await readDesktopProcess(view, pid, topic);
     const reads = await fileVersions(view,cache,session);
     return { proc, reads };
   } finally { await view.release(); }

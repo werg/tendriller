@@ -109,6 +109,9 @@ test('desktop performance limits check slow readers, cold and warm runs and reje
   const c={name:'python-launch',run:2,writerMs:1500,p95Ms:190};
   const report={runs:[a,b,c],peers:2,connectMs:23};
   assert.deepEqual(desktopFailures(report,limits),[]);
+  const exitLimits=desktopBudget({handoffMs:50,cliExitMs:900},2);
+  assert.deepEqual(desktopFailures({runs:[{...a,handoffMs:12,cliExitMs:930}]},exitLimits),['ls run 1 cliExitMs 930 > 900']);
+  assert.throws(()=>desktopFailures(report,exitLimits),/missing handoffMs/);
   assert.deepEqual(desktopFailures({...report,runs:[a,{...b,p95Ms:301}]},limits),['ls run 2 p95Ms 301 > 300']);
   assert.throws(()=>desktopFailures({...report,runs:[{...a,p95Ms:null}]},limits),/missing p95Ms/);
   assert.throws(()=>desktopFailures({...report,runs:[]},limits),/no samples/);
@@ -121,8 +124,11 @@ test('CLI observers require both a successful Nano exit and an exact saved file'
   const { savedAndExited } = await import('../bench/desktop-replicas.mjs');
   const path='/shared/test.txt';
   let proc, file;
+  const missing = msg => savedAndExited({ query: async () => { throw Error(msg); } },'editor',path,'sample');
+  assert.equal(await missing('SESSION_TOPIC_NOT_QUERYABLE:proc-tree/editor'),false);
+  await assert.rejects(missing('SESSION_TOPIC_NOT_QUERYABLE:vfs'),/vfs/);
   const check=()=>savedAndExited({async query(topic,args) {
-    if (topic==='procs') {
+    if (topic==='proc-tree/editor') {
       assert.deepEqual(args,{query:'get',arguments:{pid:'editor'}});
       return proc;
     }
@@ -176,4 +182,33 @@ test('replica traffic counts decoded text and binary socket bytes without retain
   assert.equal(socketBytes(new Uint8Array(12).subarray(3)), 9);
   assert.equal(socketBytes(new Blob(['hello'])), 5);
   assert.equal(socketBytes(null), 0);
+});
+
+test('desktop P2P proof requires the measured fact from a link, excluding service hints and unrelated traffic', async () => {
+  const { peerEvidence } = await import('../bench/desktop-replicas.mjs');
+  const evidence = peerEvidence();
+  evidence.record({ source:'peer', factIds:['hint'] });
+  evidence.record({ source:'service', factIds:['pull'], from:{} });
+  evidence.record({ source:'peer', factIds:['other'], from:{} });
+  for (const id of ['hint','pull','save']) assert.equal(evidence.saw(id),false);
+  evidence.record({ source:'peer', factIds:['save'], from:{} });
+  assert.equal(evidence.saw('save'),true);
+});
+
+test('benchmark admits temporary readers and removes only those admitted when setup fails', async () => {
+  const { admitReaders } = await import('../bench/desktop-replicas.mjs');
+  const removed=[];
+  const owner={
+    async admitMember({principalHex,role}) {
+      assert.equal(role,'reader');
+      if (principalHex==='refused') throw Error('refused');
+    },
+    async removeMember(id) { removed.push(id); },
+    async sync() {},
+  };
+  await assert.rejects(admitReaders([{publicKeyHex:'first'},{publicKeyHex:'refused'}],owner),/refused/);
+  assert.deepEqual(removed,['first']);
+  const group=await admitReaders([{publicKeyHex:'next'}],owner);
+  await group.close();
+  assert.deepEqual(removed,['first','next']);
 });

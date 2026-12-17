@@ -9,6 +9,7 @@
 //   refusalWords(code, explain)                      { title, next, code } for a refusal code
 //   refusalLog({ limit })                            the refusals this tab saw, newest first
 
+import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { backgroundWrite } from './machine-timeline.mjs';
 
 // The page service's own codes for a write it refuses for good (Chronolog's log service), which
@@ -40,14 +41,14 @@ export function describeWrite(submission) {
   const open = updates.find(u => is(u, 'wm', 'openWindow'));
   const seat = updates.find(u => is(u, 'wm', 'setSeat'));
   if (seat) return argsOf(seat).join === false ? 'Leave seat' : argsOf(seat).join ? 'Join seat' : 'Change ready status';
-  const fork = updates.find(u => is(u, 'procs', 'fork'));
+  const fork = updates.find(u => isProcessTreeTopic(u.topic) && commandOf(u) === 'fork');
   const title = argsOf(open).title;
   if (fork) return title ? `Fork “${title}”` : 'Fork';
   // The job's window update attaches a process to the already open terminal.
   if (open && updates.some(u => commandOf(u) === 'exec')) return 'Start program';
   if (title) return `Open “${title}”`;
   if (updates.length && updates.every(typedInput)) return 'Typed input';
-  const end = updates.find(u => is(u, 'procs', 'signal'));
+  const end = updates.find(u => isProcessTreeTopic(u.topic) && commandOf(u) === 'signal');
   if (end && updates.length === 1) return `End ${argsOf(end).pid ?? 'a process'}`;
   const names = [...new Set(updates.map(commandOf).filter(Boolean))];
   return names.length ? `Change (${names.join(', ')})` : 'Change';
@@ -59,9 +60,9 @@ export function describeWrite(submission) {
 // terminal showed it, it is kept here too, so it outlives the window's pill. The keys' signals
 // (^C, ^\) are typed input too; ending a process (SIGTERM, SIGKILL) is not, and its refusal is
 // always told here.
-const PROCESS_INPUT = new Set(['deliver', 'resize', 'step']);
+const PROCESS_INPUT = new Set(['interact', 'deliver', 'resize', 'step']);
 const TERMINAL_SIGNALS = new Set(['SIGINT', 'SIGQUIT']);
-const typedInput = u => u?.topic === 'procs' && (PROCESS_INPUT.has(commandOf(u)) ||
+const typedInput = u => isProcessTreeTopic(u?.topic) && (PROCESS_INPUT.has(commandOf(u)) ||
   commandOf(u) === 'signal' && TERMINAL_SIGNALS.has(argsOf(u).signal) && argsOf(u).immediate !== true);
 const typedOnly = submission => submission?.updates?.length > 0 && submission.updates.every(typedInput);
 

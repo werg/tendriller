@@ -1,3 +1,4 @@
+import { processTreeTopic } from '../../../dist/kit/wasm-os/src/jobs.mjs';
 import { localLineEdit } from '../../../dist/kit/helpers/predictive-echo.mjs';
 import { editorExit } from '../../../dist/kit/templates/desktop/nano-exit.mjs';
 import { nativeGrid } from './terminal-grid.mjs';
@@ -29,7 +30,17 @@ function jobError(reason) {
 
 export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,onPending}) {
   const pid=argv ? 'term-'+crypto.randomUUID().slice(0,12) : win.pid;
-  const get=()=>session.query('procs',{query:'get',arguments:{pid}});
+  const procTopic=argv ? processTreeTopic(pid) : win.procTopic ?? processTreeTopic(pid);
+  const leaveInterest=await session.interests?.join?.(procTopic);
+  try {
+    return await runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,pid,procTopic});
+  } finally {
+    leaveInterest?.();
+  }
+}
+
+async function runCommandJob({session,win,argv,cwd,input,out,signal,onReady,onPending,pid,procTopic}) {
+  const get=()=>session.query(procTopic,{query:'get',arguments:{pid}});
   const size=()=>({cols:bounds(out.columns,20,80),rows:bounds(out.rows,5,24)});
   let previous='', speculative=false, projection, grid;
   function paint(text) {
@@ -43,7 +54,7 @@ export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,
     signal?.throwIfAborted();
     try {
       return await prepareProcessSubmission({
-        updates,pid,proc:anchor,guardInput,operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),
+        updates,pid,topic:procTopic,proc:anchor,guardInput,operationId:'term.'+crypto.randomUUID(),authorTimeMs:Date.now(),
         simulate:spec=>session.simulate({...spec,domain:'os'}),
       });
     } catch (error) {
@@ -73,7 +84,7 @@ export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,
   if (argv) {
     const guests=typeof session.grants==='function' ? guestsOf(session) : (await session.extensions.call('admission.state',[])).guests;
     const topic='os/desktop';
-    await send(terminalJobUpdates({topic,pid,argv,cwd,tty:size(),permissions:roomProcessPermissions(guests),win}));
+    await send(terminalJobUpdates({topic,procTopic,pid,argv,cwd,tty:size(),permissions:roomProcessPermissions(guests),win}));
   }
   let proc=await get();
   if (!proc || !argv && finished(proc)) return {exitCode:0};
@@ -110,7 +121,7 @@ export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,
   }
   const samePrompt=()=>proc && sameProcBasis(procBasis(basis),procBasis(proc)) && proc.stdout===basis.stdout && proc.tty?.echo && !proc.tty.raw &&
     proc.status==='waiting' && proc.waitReason==='stdin';
-  const changes=topicWake(session,'procs',signal);
+  const changes=topicWake(session,procTopic,signal);
   const decoder=new StringDecoder('utf8');
   function receive(data) {
     const text=typeof data==='string'?data:decoder.write(data);
@@ -161,14 +172,14 @@ export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,
         continue;
       }
       if (wake?.args || resized) gridReady=false;
-      if (wake?.args) await send([update('procs','step',wake.args)],true);
+      if (wake?.args) await send([update(procTopic,'step',wake.args)],true);
       else if (resized && !line && !queued.length) {
         resized=false;
-        await send([update('procs','resize',{pid,...size(),step:true})],true);
+        await send([update(procTopic,'resize',{pid,...size(),step:true})],true);
       } else if (queued.length) {
         const ops=queued;
         if (ops.at(-1).opKind==='interaction') {
-          const {submission:prepared}=await prepare(buildProcUpdates(pid,ops),basis??proc);
+          const {submission:prepared}=await prepare(buildProcUpdates(pid,ops,{topic:procTopic}),basis??proc);
           signal?.throwIfAborted();
           const {operationId}=prepared;
           const submission={...prepared,domain:'os',attest:true};
@@ -210,7 +221,7 @@ export async function commandJob({session,win,argv,cwd,input,out,signal,onReady,
         gridReady=pendingEdit;
         const anchor=line || grid && basis ? basis : proc;
         basis=undefined;
-        const updates=buildProcUpdates(pid,ops);
+        const updates=buildProcUpdates(pid,ops,{topic:procTopic});
         if (detached) break;
         line='';
         await send(updates,true,anchor);

@@ -100,7 +100,7 @@ const newFixture = async (t, options = {}) => {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, { domain: 'os' }])) }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
@@ -183,7 +183,8 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program,
     maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
   });
-  assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(owner.cas), imports: std,
+  for (const topic of ['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'])
+    assert.equal((await owner.session.bindTopic({ domain: 'os', topic, module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
   })).ok, true);
   await setOsGuestWrites(owner, 'signed-in');
@@ -198,7 +199,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const programHash = program.slice('cas:sha256-'.length);
   assert.equal(await reader.cas.get(programHash, 'public'), null);
   const entries = await store.entries();
-  const spawn = update('procs', 'spawn', { pid: 'scratch', descriptorRef, lifecycle: 'resident', argv: ['pi'],
+  const spawn = update('proc-tree/scratch', 'spawn', { pid: 'scratch', descriptorRef, lifecycle: 'resident', argv: ['pi'],
     halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
     permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
     tty: { cols: 80, rows: 24, raw: true }, entry: '_start', wasi: true });
@@ -206,7 +207,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const privateSubmit = updates => local.submit({ updates });
   const procQuery = pid => ({ query: 'get', arguments: { pid } });
   // Pi Agent's /model command sets and shows a value without calling a model.
-  const send = (pid, text) => update('procs', 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
+  const send = (pid, text) => update('proc-tree/' + pid, 'deliver', { pid, kind: 'stdin', data: `${text}\r`, step: true });
   let requestedCold = false, faultCold = true;
   const getContent = host.getContent.bind(host);
   // The host withholds the program, asked for or carried in a closure answer (a descriptor's
@@ -228,18 +229,18 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     mode: 'private', updates: [send('scratch', '/model Paris')],
   });
   assert.equal(localPreview.outcomes[0]?.outcome, 'accepted', localPreview.outcomes[0]?.reason);
-  assert.match(localPreview.states.procs.procs.scratch.stdout, /Paris/);
-  assert.match((await privateSubmit([send('scratch', '/model Paris')])).states.procs.procs.scratch.stdout, /Paris/);
-  const scratchProc = await scratch.methods['sandbox.query']({ topic: 'procs', input: procQuery('scratch') });
+  assert.match(localPreview.states['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
+  assert.match((await privateSubmit([send('scratch', '/model Paris')])).states['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
+  const scratchProc = await scratch.methods['sandbox.query']({ topic: 'proc-tree/scratch', input: procQuery('scratch') });
   assert.deepEqual(scratchProc.permissions, { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' });
   assert.equal(requestedCold, true);
   assert.equal(await reader.cas.get(programHash, 'public'), null);
   assert.equal(await reader.cas.get(scratchProc.checkpointRoot.slice(11), 'public'), null);
   assert.deepEqual(await store.entries(), entries);
-  assert.equal(await reader.query('procs', procQuery('scratch')), null);
+  assert.equal(await reader.query('proc-tree/scratch', procQuery('scratch')), null);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
   assert.deepEqual(await store.entries(), entries);
-  const share = { sourcePid: 'scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
+  const share = { sourcePid: 'scratch', sourceTopic: 'proc-tree/scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
   await setOsGuestWrites(owner, null);
   await reader.sync();
   await assert.rejects(scratch.methods['sandbox.shareDesktopProcess'](share), /Sign in/);
@@ -247,19 +248,19 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   await reader.sync();
   assert.equal((await scratch.methods['sandbox.reset']()).ok, true);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot]), /BRANCH_CLOSED/);
-  assert.equal(await scratch.methods['sandbox.query']({ topic: 'procs', input: procQuery('scratch') }), null);
+  assert.equal(await scratch.methods['sandbox.query']({ topic: 'proc-tree/scratch', input: procQuery('scratch') }), null);
 
   const writable = localSandboxExtensions({ app: owner });
   t.after(() => writable.close());
   assert.equal((await writable.methods['sandbox.submit']({ updates: [spawn] })).accepted, true);
   const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', '/model Oslo')] });
-  const selected = ran.states.procs.procs.scratch;
+  const selected = ran.states['proc-tree/scratch'].procs.scratch;
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
   await writable.methods['sandbox.shareDesktopProcess']({ ...share, control: 'room' });
   // The shared copy opens on the session's own fold; nothing waited for settlement
   assert.equal((await (await owner.operations.get('proc.share.shared-copy')).inspect()).materialized?.outcome, 'accepted');
-  const copy = await owner.query('procs', procQuery('shared-copy'));
+  const copy = await owner.query('proc-tree/shared-copy', procQuery('shared-copy'));
   // A shared copy follows the room's rules for every shared window: on this page guests write
   // processes, so they type into it and fork it, and only its owner ends it (596751b6)
   assert.deepEqual(copy.permissions, { compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone' },
@@ -269,31 +270,31 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal(copy.step, 0, 'publication spawns from roots and executes no replay');
   assert.ok((await owner.query('wm', null)).windows['win-shared-copy']);
   await writable.methods['sandbox.shareDesktopProcess']({
-    sourcePid: share.sourcePid, window: { ...share.window, pid: 'owner-copy' },
+    sourcePid: share.sourcePid, sourceTopic: share.sourceTopic, window: { ...share.window, pid: 'owner-copy' },
   });
-  assert.equal((await owner.query('procs', procQuery('owner-copy'))).permissions.deliver, 'owner');
+  assert.equal((await owner.query('proc-tree/owner-copy', procQuery('owner-copy'))).permissions.deliver, 'owner');
   await owner.sync();
   await reader.sync();
   const forkAs = child => [
-    update('procs', 'fork', { pid: 'shared-copy', childPid: child }),
+    update('proc-tree/shared-copy', 'fork', { pid: 'shared-copy', childPid: child }),
     update('wm', 'openWindow', { id: `win-${child}`, pid: child, kind: 'tui', title: 'Child' }),
   ];
   const fork = forkAs('writer-child');
   assert.equal(reader.can('write'), false);
   const guestFork = await result(reader, ...forkAs('guest-child'));
   assert.equal(guestFork.outcome, 'accepted', `a guest forks a shared copy: ${guestFork.rejectionCode}`);
-  assert.equal((await reader.query('procs', procQuery('guest-child'))).checkpointRoot, selected.checkpointRoot);
+  assert.equal((await reader.query('proc-tree/shared-copy', procQuery('guest-child'))).checkpointRoot, selected.checkpointRoot);
   assert.equal((await reader.query('wm', null)).windows['win-guest-child'].pid, 'guest-child');
   // Nearest refusals: a guest ends no process it did not start, and a copy shared with its
   // source's rules (`source`) stays its owner's
-  const end = update('procs', 'signal', { pid: 'shared-copy', signal: 'SIGKILL' });
+  const end = update('proc-tree/shared-copy', 'signal', { pid: 'shared-copy', signal: 'SIGKILL' });
   assert.equal((await result(reader, end)).rejectionCode, 'proc:signal_denied', 'a guest cannot end a shared copy');
   assert.equal((await result(reader, send('owner-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
   const secondIdentity = createLogIdentity();
   await owner.admitMember({ principalHex: secondIdentity.publicKeyHex, role: 'writer' });
   const second = await open(secondIdentity);
   assert.equal((await result(second, ...fork)).outcome, 'accepted');
-  assert.equal((await second.query('procs', procQuery('writer-child'))).checkpointRoot, selected.checkpointRoot);
+  assert.equal((await second.query('proc-tree/shared-copy', procQuery('writer-child'))).checkpointRoot, selected.checkpointRoot);
   assert.equal((await second.query('wm', null)).windows['win-writer-child'].pid, 'writer-child');
   assert.equal((await result(second, send('owner-copy', '/model'))).rejectionCode, 'proc:deliver_denied');
   assert.equal((await result(second, send('shared-copy', '/model'))).outcome, 'accepted');
@@ -301,20 +302,20 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const guestTyped = await result(reader, send('shared-copy', '/model'));
   assert.equal(guestTyped.outcome, 'accepted', `a guest types into a shared copy: ${guestTyped.rejectionCode}`);
   await owner.sync();
-  const old = (await owner.query('procs', procQuery('shared-copy'))).stepHistory[0];
+  const old = (await owner.query('proc-tree/shared-copy', procQuery('shared-copy'))).stepHistory[0];
   assert.equal(old.checkpointRoot, selected.checkpointRoot);
   const reload = await open();
-  const reloaded = await reload.query('procs', procQuery('shared-copy'));
+  const reloaded = await reload.query('proc-tree/shared-copy', procQuery('shared-copy'));
   assert.ok(reloaded.stepHistory.length >= 2);
   assert.match(reloaded.stdout, /Oslo/);
-  assert.equal((await result(owner, update('procs', 'fork', { pid: 'shared-copy', childPid: 'historical', fromStep: old.step,
+  assert.equal((await result(owner, update('proc-tree/shared-copy', 'fork', { pid: 'shared-copy', childPid: 'historical', fromStep: old.step,
     fromCheckpointRoot: old.checkpointRoot,
   }))).outcome, 'accepted');
-  const historical = await owner.query('procs', procQuery('historical'));
+  const historical = await owner.query('proc-tree/shared-copy', procQuery('historical'));
   assert.equal(historical.checkpointRoot, old.checkpointRoot);
   assert.equal(historical.stdout, old.stdout);
   assert.equal(historical.fuelUsed, reloaded.fuelUsed, 'fork does not restore spent fuel');
-  assert.equal((await result(owner, update('procs', 'fork', { pid: 'shared-copy', childPid: 'missing', fromStep: 9999 }))).rejectionCode, 'proc:unknown_checkpoint');
+  assert.equal((await result(owner, update('proc-tree/shared-copy', 'fork', { pid: 'shared-copy', childPid: 'missing', fromStep: 9999 }))).rejectionCode, 'proc:unknown_checkpoint');
 });
 
 test('desktop signed mail is attributed to the signer, and sudo passes only by votes of distinct accounts', async t => {
@@ -1203,7 +1204,7 @@ test('private process replies transfer changed rows and new scrubber frames with
     if (lost) throw Error('reply lost');
     return packet;
   } } });
-  const read = async () => (await client.submit({ updates: [] })).states.procs.procs;
+  const read = async () => (await client.submit({ updates: [update('procs', 'step', {pid:'editor'})] })).states.procs.procs;
   const initial = await read();
   assert.deepEqual(initial, procs);
   const updated = { ...idle, step: 65, stepHistory: [...first.slice(1), frame(64)] };
@@ -1268,4 +1269,19 @@ test('private app submissions keep sibling writes in order and recover after an 
   const failed = send('interrupt'), third = send('third');
   await assert.rejects(failed, /interrupted/);
   assert.deepEqual(Object.keys((await third).states.procs.procs), ['first', 'second', 'third']);
+});
+
+test('window routes come from the process tree that created the child',async()=>{
+  const wm=await loadWm(), topic='proc-tree/root';
+  const open={id:'win-child',kind:'tui',pid:'child'};
+  const create={...tx('bob','openWindow',open),updateIndex:1,updates:[
+    {topic,input:{command:'fork',arguments:{pid:'root',childPid:'child'}}},
+    {topic:'wm'},
+  ]};
+  const result=wm.reduce(null,create,ctx({topics:{[topic]:{procs:{child:{pid:'child'}}}}}));
+  assert.equal(result.state.windows[open.id].procTopic,topic);
+  assert.equal(wm.reduce(null,tx('bob','openWindow',{...open,procTopic:topic}),ctx()).ok,false);
+  assert.equal(wm.reduce(null,create,ctx()).ok,false);
+  assert.equal(wm.reduce(null,tx('bob','openWindow',open),ctx()).code,'wm:wrong_tree');
+  assert.equal(wm.reduce(result.state,tx('bob','openWindow',open),ctx()).state.windows[open.id].procTopic,topic);
 });

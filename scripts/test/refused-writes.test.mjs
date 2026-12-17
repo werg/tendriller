@@ -8,7 +8,7 @@ import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-fa
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 const forkSubmission = {
   domain: 'os', operationId: 'proc.fork.pi-fabc', attest: true,
-  updates: [update('procs', 'fork', { pid: 'pi', childPid: 'pi-fabc' }), update('wm', 'openWindow', { id: 'win-pi-fabc', pid: 'pi-fabc', title: 'pi · fork' })],
+  updates: [update('proc-tree/pi', 'fork', { pid: 'pi', childPid: 'pi-fabc' }), update('wm', 'openWindow', { id: 'win-pi-fabc', pid: 'pi-fabc', title: 'pi · fork' })],
 };
 // A session whose writes fold here as `materialized` and are decided as `finalized` once `decide` runs
 function fakeSession(outcomes) {
@@ -50,7 +50,7 @@ test('a fork this device showed and the service then refused is told once, with 
 
   const op = await followed.submit(forkSubmission);
   assert.equal(op, ops[0].op, 'the caller gets the write itself');
-  assert.equal(await followed.query('procs', null), 'read', 'reads pass through');
+  assert.equal(await followed.query('proc-tree/pi', null), 'read', 'reads pass through');
   await settle();
   assert.deepEqual(told, [], 'nothing is told while the write stands here');
   ops[0].decide();
@@ -77,9 +77,9 @@ test('a write refused as it folds is told in the OS\'s words without following i
   const told = [];
   const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal) });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.denied' });
-  await followed.submit({ operationId: 'wake.pi.4', updates: [update('procs', 'step', { pid: 'pi' })] });
+  await followed.submit({ operationId: 'wake.pi.4', updates: [update('proc-tree/pi', 'step', { pid: 'pi' })] });
   await followed.submit({ operationId: 'sim.life.seg', updates: [update('wm', 'simSegment', { id: 'life' })] });
-  await followed.submit({ updates: [update('procs', 'deliver', { pid: 'pi', data: 'x' })] });
+  await followed.submit({ updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', data: 'x' })] });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.fine' });
   for (const { decide } of ops) decide();
   await settle();
@@ -91,7 +91,7 @@ test('a write refused as it folds is told in the OS\'s words without following i
 
 test('a write names its window, or its commands; an unknown code still reads in plain words', () => {
   assert.equal(describeWrite({ updates: [{ topic: 'os/desktop', command: 'exec' },
-    update('procs', 'applyFrom', {}), update('wm', 'openWindow', { title: 'Terminal' })] }), 'Start program');
+    update('proc-tree/pi', 'applyFrom', {}), update('wm', 'openWindow', { title: 'Terminal' })] }), 'Start program');
   assert.equal(describeWrite({ updates: [update('wm', 'openWindow', { title: 'Chess' })] }), 'Open “Chess”');
   assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Change (closeWindow)');
   assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
@@ -107,7 +107,7 @@ test('a guest\'s kill of someone else\'s process is refused and told; its ^C is 
   });
   const told = [];
   const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal) });
-  const signal = (pid, name, extra = {}) => ({ domain: 'os', updates: [update('procs', 'signal', { pid, signal: name, ...extra })] });
+  const signal = (pid, name, extra = {}) => ({ domain: 'os', updates: [update('proc-tree/pi', 'signal', { pid, signal: name, ...extra })] });
   await followed.submit(signal('adas-shell', 'SIGKILL'));
   await followed.submit(signal('adas-shell', 'SIGQUIT'));
   await followed.submit(signal('adas-shell', 'SIGINT', { immediate: true }));
@@ -129,7 +129,7 @@ test('typed input this device showed and the log refused later is told once and 
   });
   const log = refusalLog();
   const followed = followRefusals(session, { explain: friendlyError, onRefused: log.add });
-  const typed = data => ({ domain: 'os', updates: [update('procs', 'deliver', { pid: 'pi', kind: 'stdin', data, step: true })] });
+  const typed = data => ({ domain: 'os', updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', kind: 'stdin', data, step: true })] });
   await followed.submit(typed('now'));
   await followed.submit(typed('late'));
   await followed.submit(typed('fine'));

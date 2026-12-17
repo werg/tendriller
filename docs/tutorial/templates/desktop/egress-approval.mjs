@@ -153,18 +153,42 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
   const approve = createApprover({ memory, ask });
   const app = egressApp(session, { simulate });
   const journal = storageJournal(storage);
-  let gateway = null, owner = null;
+  const gateways = new Map();
+  let owner = null, trees = {};
+  const reset = () => {
+    for (const gateway of gateways.values()) gateway.stop();
+    gateways.clear();
+  };
+  function reconcile() {
+    if (!owner) return;
+    // The drive gateway already owns file requests. Process deliveries
+    // are scoped to a tree and only need a listener during an HTTP wait.
+    const family = procTopic === 'proc-tree';
+    const needed = family ? Object.keys(trees).filter(topic => Object.values(trees[topic]).some(
+      proc => proc.owner === owner && proc.httpRequest && proc.status === 'waiting')) : [procTopic];
+    for (const [topic, gateway] of gateways) {
+      if (needed.includes(topic)) continue;
+      gateway.stop();
+      gateways.delete(topic);
+    }
+    for (const topic of needed) {
+      if (gateways.has(topic)) continue;
+      const gateway = createEgressGateway(app, { owner, approve, procTopic:topic, driveTopic:'vfs', domain:'os', journal,
+        watchFiles: !family, submitOptions:{ attest:true }, programOf:programLabel, onError, onReceipt, ...gatewayOptions });
+      gateways.set(topic, gateway);
+      gateway.start();
+    }
+  }
   return {
     memory,
     setOwner(next) {
       if (typeof next !== 'string' || !next || next === owner) return;
-      gateway?.stop();
+      reset();
       owner = next;
-      gateway = createEgressGateway(app, { owner, approve, procTopic, driveTopic: 'vfs', domain: 'os', journal,
-        submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions });
-      gateway.start();
+      reconcile();
     },
-    stop() { gateway?.stop(); gateway = null; owner = null; },
+    setTrees(next) { trees = next; reconcile(); },
+    stop() { reset(); owner = null; },
   };
 }
 
@@ -255,13 +279,14 @@ export function showApprovals({ memory, openDialog, doc = globalThis.document })
  * list of allowed sites; `stop()` ends it (page hide).
  */
 export function desktopEgress({ session, simulate, storage, procTopic = 'procs', onError = null }) {
-  let mounted = null, loading = null, owner = null, stopped = false;
+  let mounted = null, loading = null, owner = null, stopped = false, trees = {};
   const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/http'), import('./desktop-design.mjs')]).then(([http, design]) => {
     let egress;
     const manage = () => showApprovals({ memory: egress.memory, openDialog: design.openDialog });
     egress = mountEgress({ session, simulate, storage, procTopic, createEgressGateway: http.createEgressGateway,
       ask: askWithDialog({ openDialog: design.openDialog, onManage: manage }),
       onError: error => onError?.(error) });
+    egress.setTrees(trees);
     mounted = { egress, manage };
     return mounted;
   }));
@@ -271,6 +296,7 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
       owner = next;
       void load().then(m => { if (!stopped) m.egress.setOwner(owner); }).catch(error => onError?.(error));
     },
+    setTrees(next) { trees = next; mounted?.egress.setTrees(next); },
     showApprovals: () => load().then(m => m.manage()),
     stop() { stopped = true; mounted?.egress.stop(); },
   };

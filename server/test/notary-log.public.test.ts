@@ -1,4 +1,4 @@
-import { transact } from '../src/log-r2-store';
+import { transact, lastNotaryKey, notaryLogBytes, sweepNotaryGarbage } from '../src/log-r2-store';
 import { readLogPull } from '../src/log-edge';
 import { env } from 'cloudflare:workers';
 import { expect, it, vi } from 'vitest';
@@ -695,4 +695,94 @@ it('loads a bounded page of external records concurrently in key order and drain
   }
   await expect(scan(true)).rejects.toThrow('body read interrupted');
   await scan(false);
+});
+
+it('packs scattered updates and retires an index object only after its last leaf moves', async () => {
+  const tid = 'scattered-log-updates';
+  const base = 't/' + tid + '/log-store/';
+  const db = createPureR2LogStore(env, tid);
+  const rows = Array.from({length: 960}, (_, i) => ({key: 'row/' + String(i).padStart(4,'0'), value: Uint8Array.of(i)}));
+  await db.putMany!(rows);
+  const objects = async (prefix: string) => (await env.FILES.list({prefix: base + prefix})).objects;
+  const first = await objects('index/');
+  expect(first).toHaveLength(1);
+  await db.putMany!(rows.filter((_,i)=>i % 96 === 0 && i < 864).map(r=>({...r,value:Uint8Array.of(42)})));
+  expect(await objects('index/')).toHaveLength(2);
+  expect(await objects('gc/')).toHaveLength(0);
+  expect(await db.get(rows[959]!.key)).toEqual(rows[959]!.value);
+  await db.delete!(rows[959]!.key);
+  const retired = await objects('gc/');
+  expect(retired).toHaveLength(1);
+  expect(await (await env.FILES.get(retired[0]!.key))!.json()).toEqual([{name:first[0]!.key}]);
+  expect(await db.get(rows[959]!.key)).toBeNull();
+  expect(await db.get(rows[96]!.key)).toEqual(Uint8Array.of(42));
+});
+
+it('reuses completed small immutable content without another edge lookup and isolates the page link', async () => {
+  const page = crypto.randomUUID(), base = 'https://service.test';
+  const get = (link:string) => readLogPull(base,page,link,new URL(base+'/getContent?a=one'),'application/cbor',undefined,
+    async () => new Response(link,{headers:{'cache-control':'public, max-age=60, immutable','server-timing':'private'}}));
+  expect(await (await get('a')).text()).toBe('a');
+  const open = vi.spyOn(caches, 'open');
+  try {
+    const next = await get('a');
+    expect(next.headers.has('server-timing')).toBe(false);
+    expect(await next.text()).toBe('a');
+    expect(open).not.toHaveBeenCalled();
+    expect(await (await get('b')).text()).toBe('b');
+  } finally { open.mockRestore(); }
+});
+
+it('appends sparse hash inserts without rewriting the existing leaf payload or chaining patches', async () => {
+  const tid = 'sparse-cas-inserts';
+  const base = 't/' + tid + '/log-store/';
+  const db = createPureR2LogStore(env, tid);
+  const rows = Array.from({length: 160}, (_, i) => ({key: 'a/' + String(i).padStart(3,'0'), value: new Uint8Array(2048).fill(i)}));
+  await db.putMany!(rows);
+  const packs = async () => (await env.FILES.list({prefix: base + 'index/'})).objects;
+  const original = new Set((await packs()).map(o=>o.key));
+  for (let n = 0; n < 2; n++) {
+    await db.putMany!(rows.filter((_,i)=>i % 17 === 0).map(r=>({key:r.key + 'x' + n,value:Uint8Array.of(n)})));
+    const added = (await packs()).filter(o=>!original.has(o.key));
+    expect(added).toHaveLength(n+1);
+    expect(added.every(o=>o.size < 4096)).toBe(true);
+  }
+  expect(await db.get('a/017x0')).toEqual(Uint8Array.of(0));
+  expect(await db.get('a/017x1')).toEqual(Uint8Array.of(1));
+  await db.delete!('a/017');
+  expect(await db.get('a/017')).toBeNull();
+  expect(await db.get('a/017x1')).toEqual(Uint8Array.of(1));
+  expect((await db.keys!('a/017'))).toEqual(['a/017x0','a/017x1']);
+  expect(await db.get('a/153')).toEqual(rows[153]!.value);
+});
+
+it('consolidates sparse additions and keeps quotas, ordering, and cold reads after garbage collection', async () => {
+  const tid = 'packed-cold-consolidation';
+  const db = createPureR2LogStore(env, tid);
+  const known = new Map<string, Uint8Array>();
+  for (let round = 0; round < 5; round++) {
+    const rows = Array.from({length: 12}, (_, i) => ({
+      key: 'jobs/' + String((i * 5 + round + 30) % 60).padStart(3, '0'),
+      value: new Uint8Array(i === 3 ? 5000 : 7).fill(round),
+    }));
+    await db.putMany!(rows);
+    for (const {key, value} of rows) known.set(key, value);
+  }
+  const last = 'jobs/059';
+  expect(await lastNotaryKey(env, tid, 'jobs/')).toBe(last);
+  expect(await db.compareAndSwap!(last, Uint8Array.of(9), Uint8Array.of(8))).toBe(false);
+  await db.delete!(last);
+  known.delete(last);
+  await sweepNotaryGarbage(env, tid, Date.now() + 3600000);
+  const files = new Proxy(env.FILES, { get(target, name) {
+    const fn = Reflect.get(target, name, target) as unknown;
+    return typeof fn === 'function' ? fn.bind(target) : fn;
+  } });
+  const cold = { ...env, FILES: files } as Env;
+  const reader = createPureR2LogStore(cold, tid);
+  const keys = [...known.keys()].sort();
+  expect(await lastNotaryKey(cold,tid,'jobs/')).toBe(keys.at(-1));
+  expect(await reader.keys!('jobs/')).toEqual(keys);
+  expect(await reader.getMany!(keys)).toEqual(keys.map(k=>known.get(k)));
+  expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));
 });

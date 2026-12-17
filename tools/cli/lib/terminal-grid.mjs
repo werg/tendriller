@@ -26,8 +26,14 @@ export async function nativeGrid(appName, out, size, send, transact) {
     status(message);
     visible=true;
   }
+  let closing = '';
   const exit=nanoExitController(term,send,{
-    transact,afterFrame:callback=>callback(),
+    transact(action,name) {
+      if (!transact?.(action,name)) return false;
+      closing = action === 'save' ? 'Saving and closing…' : 'Closing…';
+      return true;
+    },
+    afterFrame:callback=>callback(),
     hide(){ hide(); message=''; },
     show(text,...choices) {
       message=[text,...choices.filter(([key])=>key!=='edit').map(([,label])=>label)].join('  ');
@@ -36,7 +42,11 @@ export async function nativeGrid(appName, out, size, send, transact) {
   });
   let offset=0, painted=false, insertOnly=true;
   return {
-    input:data=>exit.input(data),
+    input(data) {
+      const handled = exit.input(data);
+      if (closing) { message = closing; show(); }
+      return handled;
+    },
     get choosing(){return exit.active;},
     reset:exit.reset,
     get painted() { return painted; },

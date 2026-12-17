@@ -214,19 +214,22 @@ test('interactive display previews pure input before materialization, suppresses
     let screen='', accepted=false, before;
     const out=Object.assign(new EventEmitter(),{isTTY:true,write:s=>{screen+=s;}});
     const p={pid:'p',status:'waiting',incarnation:'a',stdout:'start'};
+    const procTopic='proc-tree/root';
     const session={
-      query:async()=>accepted?{...p,stdout:'startnext',status:'exited',exitCode:0}:p,
-      simulate:async({updates})=>({outcomes:updates.map(()=>({outcome:'accepted'})),states:{procs:{
+      query:async topic=>{assert.equal(topic,procTopic);return accepted?{...p,stdout:'startnext',status:'exited',exitCode:0}:p;},
+      simulate:async({updates})=>({outcomes:updates.map(()=>({outcome:'accepted'})),states:{[procTopic]:{
         procs:{p:{...p,stdout:'startnext',checkpointRoot:'new'}},
         driveOutput:mode==='effect'?{commands:[{}]}:null,
       }}}),
       submit:async spec=>{
+        assert.equal(spec.updates[0].topic,procTopic);
+        if(mode==='effect') assert.equal(spec.updates.at(-1).input.arguments.topic,procTopic);
         before=screen;
         assert.equal(spec.updates.length,mode==='effect'?2:1);
         return {materialized:async()=>{accepted=mode!=='refused';return {outcome:accepted?'accepted':'rejected'};}};
       },
     };
-    const job=commandJob({session,win:{pid:'p'},input,out,onReady:()=>input.emit('data','x')});
+    const job=commandJob({session,win:{pid:'p',procTopic},input,out,onReady:()=>input.emit('data','x')});
     if (mode==='refused') {
       await assert.rejects(job,/refused/);
       assert.ok(screen.lastIndexOf('start')>screen.indexOf('next'));
@@ -480,7 +483,7 @@ function pendingShell({flags={},cmd='shell',job,signal}={}) {
     return true;
   }});
   const err={write(bytes){errors+=bytes;}};
-  const submission={operationId:'term.save1',updates:[{command:'interact',input:{arguments:{data:'draft\x18y\r'}}}]};
+  const submission={operationId:'term.save1',updates:[{command:'interact',input:{arguments:{steps:[{data:'draft\x18y\r'}]}}}]};
   const run=terminalCommand(session,cmd,cmd==='shell'?[]:['nano'],flags,{input,out,err,signal,
     job:job??(async({onPending,win})=>{
       const accepted=onPending({win,pid:'p',submission,operationId:submission.operationId,done:completion.promise});
@@ -596,7 +599,7 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
     stdout:'\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H'};
   let exited=false, saved;
   session.grants=()=>[];
-  session.query=async(topic,q)=>topic!=='procs'?query(topic,q):
+  session.query=async(topic,q)=>!topic.startsWith('proc-tree/term-')?query(topic,q):
     exited?{...base,status:'exited',exitCode:0}:base;
   session.submit=async spec=>{
     if (spec.updates[0].command!=='interact') return submit(spec);
@@ -610,14 +613,16 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
   };
   await h.send();
   await Promise.race([h.run,started.promise]);
-  for (const key of ['edit','\x18','y','\r']) h.input.write(key);
+  h.input.write('edit');
+  h.input.write('\x18y\r');
+  assert.match(h.output(),/Saving and closing/);
   await Promise.race([h.run,new Promise(resolve=>setImmediate(resolve))]);
   assert.match(h.errors(),/Pending term\./);
   h.input.write('pwd\rexit\r');
   release.resolve();
   assert.equal(await h.run,0);
   assert.deepEqual(h.submitted.map(s=>s.updates[0].command),['openWindow','exec','interact','run','closeWindow']);
-  assert.equal(saved.submission.updates.filter(u=>u.command==='interact').map(u=>u.input.arguments.data).join(''),'edit\x18y\r');
+  assert.equal(saved.submission.updates[0].input.arguments.steps.map(step=>step.data).join(''),'edit\x18y\r');
   assert.deepEqual(await recoveryStore(session).list(),[]);
 });
 
@@ -633,4 +638,26 @@ test('unavailable private storage declines the handoff so the foreground job kee
   assert.equal(await h.run,0);
   assert.doesNotMatch(h.output(),/\[pending\]/);
   assert.equal(await readFile(join(dir,'pending'),'utf8'),'occupied');
+});
+
+test('ps qualifies duplicate PIDs and logs reads exactly the named tree', async () => {
+  const calls=[];
+  const session={readView:async()=>({...session,release(){},topics:['proc-tree/a','proc-tree/b']}),query:async(topic,q)=>{
+    calls.push(topic);
+    if(topic==='wm') return {list:['a','a','b'].map((root,i)=>({
+      id:'win-'+i,kind:'terminal',pid:'child',procTopic:'proc-tree/'+root,
+    }))};
+    if(q.query==='tree') return [{pid:'child',status:'waiting'}];
+    assert.equal(q.arguments.pid,'child');
+    return {pid:'child',status:'exited',stdout:topic};
+  }};
+  let text='';
+  const out={write:s=>{text+=s;}};
+  await terminalCommand(session,'ps',[],{json:true},{out});
+  assert.deepEqual(JSON.parse(text).processes.map(p=>p.pid),['a/child','b/child']);
+  assert.equal(calls.filter(t=>t==='proc-tree/a').length,1);
+  text='';
+  await terminalCommand(session,'logs',['b/child'],{},{out});
+  assert.equal(text,'proc-tree/b');
+  await assert.rejects(terminalCommand(session,'logs',['a/b/child'],{},{out}),/ROOT\/PID/);
 });

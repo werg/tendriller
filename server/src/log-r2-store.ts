@@ -17,7 +17,21 @@ const LEAF_PAYLOAD = 48 * 1024;
 const STAGE_WRITE_PARALLEL = 4;
 const PAGE_READ_PARALLEL = 4;
 const READER_GRACE_MS = 10 * 60_000;
-type Boundary = [string, string];
+// A sparse CAS upload can touch hundreds of disjoint ranges. Keep small
+// ordered leaves for scans, but stage many of them in one immutable R2 put.
+const INDEX_PACK_BYTES = 384 * 1024;
+// Each range has a base and at most one small set of new keys. Neither
+// points at another layer. Replacing a base key consolidates the range.
+type Part = [pack: string, offset: number];
+type Boundary = [first: string, pack: string, offset: number, additions?: Part];
+function referencedPacks(leaves: Boundary[]) {
+  const ids = new Set<string>();
+  for (const [, id, , extra] of leaves) {
+    ids.add(id);
+    if (extra) ids.add(extra[0]);
+  }
+  return ids;
+}
 type Manifest = { leaves: Boundary[]; bytes: number };
 const length = (v?: Value) => (!v ? 0 : 'size' in v ? v.size : atob(v.data).length);
 const equal = (a: Uint8Array | null, b: Uint8Array | null) =>
@@ -27,7 +41,7 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 // Only immutable UUID objects reached from the freshly read manifest. A new
 // head never reuses a replaced body's name, even after a lost CAS. Keep
 // completed reads scoped to their bucket and give callers private byte copies.
-const indexes = new TtlCache<Leaf>(60_000, 0, 32);
+const indexes = new TtlCache<Leaf[]>(60_000, 0, 32);
 const bodies = new TtlCache<Uint8Array>(60_000, 0, 96);
 const MAX_CACHED_BODY = 64 * 1024;
 
@@ -38,19 +52,31 @@ async function snapshot(env: Env, tid: string) {
   const object = await files.get(head);
   const { leaves, bytes }: Manifest = object ? await object.json() : { leaves: [], bytes: 0 };
   const dirty = new Map<string, Uint8Array | null>();
-  const cached = new Map<string, Promise<Leaf>>();
-  const leaf = (id: string) => {
+  const cached = new Map<string, Promise<Leaf[]>>();
+  const part = async (id: string, offset: number) => {
     let p = cached.get(id);
     if (!p) {
       p = indexes.get(base + id, async () => {
         const obj = await files.get(base + id);
         if (!obj) throw new Error('Missing notary index leaf');
-        return obj.json<Leaf>();
+        return obj.json<Leaf[]>();
       }, files);
       cached.set(id, p);
     }
-    return p;
+    const rows = (await p)[offset];
+    if (!rows) throw new Error('Missing notary index range');
+    return rows;
   };
+  async function leaf([, id, offset, extra]: Boundary): Promise<Leaf> {
+    if (!extra) return part(id, offset);
+    const [existing, additions] = await Promise.all([part(id, offset), part(...extra)]);
+    return existing.concat(additions).sort(([a],[b]) => cmp(a,b));
+  }
+  async function lookup([, id, offset, extra]: Boundary, key: string) {
+    // Readers awakened by a new fact usually want its freshly inserted nodes.
+    const added = extra && (await part(...extra)).find(([k]) => k === key);
+    return added?.[1] ?? (await part(id, offset)).find(([k]) => k === key)?.[1];
+  }
   // The manifest is sorted by the first key in each immutable leaf.
   function slot(key: string) {
     let lo = 0, hi = leaves.length;
@@ -65,7 +91,7 @@ async function snapshot(env: Env, tid: string) {
     if (dirty.has(key)) return dirty.get(key)?.slice() ?? null;
     const b = leaves[slot(key)];
     if (!b) return null;
-    const v = (await leaf(b[1])).find(([k]) => k === key)?.[1];
+    const v = await lookup(b, key);
     if (!v) return null;
     if ('data' in v) return Uint8Array.from(atob(v.data), (c) => c.charCodeAt(0));
     const load = async () => {
@@ -92,7 +118,7 @@ async function snapshot(env: Env, tid: string) {
       }
       for (let i = first; i < Math.max(1, leaves.length) && limit > 0; i++) {
         if (i > first && !leaves[i]![0].startsWith(p)) break;
-        const existing = leaves[i] ? await leaf(leaves[i]![1]) : [];
+        const existing = leaves[i] ? await leaf(leaves[i]!) : [];
         const values = new Map(existing);
         const keys = [...values.keys()];
         let batch: string[] = [];
@@ -172,15 +198,15 @@ async function snapshot(env: Env, tid: string) {
     bytes,
     dirty,
     async referenced(candidate: Garbage) {
-      if (candidate.key === undefined) return leaves.some(([, id]) => base + id === candidate.name);
+      if (candidate.key === undefined) return candidate.name.startsWith(base) && referencedPacks(leaves).has(candidate.name.slice(base.length));
       const b = leaves[slot(candidate.key)];
-      const value = b && (await leaf(b[1])).find(([k]) => k === candidate.key)?.[1];
+      const value = b && await lookup(b, candidate.key);
       return value && 'object' in value && value.object === candidate.name;
     },
     async lastKey(prefix: string) {
       const p = 'l:' + prefix;
       for (let i = slot(p + '\uffff'); i >= slot(p) && leaves[i]; i--) {
-        const key = (await leaf(leaves[i]![1])).findLast(([k]) => k.startsWith(p))?.[0];
+        const key = (await leaf(leaves[i]!)).findLast(([k]) => k.startsWith(p))?.[0];
         if (key) return key.slice(2);
       }
       return null;
@@ -191,16 +217,24 @@ async function snapshot(env: Env, tid: string) {
       const garbage: Garbage[] = [];
       const replacement = new Map<number, Boundary[]>(),
         staged: string[] = [];
-      const pending: { name: string; value: Uint8Array | string; index?: Leaf }[] = [];
+      const pending: { name: string; value: Uint8Array | string; index?: Leaf[] }[] = [];
+      let next: Boundary[];
       const changed = new Map<number, Map<string, Value>>();
       const cleanup = async () => {
         for (let i = 0; i < staged.length; i += 1000) await files.delete(staged.slice(i, i + 1000));
       };
       try {
+        // Pin only affected ranges. The per-snapshot cache shares each
+        // physical read, even when many dirty keys fall in the same pack.
+        const touched = [...new Set([...dirty.keys()].map(slot))].sort((a,b) => a-b);
+        for (let at = 0; at < touched.length; at += PAGE_READ_PARALLEL) {
+          const batch = touched.slice(at, at + PAGE_READ_PARALLEL);
+          const rows = await Promise.all(batch.map(i => leaves[i] ? leaf(leaves[i]!) : []));
+          batch.forEach((i, j) => changed.set(i, new Map(rows[j]!)));
+        }
         for (const [k, v] of dirty) {
           const i = slot(k);
-          let rows = changed.get(i);
-          if (!rows) changed.set(i, (rows = new Map(leaves[i] ? await leaf(leaves[i]![1]) : [])));
+          const rows = changed.get(i)!;
           const old = rows.get(k);
           if (old && 'object' in old) garbage.push({ name: old.object, key: k });
           total += (v?.length ?? 0) - length(old);
@@ -214,8 +248,51 @@ async function snapshot(env: Env, tid: string) {
         }
         if (total > ACCOUNT_STORAGE_LIMIT && total > bytes)
           throw new HttpError(413, 'quota', 'Page log storage limit reached');
+        let pack: Leaf[] = [], encoded: string[] = [], size = 2;
+        let id = 'index/' + crypto.randomUUID();
+        const flush = () => {
+          if (!pack.length) return;
+          pending.push({ name: base + id, value: '[' + encoded.join(',') + ']', index: pack });
+          pack = [];
+          encoded = [];
+          size = 2;
+          id = 'index/' + crypto.randomUUID();
+        };
+        const encoder = new TextEncoder();
+        function stage(index: Leaf, json: string, bytes: number): Part {
+          if (size + bytes > INDEX_PACK_BYTES) flush();
+          const ref: Part = [id, pack.length];
+          pack.push(index);
+          encoded.push(json);
+          size += bytes;
+          return ref;
+        }
         for (const [i, rows] of changed) {
-          if (leaves[i]) garbage.push({ name: base + leaves[i]![1] });
+          const boundary = leaves[i];
+          if (boundary) {
+            const [, original, offset] = boundary;
+            const existing = await part(original, offset);
+            // The maps above retain the exact Value objects for untouched keys.
+            // Only pure insertions may reuse the base. Fold previous additions
+            // into this batch so a cold read always needs at most two parts.
+            const substantial = existing.length >= 8 || existing.some(([,v]) => 'data' in v && v.data.length >= 1024);
+            if (substantial && rows.size <= existing.length + 32 &&
+                existing.every(([key, value]) => rows.get(key) === value)) {
+              const keys = new Set(existing.map(([key]) => key));
+              const extra = [...rows].filter(([key]) => !keys.has(key)).sort(([a],[b]) => cmp(a,b));
+              if (!extra.length) {
+                replacement.set(i, [[existing[0]![0], original, offset]]);
+                continue;
+              }
+              const json = JSON.stringify(extra);
+              const cost = encoder.encode(json).length + 1;
+              if (cost <= LEAF_PAYLOAD / 4) {
+                const first = extra[0]![0] < existing[0]![0] ? extra[0]![0] : existing[0]![0];
+                replacement.set(i, [[first, original, offset, stage(extra, json, cost)]]);
+                continue;
+              }
+            }
+          }
           const sorted = [...rows].sort(([a], [b]) => cmp(a, b));
           const ranges: Boundary[] = [];
           for (let j = 0; j < sorted.length;) {
@@ -226,14 +303,20 @@ async function snapshot(env: Env, tid: string) {
               if (end > j && payload > LEAF_PAYLOAD) break;
               end++;
             }
-            const id = 'index/' + crypto.randomUUID();
             const index = sorted.slice(j, end);
-            pending.push({ name: base + id, value: JSON.stringify(index), index });
-            ranges.push([sorted[j]![0], id]);
+            const json = JSON.stringify(index);
+            const bytes = encoder.encode(json).length + 1;
+            ranges.push([sorted[j]![0], ...stage(index, json, bytes)]);
             j = end;
           }
           replacement.set(i, ranges);
         }
+        flush();
+        next = leaves.length ? leaves.flatMap((b, i) => replacement.get(i) ?? [b]) : (replacement.get(0) ?? []);
+        // Untouched ranges may still point into a partly replaced pack.
+        const retired = referencedPacks(leaves);
+        for (const name of referencedPacks(next)) retired.delete(name);
+        for (const name of retired) garbage.push({ name: base + name });
         if (garbage.length) {
           const name = base + 'gc/' + crypto.randomUUID();
           pending.push({ name, value: JSON.stringify(garbage) });
@@ -251,7 +334,6 @@ async function snapshot(env: Env, tid: string) {
         await cleanup();
         throw e;
       }
-      const next = leaves.length ? leaves.flatMap((b, i) => replacement.get(i) ?? [b]) : (replacement.get(0) ?? []);
       // Never delete staged values on an ambiguous transport failure: the manifest may be live.
       const won = await files.put(head, JSON.stringify({ bytes: total, leaves: next }), {
         onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },

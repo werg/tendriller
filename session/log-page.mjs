@@ -534,10 +534,10 @@ export function watchAccountRoles(app, refreshRoles, { delayMs = 2_000, onError 
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, peers = {}, fetchIce, presenceTtlMs, now, runLane, processProofs,
+  deferInitialBindings = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -692,8 +692,11 @@ export async function openLogPage({
     // them has no way to link, and `peers: false` keeps a session on the service alone
     ...(meshes(peers) ? { peers: { ...peers, ice: ice.ice } } : {}),
     ...(presenceTtlMs !== undefined ? { presence: { ttlMs: presenceTtlMs } } : {}),
+    ...(topicAffinity !== undefined ? { topicAffinity } : {}),
     ...(builtins ? { builtins } : {}),
     ...(prefetch !== undefined ? { prefetch } : {}),
+    ...(residentTopics !== undefined && { residentTopics }),
+    ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
     ...(jetRegistry !== undefined ? {jetRegistry} : {}),
     ...(derive ? { derive } : {}),

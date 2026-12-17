@@ -376,7 +376,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
           const wins = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
           const cards = await Promise.all(wins.map(async win => {
             const point = win.points?.at?.(-1);
-            const proc = win.pid ? await state.past.query('procs', { query: 'get', arguments: { pid: win.pid } }).catch(() => null) : null;
+            const proc = win.pid ? await state.past.query(win.procTopic, { query: 'get', arguments: { pid: win.pid } }).catch(() => null) : null;
             return card(win.id, win.title || win.appName || win.kind, [point ? 'At: ' + (point.action?.summary || point.label || 'a saved step') : proc ? `Step ${proc.step ?? 0} · ${proc.status ?? ''}` : 'Open'], tail(proc?.stdout));
           }));
           list.replaceChildren(...(cards.length ? cards : [el(doc, 'p', { className: 'tt-note' }, 'No shared windows were open.')]));

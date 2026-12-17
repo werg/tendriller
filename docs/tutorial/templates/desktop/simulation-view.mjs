@@ -1,4 +1,4 @@
-import { joinWindowGroup } from '@tendriller/kit/helpers/window-group';
+import { joinSimulationGroup } from '@tendriller/kit/helpers/window-group';
 import { whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
 import {
   createLiveLink, decodeRuns, encodeRuns, foldSegments, simulationLedger, simulationProfile,
@@ -709,7 +709,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     let pendingDurable = durable, vacant = current.seats.flatMap((s, i) => s ? [] : [i]);
     let group = null;
     try {
-      group = joinWindowGroup(session, { id: current.id + '.sim' });
+      group = joinSimulationGroup(session, current);
       group.open();
       viewersOf = () => group.viewers();
       labelsAt = -Infinity;

@@ -283,7 +283,7 @@ async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdk
 }
 
 async function prepareWasmOsTopic(app, {
-  name,
+  name, procs,
   domain = 'os',
   drive = 'vfs',
   claimedAccounts = false,
@@ -308,7 +308,7 @@ async function prepareWasmOsTopic(app, {
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc),
     // by one root the host shares when it does.
-    await createOs(app, { name, domain, drive, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
+    await createOs(app, { name, domain, drive, procs, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
       ...(alsoBind ? { alsoBind } : {}) });
   } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
@@ -391,7 +391,7 @@ export async function prepareProcTree(app, { apps = [], artifactsDir = null, was
 
 /** A process tree's `bindTopic` parameters: it may run `descriptors`. */
 function procTreeBinding({ topic, domain, module, std, descriptors, allowPublicWrite }) {
-  return { domain, topic, module, imports: std, ...(descriptors.length > 0 ? { config: { allowPublicWrite, derive: { descriptors } } } : {}) };
+  return { domain, topic, module, imports: std, ...(descriptors.length > 0 ? { config: { allowPublicWrite, ...(topic === 'proc-tree' ? {instanceCommands:['spawn','applyFrom']} : {}), derive: { descriptors } } } : {}) };
 }
 
 /**
@@ -535,8 +535,9 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   //    descriptors are stored first, so a new OS binds it in its own fact (`alsoBind`), given the
   //    OS's config; step 6 binds or updates it otherwise.
   const apps = Array.isArray(spec.apps) ? spec.apps : [];
+  const treeFamily = declaredTopics.includes('proc-tree');
   const procOptions = {
-    topic: 'procs',
+    topic: treeFamily ? 'proc-tree' : 'procs',
     domain,
     apps,
     wasmOsDir,
@@ -544,7 +545,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
     ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),
   };
-  const wantsProcs = jobs => apps.length > 0 || jobs.length > 0 || declaredTopics.includes('procs');
+  const wantsProcs = jobs => apps.length > 0 || jobs.length > 0 || treeFamily || declaredTopics.includes('procs');
   const procDomain = app.session.domainOfTopic?.(procOptions.topic);
   const packageOptions = {
     installBuilder: spec.installBuilder !== false,
@@ -575,6 +576,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     name,
     domain,
     drive,
+    ...(treeFamily ? { procs: 'proc-tree/' } : {}),
     policy,
     claimedAccounts: Boolean(spec.claimedAccounts),
     anonymousNames: spec.anonymousNames === 'allow' ? 'allow' : 'generated',

@@ -14,7 +14,7 @@ import { agentPipe } from '@tendriller/kit/helpers/agent-pipe';
  *   apps. Focus and maximize live per-tab locally (with an opt-in Follow mode that reads the
  *   page's presence — 0 log writes).
  * - `vfs` topic (domain `os`): shared demand-paged `chronolog/vfs` mounted at `/mnt` by `os/desktop`
- *   and `procs` (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
+ *   and the `proc-tree/<root>` topics (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
  */
 const WM_FORMAT = 'chronolog-wm/v4';
 const wmProgramSource = `
@@ -383,12 +383,22 @@ const implementation = {
         }
       }
       const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : kind;
+      // A caller cannot redirect a terminal by naming a different binding.
+      // Resolve the process from the preceding update on this same atomic fact.
+      const pid = typeof input.pid === 'string' ? input.pid.slice(0, 64) : (existing?.pid ?? null);
+      const source = tx.updates?.[tx.updateIndex - 1]?.topic;
+      let procTopic = existing?.pid === pid ? existing?.procTopic : undefined;
+      if (input.procTopic !== undefined) return { ok:false, code:'wm:wrong_tree' };
+      if (pid && source?.startsWith('proc-tree/')) {
+        if (!ID_RE.test(source.slice('proc-tree/'.length)) || ctx.topic(source)?.procs?.[pid]?.pid !== pid)
+          return { ok:false, code:'wm:wrong_tree' };
+        procTopic = source;
+      } else if (pid && !procTopic) return { ok:false, code:'wm:wrong_tree' };
       cur.windows[id] = {
-        ...gui, id,
+        ...gui, id, pid, ...(procTopic && {procTopic}),
         title,
         kind,
         appName: typeof input.appName === 'string' ? input.appName.slice(0, 64) : (existing?.appName ?? null),
-        pid: typeof input.pid === 'string' ? input.pid.slice(0, 64) : (existing?.pid ?? null),
         path: typeof input.path === 'string' ? input.path.slice(0, 256) : (existing?.path ?? null),
         order: existing ? existing.order : cur.nextOrder++,
         owner: existing ? existing.owner : who,

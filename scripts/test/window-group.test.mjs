@@ -204,3 +204,60 @@ test('an ordered lane batches packets into few frames, resends until acknowledge
   assert.equal(sent.slice(settled).filter(body => body.p).length, 0);
   stop.abort();
 });
+
+test('process viewers share one tree address across windows and simulation incarnations never overlap', async () => {
+  const { joinProcessGroup, joinSimulationGroup } = await import('../../docs/tutorial/shared/helpers/window-group.mjs');
+  const bus = groupBus();
+  const a = bus.device('a'), b = bus.device('b'), c = bus.device('c');
+  const left = joinProcessGroup(a.session, 'root-1');
+  const right = joinProcessGroup(b.session, 'root-1');
+  const other = joinProcessGroup(c.session, 'root-2');
+  const old = joinSimulationGroup(a.session, { id: 'game', order: 4 });
+  const fresh = joinSimulationGroup(b.session, { id: 'game', order: 5 });
+  assert.notEqual(old.topic, fresh.topic);
+  assert.throws(() => joinProcessGroup(a.session, 'root/1'), /invalid_pid/);
+  assert.equal(left.topic, 'proc-tree/root-1');
+  for (const g of [left, right, other, old, fresh]) g.open();
+  await tick();
+  assert.deepEqual(left.viewers().map(v => v.device), ['b']);
+  assert.deepEqual(other.viewers(), []);
+  assert.deepEqual(old.viewers(), []);
+  right.hide();
+  await tick();
+  assert.deepEqual(left.viewers(), []);
+  for (const g of [left, right, other, old, fresh]) g.close();
+  await tick();
+  for (const device of [a, b, c]) assert.equal(device.joins.size, 0);
+});
+
+test('joinProcessGroup binds session.interests even when live signals are unavailable', async () => {
+  const { joinProcessGroup } = await import('../../docs/tutorial/shared/helpers/window-group.mjs');
+  const events = [];
+  const session = {
+    signals: { available: false },
+    interests: {
+      join(topic) {
+        events.push(['join', topic]);
+        return () => events.push(['leave', topic]);
+      },
+    },
+  };
+  const group = joinProcessGroup(session, 'term-42');
+  assert.equal(group.topic, 'proc-tree/term-42');
+  group.open();
+  await tick();
+  assert.deepEqual(events, [['join', 'proc-tree/term-42']]);
+  group.hide();
+  await tick();
+  assert.deepEqual(events, [['join', 'proc-tree/term-42'], ['leave', 'proc-tree/term-42']]);
+  group.close();
+});
+
+test('a descendant follows its root and a bound address survives parent exit', async () => {
+  const { processGroupRoot } = await import('../../docs/tutorial/shared/helpers/window-group.mjs');
+  const table = { child:{parentPid:'parent'}, parent:{parentPid:'root'}, root:{} };
+  assert.equal(processGroupRoot('child', table), 'root');
+  assert.equal(processGroupRoot('child', {}, 'proc-tree/root'), 'root');
+  table.root.parentPid = 'child';
+  assert.throws(() => processGroupRoot('child', table), /Cyclic/);
+});

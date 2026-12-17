@@ -175,3 +175,21 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
   assert.equal(session.submitted[0].updates[0].input.arguments.data.approval, 'denied');
   assert.equal(session.submitted[0].updates[0].input.arguments.data.error, 'denied');
 });
+
+test('desktop HTTP listeners follow this owner’s waiting trees independently of duplicate child PIDs', () => {
+  const events = [];
+  const egress = mountEgress({session:{}, storage:memoryStorage(), procTopic:'proc-tree',
+    createEgressGateway: (_, options) => {
+      assert.equal(options.watchFiles, false);
+      return {start() { events.push('+' + options.procTopic); }, stop() { events.push('-' + options.procTopic); }};
+    }});
+  const waiting = owner => ({child:{pid:'child', owner, httpRequest:{id:'r'}, status:'waiting'}});
+  const trees = {'proc-tree/a':waiting('me'), 'proc-tree/b':waiting('other')};
+  egress.setTrees(trees);
+  egress.setOwner('me');
+  egress.setTrees(trees);
+  egress.setOwner('other');
+  egress.setTrees({});
+  egress.stop();
+  assert.deepEqual(events, ['+proc-tree/a','-proc-tree/a','+proc-tree/b','-proc-tree/b']);
+});

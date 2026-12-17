@@ -196,7 +196,7 @@ Page host (--page <slug|id>; optional when the workspace has one page):
   activity [--after N] | remove --yes
 
 Chronolog OS (shared Desktop, same --workspace and --page as other commands, or --url HTTPS_PAGE):
-  bench NAME [--peers N] [--scenario all|shell|nano|bc|python] [--budget FILE]   Run shared local interactions
+  bench NAME [--transport p2p|guest] [--peers N] [--scenario all|shell|nano|bc|python] [--budget FILE]   Run shared local interactions
   up [NAME] [--port N] [--json] | down [NAME]   Start or stop a persistent local project
   context add NAME --workspace DIR [--page SLUG] | add NAME --url URL | add NAME --project NAME
   context list | use NAME | clear | remove NAME  Select a Desktop, override with --context NAME
@@ -255,7 +255,7 @@ const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', '
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
-  bench:['scenario','peers','workers','runs','out','json','budget'], up:['port','json'], down:['json'], context:['workspace','url','page','project'],
+  bench:['transport','scenario','peers','workers','runs','out','json','budget'], up:['port','json'], down:['json'], context:['workspace','url','page','project'],
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
   shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
   'room-mcp': ['origin'],

@@ -1,6 +1,7 @@
-// Independent anonymous Desktop readers on the loopback fixture. They each
+import { processTreeTopic } from '../../dist/kit/wasm-os/src/jobs.mjs';
+// Independent native Desktop readers on the loopback fixture. They each
 // verify their own log, with shared compiled builtins but separate stores,
-// identities and pushed log-service connections. Guests are not mesh members.
+// identities and connections. Guest controls have no membership or peer links.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -44,18 +45,62 @@ export function socketBytes(data) {
   return typeof data === 'string' ? Buffer.byteLength(data) : data?.byteLength ?? data?.size ?? 0;
 }
 
-export async function replicas({ root, url, count, timeoutMs = 120_000, workers = 0 }) {
+// A service notification can enter through ingestPeerFacts too. Only an actual
+// fact link supplies the source object. Keep a bounded set and report counts only.
+export function peerEvidence() {
+  const ids = new Set();
+  return {
+    record(event) {
+      if (event.source !== 'peer' || !event.from) return;
+      for (const id of event.factIds) {
+        ids.add(id);
+        if (ids.size > 2048) ids.delete(ids.values().next().value);
+      }
+    },
+    saw: id => ids.has(id),
+  };
+}
+
+export async function memberReaders(root, count, owner) {
+  const {createLogIdentity} = await fixtureModule(root,'@chronolog/peer-session','log-service');
+  return admitReaders(Array.from({length:count},()=>createLogIdentity()),owner);
+}
+
+export async function admitReaders(identities, owner) {
+  const admitted = [];
+  async function close() {
+    const errors = [];
+    for (const principalHex of admitted) {
+      try { await owner.removeMember(principalHex); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors,'Failed to release '+errors.length+' benchmark memberships');
+  }
+  try {
+    for (const {publicKeyHex:principalHex} of identities) {
+      await owner.admitMember({principalHex,role:'reader'});
+      admitted.push(principalHex);
+    }
+    await owner.sync();
+    return { identities, close };
+  } catch (error) { await close(); throw error; }
+}
+
+export async function replicas({ root, url, count, timeoutMs = 120_000, workers = 0, identities, topicAffinity }) {
   const base = new URL(url);
   if (!base.hostname.endsWith('.localhost') || base.protocol !== 'https:') throw Error('Expected a local HTTPS Desktop fixture');
   if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
     throw Error('Expected a nonnegative replica count and a positive timeout');
   if (workers !== 0) {
     const backend = await import('./desktop-replica-workers.mjs');
-    return backend.replicas({ root, url: base.href, count, timeoutMs, workers });
+    return backend.replicas({ root, url: base.href, count, timeoutMs, workers, identities });
   }
   const [{ openLogPage }, { perfCounters, MemoryBytesStore, createBuiltinRuntime, sqliteProvider, machineProvider }] =
     await Promise.all([fixtureModule(root, '@tendriller/core', 'log-page'), fixtureModule(root, '@chronolog/peer-session', 'log-service')]);
   const builtins = createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] });
+  if (identities && identities.length !== count) throw Error('Missing reader identities');
+  const rtc = identities && await fixtureModule(root,'@chronolog/peer-session','webrtc-native');
+  const evidence = Array.from({length:count}, peerEvidence);
+  const links = () => apps.map(app => app.peers.list().length);
   const dispatcher = createLocalDispatcher();
   const LocalSocket = localSocket(dispatcher);
   const apps = [], traces = [];
@@ -79,7 +124,7 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
   // Count each transport call, including retries, without recording URLs,
   // submitted bodies or access paths. A read-only replica should not upload.
   const initialCpu = process.threadCpuUsage();
-  const calls={socketBytes:0,socketMessages:0,responseBytes:0,requestBytes:0,requests:0,pulls:0,contentReads:0,contentUploads:0,submissions:0,errors:0};
+  const calls={socketBytes:0,socketMessages:0,responseBytes:0,requestBytes:0,requests:0,pulls:0,contentReads:0,contentUploads:0,submissions:0,authorityWrites:0,errors:0};
   async function measuredFetch(index,input,init) {
     const method=new URL(input instanceof Request?input.url:input).pathname.split('/').pop();
     const trace=traces[index], begin=performance.now();
@@ -92,9 +137,10 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     calls.requestBytes += requestBytes;
     if (trace && !trace.done) trace.requestBytes += requestBytes;
     if (method==='pullAfter') calls.pulls++;
-    if (method==='getContent') calls.contentReads++;
+    if (method==='getContent' || method==='getContentBatch') calls.contentReads++;
     if (method==='putContent') calls.contentUploads++;
-    if (['submitEntries','submitEntry','submitAuthorityFact'].includes(method)) calls.submissions++;
+    if (method==='submitAuthorityFact') calls.authorityWrites++;
+    if (method==='submitEntries' || method==='submitEntry') calls.submissions++;
     try {
       const response=await fetch(input,{...init,dispatcher});
       if (trace && !trace.done) {
@@ -138,13 +184,28 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     for (let i = 0; i < count; i += 4) {
       const results = await Promise.allSettled(Array.from({ length: Math.min(count - i, 4) }, async (_, j) => {
         const { app } = await openLogPage({ base: base.href, store: new MemoryBytesStore(), builtins,
-          derive: 'submitters', prefetch: false, peers: false, signals: socketFor(i+j),
+          ...(topicAffinity !== undefined ? { topicAffinity } : {}),
+          derive: 'submitters', residentTopics: [], prefetch: false, ...(rtc ? { identity:identities[i+j], peers:{
+            createPeerConnection: configuration => rtc.createNativePeerConnection(configuration,
+              {iceInterfaceAddresses:{udp4:'127.0.0.1'},iceUseIpv6:false,iceUseTcp:false}),
+          } } : {peers:false}), signals: socketFor(i+j),
           fetch: measuredFetch.bind(null, i+j) });
         apps[i + j] = app;
         await app.caughtUp();
+        if (rtc) {
+          if (!app.isMember() || !app.peers.enabled) throw Error('Reader did not join the native mesh');
+          app.session.onPeerFacts(evidence[i+j].record);
+        }
       }));
       const failure = results.find(r => r.status === 'rejected');
       if (failure) throw failure.reason;
+    }
+    if (rtc) {
+      const deadline = performance.now() + timeoutMs;
+      while (links().some(n=>!n)) {
+        if (performance.now() > deadline) throw Error('Peer links did not form: '+links().join(','));
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
     }
   } catch (error) {
     await close();
@@ -168,7 +229,10 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
         observers.delete(finish);
         pending.delete(finish);
         unsubscribe?.();
-        if (error) reject(error);
+        if (error) {
+          trace.interruptions = [...app.session.interruptedFolds.values()].map(item => item.reason);
+          reject(error);
+        }
         else {
           times[index] = performance.now() - start;
           resolve(times[index]);
@@ -237,7 +301,7 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     if (!pid || !Number.isSafeInteger(step) || step < 0 || !(expected instanceof RegExp))
       throw Error('Expected a pid, minimum process step and stdout RegExp');
     return observe('process ' + pid + ' step ' + step, start, async app => {
-      const proc = await app.query('procs', { query: 'get', arguments: { pid } });
+      const proc = await observedProcess(app,pid);
       return proc?.step >= step && matches(proc.stdout, expected);
     });
   }
@@ -250,13 +314,24 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     });
   }
   function waitSaved(pid, path, text, start = performance.now()) {
-    return observe('saved file and exit ' + pid, start, app => savedAndExited(app, pid, path, text));
+    return observe('saved file and exit ' + pid, start, (app,index) => savedAndExited(app, pid, path, text, traces[index]));
   }
-  return { wait, waitProc, waitFile, waitSaved, traces: () => traces.map(({start,done,...trace})=>trace), traffic: () => ({...calls,...runtime()}), close };
+  return { links, direct:id=>evidence.map(e=>e.saw(id)), wait, waitProc, waitFile, waitSaved, traces: () => traces.map(({start,done,...trace})=>trace), traffic: () => ({...calls,...runtime()}), close };
 }
 
-export async function savedAndExited(app, pid, path, text) {
-  const proc = await app.query('procs', {query:'get', arguments:{pid}});
+async function observedProcess(app, pid) {
+  const topic = processTreeTopic(pid);
+  try { return await app.query(topic, { query:'get', arguments:{pid} }); }
+  catch (error) {
+    // A connected reader may still be waiting for the launch fact.
+    if (['SESSION_TOPIC_NOT_QUERYABLE', 'UNKNOWN_TOPIC'].some(code => error.message === code + ':' + topic)) return null;
+    throw error;
+  }
+}
+
+export async function savedAndExited(app, pid, path, text, trace) {
+  const proc = await observedProcess(app,pid);
+  if (trace) trace.processStatus = proc?.status ?? 'absent';
   if (!proc || !['exited','killed'].includes(proc.status)) return false;
   if (proc.status !== 'exited' || proc.exitCode !== 0) throw Error('Nano failed to exit cleanly for ' + pid);
   const row = await app.query('vfs', {query:'readRange', arguments:{path,encoding:'utf8'}});
