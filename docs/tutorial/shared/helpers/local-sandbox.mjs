@@ -1,10 +1,10 @@
 // Who writes here as a guest, from the page's grants (as session/log-grants.mjs guestWritesOf):
 // `writer` below the page for `@anyone` or `@signed-in`, on topics (`topics`) or whole domains (null)
 export function guestsOf(app) {
-  const below = (app.grants?.() ?? []).filter(g => g.target !== 'page' && (g.subject === '@anyone' || g.subject === '@signed-in') && g.role === 'writer');
-  if (below.length === 0) return null;
-  const who = below.some(g => g.subject === '@anyone') ? 'anyone' : 'signed-in';
-  const targets = below.filter(g => g.subject === (who === 'anyone' ? '@anyone' : '@signed-in')).map(g => g.target);
+  const grants = (app.grants?.() ?? []).filter(g => (g.subject === '@anyone' || g.subject === '@signed-in') && g.role === 'writer');
+  if (grants.length === 0) return null;
+  const who = grants.some(g => g.subject === '@anyone') ? 'anyone' : 'signed-in';
+  const targets = grants.filter(g => g.subject === (who === 'anyone' ? '@anyone' : '@signed-in')).map(g => g.target);
   return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
 }
 import { isProcessTreeTopic, processTreeTopic } from '@chronolog/wasm-os/jobs';
