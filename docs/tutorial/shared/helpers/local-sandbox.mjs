@@ -73,11 +73,31 @@ function processRows(procs, previous) {
  * Each concurrent preview decodes against the baseline its own request named. */
 export function localProcessBranch(session, domain = 'os') {
   let baseline = null;
+  let nextAbort = 1;
   const call = (name, args) => session.extensions.call(name, [{ domain, ...args }]);
   async function request(name, submission) {
-    const topic = processTopicOf(submission);
+    const { signal, ...wireSubmission } = submission ?? {};
+    if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    const topic = processTopicOf(wireSubmission);
     const prior = baseline?.topic === topic ? baseline : null;
-    const result = await call(name, { ...submission, processBase: prior?.token ?? null });
+    const abortToken = signal ? nextAbort++ : undefined;
+    const onAbort = abortToken !== undefined
+      ? () => { void Promise.resolve().then(() => session.extensions.call('sandbox.abort', [{ abortToken }])).catch(() => {}); }
+      : null;
+    if (onAbort) signal.addEventListener('abort', onAbort, { once: true });
+    let result;
+    try {
+      result = await call(name, {
+        ...wireSubmission,
+        processBase: prior?.token ?? null,
+        ...(abortToken !== undefined ? { abortToken } : {}),
+      });
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      throw error;
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
     if (!result.processRows) return result; // Older worker or a rejected submission.
     const { processRows, processToken, ...reply } = result;
     const procs = Object.fromEntries(processRows.map(row => {
@@ -109,6 +129,14 @@ export function localProcessBranch(session, domain = 'os') {
 export function localSandboxExtensions({ app, names }) {
   const sandboxes = new Map();
   const processBases = new WeakMap();
+  const aborts = new Map();
+  const withAbort = async (abortToken, run) => {
+    if (abortToken === undefined) return run(undefined);
+    const controller = new AbortController();
+    aborts.set(abortToken, controller);
+    try { return await run(controller.signal); }
+    finally { aborts.delete(abortToken); }
+  };
   const previous = (branch, token) => {
     const prior = processBases.get(branch);
     return prior && prior.token === token ? prior.procs : null;
@@ -154,54 +182,72 @@ export function localSandboxExtensions({ app, names }) {
       }
       return { ok: true };
     },
-    'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes, processBase } = {}) => {
-      const branch = await get(domain);
-      const result = await branch.submit({ updates: scratchpadUpdates(updates), authorTimeMs, assumes });
-      if (processBase === undefined) return result;
-      const { states, ...receipt } = result;
-      if (!result.accepted) return receipt;
-      const topic = processTopicOf({ updates });
-      if (!topic) return result;
-      const procs = states?.[topic]?.procs ?? branch.topicState?.(topic)?.procs;
-      if (!procs) return result;
-      const rows = processRows(procs, previous(branch, processBase));
-      const token = crypto.randomUUID();
-      processBases.set(branch, { token, procs });
-      return { ...receipt, processRows: rows, processToken: token };
+    'sandbox.abort': ({ abortToken } = {}) => {
+      const controller = aborts.get(abortToken);
+      if (controller) {
+        aborts.delete(abortToken);
+        controller.abort();
+      }
+      return { ok: true };
     },
-    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase } = {}) => {
-      // The process planner checks every outcome and any staged drive effects.
-      // Other processes and topic states can stay in the worker.
-      const reply = result => {
-        if (!selectProcess) return result;
-        const { topic, pid } = selectProcess;
-        const state = result.states?.[topic];
-        const proc = state?.procs?.[pid];
-        return { outcomes: result.outcomes, states: { [topic]: {
-          procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
-        } } };
-      };
-      if (mode === 'private') {
+    'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
+      return withAbort(abortToken, async signal => {
         const branch = await get(domain);
-        const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }));
-        if (processBase === undefined || !selectProcess?.topic) return result;
-        const { procs, ...effects } = result.states[selectProcess.topic];
-        return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs, previous(branch, processBase)) };
-      }
-      if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
-        return reply(await app.simulate({
-          updates,
-          ...(operationId !== undefined ? { operationId } : {}),
-          ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
-          ...(assumes !== undefined ? { assumes } : {}),
-        }));
-      }
-      const probe = await app.branch({ domain, follow: false, scratchpad: true });
-      try {
-        return reply(await probe.simulate({ updates, authorTimeMs, assumes }));
-      } finally {
-        await probe.close().catch(() => {});
-      }
+        const result = await branch.submit({
+          updates: scratchpadUpdates(updates),
+          authorTimeMs,
+          assumes,
+          ...(signal ? { signal } : {}),
+        });
+        if (processBase === undefined) return result;
+        const { states, ...receipt } = result;
+        if (!result.accepted) return receipt;
+        const topic = processTopicOf({ updates });
+        if (!topic) return result;
+        const procs = states?.[topic]?.procs ?? branch.topicState?.(topic)?.procs;
+        if (!procs) return result;
+        const rows = processRows(procs, previous(branch, processBase));
+        const token = crypto.randomUUID();
+        processBases.set(branch, { token, procs });
+        return { ...receipt, processRows: rows, processToken: token };
+      });
+    },
+    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
+      return withAbort(abortToken, async signal => {
+        // The process planner checks every outcome and any staged drive effects.
+        // Other processes and topic states can stay in the worker.
+        const reply = result => {
+          if (!selectProcess) return result;
+          const { topic, pid } = selectProcess;
+          const state = result.states?.[topic];
+          const proc = state?.procs?.[pid];
+          return { outcomes: result.outcomes, states: { [topic]: {
+            procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
+          } } };
+        };
+        if (mode === 'private') {
+          const branch = await get(domain);
+          const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes, ...(signal ? { signal } : {}) }));
+          if (processBase === undefined || !selectProcess?.topic) return result;
+          const { procs, ...effects } = result.states[selectProcess.topic];
+          return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs, previous(branch, processBase)) };
+        }
+        if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
+          return reply(await app.simulate({
+            updates,
+            ...(operationId !== undefined ? { operationId } : {}),
+            ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
+            ...(assumes !== undefined ? { assumes } : {}),
+            ...(signal ? { signal } : {}),
+          }));
+        }
+        const probe = await app.branch({ domain, follow: false, scratchpad: true });
+        try {
+          return reply(await probe.simulate({ updates, authorTimeMs, assumes, ...(signal ? { signal } : {}) }));
+        } finally {
+          await probe.close().catch(() => {});
+        }
+      });
     },
     /**
      * Evaluate one or more ephemeral provisional batches against either the live shared domain

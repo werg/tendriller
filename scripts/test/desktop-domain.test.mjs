@@ -1285,3 +1285,30 @@ test('window routes come from the process tree that created the child',async()=>
   assert.equal(wm.reduce(null,tx('bob','openWindow',open),ctx()).code,'wm:wrong_tree');
   assert.equal(wm.reduce(result.state,tx('bob','openWindow',open),ctx()).state.windows[open.id].procTopic,topic);
 });
+
+test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts worker branch via sandbox.abort', async () => {
+  let receivedSignal = null;
+  const branch = {
+    async submit({ signal }) {
+      receivedSignal = signal;
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true });
+      });
+    },
+  };
+  const { methods } = localSandboxExtensions({ app: { branch: async () => branch } });
+  const client = localProcessBranch({
+    extensions: {
+      call(name, args) {
+        // Real Worker postMessage uses structuredClone; passing an AbortSignal directly throws DataCloneError.
+        const cloned = structuredClone(args);
+        return methods[name](cloned[0]);
+      },
+    },
+  });
+  const stop = new AbortController();
+  const pending = client.submit({ updates: [{ topic: 'os/desktop', command: 'exec' }], signal: stop.signal });
+  setTimeout(() => stop.abort(), 5);
+  await assert.rejects(pending, error => error.name === 'AbortError');
+  assert.equal(receivedSignal?.aborted, true, 'worker branch signal is aborted via sandbox.abort');
+});
