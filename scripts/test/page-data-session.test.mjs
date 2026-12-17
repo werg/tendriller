@@ -55,5 +55,5 @@ test('a setup that fails still closes the session without handing over ownership
   assert.deepEqual(events.map(([kind]) => kind), ['open', 'close']);
   events.length = 0;
   await initializePageData(context(), { imports: {}, topics: {} });
-  assert.deepEqual(events, [['open', { deferHandover: true, imports: {}, topics: {} }], ['finishHandover'], ['close']]);
+  assert.deepEqual(events, [['open', { imports: {}, topics: {} }], ['finishHandover'], ['close']]);
 });

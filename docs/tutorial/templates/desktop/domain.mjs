@@ -384,10 +384,10 @@ const implementation = {
           const candidates = Object.values(cur.windows)
             .filter(w => !w.pinned && (!guest || w.owner === who))
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-          // On a public write-anonymous room, once 16 windows fill up from earlier visitors who left,
-          // allow a new guest with no windows to reclaim the oldest unpinned idle (no live process)
-          // window so the room never wedges permanently at wm:room_full.
-          const idleAny = guest && candidates.length === 0
+          // On a collaborative demo room (demoMode), once 16 windows fill up from earlier
+          // visitors who left, allow a new guest with no windows to reclaim the oldest unpinned
+          // idle (no live process) window so the demo room never wedges permanently at wm:room_full.
+          const idleAny = guest && cur.demoMode === true && candidates.length === 0
             ? Object.values(cur.windows).filter(w => !w.pinned && !isLiveWindow(w)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
             : [];
           const evict = candidates.find(w => !isLiveWindow(w)) ?? (guest ? idleAny[0] : candidates[0]);
