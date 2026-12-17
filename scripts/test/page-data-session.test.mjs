@@ -11,7 +11,12 @@ globalThis.__pageDataSessionEvents = events;
 const STUB = `export async function openNativePage(context, options) {
   const events = globalThis.__pageDataSessionEvents;
   events.push(['open', options]);
-  return { created: true, app: { genesis: { domains: [] }, session: { authority: null } }, close: async () => { events.push(['close']); } };
+  return {
+    created: true,
+    app: { genesis: { domains: [] }, session: { authority: null } },
+    finishHandover: async () => { events.push(['finishHandover']); },
+    close: async () => { events.push(['close']); },
+  };
 }`;
 registerHooks({
   resolve(specifier, context, next) {
@@ -40,15 +45,15 @@ test('a template\'s setup runs in the page data\'s one session, opened with its 
   const imports = { 'app/x': 'x' }, topics = { x: { module: 'app/x' } };
   const result = await initializePageData(context(), { imports, topics, open: { derive: 'submitters', prefetch: false, definition: { id: 'd' } },
     withOwner: async owner => { events.push(['setup', owner.created]); } });
-  assert.deepEqual(events, [['open', { derive: 'submitters', prefetch: false, definition: { id: 'd' }, imports, topics }], ['setup', true], ['close']]);
+  assert.deepEqual(events, [['open', { derive: 'submitters', prefetch: false, definition: { id: 'd' }, deferHandover: true, imports, topics }], ['setup', true], ['finishHandover'], ['close']]);
   assert.equal(result.dataInitialized, true);
 });
 
-test('a setup that fails still closes the session, and without one the session opens and closes as before', async () => {
+test('a setup that fails still closes the session without handing over ownership, and without one the session hands over before closing', async () => {
   events.length = 0;
   await assert.rejects(initializePageData(context(), { imports: {}, topics: {}, withOwner: async () => { throw new Error('setup failed'); } }), /setup failed/);
   assert.deepEqual(events.map(([kind]) => kind), ['open', 'close']);
   events.length = 0;
   await initializePageData(context(), { imports: {}, topics: {} });
-  assert.deepEqual(events, [['open', { imports: {}, topics: {} }], ['close']]);
+  assert.deepEqual(events, [['open', { deferHandover: true, imports: {}, topics: {} }], ['finishHandover'], ['close']]);
 });

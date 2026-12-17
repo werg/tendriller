@@ -537,7 +537,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs,
+  deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -899,12 +899,13 @@ export async function openLogPage({
         mark('log-page:background-failed', failure);
       }
     };
+    let handoverDeferred = Boolean(deferHandover);
     const keepInStep = async info => {
       if (info.agents) await step('agent-roles', () => syncAgentRoles(app, info.agents, info.hosted));
       if (info.owner) await step('owner-role', () => syncOwnerRole(app, info.owner));
       await step('home-link', () => linkHome(info));
       await step('home-follow', followHome);
-      if (info.owner) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
+      if (info.owner && !handoverDeferred) await step('owner-handover', () => giveAwayAgentCreation(app, info.owner));
       // Central access: admit the host's keyring the owner is offered (or remove a withdrawn one)
       await step('central-access', () => syncCentralAccess(app, info.centralAccess));
       await step('invite-keyrings', () => retireInviteKeyrings(app));
@@ -930,6 +931,15 @@ export async function openLogPage({
         await keepInStep(page);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
+    let handoverDone = null;
+    const finishHandover = async () => {
+      handoverDeferred = false;
+      return handoverDone ??= (async () => {
+        await background;
+        if (app.status.phase === 'closed' || !page.owner) return;
+        await step('owner-handover', () => giveAwayAgentCreation(app, page.owner));
+      })();
+    };
     // Ask the host again whom the page's roles belong to (after a claim, or a change of grants)
     const refreshRoles = async () => {
       await background;
@@ -939,11 +949,11 @@ export async function openLogPage({
       if (now.owner) await syncOwnerRole(app, now.owner);
       await linkHome(now).catch(() => null);
       await followHome().catch(() => null);
-      if (now.owner) await giveAwayAgentCreation(app, now.owner);
+      if (now.owner && !handoverDeferred) await giveAwayAgentCreation(app, now.owner);
       await syncCentralAccess(app, now.centralAccess).catch(() => null);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

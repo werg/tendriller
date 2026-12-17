@@ -55,7 +55,9 @@ export async function initializePageData(context, { imports, topics, browserFirs
   let dataInitialized = browserFirst && typeof (await traceSpan('init:log-probe', () =>
     context.host.request('/log/page', { signal: context.signal })))?.logId === 'string';
   if (!browserFirst || dataInitialized) {
-    const owner = await openNativePage(context, { ...open, imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
+    // Keep creator governance until init settings and template setup (`withOwner`) finish,
+    // instead of racing with background `giveAwayAgentCreation`.
+    const owner = await openNativePage(context, { ...open, deferHandover: true, imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
     try {
       created = owner.created;
       // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it
@@ -76,6 +78,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
         await saveInitialization();
         await withInitializedOwner(owner);
       }
+      await owner.finishHandover?.();
     } finally {
       await owner.close();
     }
