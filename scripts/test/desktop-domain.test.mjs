@@ -1364,6 +1364,18 @@ test('writeChunked stores large simulation snapshots in CAS (zero VFS chunk fact
   assert.deepEqual(storedPoint.content, { visibility: 'public', hash: 'a'.repeat(64) });
   const roundTripped = new Uint8Array(await (await readChunks(os, storedPoint, storedPoint.size, session)).arrayBuffer());
   assert.deepEqual(roundTripped, payload);
+  // Browser RPC session proxies omit `.genesis`: explicit visibility:'public' (and default on non-private pages) never throws CONTENT_KEY_MISSING.
+  let seenVis = null;
+  await writeChunked({
+    os,
+    session: {
+      content: { unpublished: 0, async put(_b, opts) { seenVis = opts.visibility; return { visibility: opts.visibility, hash: 'd'.repeat(64) }; } },
+      async submit() { return { materialized: async () => ({ outcome: 'accepted' }) }; },
+    },
+    operationId: 'sim.snap.proxy', file: 'sim-proxy', blob: new Blob([new Uint8Array([9])]), visibility: 'public',
+    wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'sim-proxy' } } },
+  });
+  assert.equal(seenVis, 'public');
   // Legacy points without .content still fall back to VFS chunks cleanly.
   const legacy = new Uint8Array(await (await readChunks(os, 'legacy', 4, session)).arrayBuffer());
   assert.deepEqual(legacy, new Uint8Array([1, 2, 3, 4]));
