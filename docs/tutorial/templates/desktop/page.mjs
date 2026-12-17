@@ -1071,6 +1071,8 @@ const boot = async () => {
     const jobPid = () => jobPidHere;
     const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid, procTopic }) : null;
     const jobRunning = pid => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
+    const reportedExited = new Set(jobPidHere && jobProc(jobPidHere) && !jobRunning(jobPidHere) ? [jobPidHere] : []);
+    const startedLocally = new Set();
     function closeJobView() {
       if (!job) return;
       const returnFocus = jobHost.contains(document.activeElement);
@@ -1138,16 +1140,40 @@ const boot = async () => {
         job.view.update();
         return;
       }
-      if (!job) return;
-      const proc = jobProc(job.pid);
-      const ended = job.pid;
-      closeJobView();
-      if (proc && !jobRunning(ended)) {
-        term.appendBlock({ text: proc.status === 'killed' ? `[${ended}] stopped` : `[${ended}] exited with status ${proc.exitCode ?? 0}`,
-          error: Boolean(proc.exitCode), meta: 'job' });
-        const built = pipNote(proc.argv, proc); // the wheels pip built from source, with their sha256
-        if (built) term.appendBlock({ text: built, meta: 'build' });
+      if (job) {
+        const proc = jobProc(job.pid);
+        const ended = job.pid;
+        closeJobView();
+        if (proc && !jobRunning(ended)) {
+          reportedExited.add(ended);
+          term.appendBlock({ text: proc.status === 'killed' ? `[${ended}] stopped` : `[${ended}] exited with status ${proc.exitCode ?? 0}`,
+            error: Boolean(proc.exitCode), meta: 'job' });
+          const built = pipNote(proc.argv, proc); // the wheels pip built from source, with their sha256
+          if (built) term.appendBlock({ text: built, meta: 'build' });
+        }
+        return;
       }
+      if (!pid || reportedExited.has(pid)) return;
+      const proc = jobProc(pid);
+      if (!proc || jobRunning(pid)) return;
+      reportedExited.add(pid);
+      // A foreground job that exited in its initial step (e.g. `python -c ...`) never mounted an xterm view:
+      // surface its stdout and non-zero exit status directly in the shell transcript on every peer.
+      const out = typeof proc.stdout === 'string' ? proc.stdout.replace(/\r?\n$/u, '') : '';
+      const cmdLabel = !startedLocally.has(pid) && Array.isArray(proc.argv) ? proc.argv.join(' ') : undefined;
+      if (out) {
+        term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, error: Boolean(proc.exitCode), meta: 'job' });
+      }
+      if (proc.exitCode || !out) {
+        term.appendBlock({
+          ...(!out && cmdLabel ? { command: cmdLabel } : {}),
+          text: proc.status === 'killed' ? `[${pid}] stopped` : `[${pid}] exited with status ${proc.exitCode ?? 0}`,
+          error: Boolean(proc.exitCode),
+          meta: 'job',
+        });
+      }
+      const built = pipNote(proc.argv, proc);
+      if (built) term.appendBlock({ text: built, meta: 'build' });
     }
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
@@ -1164,6 +1190,7 @@ const boot = async () => {
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
       const job = {topic:OS_TOPIC,procTopic:processTreeTopic(pid),pid,argv,cwd,tty};
       focusJobPid = pid;
+      startedLocally.add(pid);
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
         try { await submitLocalProcBatch(terminalJobUpdates(job), { signal }); }
@@ -1197,6 +1224,7 @@ const boot = async () => {
           signal,
         });
         if (result.status === 'started') {
+          startedLocally.add(result.pid);
           jobPidHere = result.pid;
           procTopic = result.procTopic;
         }
