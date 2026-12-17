@@ -12,6 +12,7 @@ import {
   createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
 import { giveAwayAgentCreation, openLogPage, syncOwnerRole, readPageBuilderPolicy, verifyPageBuilderStep } from '../../session/log-page.mjs';
+import { setGuestDeciders } from '../../session/log-grants.mjs';
 
 const BASE = 'https://page.test/';
 
@@ -33,7 +34,7 @@ const topics = { notes: { module: 'app/notes', initialState: [] } };
  * with the same notary key over an empty store (`forget`: the page record drops its log id and
  * names it as the log to restore, as a deleted host copy's tombstone does).
  */
-function pageHost({ owner = 'acct:owner' } = {}) {
+function pageHost({ owner = 'acct:owner', pageOwner = null } = {}) {
   const identity = createLogIdentity({ accountId: 'page-notary' });
   let service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
@@ -45,7 +46,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const method = url.pathname.slice('/_tendril/log/'.length);
     calls.push(method);
     if (method === 'page') {
-      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
+      return Response.json({ logId, ...(restoreLogId ? { restoreLogId } : {}), ...(logId === null && deletedLogId ? { deletedLogId } : {}), ...(pageOwner ? { owner: pageOwner } : {}), issuerPublicKeyHex: identity.publicKeyHex, anchorKeyHex: identity.publicKeyHex, finality: 'host', accountId: account,
         role: account === owner ? 'owner' : account ? 'guest' : null });
     }
     if (method === 'attest') {
@@ -355,4 +356,22 @@ test('the creating agent restores its retained log after handing ownership to a 
   assert.equal(host.logId, id);
   assert.deepEqual(notesOf(back.app), ['after handover']);
   assert.equal(back.app.isAdministrator(), false, 'restoring did not give ownership back');
+});
+
+test('deferHandover keeps creator governance across background housekeeping until finishHandover runs', async t => {
+  const agent = 'agent:maker';
+  const host = pageHost({ owner: agent, pageOwner: 'acct:owner' });
+  const opened = await openLogPage({
+    base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs(agent),
+    settlement: { slackMs: 3_000, intervalMs: 20 }, builtins: createBuiltinRuntime(), syncIntervalMs: 0,
+    deferHandover: true,
+  });
+  t.after(() => opened.app.close());
+  await opened.background;
+  // Background granted acct:owner the owner role, but deferred revoking the creating agent's own governance.
+  assert.equal(opened.app.isAdministrator(), true, 'creating agent retains govern while handover is deferred');
+  await setGuestDeciders(opened.app, 'anyone');
+  await opened.finishHandover();
+  assert.equal(opened.app.isAdministrator(), false, 'finishHandover relinquishes creator owner role');
+  assert.equal(opened.app.can('administrator'), true, 'creating agent keeps admin role after handover');
 });
