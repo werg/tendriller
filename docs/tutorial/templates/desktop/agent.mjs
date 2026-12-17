@@ -97,6 +97,7 @@ export const openPage = async context => {
       // Pre-boot (and reconcile permissions on) the shared CPython Notebook and REPL templates
       // using the room's actual guest policy so every visitor gets instant O(1) CoW forks.
       .then(async () => {
+        await owner.app.sync?.().catch(() => {});
         const tplPerms = roomTemplatePermissions(guestsOf(owner.app));
         const [{ ensureWarmNotebookKernel }, { processTreeTopic }] = await Promise.all([
           importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname }),

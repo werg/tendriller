@@ -420,3 +420,13 @@ test('app-manifest unifies simulations, document/puzzle apps, and interactive pr
   assert.equal(pi.frameLayout, 'transcript');
   assert.equal(pi.predictMinCol, 4);
 });
+
+test('guestsOf recognizes page-wide write-anonymous (@anyone target:page) grants for template permissions', async () => {
+  const { guestsOf } = await import('../../docs/tutorial/shared/helpers/local-sandbox.mjs');
+  const { roomTemplatePermissions } = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
+  const openApp = { grants: () => [{ subject: '@anyone', role: 'writer', target: 'page' }] };
+  assert.deepEqual(guestsOf(openApp), { who: 'anyone', topics: null });
+  assert.deepEqual(roomTemplatePermissions(guestsOf(openApp)), {
+    compute: 'anyone', deliver: 'admins', signal: 'admins', fork: 'anyone',
+  });
+});
