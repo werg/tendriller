@@ -99,7 +99,7 @@ test('a grant the owner just saved does not hold the update as an unsent draft',
   await mountUtility(page); await openAgentGrants(page);
   // A real click is a trusted edit; once the host accepts it, the saved value becomes the default again.
   await page.getByRole('checkbox', { name: '@reviewer', exact: true }).check();
-  await expect(page.getByText('@reviewer can now maintain this page.', { exact: true })).toBeVisible();
+  await expect(page.getByText('@reviewer can now maintain, publish & chat on this page.', { exact: true })).toBeVisible();
   expect(await grantBoxes(page)).toEqual([['@builder', true, true], ['@reviewer', true, true]]);
   await notice(2);
   await expect.poll(() => reloads(page)).toBe(1);
