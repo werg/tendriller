@@ -1847,7 +1847,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     <h2>A P2P shared UNIX runtime on Wasm.</h2>
                     <p class="tour-lead">An eventually consistent, peer-to-peer UNIX runtime running directly on WebAssembly—no central server. Everyone on this page shares the same live machine: its POSIX terminals, files and apps. Each browser executes programs locally, merges signed history as a CRDT, and can rewind or fork any running process. <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="launch-demo" class="btn-hero-primary">Fork a running program</button>
+                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome>Enter desktop</button>
+                      <button type="button" id="launch-demo" class="btn-hero-sec">Fork a running program</button>
                       <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec" title="Open Pi, the coding agent running inside this shared Wasm sandbox">Ask Pi</button>
                       <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec">Pair your coding agent</button>
                     </div>
