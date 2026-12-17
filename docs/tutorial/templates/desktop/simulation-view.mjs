@@ -926,10 +926,12 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (step.rolledBack) root.dataset.rollback = step.rolledBack;
         // Send this seat's unacknowledged inputs (at most ~18 fps) whenever a peer, spectator
         // ('watch' signal), or presence viewer is in this window — never flood the relay while solo.
-        const hasRemoteViewer = peers.length > 0 || (performance.now() - lastSpectatorAt < 25_000) || (group?.viewers?.()?.length ?? 0) > 0;
+        const hasSpectatorPing = performance.now() - lastSpectatorAt < 25_000;
+        const hasRemoteViewer = peers.length > 0 || hasSpectatorPing || (group?.viewers?.()?.length ?? 0) > 0;
         if (seat >= 0 && group && hasRemoteViewer && !document.hidden && step.tick - sent >= Math.ceil(profile.hz / 18)) {
           sent = step.tick;
-          void group.signals.send('sim', link.packet(step.tick, step.sealed), { bypassAloneGate: true }).catch(() => {});
+          const presenceEmpty = (group?.viewers?.()?.length ?? 0) === 0;
+          void group.signals.send('sim', link.packet(step.tick, step.sealed), presenceEmpty ? { force: true, bypassAloneGate: true } : { bypassAloneGate: true }).catch(() => {});
         }
         if (seat >= 0) {
           committed = Math.max(committed, current.sim.sealed);
