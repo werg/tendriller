@@ -360,3 +360,43 @@ test('each per-fact badge guard mutation is caught by its designated assertion',
     assert.ok(failing(mutant.factCounts).includes(designated), `"${designated}" catches: ${to}`);
   }
 });
+
+test('demand view updates leases when its target changes dynamically (e.g. terminal launching a shared job)', () => {
+  const events = [];
+  const session = {
+    demand: {
+      observe(target) {
+        events.push(`observe:${target.topic}`);
+        let acting = false;
+        return {
+          get acting() { return acting; },
+          act() { acting = true; events.push(`act:${target.topic}`); },
+          observe() { acting = false; events.push(`unact:${target.topic}`); },
+          release() { events.push(`release:${target.topic}`); },
+        };
+      },
+    },
+  };
+  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
+  const v = demand.view('term-1', { target: null, pid: null });
+  v.set({ visible: true, interacting: true });
+  assert.deepEqual(events, []);
+
+  // Launching a Python job attaches proc-tree/python-1 to the visible terminal view.
+  v.update({ pid: 'python-1', target: { topic: 'proc-tree/python-1' } });
+  assert.deepEqual(v.target, { topic: 'proc-tree/python-1' });
+  assert.deepEqual(events, ['observe:proc-tree/python-1', 'act:proc-tree/python-1']);
+
+  // Switching to a second job releases the first lease and observes the second.
+  demand.view('term-1', { pid: 'nano-2', target: { topic: 'proc-tree/nano-2' } });
+  assert.deepEqual(events, [
+    'observe:proc-tree/python-1', 'act:proc-tree/python-1',
+    'release:proc-tree/python-1',
+    'observe:proc-tree/nano-2', 'act:proc-tree/nano-2',
+  ]);
+
+  // Exiting back to the shell releases the lease.
+  v.update({ pid: null, target: null });
+  assert.equal(v.target, null);
+  assert.deepEqual(events.at(-1), 'release:proc-tree/nano-2');
+});

@@ -476,10 +476,10 @@ async function readWindowScreenText(peer, winId) {
   }, winId);
 }
 
-async function waitForWindowText(peer, winId, pattern, { timeout = 30_000, fromOffset = 0, requirePromptAfter = false } = {}) {
+async function waitForWindowText(peer, winId, pattern, { timeout = 30_000, fromOffset = 0, beforeText = '', afterNeedle = '', requirePromptAfter = false } = {}) {
   const win = peer.page.locator(`.wm-window[data-win-id="${winId}"]`);
   await win.waitFor({ state: 'attached', timeout });
-  await peer.page.waitForFunction(({ id, source, flags, offset, needPrompt }) => {
+  await peer.page.waitForFunction(({ id, source, flags, offset, prevText, needle, needPrompt }) => {
     const el = document.querySelector(`.wm-window[data-win-id="${id}"]`);
     if (!el) return false;
     const re = new RegExp(source, flags);
@@ -490,13 +490,22 @@ async function waitForWindowText(peer, winId, pattern, { timeout = 30_000, fromO
     });
     const sourceNodes = panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')];
     const full = sourceNodes.map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' ')).join('\n').trimEnd();
-    const slice = offset > 0 && offset <= full.length ? full.slice(offset) : full;
+    let slice = full;
+    if (needle) {
+      const at = full.lastIndexOf(needle);
+      if (at >= 0) slice = full.slice(at + needle.length);
+      else if (prevText && full === prevText) return false;
+    } else if (offset > 0 && offset < full.length) {
+      slice = full.slice(offset);
+    } else if (offset > 0 && prevText && full === prevText) {
+      return false;
+    }
     const match = re.exec(slice);
     if (!match) return false;
     if (!needPrompt) return true;
     const afterMatch = slice.slice(match.index + match[0].length).trimEnd();
     return /(?:shared|local):\/[^\n]*\$$/u.test(afterMatch) || /\$$/u.test(afterMatch);
-  }, { id: winId, source: pattern.source, flags: pattern.flags, offset: fromOffset, needPrompt: requirePromptAfter }, { timeout });
+  }, { id: winId, source: pattern.source, flags: pattern.flags, offset: fromOffset, prevText: beforeText, needle: afterNeedle, needPrompt: requirePromptAfter }, { timeout });
 }
 
 async function measureAction(actor, observers, fn, { budgetMs = targetMs } = {}) {
@@ -523,16 +532,18 @@ async function runTerminalLine(actor, observers, winId, line, expectRegex, { tim
   const win = actor.page.locator(`.wm-window[data-win-id="${winId}"]`);
   await win.locator('.xterm:visible').last().click();
   await actor.page.keyboard.type(line);
-  const actorOffset = checkFromEnd ? (await readWindowScreenText(actor, winId)).length : 0;
-  const obsOffsets = checkFromEnd ? await Promise.all(observers.map(o => readWindowScreenText(o, winId).then(t => t.length))) : observers.map(() => 0);
+  const actorBefore = checkFromEnd ? await readWindowScreenText(actor, winId) : '';
+  const obsBefore = checkFromEnd ? await Promise.all(observers.map(o => readWindowScreenText(o, winId))) : observers.map(() => '');
+  // Prefix with `$ ` for shell commands so short commands like `ls` never match substrings in output (`tools`, `sales.csv`).
+  const needle = checkFromEnd ? (requirePromptAfter ? `$ ${line.slice(0, 24)}` : (line.length >= 6 ? line.slice(0, 24) : '')) : '';
   return measureAction(actor, observers, async t0 => {
     await actor.page.keyboard.press('Enter');
-    await waitForWindowText(actor, winId, expectRegex, { timeout, fromOffset: actorOffset, requirePromptAfter });
+    await waitForWindowText(actor, winId, expectRegex, { timeout, fromOffset: actorBefore.length, beforeText: actorBefore, afterNeedle: needle, requirePromptAfter });
     const actorMs = Math.round(performance.now() - t0);
     const peerMs = {};
     if (waitPeers) {
       await Promise.all(observers.map(async (obs, idx) => {
-        await waitForWindowText(obs, winId, expectRegex, { timeout, fromOffset: obsOffsets[idx], requirePromptAfter: false });
+        await waitForWindowText(obs, winId, expectRegex, { timeout, fromOffset: obsBefore[idx].length, beforeText: obsBefore[idx], afterNeedle: needle, requirePromptAfter: false });
         peerMs[obs.label] = Math.round(performance.now() - t0);
       }));
     }
@@ -701,7 +712,7 @@ try {
         peerA, observers, termId, 'sum(range(1000))', /499500/u,
       ));
       await runStage('termapp.python_exit', () => runTerminalLine(
-        peerA, observers, termId, '.exit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
+        peerA, observers, termId, 'exit()', /Back in the shell|exited with status|shared:\/mnt/u, { checkFromEnd: false },
       ));
     }
 
