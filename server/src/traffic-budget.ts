@@ -70,8 +70,8 @@ export function assetLaneOf(host: object): ControlLane {
 /** A request's claim on a lane, by the principal that sends it. */
 export interface ControlClaim { lane: ControlLane; principal: string; now?: number }
 
-const limited = (code: string, message: string, retryAfterSeconds = TRAFFIC_RETRY_AFTER_SECONDS) =>
-  new HttpError(429, code, message, undefined, { 'Retry-After': String(retryAfterSeconds) });
+const limited = (code: string, message: string, retryAfterSeconds = TRAFFIC_RETRY_AFTER_SECONDS, extra?: Record<string, unknown>) =>
+  new HttpError(429, code, message, { retryAfterMs: retryAfterSeconds * 1000, ...(extra ?? {}) }, { 'Retry-After': String(retryAfterSeconds) });
 
 /**
  * Approximate regional request budgets; no Durable Object storage reads or writes. A request
@@ -85,15 +85,15 @@ export async function admitPageTraffic(
   chargedAccount: string | null,
   control?: ControlClaim,
 ): Promise<void> {
-  const refused = (code: string, message: string) => {
-    if (!control) throw limited(code, message);
+  const refused = (code: string, message: string, scope: 'page' | 'account') => {
+    if (!control) throw limited(code, message, TRAFFIC_RETRY_AFTER_SECONDS, { scope, metric: `${scope}_requests` });
     const wait = control.lane.take(control.principal, control.now);
-    if (wait > 0) throw limited(code, message, Math.max(1, Math.ceil(wait / 1000)));
+    if (wait > 0) throw limited(code, message, Math.max(1, Math.ceil(wait / 1000)), { scope, metric: `${scope}_requests` });
   };
   if (!(await env.PAGE_RATE.limit({ key: pageId })).success)
-    return refused('page_rate_limited', 'This page is receiving too many requests. Try again shortly.');
+    return refused('page_rate_limited', 'This page is receiving too many requests. Try again shortly.', 'page');
   if (chargedAccount && !(await env.ACCOUNT_RATE.limit({ key: chargedAccount })).success)
-    return refused('account_rate_limited', 'This account is receiving too many page requests. Try again shortly.');
+    return refused('account_rate_limited', 'This account is receiving too many page requests. Try again shortly.', 'account');
 }
 
 /**
@@ -173,7 +173,7 @@ export function admitReads(budget: ReadBudget, principal: string, now?: number):
   const wait = budget.wait(principal, now);
   if (wait > 0) throw limited('read_budget_exhausted',
     'This client has read too much page storage recently. Slow down and retry after the indicated delay.',
-    Math.max(1, Math.ceil(wait / 1000)));
+    Math.max(1, Math.ceil(wait / 1000)), { scope: 'principal', metric: 'storage_rows_read' });
 }
 
 /** A short, non-reversible key for a credential-bearing header (never kept verbatim). */
@@ -192,5 +192,6 @@ export function writeBudgetOf(host: object): ReadBudget {
 
 export function admitWrites(budget: ReadBudget, principal: string, now?: number): void {
   const wait = budget.wait(principal, now);
-  if (wait > 0) throw limited('write_budget_exhausted', 'Too many storage writes. Try again shortly.', Math.max(1, Math.ceil(wait / 1000)));
+  if (wait > 0) throw limited('write_budget_exhausted', 'Too many storage writes. Try again shortly.',
+    Math.max(1, Math.ceil(wait / 1000)), { scope: 'principal', metric: 'storage_rows_written' });
 }

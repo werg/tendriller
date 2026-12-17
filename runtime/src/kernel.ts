@@ -1,4 +1,5 @@
 import { scheduleParanoiaNotice } from "./paranoia-notice";
+import { installLimitNotice } from "./limit-notice";
 import { validateDocumentContext, resolveDocumentUrl, guardLiveHistoryNavigation } from "./document";
 import { readPerf, runtimeMark } from "./perf";
 import { renderQrSvg } from "./qr";
@@ -87,6 +88,8 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
   const core = createCore(cfg, options.application);
   // A viewer who prefers paranoid pages is told when this one is not (paranoia-notice.ts; the hosted entry only).
   if (options.paranoiaNotice === true) scheduleParanoiaNotice(cfg);
+  // Platform-wide limit & proactive 80%/95% quota banner across tabs and Workers (limit-notice.ts).
+  const limitNotice = installLimitNotice(cfg);
   // A sign-in navigation reached the host and came back signed in: drop its marker. It is
   // also how a person opens this page again after its data was removed from this device
   // (the removal page's link), so the removal marker goes too, before the device boots.
@@ -217,6 +220,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     if (!event.persisted) {
       errorReporter.dispose();
       slotManager.close();
+      limitNotice.dispose();
     }
   });
   window.addEventListener("pageshow", event => {

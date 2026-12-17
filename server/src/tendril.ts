@@ -1,6 +1,6 @@
 import { teamReleaseRequest, renewReleases } from './team-releases';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
-import { DO_USAGE_HEADER, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
+import { DO_USAGE_HEADER, EPHEMERAL_WS_BILLING_RATIO, USAGE_TO_CALLER, recordDoUsage, type ChargedUsage } from './do-quotas';
 import { releaseAnonymousCreation } from './creation-gate';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
@@ -179,21 +179,35 @@ export class Tendril extends DurableObject<Env> {
   // excludes rows already charged by another completed event and excludes cold-start work.
   private billedReads = 0;
   private billedWrites = 0;
+  private ephemeralWsFrames = 0;
   /** `handBack`: the internal caller charges this request's usage (returned) with its others, in its own row write. */
-  private meterEvent(principal: string | null, handBack = false) {
+  private meterEvent(principal: string | null, handBack = false, ephemeralWs = false) {
     const beforeRead = this.db.rowsRead, beforeWritten = this.db.rowsWritten;
     const owner = this.db.get<string | null>('owner_account', null);
     return () => {
       const rowsRead = this.db.rowsRead - beforeRead, rowsWritten = this.db.rowsWritten - beforeWritten;
+      const deltaRead = this.db.rowsRead - this.billedReads;
+      const deltaWritten = this.db.rowsWritten - this.billedWrites;
       if (principal) {
-        readBudgetOf(this).charge(principal, Math.min(rowsRead, this.db.rowsRead - this.billedReads));
-        writeBudgetOf(this).charge(principal, Math.min(rowsWritten, this.db.rowsWritten - this.billedWrites));
+        readBudgetOf(this).charge(principal, Math.min(rowsRead, deltaRead));
+        writeBudgetOf(this).charge(principal, Math.min(rowsWritten, deltaWritten));
+      }
+      let requests = 1;
+      if (ephemeralWs && deltaRead === 0 && deltaWritten === 0) {
+        this.ephemeralWsFrames += 1;
+        if (this.ephemeralWsFrames >= EPHEMERAL_WS_BILLING_RATIO) {
+          this.ephemeralWsFrames -= EPHEMERAL_WS_BILLING_RATIO;
+        } else {
+          requests = 0;
+        }
       }
       const charged: ChargedUsage = {
         owner: owner ?? this.db.get<string | null>('owner_account', null),
-        requests: 1, rowsRead: this.db.rowsRead - this.billedReads, rowsWritten: this.db.rowsWritten - this.billedWrites,
+        requests, rowsRead: deltaRead, rowsWritten: deltaWritten,
       };
-      if (!handBack) recordDoUsage(this, charged.owner, charged);
+      if (!handBack && (charged.requests > 0 || charged.rowsRead > 0 || charged.rowsWritten > 0)) {
+        recordDoUsage(this, charged.owner, charged);
+      }
       this.billedReads = this.db.rowsRead; this.billedWrites = this.db.rowsWritten;
       return { rowsRead, rowsWritten, charged };
     };
@@ -555,7 +569,7 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const principal = socketPrincipal(ws), finish = this.meterEvent(principal);
+    const principal = socketPrincipal(ws), finish = this.meterEvent(principal, false, true);
     try {
       try { admitReads(readBudgetOf(this), principal); admitWrites(writeBudgetOf(this), principal); }
       catch { ws.close(1013, 'Storage budget reached; reconnect shortly'); return; }

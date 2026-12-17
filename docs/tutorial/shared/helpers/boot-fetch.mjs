@@ -12,6 +12,42 @@
  */
 
 const TRANSIENT_STATUS = status => status === 408 || status === 429 || status >= 500;
+const HARD_LIMIT_CODES = new Set([
+  'do_daily_quota_exceeded',
+  'storage_quota_exceeded',
+  'page_limit_exceeded',
+  'account_quota_exceeded',
+  'plan_limit_exceeded',
+]);
+const QUOTA_WARNING_HEADER = 'X-Tendril-Quota-Warning';
+
+function emitPlatformEvent(type, detail) {
+  if (!detail) return;
+  try {
+    if (typeof globalThis.dispatchEvent === 'function' && typeof globalThis.CustomEvent === 'function') {
+      globalThis.dispatchEvent(new CustomEvent(type, { detail }));
+    }
+  } catch { /* Non-DOM realm. */ }
+  try {
+    if (typeof globalThis.BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel('tendril:limits');
+      ch.postMessage({ type, detail });
+      ch.close();
+    }
+  } catch { /* BroadcastChannel unavailable. */ }
+}
+
+function parseWarningHeader(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const p = {};
+  for (const seg of raw.split(';')) {
+    const eq = seg.indexOf('=');
+    if (eq > 0) p[seg.slice(0, eq).trim()] = seg.slice(eq + 1).trim();
+  }
+  const level = Number(p.level), used = Number(p.used), limit = Number(p.limit), pct = Number(p.pct);
+  if (!Number.isFinite(level) || !p.metric || !Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) return null;
+  return { level, scope: p.scope || 'account', metric: p.metric, used, limit, pct: Number.isFinite(pct) ? pct : Math.round((used / limit) * 100), resetsAt: p.resetsAt || null, actionUrl: p.actionUrl || '/_tendril/manage' };
+}
 
 /** Jittered exponential backoff: 1 s doubling to 30 s. */
 export function bootRetryDelay(attempt, random = Math.random) {
@@ -22,8 +58,14 @@ export function bootRetryDelay(attempt, random = Math.random) {
 /** Whether a boot download failure may succeed by itself later. */
 export const transientBootError = error => error?.transient === true;
 
-const failure = (message, { code, status, transient, cause }) =>
-  Object.assign(Error(message), { code, transient, ...(status === undefined ? {} : { status }), ...(cause === undefined ? {} : { cause }) });
+const failure = (message, { code, status, transient, cause, limit, retryAfterMs }) =>
+  Object.assign(Error(message), {
+    code, transient,
+    ...(status === undefined ? {} : { status }),
+    ...(cause === undefined ? {} : { cause }),
+    ...(limit === undefined ? {} : { limit }),
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+  });
 
 /**
  * One attempt: the response when it is ok, else a classified error (`transient`, `status`,
@@ -37,13 +79,31 @@ export async function fetchBootResponse(url, init = {}, { fetch: fetchImpl = glo
     if (init.signal?.aborted) throw error;
     throw failure(`${url} could not be reached: ${error?.message ?? error}`, { code: 'host_unreachable', transient: true, cause: error });
   }
+  const warnRaw = response.headers?.get?.(QUOTA_WARNING_HEADER);
+  if (warnRaw) {
+    const warning = parseWarningHeader(warnRaw);
+    if (warning) emitPlatformEvent('tendril:quota-warning', warning);
+  }
   if (response.ok) return response;
   if (response.status === 404) throw failure(`${url} is missing (404)`, { code: 'boot_resource_missing', status: 404, transient: false });
-  if (response.status === 429) {
+  if (response.status === 429 || response.status === 402) {
     const body = await response.clone().json().catch(() => null);
-    const code = body?.error?.code ?? body?.code ?? null;
-    if (code === 'do_daily_quota_exceeded') {
-      throw failure(body?.error?.message ?? body?.message ?? 'Daily page service quota reached.', { code, status: 429, transient: false });
+    const nested = body?.error && typeof body.error === 'object' ? body.error : null;
+    const code = nested?.code ?? body?.code ?? (response.status === 402 ? 'plan_limit_exceeded' : null);
+    if (code && (HARD_LIMIT_CODES.has(code) || response.status === 402)) {
+      const retryAfter = Number(response.headers?.get?.('Retry-After'));
+      const retryAfterMs = Number.isFinite(Number(nested?.retryAfterMs)) ? Number(nested.retryAfterMs)
+        : (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null);
+      const message = nested?.message ?? body?.message ?? 'Daily page service quota reached.';
+      const limit = {
+        code, message, kind: 'hard-quota', transient: false,
+        scope: nested?.scope ?? 'account', metric: nested?.metric ?? null,
+        used: Number.isFinite(Number(nested?.used)) ? Number(nested.used) : null,
+        limit: Number.isFinite(Number(nested?.limit)) ? Number(nested.limit) : null,
+        resetsAt: nested?.resetsAt ?? null, retryAfterMs, actionUrl: nested?.actionUrl ?? '/_tendril/manage',
+      };
+      emitPlatformEvent('tendril:limit', limit);
+      throw failure(message, { code, status: response.status, transient: false, limit, ...(retryAfterMs ? { retryAfterMs } : {}) });
     }
   }
   const transient = TRANSIENT_STATUS(response.status);

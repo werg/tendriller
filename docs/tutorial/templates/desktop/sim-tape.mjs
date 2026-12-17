@@ -4,7 +4,7 @@
 // (simulation-view.mjs); a recording (sim-recording.mjs) copies a match through them, `recordMatch`.
 import { foldSegments, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
 import { decodePoint, fingerprint } from './app-saves.mjs';
-import { readChunks } from './shared-points.mjs';
+import { putContentBlob, readChunks } from './shared-points.mjs';
 import { captureRecording } from './sim-recording.mjs';
 
 const { tapeText } = simulationLedger({}, null);
@@ -12,12 +12,12 @@ const { tapeText } = simulationLedger({}, null);
 const CHUNK = 28 * 1024;
 const chunkPath = (file, i) => '/shared/.gui-' + file + '-' + i;
 
-/** Readers over `os` (the Desktop's OS bridge) for matches with segment length `S`. */
-export function simTape(os, S) {
+/** Readers over `os` (and optional `session` for CAS-backed points) for matches with segment length `S`. */
+export function simTape(os, S, session = null) {
   const tapes = new Map();
   async function readTape(record) {
     if (!tapes.has(record.file)) tapes.set(record.file, (async () => {
-      const bytes = new Uint8Array(await (await readChunks(os, record.file, record.size)).arrayBuffer());
+      const bytes = new Uint8Array(await (await readChunks(os, record, record.size, session)).arrayBuffer());
       if ((await fingerprint(bytes)) !== record.digest) throw Error('A tape file does not match its digest');
       const [kind, from, segments] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (kind !== 'chronolog-sim-tape/v1' || from !== record.from || segments.length !== record.to - record.from)
@@ -39,7 +39,7 @@ export function simTape(os, S) {
     out.push(...foldSegments(sim));
     return out.filter(([k]) => k >= from && k * S < until);
   }
-  const snapshotBytes = async snap => decodePoint(await readChunks(os, snap.file, snap.size), snap);
+  const snapshotBytes = async snap => decodePoint(await readChunks(os, snap, snap.size, session), snap);
   /**
    * Where a complete copy of the match starts: its own start, or the snapshot it was taken over
    * from (the ledger keeps every tape record, and a fork keeps its source's parts).
@@ -69,26 +69,34 @@ export function sealedFinals(sim) {
  * can start at up to its newest sealed tick (or the tick where its replicas disagree). Reads its
  * tape files; the start snapshot stays on the drive and is referenced.
  */
-export async function recordMatch({ os, app, profile, win, people = [], savedBy, savedAtMs }) {
+export async function recordMatch({ os, session = null, app, profile, win, people = [], savedBy, savedAtMs }) {
   const S = profile.segment, sim = win.sim;
-  const tape = simTape(os, S);
+  const tape = simTape(os, S, session);
   const base = tape.earliestBase(sim);
   const until = Math.min(sim.sealed * S, sim.split ?? Infinity);
   if (until <= base.tick) throw Error('Nothing sealed to record yet: play a little longer.');
   const segments = await tape.segmentsFrom(sim, base.from, until);
-  const point = base.snap ? { file: base.snap.file, size: base.snap.size, length: base.snap.length, digest: base.snap.digest, gzip: base.snap.gzip } : null;
+  const point = base.snap ? {
+    file: base.snap.file, size: base.snap.size, length: base.snap.length, digest: base.snap.digest, gzip: base.snap.gzip,
+    ...(base.snap.content !== undefined && { content: base.snap.content }),
+  } : null;
   return captureRecording({ app, profile, windowId: win.id, base: { tick: base.tick, digest: base.snap?.state ?? null, point },
     segments, until, finals: sealedFinals(sim), people, savedBy, savedAtMs });
 }
 
 /**
- * Stage sealed segments `segments` (from segment `from`, one per segment) as a tape file on the
- * shared drive: `{ from, to, file, size, digest }`, the ledger's tape record.
+ * Stage sealed segments `segments` (from segment `from`, one per segment) in Chronolog CAS when
+ * `session.content.put` is available, falling back to legacy VFS chunks otherwise.
  */
-export async function stageTape(os, from, segments) {
+export async function stageTape(os, from, segments, session = null) {
   const text = tapeText(from, segments);
   const bytes = new TextEncoder().encode(text);
   const file = 'rec-' + crypto.randomUUID();
+  if (typeof session?.content?.put === 'function') {
+    const content = await putContentBlob(session, bytes);
+    if (session.content.unpublished > 0 && typeof session.sync === 'function') void session.sync().catch(() => {});
+    return { from, to: from + segments.length, file, size: bytes.length, digest: await fingerprint(bytes), content };
+  }
   const entries = [];
   for (let i = 0; i * CHUNK < bytes.length; i++) entries.push({ path: chunkPath(file, i), bytes: bytes.slice(i * CHUNK, (i + 1) * CHUNK), expectedVersion: 0 });
   await os.writeFiles(entries);
@@ -100,7 +108,7 @@ export async function stageTape(os, from, segments) {
  * window manager's `recording` input (simulationLedger adopt): its start snapshot, and its inputs up
  * to `tick` staged as a tape file.
  */
-export async function adoptRecording({ os, profile, recording, tick }) {
+export async function adoptRecording({ os, session = null, profile, recording, tick }) {
   const S = profile.segment;
   if (!Number.isSafeInteger(tick) || tick % S || tick <= recording.base.tick || tick > recording.until) {
     throw Error('Play a little further first: a match is taken over at the end of a sealed stretch.');
@@ -108,7 +116,7 @@ export async function adoptRecording({ os, profile, recording, tick }) {
   const from = recording.base.tick / S, to = tick / S;
   const byK = new Map(recording.segments);
   const segments = Array.from({ length: to - from }, (_, i) => byK.get(from + i) ?? Array(profile.seats).fill(null));
-  const part = await stageTape(os, from, segments);
+  const part = await stageTape(os, from, segments, session);
   const snap = recording.base.point ? { tick: recording.base.tick, state: recording.base.digest, ...recording.base.point } : null;
   return { snap, from, to, parts: [part] };
 }

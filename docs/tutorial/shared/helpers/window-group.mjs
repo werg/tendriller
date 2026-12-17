@@ -16,6 +16,19 @@ export function windowGroupTopic(id) {
   return `window/${clean}`;
 }
 
+/** Default minimum interval (ms) per signal lane when falling back over the WebSocket relay (10 Hz). */
+export const DEFAULT_RELAY_MIN_INTERVAL_MS = 100;
+
+function isRelayOnly(session) {
+  if (typeof session?.peers?.list === 'function') {
+    try {
+      const links = session.peers.list();
+      if (Array.isArray(links)) return links.every(link => typeof link?.peer !== 'string');
+    } catch { /* fall through */ }
+  }
+  return typeof session?.status?.connectedPeers === 'number' && session.status.connectedPeers === 0;
+}
+
 function wrapTopicGroup(session, options) {
   let group;
   try {
@@ -26,15 +39,45 @@ function wrapTopicGroup(session, options) {
     }
     throw error;
   }
+  const viewers = () => (session.presence?.available === true ? presenceViewers(session.presence.entries(), group.signalTopic) : []);
+  const gateWhenAlone = options.gateWhenAlone !== false;
+  const relayMinIntervalMs = Number.isFinite(options.relayMinIntervalMs)
+    ? Math.max(0, options.relayMinIntervalMs)
+    : DEFAULT_RELAY_MIN_INTERVAL_MS;
+  const now = typeof options.now === 'function' ? options.now : () => Date.now();
+  const lastRelaySend = new Map();
+
+  const rawSignals = group.signals;
+  const signals = rawSignals && typeof rawSignals.send === 'function'
+    ? Object.freeze({
+      ...rawSignals,
+      send(lane, payload, sendOptions) {
+        if (!group.isOpen) return Promise.resolve(0);
+        // Never send disposable signals onto the relay when presence confirms nobody else has this group open.
+        if (gateWhenAlone && !sendOptions?.force && session.presence?.available === true && viewers().length === 0) {
+          return Promise.resolve(0);
+        }
+        // Cap high-frequency frames per lane when falling back over the WebSocket relay; direct WebRTC stays uncapped.
+        if (relayMinIntervalMs > 0 && !sendOptions?.force && isRelayOnly(session)) {
+          const t = now();
+          const prev = lastRelaySend.get(lane) ?? -Infinity;
+          if (t - prev < relayMinIntervalMs) return Promise.resolve(0);
+          lastRelaySend.set(lane, t);
+        }
+        return rawSignals.send(lane, payload, sendOptions);
+      },
+    })
+    : rawSignals;
+
   return Object.freeze({
     topic: group.topic,
-    signals: group.signals,
+    signals,
     open: group.open,
     hide: group.hide,
     close: group.close,
     get isOpen() { return group.isOpen; },
     /** The other devices that have this window/process open (formatted via presenceViewers). */
-    viewers: () => (session.presence?.available === true ? presenceViewers(session.presence.entries(), group.signalTopic) : []),
+    viewers,
   });
 }
 

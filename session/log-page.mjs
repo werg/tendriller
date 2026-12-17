@@ -18,6 +18,7 @@ import {
   supersededStandardModule as knownSuperseded,
 } from '@chronolog/peer-session/log-service';
 import { domainLabel } from '@chronolog/peer-session';
+import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
 import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
@@ -100,19 +101,27 @@ const awaitingRestore = logId => Object.assign(
   { code: 'PAGE_LOG_AWAITING_RESTORE', logId });
 
 async function readJson(response) {
+  const warningHeader = response.headers?.get?.(QUOTA_WARNING_HEADER);
+  if (warningHeader) {
+    const warning = parseQuotaWarning(warningHeader);
+    if (warning) reportQuotaWarning(warning);
+  }
   const text = await response.text();
   let body;
   try { body = JSON.parse(text); } catch { body = null; }
   if (!response.ok) {
     const nested = body?.error && typeof body.error === 'object' ? body.error : null;
-    const code = nested?.code ?? body?.code ?? (response.status >= 500 ? 'host_unavailable' : `http_${response.status}`);
-    const message = nested?.message ?? body?.message ?? (typeof body?.error === 'string' ? body.error : null) ?? `The page host answered ${response.status}`;
+    const classified = classifyLimitError(body, { status: response.status, headers: response.headers });
+    const code = classified?.code ?? nested?.code ?? body?.code ?? (response.status >= 500 ? 'host_unavailable' : `http_${response.status}`);
+    const message = classified?.message ?? nested?.message ?? body?.message ?? (typeof body?.error === 'string' ? body.error : null) ?? `The page host answered ${response.status}`;
     const retryAfter = Number(response.headers?.get?.('Retry-After'));
+    const retryAfterMs = classified?.retryAfterMs ?? (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null);
+    if (classified?.kind === 'hard-quota') reportPlatformLimit(classified);
     const error = Object.assign(Error(message), {
       code,
       status: response.status,
-      ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),
-      ...(code === 'do_daily_quota_exceeded' ? { transient: false } : {}),
+      ...(retryAfterMs ? { retryAfterMs } : {}),
+      ...(classified ? { limit: classified, transient: classified.transient } : {}),
     });
     throw error;
   }

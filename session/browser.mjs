@@ -12,6 +12,7 @@ import { startTabRtcHost, tabLogPeers } from './browser-rtc.mjs';
 import { mark, measure, now, replayTimeline, timeline } from './timeline.mjs';
 import { openForkHandoffReceiver } from './browser-forks.mjs';
 import { pageSession } from './page-session.mjs';
+import { classifyLimitError, reportPlatformLimit } from '../contract/limits.mjs';
 
 export const TAB_OWNER_PROTOCOL = 'tendriller/tab-owner';
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
@@ -78,6 +79,8 @@ export async function openBrowserOwner(options) {
         const def = options.definition ?? priv?.definition ?? await opened.session.extensions?.call?.('app.definition').catch(() => null) ?? null;
         return def ? Object.freeze({ ...opened, session: bindApplicationSession(opened.session, def) }) : opened;
       } catch (error) {
+        const limit = classifyLimitError(error);
+        if (limit?.kind === 'hard-quota') reportPlatformLimit(limit);
         if (options.retry === false || options.signal?.aborted || !transientOpenError(error)) throw error;
         const delayMs = openRetryDelay(attempt, error);
         try { options.onRetry?.({ attempt, delayMs, error }); } catch {}
@@ -95,7 +98,9 @@ const endpointClosed = error => [error, error?.cause].some(value => value?.code 
 
 /** Whether a failed open may succeed by itself later (network, timeout, 408/429/5xx). */
 export function transientOpenError(error) {
-  if (error?.transient === false || errorCode(error) === 'do_daily_quota_exceeded') return false;
+  const limit = classifyLimitError(error);
+  if (limit) return limit.transient;
+  if (error?.transient === false) return false;
   if (TRANSIENT_CODES.has(errorCode(error))) return true;
   if (typeof error?.status === 'number') return error.status === 408 || error.status === 429 || error.status >= 500;
   return /Failed to fetch|NetworkError|Load failed|network connection|\((?:408|429|5\d\d)\)/u.test(errorText(error));

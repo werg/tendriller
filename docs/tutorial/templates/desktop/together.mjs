@@ -243,10 +243,12 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   /** Title-bar avatars of window `id`: who has it open, ringed when it is their focused window. */
   function renderAvatars(host, viewers, id) {
     const focused = new Set(people().filter(p => p.phase === 'focused' && p.path === id).map(p => p.device));
-    const before = Number(host.dataset.count ?? 0);
+    const prevSet = new Set((host.dataset.viewers ?? '').split(',').filter(Boolean));
     renderWindowAvatars(host, viewers, focused);
+    const nextIds = viewers.map(v => v.device).sort();
     host.dataset.count = String(viewers.length);
-    if (viewers.length > before) windows.get(id)?.viewersChanged();
+    host.dataset.viewers = nextIds.join(',');
+    if (nextIds.some(device => !prevSet.has(device))) windows.get(id)?.viewersChanged();
   }
 
   // The tour is always one click away in the people popover, alone or not

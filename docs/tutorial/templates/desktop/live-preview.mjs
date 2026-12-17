@@ -64,19 +64,40 @@ export function buildPreviewDocument(rawHtml, {
     },
   );
 
-  // Inline relative <script ... src="./..."> from VFS assets
+  // Inline relative <script ... src="./..."> from VFS assets, or render an explicit error when missing
+  // (an opaque srcdoc iframe cannot resolve relative URLs and would otherwise hang on "Loading…").
   html = html.replace(
     /<script\b([^>]*)src=["']([^"']+)["']([^>]*)>\s*<\/script>/giu,
     (full, pre, src, post) => {
       const js = assetMap.get(src) ?? assetMap.get(src.replace(/^\.\//u, ''));
-      if (js === undefined) return full;
-      const attrs = `${pre} ${post}`.trim();
-      return `<script ${attrs} data-vfs-src="${src}">${escapeInlineScript(js)}</script>`;
+      if (js !== undefined) {
+        const attrs = `${pre} ${post}`.trim();
+        return `<script ${attrs} data-vfs-src="${src}">${escapeInlineScript(js)}</script>`;
+      }
+      if (/^(?:https?:|data:|blob:)/iu.test(src)) return full;
+      const msg = `Preview script not found in VFS: ${src}. Click "Build & Reload" if this app has TypeScript/JSX (page.tsx / page.ts), or create ${src} in Files.`;
+      return `<script data-vfs-missing="${src.replace(/"/gu, '&quot;')}">window.__tendrilPreviewError?.(${JSON.stringify(msg)});</script>`;
     },
   );
 
   const bridgeScript = `<script>(function(){
 const CH=${JSON.stringify(BRIDGE_CHANNEL)},BID=${JSON.stringify(bridgeId)},PFX=${JSON.stringify(apiPrefix)};
+function showPreviewError(msg){
+  const run=()=>{
+    const host=document.getElementById('app')||document.body||document.documentElement;
+    if(!host)return;
+    const box=document.createElement('div');
+    box.setAttribute('role','alert');
+    box.style.cssText='padding:12px 14px;border-radius:8px;border:1px solid #b45309;background:#2b1d0e;color:#fde68a;font:13px/1.45 system-ui,sans-serif;white-space:pre-wrap';
+    box.textContent=String(msg||'Preview script error');
+    host.replaceChildren(box);
+  };
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run,{once:true});
+  else run();
+}
+window.__tendrilPreviewError=showPreviewError;
+window.addEventListener('error',ev=>{showPreviewError('Preview error: '+(ev.error?.message||ev.message||'Script failed to load'));});
+window.addEventListener('unhandledrejection',ev=>{showPreviewError('Unhandled rejection: '+(ev.reason?.message||String(ev.reason||'Unknown error')));});
 const origFetch=globalThis.fetch?globalThis.fetch.bind(globalThis):null;
 const pending=new Map();
 let seq=0;
@@ -219,6 +240,7 @@ export function createLivePreview(container, {
   let handlerPath = '';
   let autoReload = true;
   let lastDigest = '';
+  let lastAutoBuildDigest = '';
   let loading = false;
   const reqLog = [];
 
@@ -344,6 +366,15 @@ export function createLivePreview(container, {
         const content = await os.file(entry.path).readText().catch(() => null);
         if (typeof content === 'string') assets[name] = content;
       }
+      // If index.html loads ./page.mjs and it has not been built yet while page.tsx/page.ts exists, build once automatically.
+      const needsPageMjs = /<script\b[^>]*src=["'](?:\.\/)?page\.mjs["']/iu.test(html) && !assets['page.mjs'];
+      const hasTsSource = entries.some(e => e.kind === 'file' && /^(?:page\.tsx|page\.ts)$/u.test(e.name ?? e.path.split('/').pop()));
+      if (needsPageMjs && hasTsSource && lastAutoBuildDigest !== digest) {
+        lastAutoBuildDigest = digest;
+        loading = false;
+        await runBuildAndReload();
+        return;
+      }
       iframe.srcdoc = buildPreviewDocument(html, { assets, apiPrefix: '/api', bridgeId });
       statusEl.textContent = handlerPath
         ? `Live · ${appDir} + ${handlerPath.split('/').pop()}`
@@ -366,7 +397,9 @@ export function createLivePreview(container, {
       if (src) {
         const res = await os.run(`tendril-build /mnt${src} -o /mnt${appDir}/page.mjs`, { mode: canWrite() ? 'commit' : 'ephemeral' });
         if (!res?.ok) {
-          statusEl.textContent = `Build failed: ${(res?.stderr || res?.reason || '').slice(0, 80)}`;
+          const detail = String(res?.stderr || res?.reason || 'Build failed');
+          statusEl.textContent = `Build failed: ${detail.slice(0, 80)}`;
+          iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for ${src}</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
           return;
         }
       }

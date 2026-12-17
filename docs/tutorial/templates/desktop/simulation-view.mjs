@@ -455,7 +455,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
   async function readTape(record) {
     if (!tapes.has(record.file)) tapes.set(record.file, (async () => {
-      const bytes = new Uint8Array(await (await readChunks(os, record.file, record.size)).arrayBuffer());
+      const bytes = new Uint8Array(await (await readChunks(os, record, record.size, session)).arrayBuffer());
       if ((await fingerprint(bytes)) !== record.digest) throw Error('A tape file does not match its digest');
       const [kind, from, segments] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (kind !== 'chronolog-sim-tape/v1' || from !== record.from || segments.length !== record.to - record.from)
@@ -484,7 +484,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     return out.filter(([k]) => k >= from && k * S < until);
   }
   async function snapshotBytes(snap) {
-    return decodePoint(await readChunks(os, snap.file, snap.size), snap);
+    return decodePoint(await readChunks(os, snap, snap.size, session), snap);
   }
   // A replay worker: builds the state at `until` from the best base, reporting final digests
   let replayer = null, replayerLoaded = false;
@@ -1002,7 +1002,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     try { await fork(Number(range.value) * S); } catch (e) { report(e); } finally { btn('takeover').disabled = !canWrite(); }
   };
   // Recordings: save this match so far, play saved ones back like a video (recording-ui.mjs)
-  const recordings = recordingButtons({ os, app, current: () => current, canWrite,
+  const recordings = recordingButtons({ os, session, app, current: () => current, canWrite,
     fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt,
     people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });

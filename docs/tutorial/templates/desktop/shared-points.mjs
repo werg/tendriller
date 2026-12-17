@@ -12,8 +12,33 @@ export function record(w) {
   };
 }
 
-/** The staged chunks of `file`, `size` bytes in all, as one Blob. */
-export async function readChunks(os, file, size) {
+function contentVisibility(session) {
+  const domains = session?.genesis?.domains;
+  if (Array.isArray(domains) && domains.length > 0) {
+    const target = domains.find(d => d.domain === 'os' || d.topics?.includes?.('wm'))
+      ?? domains.find(d => d.isDefaultDomain) ?? domains[0];
+    if (target?.privacy?.content === 'public') return 'public';
+    if (target?.privacy?.content) return 'private';
+  }
+  return session?.genesis?.privateLog === false ? 'public' : 'private';
+}
+
+/** Store immutable checkpoint/tape bytes in Chronolog CAS (`session.content`) instead of chunked VFS log facts. */
+export async function putContentBlob(session, blobOrBytes) {
+  const bytes = blobOrBytes instanceof Uint8Array
+    ? blobOrBytes
+    : new Uint8Array(await blobOrBytes.arrayBuffer());
+  const visibility = contentVisibility(session);
+  const ref = await session.content.put(bytes, {
+    visibility,
+    deduplicate: true,
+    mediaType: 'application/octet-stream',
+  });
+  return JSON.parse(JSON.stringify(ref));
+}
+
+/** Read legacy VFS chunked files (`/shared/.gui-<file>-<i>`) for older checkpoints recorded before CAS storage. */
+async function readVfsChunks(os, file, size) {
   const blocks = [];
   // Checkpoints are immutable. Read small groups concurrently while
   // keeping their original order and bounding work after an error.
@@ -30,17 +55,63 @@ export async function readChunks(os, file, size) {
   return new Blob(blocks);
 }
 
-export async function readPoint(os, build, branch, point) {
+/**
+ * Read a shared checkpoint or tape blob as one `Blob`.
+ * Prefers Chronolog CAS (`point.content` via `session.content.get`) and falls back to legacy
+ * chunked VFS files (`/shared/.gui-<file>-<i>`) for checkpoints written before CAS storage.
+ * Accepts either `(os, pointObj, sizeOrSession, session)` or `(os, file, size, session)`.
+ */
+export async function readChunks(os, fileOrPoint, size, session = null) {
+  let file = fileOrPoint;
+  let expectedSize = size;
+  let content = undefined;
+  let effectiveSession = session;
+  if (fileOrPoint && typeof fileOrPoint === 'object') {
+    file = fileOrPoint.file;
+    content = fileOrPoint.content;
+    if (typeof size === 'number') expectedSize = size;
+    else {
+      expectedSize = fileOrPoint.size;
+      effectiveSession = size ?? session;
+    }
+  }
+  if (content !== undefined && typeof effectiveSession?.content?.get === 'function') {
+    const bytes = await effectiveSession.content.get(content, { cache: true });
+    if (!bytes || bytes.byteLength !== expectedSize) {
+      throw Error('Shared checkpoint is incomplete.');
+    }
+    return new Blob([bytes]);
+  }
+  return readVfsChunks(os, file, expectedSize);
+}
+
+export async function readPoint(os, build, branch, point, session = null) {
   if (build !== branch.build) throw Error('Application build mismatch.');
-  return decodePoint(await readChunks(os, point.file, point.size), point);
+  return decodePoint(await readChunks(os, point, point.size, session), point);
 }
 
 /**
- * Stage `blob` as the immutable chunks of `file`, then submit `wm` (a `{ command, arguments }`
- * input) in the same operation when one chunk carries it, else right after the staged chunks.
+ * Persist `blob` and submit `wm` (a `{ command, arguments }` input).
+ * When `session.content.put` is available (every real Chronolog session), `blob` is stored once in
+ * content-addressed storage (`session.content`) and attached as `wm.arguments.point.content`,
+ * keeping binary snapshots completely out of the SQL/DO log. Falls back to chunked VFS staging
+ * only for synthetic sessions without a content store.
  * Resolves to the materialized operation.
  */
 export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false, preview = null }) {
+  const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(preview && { preview: { ...preview, topic: 'wm' } })});
+  if (typeof session?.content?.put === 'function') {
+    const ref = await putContentBlob(session, blob);
+    if (closed()) throw Error('Window closed.');
+    const wmWithRef = wm?.arguments?.point && typeof wm.arguments.point === 'object'
+      ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref } } }
+      : wm;
+    const op = await submit([{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }]);
+    if (session.content.unpublished > 0 && typeof session.sync === 'function') {
+      void session.sync().catch(() => {});
+    }
+    return Object.assign(op, { contentRef: ref });
+  }
   const updates = [];
   const entries = [];
   for (let i = 0; i * chunk < blob.size; i++)
@@ -68,7 +139,6 @@ export async function writeChunked({ os, session, operationId, file, blob, wm, c
   // conditional pointer. Never retry a lost or ambiguous submission.
   // A picture of the window rides on the `wm` write, signed in its batch, never as state
   // (previews.mjs); only a public page asks for one (`sharedGui`'s `pictures`).
-  const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(preview && { preview: { ...preview, topic: 'wm' } })});
   let op;
   try { op = await submit(updates); }
   catch (error) {
@@ -126,6 +196,7 @@ export async function writePoint({
       ...(term != null && { epoch: term, client: tabId }),
     },
   } });
+  if (op?.contentRef !== undefined) point.content = op.contentRef;
   // The save holds as soon as the session folds it; nothing waits for settlement. A caller that
   // keeps a device copy (`onSettled`) drops it, or offers it back, once the save settles.
   const done = await op.materialized();

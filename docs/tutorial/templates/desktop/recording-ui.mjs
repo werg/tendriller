@@ -56,8 +56,8 @@ export function recordingFileLabel(name, { locale, timeZone } = {}) {
 const fileName = (app, ms) => `${app}-${new Date(ms).toISOString().replace(/[:.]/gu, '-')}-${crypto.randomUUID().slice(0, 6)}.json`;
 
 /** Save match `win` of `app` as a recording on the shared drive. Resolves to { path, recording }. */
-export async function saveRecording({ os, app, win, people = [], savedBy }) {
-  const recording = await recordMatch({ os, app, profile: profiles[app.id], win, people, savedBy, savedAtMs: Date.now() });
+export async function saveRecording({ os, session = null, app, win, people = [], savedBy }) {
+  const recording = await recordMatch({ os, session, app, profile: profiles[app.id], win, people, savedBy, savedAtMs: Date.now() });
   const path = `${RECORDINGS_DIR}/${fileName(app.id, recording.savedAtMs)}`;
   await os.writeFiles([{ path, text: JSON.stringify(recording), mediaType: 'application/json', expectedVersion: 0 }], { settle: false });
   return { path, recording };
@@ -82,7 +82,7 @@ export async function loadRecording(os, path) {
  * Play `recording` (of catalog entry `app`) in a dialog. `takeOver(tick)` continues the match from
  * a sealed moment in a new shared window when this device may (null: not offered).
  */
-export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
+export function openRecordingPlayer({ os, session = null, app, recording, takeOver = null }) {
   const profile = profiles[app.id];
   const S = profile.segment;
   const doc = document;
@@ -194,7 +194,7 @@ export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
     try {
       const spec = simulations.find(s => s.id === app.id);
       const { bytes } = await simulationData(app, text => { if (!closed) status.textContent = text; });
-      const state = recording.base.point ? await simTape(os, S).snapshotBytes(recording.base.point) : null;
+      const state = recording.base.point ? await simTape(os, S, session).snapshotBytes(recording.base.point) : null;
       if (closed) return;
       playback = workerPlayback({ call, spec, bytes, recording, state });
       await seek(recording.base.tick + 1);
@@ -212,15 +212,15 @@ export function openRecordingPlayer({ os, app, recording, takeOver = null }) {
  * new match from a recording (the window manager's `recording` input); `canWrite()`, `people()`
  * the players' names, `savedBy()` this visitor's name.
  */
-export function recordingButtons({ os, app, current, fork, adopt = null, canWrite, people = () => [], savedBy = () => 'Someone' }) {
+export function recordingButtons({ os, session = null, app, current, fork, adopt = null, canWrite, people = () => [], savedBy = () => 'Someone' }) {
   const save = button('Save recording', { size: 'sm', title: 'Save this match so far, so anyone can play it back and take it over' });
   const list = button('Recordings', { size: 'sm', title: 'Play saved matches back' });
   save.addEventListener('click', async () => {
     save.disabled = true;
     try {
-      const { path, recording } = await saveRecording({ os, app, win: current(), people: people(), savedBy: savedBy() });
+      const { path, recording } = await saveRecording({ os, session, app, win: current(), people: people(), savedBy: savedBy() });
       toast(`Saved ${recordingClock(profiles[app.id], recording.until - recording.base.tick)} of this match as a recording`, {
-        tone: 'ok', action: { text: 'Play', onClick: () => openRecordingPlayer({ os, app, recording, takeOver: takeOverFor(recording) }) },
+        tone: 'ok', action: { text: 'Play', onClick: () => openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording) }) },
       });
       announce('Recording saved to ' + path);
     } catch (error) { toast(error.message, { tone: 'warn' }); }
@@ -231,7 +231,7 @@ export function recordingButtons({ os, app, current, fork, adopt = null, canWrit
   const takeOverFor = recording => {
     if (!canWrite()) return null;
     if (recording.windowId === current().id) return tick => fork(tick);
-    return adopt && (async tick => adopt(await adoptRecording({ os, profile: profiles[app.id], recording, tick })));
+    return adopt && (async tick => adopt(await adoptRecording({ os, session, profile: profiles[app.id], recording, tick })));
   };
   list.addEventListener('click', async () => {
     const files = await listRecordings(os, app.id);
@@ -245,7 +245,7 @@ export function recordingButtons({ os, app, current, fork, adopt = null, canWrit
           try {
             const recording = await loadRecording(os, file.path);
             dialog.close('open');
-            openRecordingPlayer({ os, app, recording, takeOver: takeOverFor(recording) });
+            openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording) });
           } catch (error) { toast(error.message, { tone: 'warn' }); }
         } });
         li.append(open);

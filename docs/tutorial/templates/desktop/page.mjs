@@ -2641,8 +2641,9 @@ const boot = async () => {
     failed = true;
     const discarded = startup.size;
     startup.clear();
-    if (error?.code === 'do_daily_quota_exceeded') {
-      showOpening('daily page service quota reached');
+    if (error?.limit?.kind === 'hard-quota' || error?.code === 'do_daily_quota_exceeded') {
+      document.removeEventListener('click', queueLaunch, true);
+      showOpening('service quota reached · local private apps remain available');
       $('room-pill').textContent = 'Quota reached';
       reportError(error);
     } else {

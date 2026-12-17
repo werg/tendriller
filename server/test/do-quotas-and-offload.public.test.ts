@@ -64,12 +64,50 @@ it('flushes daily account and global deltas and rejects the next over-quota requ
   const ns = noWake();
   const res = await route(new Request(h.page_url+'_tendril/info'),{ ...env,TENDRIL:ns } as unknown as Env);
   expect(res.status).toBe(429); expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
-  expect(await res.json()).toMatchObject({error:{code:'do_daily_quota_exceeded'}});
+  const body429 = await res.json() as { error: { code: string; scope: string; metric: string; used: number; limit: number; actionUrl: string } };
+  expect(body429).toMatchObject({
+    error: {
+      code: 'do_daily_quota_exceeded',
+      scope: 'account',
+      metric: 'do_daily_requests',
+      limit: 15000,
+      actionUrl: '/_tendril/manage',
+    },
+  });
+  expect(body429.error.used).toBeGreaterThanOrEqual(15000);
   expect(ns.get).not.toHaveBeenCalled();
   const globalOnly = {...env, TENDRIL:ns, DO_GLOBAL_DAILY_ROWS_READ:'100'} as unknown as Env;
   const unowned = h.page_url.replace(h.id,'aaaaaaaaaaaa');
   expect((await route(new Request(unowned+'_tendril/info'),globalOnly)).status).toBe(429);
   expect(ns.get).not.toHaveBeenCalled();
+});
+
+it('attaches X-Tendril-Quota-Warning at 80% and 95% before blocking at 100%', async () => {
+  const h = await create();
+  await inDO(h.id, async t => {
+    await flushDoUsageNow(t);
+    const host = { env: t.env, ctx: t.ctx };
+    recordDoUsage(host, h.account!, { requests: 12_500, rowsRead: 100, rowsWritten: 10 });
+    await flushDoUsageNow(host);
+  });
+  clearIsolateCaches();
+  const res80 = await req(h.page_url + '_tendril/info');
+  expect(res80.status).toBe(200);
+  const warn80 = res80.headers.get('X-Tendril-Quota-Warning') ?? '';
+  expect(warn80).toContain('level=80');
+  expect(warn80).toContain('metric=do_daily_requests');
+  expect(warn80).toContain('limit=15000');
+
+  await inDO(h.id, async t => {
+    const host = { env: t.env, ctx: t.ctx };
+    recordDoUsage(host, h.account!, { requests: 2_000, rowsRead: 0, rowsWritten: 0 });
+    await flushDoUsageNow(host);
+  });
+  clearIsolateCaches();
+  const res95 = await req(h.page_url + '_tendril/info');
+  expect(res95.status).toBe(200);
+  const warn95 = res95.headers.get('X-Tendril-Quota-Warning') ?? '';
+  expect(warn95).toContain('level=95');
 });
 
 it('reads CAS and markers after eviction without touching the old SQLite log table', async () => {

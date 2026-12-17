@@ -1,6 +1,6 @@
 import { reviewRequest } from './agent-requests';
 import { releaseRoute } from './team-releases';
-import { enforcePreDoQuota } from './do-quotas';
+import { enforcePreDoQuota, QUOTA_WARNING_HEADER } from './do-quotas';
 import { routeMcp, routeMcpHttpGateway } from './mcp-gateway';
 import { runtimeAsset, immutableAsset } from "./runtime-assets";
 import runtimeRelease from "./runtime-release.json";
@@ -90,8 +90,14 @@ async function forward(env: Env, id: string, kind: string, req: Request, url: UR
     /^_tendril\/(?:manage|report|lifecycle(?:\/keep)?)$/.test(rest) ||
     /^_tendril\/account\/(?:billing(?:\/(?:checkout|portal|payg))?|pages\/bulk|domains\/delete|delete|t\/[a-z2-7]{12}\/delete)$/.test(rest) ||
     req.method === 'DELETE' && /^_tendril\/(?:links\/[A-Za-z0-9_-]{1,64}|push\/subscribe)$/.test(rest));
-  if (!recovery) await enforcePreDoQuota(env, id);
-  return stub(env, id).fetch(new Request(target, init));
+  const quota = !recovery ? await enforcePreDoQuota(env, id) : null;
+  const res = await stub(env, id).fetch(new Request(target, init));
+  if (quota?.warningHeader && res.status !== 101) {
+    const out = new Response(res.body, res);
+    out.headers.set(QUOTA_WARNING_HEADER, quota.warningHeader);
+    return out;
+  }
+  return res;
 }
 
 /** A top-level document navigation (Fetch Metadata); anything else keeps the plain redirect. */
