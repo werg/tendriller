@@ -28,7 +28,6 @@ import { logPeerExtensions } from '@tendriller/core/log-peers';
 import { mark, span } from '@tendriller/core/timeline';
 import { browserProfileId } from './browser-profile.mjs';
 import { pageApiBase } from './page-api.mjs';
-import { localSandboxExtensions } from './local-sandbox.mjs';
 import { countingFetch, lazyCounters } from './lazy-counters.mjs';
 import { demandExtensions } from './demand-worker.mjs';
 import { savesData } from './demand.mjs';
@@ -140,7 +139,7 @@ export function servePageWorker({
   extensions: extra = null,
   configUrl = './configuration.json',
   derive = undefined, builders, compute, settlement,
-  localSandbox = false,
+  localSandbox = null,
   prefetch, idlePrefetch, residentTopics, topicAffinity,
   // `{ loadVerifier }` to check process proofs (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
   processProofs,
@@ -217,7 +216,7 @@ export function servePageWorker({
             }
             // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
             const rtc = logPeerExtensions(opened.app, { ice: opened.ice });
-            const local = localSandbox ? localSandboxExtensions({ app: opened.app, names: opened.names }) : null;
+            const local = typeof localSandbox === 'function' ? localSandbox({ app: opened.app, names: opened.names }) : null;
             // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
             // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)
@@ -225,7 +224,7 @@ export function servePageWorker({
             const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...(local?.methods ?? {}) }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...(local?.access ?? {}) },
               subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
             // A template's own owner methods (Home's recovery), beside the page's
-            const more = extra ? extra({ app: opened.app, identity: opened.identity, base: pageApiBase(configuration), configuration, sandbox, builtins }) : null;
+            const more = extra ? extra({ app: opened.app, identity: opened.identity, names: opened.names, base: pageApiBase(configuration), configuration, sandbox, builtins }) : null;
             return {
               session: opened.app,
               extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,

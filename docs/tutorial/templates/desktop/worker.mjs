@@ -1,5 +1,6 @@
 import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
+import { localSandboxExtensions } from '@tendriller/kit/helpers/local-sandbox';
 import { SEQUENCE_VERIFIER_SHA256, casRef, putBlobDag, putPackageDag } from '@chronolog/peer-session/kernel';
 import { zkVerifierLoader } from '@chronolog/wasm-os/zk-verifier';
 import sequenceVerifierUrl from '@chronolog/peer-session/sequence-verifier.wasm';
@@ -14,7 +15,7 @@ servePageWorker({
   // A page that runs Chronolog OS: its host anchors the log (2-minute window), unless the page keeps
   // its host out (owners); nothing in the desktop waits for finality either way
   settlement: osSettlement,
-  localSandbox: true,
+  localSandbox: localSandboxExtensions,
   // The desktop binds SQL and machine tools even in rooms that never run them.
   // All desktop state reads use query or pinned readView.query. Keep only
   // names and heads on the UI thread, never mirror an entire process image.
