@@ -302,14 +302,14 @@ for (const width of [1280, 320]) {
     const reviewer = page.getByRole('checkbox', { name: '@reviewer', exact: true });
     await expect(reviewer).not.toBeChecked();
     await reviewer.check();
-    await expect.poll(() => posted).toEqual([{ agent: 'ag_' + 'b'.repeat(26), granted: true }]);
-    await expect(page.getByText('@reviewer can now maintain this page.', { exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Generate agent join code', exact: true }).click();
+    await expect.poll(() => posted).toEqual([{ agent: 'ag_' + 'b'.repeat(26), granted: true, role: 'participant' }]);
+    await expect(page.getByText('@reviewer can now maintain, publish & chat on this page.', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Generate & copy agent invite', exact: true }).click();
     await expect.poll(() => joinRequested).toBe(1);
     await expect(page.getByText('tj_' + 'a'.repeat(26)).first()).toBeVisible();
-    await page.getByRole('button', { name: 'CLI command', exact: true }).click();
+    await page.getByRole('button', { name: 'CLI commands', exact: true }).click();
     await expect(page.getByText(/tendril workspace join --code/)).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Add an agent on your dashboard', exact: true })).toHaveAttribute('href', 'https://tendriller.dev/dashboard#agents');
+    await expect(page.getByRole('link', { name: 'Manage account agents', exact: true })).toHaveAttribute('href', 'https://tendriller.dev/dashboard#agents');
     await page.screenshot({ path: testInfo.outputPath('agent-grants.png') });
   });
 }
@@ -1625,7 +1625,7 @@ test('Agents & MCP modal supports Publisher only role toggle for owners and Fork
   await expect(roleSelect).toBeVisible();
   await roleSelect.selectOption('operator');
   await expect.poll(() => posted).toEqual([{ agent: 'ag_' + 'b'.repeat(26), granted: true, role: 'operator' }]);
-  await expect(page.getByText('@publisher set to Publisher only (deploy/manage without appearing in chat).')).toBeVisible();
+  await expect(page.getByText('@publisher set to Manage & publish only (no chat).')).toBeVisible();
   await page.getByRole('tab', { name: 'On this page', exact: true }).click();
   await expect(page.getByText('Publishers & operators (deploy only)')).toBeVisible();
   await expect(page.getByRole('listitem').getByText('@publisher', { exact: true })).toBeVisible();
@@ -1636,6 +1636,7 @@ test('Agents & MCP modal supports Publisher only role toggle for owners and Fork
     json: {
       primary_agent_id: null,
       can_manage: false,
+      can_invite_agent: false,
       platforms: 'https://tendriller.dev/agents',
       agents: [],
       operators: [],
