@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { KERNEL_PROGRAM, ensureWarmNotebookKernel, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
+import { ensureWarmNotebookKernel } from '@chronolog/wasm-os/notebook-kernel';
+import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutorial/templates/desktop/notebook-host.mjs';
 import { EXPLORE_NOTEBOOK, EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from '../../docs/tutorial/templates/desktop/notebook-seed.mjs';
 import { fromIpynb } from '../../docs/tutorial/shared/helpers/ipynb-lens.mjs';
 
@@ -469,10 +470,10 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
   const listeners = new Map();
   const makeSignals = () => ({
     available: true,
-    async send({ topic, payload }) {
+    async send(topic, payload) {
       for (const fn of listeners.get(topic) ?? []) fn({ payload });
     },
-    subscribe({ topics }) {
+    subscribe({ topics, signal }) {
       const queue = [];
       let wake = null;
       const push = frame => { queue.push(frame); wake?.(); wake = null; };
@@ -480,9 +481,13 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
         if (!listeners.has(t)) listeners.set(t, new Set());
         listeners.get(t).add(push);
       }
+      signal?.addEventListener('abort', () => {
+        for (const t of topics) listeners.get(t).delete(push);
+        wake?.();
+      }, { once: true });
       return {
         async *[Symbol.asyncIterator]() {
-          for (;;) {
+          while (!signal?.aborted) {
             if (queue.length) yield queue.shift();
             else await new Promise(r => { wake = r; });
           }
@@ -491,11 +496,15 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
     },
   });
   const signals = makeSignals();
-  const peerA = notebookKernels({ ...desk.deps, who: () => 'Ada', signals })({ id: 'w1' }, 'shared');
-  const peerB = notebookKernels({ ...desk.deps, who: () => 'Bo', signals })({ id: 'w1' }, 'shared');
+  let root = 'kernel-root';
+  const rootPidFor = () => root;
+  const peerA = notebookKernels({ ...desk.deps, who: () => 'Ada', rootPidFor, signals })({ id: 'w1' }, 'shared');
+  const hostB = notebookKernels({ ...desk.deps, who: () => 'Bo', rootPidFor, signals });
+  const peerB = hostB({ id: 'w1' }, 'shared');
   const first = await peerA({ op: 'execute', cell: 'c1', source: 'x = 1' });
   const pid = first.kernel.pid;
-  // Peer B starts watching status (subscribes to provisional signal topic)
+  const leave = hostB.subscribeStatus('shared', pid, () => {});
+  const leaveSecond = hostB.subscribeStatus('shared', pid, () => {});
   assert.equal((await peerB({ op: 'status', pid })).running, null);
   // Pause Peer A mid-execution so Peer B observes live running status via signal
   let release;
@@ -505,10 +514,26 @@ test('provisional signals broadcast in-flight cell execution across peers immedi
   await new Promise(r => setTimeout(r, 20));
   const midStatus = await peerB({ op: 'status', pid });
   assert.deepEqual({ by: midStatus.running?.by, cell: midStatus.running?.cell }, { by: 'Ada', cell: 'c2' });
+  const privateView = hostB({ id: 'private' }, 'private');
+  assert.equal((await privateView({ op: 'status', pid })).running, null);
   release();
   await runningPromise;
   await new Promise(r => setTimeout(r, 20));
   assert.equal((await peerB({ op: 'status', pid })).running, null);
+  const channel = listeners.get('proc-tree/kernel-root');
+  assert.equal(channel.size, 1);
+  leave();
+  assert.equal(channel.size, 1);
+  root = 'restored-root';
+  hostB.notifyProcessChange(pid);
+  assert.equal(channel.size, 0, 'a restored process binding releases the provisional group');
+  const restored = listeners.get('proc-tree/restored-root');
+  assert.equal(restored.size, 1);
+  leaveSecond();
+  assert.equal(restored.size, 0);
+  assert.equal(channel.size, 0);
+  await peerB({ op: 'status', pid });
+  assert.equal(channel.size, 0, 'a one-off status read must not leave a subscription behind');
 });
 
 test('notebookKernels pushes live kernel-status with streams and auto-coprocesses yielded shared kernels', async () => {
@@ -640,12 +665,12 @@ test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on
   const fakeApp = {
     async query(topic, q) {
       if (topic === 'wm') return { apps: { [KERNEL_PROGRAM]: { descriptorRef } } };
-      if (topic === 'procs' && q?.query === 'get') return procs[q.arguments.pid] ?? null;
+      if (topic === 'proc-tree/' + q.arguments.pid && q?.query === 'get') return procs[q.arguments.pid] ?? null;
       return null;
     },
     async submit({ updates }) {
       for (const u of updates) {
-        if (u.topic === 'procs' && u.command === 'spawn') {
+        if (u.topic === 'proc-tree/' + u.input.arguments.pid && u.command === 'spawn') {
           spawns += 1;
           const a = u.input.arguments;
           procs[a.pid] = {

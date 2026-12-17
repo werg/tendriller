@@ -1,4 +1,5 @@
 import type { CacheContext } from './immutable-cache';
+import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
 const PULL_CACHE = 'tendriller-notary-pulls-v1';
 
@@ -16,21 +17,50 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
 const fills = new Map<string, number>();
 const maxFills = 512;
 
+// A change wakes many replicas for the same tiny, immutable CAS objects.
+// Retain only completed bytes. Each request owns its own stream and timers.
+const recent = new TtlCache<{ bytes: Uint8Array; headers: [string, string][] }>(5_000, 0, 128);
+function completed(id: string) {
+  const hit = recent.peek(id);
+  return hit && new Response(hit.bytes.slice(), { headers: hit.headers });
+}
+
+async function remember(id: string, response: Response) {
+  const cc = response.headers.get('cache-control') ?? '';
+  if (!/^public, max-age=[0-9]+, immutable$/iu.test(cc) ||
+      Number(cc.match(/[0-9]+/u)?.[0]) < 5 || response.headers.has('set-cookie')) return;
+  const max = 16 * 1024;
+  if (Number(response.headers.get('content-length')) > max) return;
+  const reader = response.clone().body?.getReader();
+  if (!reader) return;
+  const buffer = new Uint8Array(max);
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (length + value.length > max) { void reader.cancel().catch(() => {}); return; }
+    buffer.set(value, length);
+    length += value.length;
+  }
+  recent.set(id, { bytes: buffer.slice(0, length), headers: [...response.headers] });
+}
+
 export async function readLogPull(
   base: string, pageId: string, pageKey: string, url: URL, accept: string,
   context: CacheContext | undefined, load: () => Promise<Response>,
 ): Promise<Response> {
-  let key: Request, cache: Cache;
-  try {
-    key = await pullKey(base, pageId, pageKey, url, accept);
-    cache = await caches.open(PULL_CACHE);
-    const hit = await cache.match(key);
-    if (hit?.status === 200) return hit;
-  } catch { return load(); }
+  let key: Request;
+  try { key = await pullKey(base, pageId, pageKey, url, accept); }
+  catch { return load(); }
+  const content = url.pathname.endsWith('/getContent');
+  if (content) {
+    const hit = completed(key.url);
+    if (hit) return hit;
+  }
 
   // Unmarked tail reads can be no-store. Never hold them behind another
   // request. For public reads the full cursor and notice stay in the key.
-  const share = url.pathname.endsWith('/getContent') || url.searchParams.has('s');
+  const share = content || url.searchParams.has('s');
   const id = key.url;
   const stamp = Date.now();
   // A disconnected leader may disappear without running finally.
@@ -43,9 +73,11 @@ export async function readLogPull(
     for (let attempt = 0; attempt < 18 && fills.get(id) === started; attempt++) {
       const ms = Math.min(32, 4 * (2 ** attempt));
       await new Promise(resolve => setTimeout(resolve, ms));
+      const hit = content && completed(id);
+      if (hit) return hit;
     }
     try {
-      const hit = await cache.match(key);
+      const hit = await (await caches.open(PULL_CACHE)).match(key);
       if (hit?.status === 200) return hit;
     } catch { /* use the protocol handler */ }
     return load();
@@ -56,11 +88,18 @@ export async function readLogPull(
   const release = () => { if (track && fills.get(id) === stamp) fills.delete(id); };
   let saving = false;
   try {
+    let cache: Cache;
+    try {
+      cache = await caches.open(PULL_CACHE);
+      const hit = await cache.match(key);
+      if (hit?.status === 200) return hit;
+    } catch { return load(); }
     const res = await load();
     if (res.status === 200 && /\bpublic\b/u.test(res.headers.get('cache-control') ?? '') && !res.headers.has('set-cookie')) {
       const copy = new Response(res.clone().body, res);
       copy.headers.delete('Server-Timing');
-      const saved = cache.put(key, copy).catch(() => {}).finally(release);
+      const memo = content ? remember(id, copy).catch(() => {}) : undefined;
+      const saved = Promise.all([memo, cache.put(key, copy).catch(() => {})]).then(release);
       saving = true;
       if (context) context.waitUntil(saved);
       else await saved;

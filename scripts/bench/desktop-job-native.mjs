@@ -1,3 +1,4 @@
+import { processTreeTopic } from '../../dist/kit/wasm-os/src/jobs.mjs';
 // Exercise the shared job path without the browser's terminal or speculative previews.
 import assert from 'node:assert/strict';
 import { roomProcessPermissions, terminalJobUpdates } from '../../docs/tutorial/shared/helpers/proc-operation.mjs';
@@ -6,9 +7,9 @@ export const command = (topic, command, args) => ({ topic, command, input: { com
 
 export async function terminalJob({ s, id, measure }, appName) {
   const pid = appName + '-' + crypto.randomUUID().slice(0, 8);
-  const topic = 'os/desktop';
+  const topic = 'os/desktop', procTopic = processTreeTopic(pid);
   const permissions = roomProcessPermissions((await s.extensions.call('admission.state', [])).guests);
-  const stdin = data => command('procs', 'deliver', { pid, kind: 'stdin', data, step: true });
+  const stdin = data => command(procTopic, 'deliver', { pid, kind: 'stdin', data, step: true });
   let step = 0;
   async function send(name, updates, expected, check) {
     const next = step + 1;
@@ -17,7 +18,7 @@ export async function terminalJob({ s, id, measure }, appName) {
       wait: observers => observers.waitProc(pid, next, expected),
       submit: operationId => s.submit({ domain: 'os', operationId, authorTimeMs: Date.now(), attest: true, updates }),
       verify: async () => {
-        const proc = await s.query('procs', { query: 'get', arguments: { pid } });
+        const proc = await s.query(procTopic, { query: 'get', arguments: { pid } });
         assert.equal(proc.step, next, name + ' process step');
         assert.equal(proc.status, name === 'exit' ? 'exited' : 'waiting');
         assert.match(proc.stdout, expected);
@@ -28,10 +29,10 @@ export async function terminalJob({ s, id, measure }, appName) {
     });
   }
   const launch = (args, expected) => send('launch', terminalJobUpdates({
-    topic,pid,argv:[appName,...args],cwd:'/mnt/shared',tty:{cols:100,rows:24},
+    topic,procTopic,pid,argv:[appName,...args],cwd:'/mnt/shared',tty:{cols:100,rows:24},
     permissions,win:{id,title:'Terminal benchmark'},
   }), expected);
-  return { pid, launch, stdin, send };
+  return { pid, procTopic, launch, stdin, send };
 }
 
 // A cooked Python REPL sees whole submitted lines. Check state retention and

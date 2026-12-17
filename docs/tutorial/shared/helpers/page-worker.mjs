@@ -141,7 +141,7 @@ export function servePageWorker({
   configUrl = './configuration.json',
   derive = undefined, builders, compute, settlement,
   localSandbox = false,
-  prefetch,
+  prefetch, idlePrefetch, residentTopics, topicAffinity,
   // `{ loadVerifier }` to check process proofs (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
   processProofs,
 } = {}) {
@@ -172,7 +172,7 @@ export function servePageWorker({
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
             const opened = await span('worker:log-open', () => openLogPage({
-              base, pageInfo, prefetch,
+              base, pageInfo, prefetch, idlePrefetch, residentTopics, topicAffinity,
               fetch: logFetch,
               store,
               imports: definition?.imports ?? imports,

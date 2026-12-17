@@ -6,11 +6,11 @@ import { terminalJob, command } from './desktop-job-native.mjs';
 export async function guards(options) {
   const {s, id, run} = options;
   const describe = topic => s.query(topic, {query:'describe', arguments:{}});
-  assert.equal((await describe('procs'))?.supportsExpectedProcess, true, 'Missing process guard on the bound page');
+  assert.equal((await describe('proc-tree'))?.supportsExpectedProcess, true, 'Missing process guard on the bound page');
   assert.equal((await describe('vfs'))?.supportsAssertReads, true, 'Missing VFS guard on the bound page');
-  const {pid, launch, stdin, send} = await terminalJob(options, 'bc');
+  const {pid, procTopic, launch, stdin, send} = await terminalJob(options, 'bc');
   await launch([], /^bc \d+\./);
-  const read = () => s.query('procs', {query:'get', arguments:{pid}});
+  const read = () => s.query(procTopic, {query:'get', arguments:{pid}});
   const file = '/shared/' + id + '-' + run + '.txt';
   const checkMissing = command('vfs', 'assertReads', {basedOnReads:{[file]:null}});
   const head = await read();

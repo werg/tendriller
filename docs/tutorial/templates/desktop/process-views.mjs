@@ -8,7 +8,7 @@ import { registerTerminal } from './key-bar.mjs';
 import { createLocalLlmServer } from '@tendriller/kit/helpers/local-llm-server';
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
 import {
-  createProcOutbox, createProvisionalProcController, planProcOperation, provisionalTopicFor,
+  createProcOutbox, createProvisionalProcController, planProcOperation,
 } from '@tendriller/kit/helpers/provisional-proc';
 
 export function desktopProcessViews({
@@ -29,8 +29,8 @@ export function desktopProcessViews({
   simulateSubmission,
   processStorage,
 }) {
-  // A shared window's live drafts go to its group (helpers/window-group.mjs): the other devices
-  // that have the window open. A private window has none.
+  // Process previews and canvas coordinates follow their process across views.
+  // Local windows and drafts held until submission have no outbound previews.
   const stagedFor = win => !win.isLocal && previewUntilDone();
   const makeProvisional = (win, group, {
     staged = false,
@@ -47,16 +47,18 @@ export function desktopProcessViews({
     onError = null,
   }) => {
     const mode = win.isLocal ? 'private' : 'shared';
+    const topic = win.procTopic;
     if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
     const submit = ({ updates, ...options }) => jobFor(win).submitBatch(updates, { ...options, attest: true });
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
-      return { proc: await readDesktopProcess(session, win.pid) };
+      return { proc: await readDesktopProcess(session, win.pid, topic) };
     };
     let controller;
     const operationJournal = win.isLocal ? null : createProcOutbox({
+      topic,
       storage: processStorage.storage,
-      key: `process-input:${processStorage.viewId}:${win.pid}`,
+      key: `process-input:${processStorage.viewId}:${topic}:${win.pid}`,
       scope: session.applicationId,
       author: session.publicKeyHex,
       pid: win.pid,
@@ -66,6 +68,7 @@ export function desktopProcessViews({
       onSettled: event => controller?.onOperationSettled(event),
     });
     controller = createProvisionalProcController({
+      topic,
       pid: win.pid,
       mode,
       authorId: tabId,
@@ -84,11 +87,11 @@ export function desktopProcessViews({
       prepareOperation: async ({ operationId: id, ...attempt }) => {
         const checked = attempt.updates[0]?.command === 'interact';
         return planProcOperation({
-          ...attempt, id, scope: session.applicationId, pid: win.pid,
+          ...attempt, id, topic, scope: session.applicationId, pid: win.pid,
           // The reducer checks this exact process and its launch-time file.
           // Reading a fresh full desktop snapshot here would add no authority.
           read: checked ? () => ({proc:procOf(win)}) :
-            attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache) : read,
+            attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read,
           simulate: input => simulateSubmission(mode, input),
         });
       },
@@ -303,11 +306,12 @@ export function desktopProcessViews({
         };
         const prior = win.isLocal ? null : await session.operations.get(options.operationId);
         if (prior) return check(prior);
-        const updates = [{ topic: 'procs', command, input: { command, arguments: args } }];
+        const topic = win.procTopic;
+        const updates = [{ topic, command, input: { command, arguments: args } }];
         if (command === 'completeVirtualHttp') {
           const preview = await simulateSubmission(win.isLocal ? 'private' : 'shared', { ...options, updates });
-          if (preview.states?.procs?.driveOutput?.commands?.length) {
-            updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: 'procs' } } });
+          if (preview.states?.[topic]?.driveOutput?.commands?.length) {
+            updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
           }
         }
         if (win.isLocal) await jobFor(win).submitBatch(updates, options);

@@ -10,13 +10,15 @@ import { parseArgs } from 'node:util';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const { values } = parseArgs({options:{
-  budget:{type:'string'}, 'reader-root':{type:'string'}, keep:{type:'boolean'}, workers:{type:'string',default:'0'}, scenario:{type:'string',default:'all'}, workspace:{type:'string'}, page:{type:'string', default:'desktop'}, runs:{type:'string',default:'1'},
+  transport:{type:'string',default:'p2p'}, budget:{type:'string'}, 'reader-root':{type:'string'}, keep:{type:'boolean'}, workers:{type:'string',default:'0'}, scenario:{type:'string',default:'all'}, workspace:{type:'string'}, page:{type:'string', default:'desktop'}, runs:{type:'string',default:'1'},
   out:{type:"string"}, help:{type:"boolean"}, peers:{type:"string",default:"1"}, timeout:{type:"string",default:"90"},
 }});
 if (values.help) {
-  console.log('node scripts/bench/desktop-native.mjs --workspace DIR [--page desktop] [--scenario all|shell|ls|nano|cli-nano|bc|python|guards] [--peers 8] [--workers 4] [--timeout 90] [--keep] [--runs 1] [--budget limits.json] [--reader-root DIR] [--out file.json]\nAttach to a local fixture agent. Commits real commands to a new shared terminal. Each reader checks the journal or process step. --keep leaves the window open on success. Use --peers 0 for a writer-only baseline.');
+  console.log('node scripts/bench/desktop-native.mjs --workspace DIR [--page desktop] [--scenario all|shell|ls|nano|cli-nano|bc|python|guards] [--transport p2p|guest] [--peers 8] [--workers 4] [--timeout 90] [--keep] [--runs 1] [--budget limits.json] [--reader-root DIR] [--out file.json]\nAttach to a local fixture agent. Commits real commands to a new shared terminal. Each reader checks the journal or process step. --keep leaves the window open on success. Use --peers 0 for a writer-only baseline.');
   process.exit(0);
 }
+const transport = values.transport;
+if (!['p2p','guest'].includes(transport)) throw Error('Choose --transport p2p or guest');
 const runs = Number(values.runs);
 if (!values.workspace || !Number.isSafeInteger(runs) || runs < 1) throw Error('Supply --workspace DIR and a positive run count.');
 const scenario = values.scenario;
@@ -47,7 +49,7 @@ const { applicationId } = await readPrivateJson(directory, 'profile-' + page.id 
 const started = performance.now();
 const attached = await attachNativeSession({ directory, page: page.id, applicationId, token: binding.token, timeoutMs });
 const s = attached.session;
-const results = { scenario:'shared-native-' + scenario, peers:count, workers, startedAt:new Date().toISOString(), node:process.version,
+const results = { transport: count ? transport : 'local', scenario:'shared-native-' + scenario, peers:count, workers, startedAt:new Date().toISOString(), node:process.version,
   attachMs:Math.round(performance.now()-started), runs:[] };
 const elapsed = start => Math.round(performance.now() - start);
 async function checkpoint() {
@@ -57,7 +59,7 @@ async function checkpoint() {
 }
 const delay = monitorEventLoopDelay({resolution:20});
 results.cpus = availableParallelism();
-let observers, lastTraffic;
+let observers, lastTraffic, membership;
 try {
   await checkpoint();
   const id = 'bench-' + crypto.randomUUID().slice(0, 8);
@@ -68,12 +70,15 @@ try {
   const win = wm.value.list.find(w => w.id === id);
   const stream = results.stream = 'sh:' + win.order + ':' + id + ':';
   if (count) {
-    const { replicas } = await import('./desktop-replicas.mjs');
+    const { replicas, memberReaders } = await import('./desktop-replicas.mjs');
     const begin = performance.now();
-    observers = await replicas({root:values['reader-root'] ? resolve(values['reader-root']) : root, url:page.page_url, count, timeoutMs, workers});
+    const readerRoot = values['reader-root'] ? resolve(values['reader-root']) : root;
+    if (transport==='p2p') membership = await memberReaders(readerRoot,count,s);
+    observers = await replicas({root:readerRoot, url:page.page_url, count, timeoutMs, workers, identities:membership?.identities});
+    if (membership) results.readerLinks = await observers.links();
     results.connectMs = elapsed(begin);
     lastTraffic = results.readerSetupTraffic = await observers.traffic();
-    console.error('Connected', count, 'native readers in', results.connectMs, 'ms');
+    console.error('Connected', count, transport, 'native readers in', results.connectMs, 'ms');
   }
   // Match Desktop.runShell's attested, journaled OS call. The native attachment
   // scopes the caller ID before submission. Never change it to retry a lost reply.
@@ -101,12 +106,21 @@ try {
         sample.submitMs = elapsed(start);
         const done = await op.materialized();
         sample.materializedMs = elapsed(start);
+        sample.factId = done.opId;
         if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Rejected');
         value = await verify(operationId);
       }
       sample.writerMs = elapsed(start);
       if (count && values.out) await checkpoint();
-      const times = await seen ?? [];
+      let times;
+      try { times = await seen ?? []; }
+      catch (error) {
+        sample.peerMs = error.times;
+        sample.readerTrace = await observers.traces();
+        if (membership && sample.factId) sample.directReaders = (await observers.direct(sample.factId)).filter(Boolean).length;
+        await checkpoint();
+        throw error;
+      }
       delay.disable();
       const cpu = process.cpuUsage(before);
       sample.clientCpuMs = Math.round((cpu.user + cpu.system) / 1000);
@@ -126,13 +140,19 @@ try {
         const [traffic,traces] = await Promise.all([observers.traffic(),observers.traces()]);
         if (traces.length !== count) throw Error('Missing reader traces');
         sample.readerTrace=traces;
+        if (membership) {
+          const direct = await observers.direct(sample.factId);
+          sample.directReaders = direct.filter(Boolean).length;
+          sample.serviceReaders = count - sample.directReaders;
+          if (!sample.directReaders) throw Error('No reader received the measured fact over a peer link');
+        }
         sample.verifyMs=sample.writerMs-sample.materializedMs;
         sample.rssMiB=Math.round(process.memoryUsage.rss()/1048576);
         sample.readerTraffic = Object.fromEntries(Object.entries(traffic).map(([k,v]) => [k,v-lastTraffic[k]]));
         lastTraffic = results.readerTotalTraffic = traffic;
       }
       await checkpoint();
-      console.error(run,name,'writer',sample.writerMs+'ms',...(count?
+      console.error(run,name,...(membership?['direct',sample.directReaders+'/'+count]:[]),'writer',sample.writerMs+'ms',...(count?
         ['readers first / p50 / p95 / last', [sample.firstMs,sample.p50Ms,sample.p95Ms,sample.lastMs].join(' / ')+' ms']:[]));
       return value;
     }
@@ -173,7 +193,8 @@ try {
   }
   if (observers) {
     const total = results.readerTotalTraffic = await observers.traffic();
-    if (total.submissions || total.contentUploads)
+    // A new member announces its own wrapping key during setup.
+    if (total.submissions || total.contentUploads || total.authorityWrites > (membership ? results.readerSetupTraffic.authorityWrites : 0))
       throw Error('Read-only replicas published data during observation. See readerTotalTraffic.');
   }
   // A long-running room has a finite window budget. Only clean up a
@@ -193,7 +214,9 @@ try {
   process.exitCode = 1;
 } finally {
   delay.disable();
-  try { await observers?.close(); } finally { await attached.detach(); }
+  try {
+    try { await observers?.close(); } finally { await membership?.close(); }
+  } finally { await attached.detach(); }
   await checkpoint();
 }
 console.log(JSON.stringify(results, null, 2));

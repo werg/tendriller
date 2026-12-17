@@ -91,3 +91,20 @@ test('both terminal front ends predict only on a recognized editor screen',async
   lines[3]='Save modified buffer?';
   assert.equal(editorGrid('rnano',term),false);
 });
+
+test('coalesced save keys use the same guarded interaction as individual keys',async()=>{
+  const {nanoExitController}=await import('../../docs/tutorial/templates/desktop/nano-exit.mjs');
+  const lines=[' GNU nano 9.3   notes.txt  Modified','','','','^G Help','^X Exit'];
+  const term={rows:6,buffer:{active:{baseY:0,cursorY:1,getLine:i=>({translateToString:()=>lines[i]})}}};
+  for (const chunks of [['\x18','y','\r'],['\x18y','\r'],['\x18','Y\r'],['\x18y\r']]) {
+    const saves=[];
+    const exit=nanoExitController(term,()=>assert.fail('unexpected guest round trip'),{
+      show(){},hide(){},transact:(action,name)=>saves.push([action,name]),
+    });
+    for(const chunk of chunks) assert.equal(exit.input(chunk),true);
+    assert.deepEqual(saves,[['save','notes.txt']]);
+  }
+  const exit=nanoExitController(term,()=>assert.fail(),{show(){},hide(){},transact:()=>assert.fail()});
+  assert.equal(exit.input('paste\x18y\r'),false);
+  assert.equal(exit.input('\x18y\rmore'),false);
+});

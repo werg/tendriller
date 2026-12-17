@@ -145,8 +145,10 @@ it('packs small writes into bounded leaves and reads across a split after a refu
   }));
   await store.putMany!(items);
   const listed = await env.FILES.list({ prefix: base });
-  // Seventeen 2732-byte encoded values fit in 48 KiB. No per-value objects.
-  expect(listed.objects.map(o => o.key.replace(base, '').split('/')[0])).toEqual(['index', 'index', 'manifest']);
+  // Two logical leaves fit in one immutable pack, with no per-value objects.
+  expect(listed.objects.map(o => o.key.replace(base, '').split('/')[0])).toEqual(['index', 'manifest']);
+  const pack = await (await env.FILES.get(listed.objects[0]!.key))!.json<unknown[][]>();
+  expect(pack.map(leaf => leaf.length)).toEqual([17, 1]);
   const end = items[17]!;
   expect(await store.compareAndSwap!(end.key, Uint8Array.of(0), Uint8Array.of(1))).toBe(false);
   expect(await store.getMany!(items.map(i => i.key))).toEqual(items.map(i => i.value));

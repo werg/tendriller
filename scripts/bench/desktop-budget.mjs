@@ -10,7 +10,7 @@ export function desktopBudget(input, peers) {
   const metrics = (row, setup = false) => {
     requireMap(row);
     for (const [key,limit] of Object.entries(row)) {
-      if (!(setup ? ['attachMs','connectMs'] : ['submitMs','materializedMs','writerMs','p95Ms','lastMs']).includes(key) ||
+      if (!(setup ? ['attachMs','connectMs'] : ['handoffMs','cliExitMs','submitMs','materializedMs','writerMs','p95Ms','lastMs']).includes(key) ||
           !Number.isFinite(limit) || limit < 0) throw Error('Invalid desktop budget for '+key);
       if (!peers && ['connectMs','p95Ms','lastMs'].includes(key)) throw Error(key+' budget requires readers');
     }

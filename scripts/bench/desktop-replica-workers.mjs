@@ -55,15 +55,17 @@ function shard(options) {
   return { ready: ready.promise, count: options.count, send, terminate: () => worker.terminate() };
 }
 
-export async function replicas({ root, url, count, timeoutMs = 120_000, workers }) {
+export async function replicas({ root, url, count, timeoutMs = 120_000, workers, identities }) {
   if (!Number.isSafeInteger(workers) || workers < 1 || !Number.isSafeInteger(count) || count < 0)
     throw Error('Expected positive workers and nonnegative readers');
   const shards = [];
   const size = Math.min(count, workers);
   try {
+    let offset = 0;
     for (let i = 0; i < size; i++) {
       const readers = Math.floor(count / size) + Number(i < count % size);
-      shards.push(shard({ root, url: String(url), count: readers, timeoutMs }));
+      shards.push(shard({ root, url: String(url), count: readers, timeoutMs, identities: identities?.slice(offset,offset+readers) }));
+      offset += readers;
     }
     await Promise.all(shards.map(s => s.ready));
   } catch (error) {
@@ -101,7 +103,8 @@ export async function replicas({ root, url, count, timeoutMs = 120_000, workers 
     for (const row of values) for (const [k,v] of Object.entries(row)) totals[k]=(totals[k]??0)+v;
     return totals;
   }
-  const traces = async () => (await Promise.all(shards.map(s=>s.send('traces',[])))).flat();
-  return { traffic, traces, wait: (...args) => observe('wait', args), waitProc: (...args) => observe('waitProc', args),
+  const collect = method => async (...args) => (await Promise.all(shards.map(s=>s.send(method,args)))).flat();
+  const traces = collect('traces'), links = collect('links'), direct = collect('direct');
+  return { traffic, traces, links, direct, wait: (...args) => observe('wait', args), waitProc: (...args) => observe('waitProc', args),
     waitSaved: (...args) => observe('waitSaved', args), close };
 }

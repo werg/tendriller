@@ -10,6 +10,7 @@
 // - the OS: only members ask for root, and two of them must agree (setup.mjs DESKTOP_SUDO).
 // The panel reads those rules and says them in plain words. Guests are named by their key
 // ("Calm Otter 3f", from guest-name.mjs) and a fingerprint, never by the name they announce.
+import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { badge, button, openDialog, toast } from './desktop-design.mjs';
 import { guestName } from './guest-name.mjs';
 
@@ -21,7 +22,7 @@ export const LIMIT_PRESETS = Object.freeze({
   strict: Object.freeze({ windowMs: MINUTE, perKey: 10, perAccount: 20, perLog: 100 }),
 });
 // Topics that run commands and programs: without them a guest can watch terminals but not type
-export const PROGRAM_TOPICS = Object.freeze(['os/desktop', 'os/journals', 'procs']);
+export const PROGRAM_TOPICS = Object.freeze(['os/desktop', 'os/journals', 'proc-tree']);
 export const GUEST_WINDOWS = 4;
 export const MEMBER_WINDOWS = 10;
 
@@ -119,7 +120,7 @@ export function guestList({ people = [], admission, wm, procs } = {}) {
       banned: banned.has(key),
       windows: windows.filter(w => w.owner === key).map(w => w.title || w.id),
       seats: windows.filter(w => w.seats?.some(s => s?.author === key)).length,
-      pids: processes.filter(p => p.owner === key || p.ownerKey === key).map(p => p.pid),
+      pids: processes.filter(p => p.owner === key || p.ownerKey === key).map(({pid, procTopic}) => ({pid, procTopic})),
     }));
   };
   for (const person of people) add(person.device, person.label);
@@ -131,7 +132,7 @@ export function guestList({ people = [], admission, wm, procs } = {}) {
 export function guestTopics(bindings, programs) {
   if (programs) return null;
   const all = new Set((bindings?.domains ?? []).flatMap(d => d.topics ?? []));
-  return [...all].filter(t => !PROGRAM_TOPICS.includes(t)).sort();
+  return [...all].filter(t => !PROGRAM_TOPICS.includes(t) && !isProcessTreeTopic(t)).sort();
 }
 
 /** The window-manager and process updates of a kick: its windows and seats, then each live process it owns. */
@@ -139,7 +140,7 @@ export function kickUpdates(subject, pids = []) {
   const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
   return {
     wm: [update('wm', 'kick', { subject })],
-    procs: pids.map(pid => [update('procs', 'signal', { pid, signal: 'SIGKILL' })]),
+    procs: pids.map(({pid, procTopic}) => [update(procTopic, 'signal', { pid, signal: 'SIGKILL' })]),
   };
 }
 
@@ -151,9 +152,9 @@ export const processWatchOnly = proc => INPUT_RULES.every(k => proc?.permissions
  * The process-tree update that makes a program watch-only for guests, or gives it back the
  * page's rules for typing and signals (`defaults`: roomProcessPermissions for the page's guests).
  */
-export function processAccessUpdate(pid, watchOnly, defaults = {}) {
+export function processAccessUpdate({pid, procTopic}, watchOnly, defaults = {}) {
   const permissions = Object.fromEntries(INPUT_RULES.map(k => [k, watchOnly ? 'members' : defaults[k] ?? 'writers']));
-  return { topic: 'procs', command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid, permissions } } };
+  return { topic: procTopic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid, permissions } } };
 }
 
 /** Plain words for a moderation refusal code, or null when it is not one. */
@@ -244,7 +245,7 @@ function panelBody(ctx, { admission, names, bindings }, refresh) {
   const wm = ctx.wm();
   const procs = ctx.procs() ?? {};
   const watchOnly = Object.values(wm?.windows ?? {})
-    .filter(w => w.guests === 'read' || (w.pid && processWatchOnly(procs[w.pid]))).map(w => w.title || w.id);
+    .filter(w => w.guests === 'read' || (w.pid && processWatchOnly(procs[w.procTopic + '/' + w.pid]))).map(w => w.title || w.id);
   const out = [
     el('p', {}, badge(role.label, role.tone), ' ', role.why),
     el('ul', { class: 'mod-rights' }, ...rightsOf({ admission, names, watchOnly }).map(line => el('li', {},
@@ -348,17 +349,20 @@ function adminSections(ctx, { admission, bindings, wm }, refresh) {
   // Watch-only for guests: app windows in the window manager, programs in the process tree.
   // The Shared Terminal's command line is not a program: it follows the page setting above.
   const procs = ctx.procs() ?? {};
-  const live = pid => procs[pid] && !['exited', 'killed'].includes(procs[pid].status);
-  const shown = Object.values(wm?.windows ?? {}).filter(w => (w.kind === 'gui' && !w.pid) || (w.pid && live(w.pid)));
+  const live = ({procTopic, pid}) => {
+    const proc = procs[procTopic + '/' + pid];
+    return proc && !['exited', 'killed'].includes(proc.status);
+  };
+  const shown = Object.values(wm?.windows ?? {}).filter(w => (w.kind === 'gui' && !w.pid) || (w.pid && live(w)));
   if (shown.length) {
     const rows = shown.map(w => {
       const box = el('input', { type: 'checkbox', id: `mod-watch-${w.id}` });
-      box.checked = w.pid ? processWatchOnly(procs[w.pid]) : w.guests === 'read';
+      box.checked = w.pid ? processWatchOnly(procs[w.procTopic + '/' + w.pid]) : w.guests === 'read';
       box.addEventListener('change', act('Watch-only', async () => {
         const op = `access.${w.id}.${crypto.randomUUID().slice(0, 8)}`;
         if (w.pid) {
           const defaults = box.checked ? {} : (await import('@tendriller/kit/helpers/provisional-proc')).roomProcessPermissions(admission.guests);
-          await submit(session, [processAccessUpdate(w.pid, box.checked, defaults)], op);
+          await submit(session, [processAccessUpdate(w, box.checked, defaults)], op);
         } else {
           await submit(session, [{ topic: 'wm', command: 'setWindowAccess', input: { command: 'setWindowAccess', arguments: { id: w.id, guests: box.checked ? 'read' : 'write' } } }], op);
         }

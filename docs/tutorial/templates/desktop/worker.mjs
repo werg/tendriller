@@ -16,7 +16,15 @@ servePageWorker({
   settlement: osSettlement,
   localSandbox: true,
   // The desktop binds SQL and machine tools even in rooms that never run them.
-  prefetch: false,
+  // All desktop state reads use query or pinned readView.query. Keep only
+  // names and heads on the UI thread, never mirror an entire process image.
+  residentTopics: [],
+  prefetch: [],
+  topicAffinity: {
+    mode: 'focused',
+    always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs'],
+  },
+  idlePrefetch: { budget: { totalBytes: 16 * 1024 * 1024 } },
   // "Check the proof again" needs the process-proof verifier; it is fetched (and its digest
   // checked) only when a proof is first checked, never when the Desktop opens.
   processProofs: {

@@ -96,6 +96,7 @@ export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?
 export function createOsBridge(session, {
   topic = 'os/desktop',
   procTopic = 'procs',
+  procTopicFor = () => procTopic,
   vfsTopic = 'vfs',
   writeTopics = [],
   domain = 'os',
@@ -571,13 +572,13 @@ export function createOsBridge(session, {
   };
 
   const job = {
-    async list() {
-      const res = await queryWithView(procTopic, { query: 'list', arguments: {} });
+    async list(rootPid) {
+      const res = await queryWithView(procTopicFor(rootPid), { query: 'list', arguments: {} });
       return res?.procs ?? {};
     },
     async spawn({ pid, descriptorRef, tty = null, maxFuel = 4_000_000, quantumFuel = 2_000_000, args = [], env = {}, attest = true }) {
       await procSubmit([{
-        topic: procTopic,
+        topic: procTopicFor(pid),
         command: 'spawn',
         input: {
           command: 'spawn',
@@ -598,7 +599,7 @@ export function createOsBridge(session, {
       return pid;
     },
     deliver: (pid, { kind = 'message', data, step = true, attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit([{
-      topic: procTopic,
+      topic: procTopicFor(pid),
       command: 'deliver',
       input: {
         command: 'deliver',
@@ -607,7 +608,7 @@ export function createOsBridge(session, {
     }], { attest, operationId, authorTimeMs }),
     deliverBatch: (pid, items, { attest = true, operationId = null, authorTimeMs = undefined } = {}) => procSubmit(
       items.map(({ kind = 'message', data, step = true }) => ({
-        topic: procTopic,
+        topic: procTopicFor(pid),
         command: 'deliver',
         input: {
           command: 'deliver',
@@ -617,39 +618,39 @@ export function createOsBridge(session, {
       { attest, operationId, authorTimeMs },
     ),
     submitBatch: (updates, opts = {}) => procSubmit(updates, opts),
-    flushVfs: async () => {
+    flushVfs: async pid => {
       try {
         await procSubmit([{
           topic: vfsTopic,
           command: 'applyFrom',
-          input: { command: 'applyFrom', arguments: { topic: procTopic } },
+          input: { command: 'applyFrom', arguments: { topic: procTopicFor(pid) } },
         }], { attest: false });
       } catch (err) {
         if (!String(err?.message ?? err).includes('nothing_to_apply')) throw err;
       }
     },
     step: (pid, { attest = true } = {}) => procSubmit([{
-      topic: procTopic,
+      topic: procTopicFor(pid),
       command: 'step',
       input: { command: 'step', arguments: { pid } },
     }], { attest }),
     resize: (pid, cols, rows, { step = true, attest = true } = {}) => procSubmit([{
-      topic: procTopic,
+      topic: procTopicFor(pid),
       command: 'resize',
       input: { command: 'resize', arguments: { pid, cols, rows, step } },
     }], { attest }),
     signal: (pid, sig = 'SIGINT', { step = true, attest = true } = {}) => procSubmit([{
-      topic: procTopic,
+      topic: procTopicFor(pid),
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: sig, step } },
     }], { attest }),
     fork: (pid, childPid, { fromStep, fromCheckpointRoot, attest = true } = {}) => procSubmit([{
-      topic: procTopic,
+      topic: procTopicFor(pid),
       command: 'fork',
       input: { command: 'fork', arguments: { pid, childPid, ...(fromStep !== undefined ? { fromStep } : {}), ...(fromCheckpointRoot !== undefined ? { fromCheckpointRoot } : {}) } },
     }], { attest }),
     kill: (pid, { attest = true } = {}) => procSubmit([{
-      topic: procTopic,
+      topic: procTopicFor(pid),
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: 'SIGKILL' } },
     }], { attest }),

@@ -49,6 +49,15 @@ export function nanoExitController(terminal,send,{show,hide,afterFrame,transact}
     typed = uncertain = false;
   }
   function input(data) {
+    // A terminal can deliver adjacent keypresses in one read. Split only a
+    // complete, recognized choice sequence on the editor's normal screen.
+    if (data.length > 1 && !action && (
+      (!phase && /^\x18(?:[yY][\r\n]?|[nN])$/u.test(data) && !uncertain && editor() && filename()) ||
+      (phase === 'choice' && name && /^[yY][\r\n]$/u.test(data))
+    )) {
+      for (const key of data) input(key);
+      return true;
+    }
     if (!phase) {
       if (data === '\x18' && !uncertain && editor()) {
         phase = 'choice';

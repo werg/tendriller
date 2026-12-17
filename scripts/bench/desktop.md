@@ -22,7 +22,7 @@ Choose shell for echo, pwd, listing, reads, pipeline, write, append, readback, r
 
 Run `tendril bench demo --scenario python --peers 2 --workers 2 --out python.json` separately to check Python startup, assignment, a division error, recovery with the saved variable and clean exit. Each step’s `readerTraffic` counts requests since setup or the preceding observation, including background catch-up. `readerTotalTraffic` includes `readerSetupTraffic`. The benchmark fails if read-only clients submit entries or upload content. Timings measure shared state visibility and exclude browser painting and local keystroke echo.
 
-- One native writer attaches to the local workspace owner. Each reader has its own guest identity, store and pushed host connection. The harness disables the direct peer mesh. Readers in one worker share an event loop and compiled builtins. Zero workers shares the writer event loop. Zero peers gives a writer baseline.
+- One native writer attaches to the local workspace owner. By default each independent reader has its own temporary member identity, store, pushed host connection and native peer links. Use `--transport guest` to measure the host-only path. Use an isolated local project because the P2P run grants and removes temporary memberships. Readers in one worker share an event loop and compiled builtins. Zero workers shares the writer event loop. Zero peers gives a writer baseline.
 - attachMs and connectMs are setup. Each operation starts before submission. submitMs, materializedMs and writerMs are cumulative. The last includes receipt or process validation. Each peerMs value ends when that client reads the expected journal row or process step and output. p50Ms, p95Ms and lastMs describe readers for that single operation. At 16 readers p95 is the slowest. A missing result or wrong output fails the run.
 - clientCpuMs includes all harness threads. writerLoopMaxMs samples the writer event loop at 20 ms resolution. These exclude host and workspace agent CPU. Record machine load, room history, cold versus warm and browser activity. A single slow observation cannot establish causation.
 - The browser runner uses visible xterm rows to measure the editor. It also covers startup, shared-ls, private-ls, private-nano, replay, game and app launch. Keep the native run and browser run separate for attribution. Use separate rooms when another person is testing.
@@ -45,13 +45,15 @@ Run from the checkout with current built kit helpers and a disposable local proj
 
 ```sh
 node tools/cli/bin/tendril.mjs up cli-test --port 19875 --json
-node tools/cli/bin/tendril.mjs bench cli-test --scenario cli-nano --peers 2 --workers 2 --runs 2 --out /tmp/cli-nano.json
+node tools/cli/bin/tendril.mjs bench cli-test --scenario cli-nano --peers 20 --workers 4 --runs 4 --out /tmp/cli-nano.json
 node tools/cli/bin/tendril.mjs down cli-test
 ```
 
 This runs the CLI's actual `commandJob` on an in-memory 100 × 24 terminal with a unique filename each time. It excludes shell startup, OS terminal rendering and human pauses. `launchMs` ends at Nano readiness. `echoMs`, `promptMs` and `destinationMs` time synchronous output for typing, Ctrl-X and Y. Missing local feedback fails the run.
 
 For each `cli-nano-save-exit` sample the shared clock starts just before Enter. `submitMs`, `materializedMs` and the operation IDs refer to the final CLI submission. `cliExitMs` ends at the job's return. The writer and each independent reader must observe both a successful process exit and the exact saved line including its newline. The readers can still be catching up with launch. Each entry in `launchStages`, `inputStages` and `stages` records a call's offset from launch, first typing or Enter respectively, and its own duration. A capability query can overlap Enter. Use the IDs to match simulation, submission and materialization.
+
+For a one-second visibility target, check each sample’s `p95Ms` against 1000, and report setup, local prompts and writer time separately. A reader that has yet to see the new process-tree binding stays on the observation clock. A failed operation or a missing observation fails the run. The report retains the partial observations, last observed process status and interrupted fold reasons on timeout. `directReaders` counts readers that received the measured fact over a peer link. Service catch-up can race that delivery.
 
 ### Reusing a local image
 

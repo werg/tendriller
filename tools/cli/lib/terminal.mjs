@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { recoveryStore } from './terminal-pending.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { runOnOs } from '../../../dist/kit/wasm-os/src/os-browser.mjs';
-import { foregroundArgv } from '../../../dist/kit/wasm-os/src/jobs.mjs';
+import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic } from '../../../dist/kit/wasm-os/src/jobs.mjs';
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.mjs';
 import { commandJob } from './terminal-job.mjs';
 
@@ -35,17 +35,48 @@ export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
   try {
     ({app} = await openLogPage({base:base.href,signal,store:new MemoryBytesStore(),
       builtins:createBuiltinRuntime({providers:[sqliteProvider(),machineProvider()]}),
+      topicAffinity:{mode:'focused',always:['wm','vfs','os/desktop','os/journals']},
       derive:'submitters',prefetch:false,peers:false,...options}));
     await app.caughtUp();
   } catch (error) { await close(); throw error; }
   return {session:app,detach:async()=>{try {if (!readOnly) await app.sync();} finally {await close();}}};
 }
 
-async function windows(session) {
+// Qualify PIDs in per-tree listings so logs and inspect never guess which
+// process the user meant. The root and child identifiers cannot contain '/'.
+function processAddress(value) {
+  if (!value?.includes('/')) return {topic:processTreeTopic(value),pid:value};
+  const [root,pid,...extra] = value.split('/');
+  if (!pid || extra.length) throw Error('Expected ROOT/PID. Run tendril ps --all.');
+  return {topic:processTreeTopic(root),pid};
+}
+function processName(topic,pid) {
+  const root = processTreeRoot(topic);
+  return root && pid && root !== pid ? root + '/' + pid : pid;
+}
+async function processList(session) {
+  const view = await session.readView();
+  try {
+    const all = await desktopWindows(view);
+    const topics = new Set(all.map(w=>w.procTopic).filter(Boolean));
+    for (const topic of view.topics) if (isProcessTreeTopic(topic)) topics.add(topic);
+    const trees = await Promise.all([...topics].map(async topic=>{
+      const processes=await view.query(topic,{query:'tree',arguments:{}});
+      return processes.map(p=>({...p,pid:processName(topic,p.pid)}));
+    }));
+    return [all.filter(w=>w.kind==='terminal').map(w=>({...w,pid:processName(w.procTopic,w.pid)})),trees.flat()];
+  } finally { await view.release(); }
+}
+
+async function desktopWindows(session) {
   const wm = await session.query('wm',{query:'wm',arguments:{}});
   const list = (wm?.value ?? wm)?.list;
   if (!Array.isArray(list)) throw Error('This page is not a Chronolog Desktop. Select one with --page.');
-  return list.filter(w=>w.kind==='terminal');
+  return list;
+}
+
+async function windows(session) {
+  return (await desktopWindows(session)).filter(w=>w.kind==='terminal');
 }
 
 async function change(session,command,args) {
@@ -144,12 +175,14 @@ export async function terminalCommand(session,cmd,args,flags,{signal,reader,atta
     return 0;
   }
   if (cmd==='logs' || cmd==='inspect' && args.length) {
-    const wake=flags.follow && topicWake(session,'procs',signal);
+    const address=processAddress(args[0]);
+    const leaveInterest=await session.interests?.join?.(address.topic);
+    const wake=flags.follow && topicWake(session,address.topic,signal);
     try {
       let previous='';
       for (;;) {
         signal?.throwIfAborted();
-        const p=await session.query('procs',{query:'get',arguments:{pid:args[0]}});
+        const p=await session.query(address.topic,{query:'get',arguments:{pid:address.pid}});
         if (!p) throw Error('Unknown job. Run tendril ps --all for process IDs.');
         const {pid,status,step,exitCode,waitReason,fuelUsed,maxFuel,tty,parentPid} = p;
         if (cmd==='inspect') { json({pid,status,step,exitCode,waitReason,fuelUsed,maxFuel,tty,parentPid});return 0; }
@@ -164,17 +197,17 @@ export async function terminalCommand(session,cmd,args,flags,{signal,reader,atta
         if (!flags.follow || ['exited','killed'].includes(status)) return 0;
         await wake.wait(500);
       }
-    } finally { if (wake) wake.close(); }
+    } finally { if (wake) wake.close(); leaveInterest?.(); }
   }
   if (cmd==='inspect') {
-    const [terminals,tree]=await Promise.all([windows(session),session.query('procs',{query:'tree',arguments:{}})]);
+    const [terminals,tree]=await processList(session);
     json({applicationId:session.applicationId,context:flags.context,project:flags.project,
       page:flags.page,guest:flags.url !== undefined,terminals:terminals.length,
       liveJobs:tree.filter(p=>!['exited','killed'].includes(p.status)).length});
     return 0;
   }
   if (cmd==='ps') {
-    const [terminals,tree] = await Promise.all([windows(session),session.query('procs',{query:'tree',arguments:{}})]);
+    const [terminals,tree]=await processList(session);
     const processes = tree.filter(p=>flags.all || !['exited','killed'].includes(p.status))
       .map(({pid,status,step,exitCode,waitReason})=>({pid,status,step,exitCode,waitReason}));
     const rows = terminals.map(({id,title,pid})=>({id,title,pid:processes.find(p=>p.pid===pid)?.pid??null}));
@@ -191,7 +224,7 @@ export async function terminalCommand(session,cmd,args,flags,{signal,reader,atta
     const win=(await windows(session)).find(w=>w.id===flags.close);
     if (!win) throw Error('Unknown terminal. Run tendril ps to list windows.');
     if (win.pid) {
-      const current=await session.query('procs',{query:'get',arguments:{pid:win.pid}});
+      const current=await session.query(win.procTopic ?? processTreeTopic(win.pid),{query:'get',arguments:{pid:win.pid}});
       if (current && !['exited','killed'].includes(current.status)) throw Error('Job still running. Rejoin it with shell --attach '+clean(win.id));
     }
     await change(session,'closeWindow',{id:win.id,order:win.order});

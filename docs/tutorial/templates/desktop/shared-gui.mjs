@@ -296,6 +296,15 @@ export function sharedGui({
     };
     let waitingForStart, loading = false;
     let kernelStatusUnsub = null, kernelStatusPid = null;
+    function followKernel(pid) {
+      if (closed) return;
+      if (pid === kernelStatusPid && Boolean(kernelStatusUnsub) === Boolean(shown && pid)) return;
+      kernelStatusUnsub?.();
+      kernelStatusPid = pid;
+      kernelStatusUnsub = shown && pid
+        ? subscribeKernelStatus('shared', pid, status => controller?.kernelStatus?.(status))
+        : null;
+    }
     function sync() {
       if (closed) return;
       if (!app) return shown ? ensureApp() : undefined;
@@ -386,12 +395,7 @@ export function sharedGui({
           }),
           // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
           kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined,
-          onKernelPid: app.kernel && typeof subscribeKernelStatus === 'function' ? pid => {
-            if (closed || !pid || pid === kernelStatusPid) return;
-            kernelStatusUnsub?.();
-            kernelStatusPid = pid;
-            kernelStatusUnsub = subscribeKernelStatus('shared', pid, status => controller?.kernelStatus?.(status));
-          } : undefined },
+          onKernelPid: app.kernel && typeof subscribeKernelStatus === 'function' ? followKernel : undefined },
         () => focus(latest)
       );
       if (wantCell) { const want = wantCell; wantCell = null; void controller.reveal(want.cell).then(want.resolve); }
@@ -481,6 +485,7 @@ export function sharedGui({
       visibility(visible) {
         if (shown === visible) return;
         shown = visible;
+        if (kernelStatusPid) followKernel(kernelStatusPid);
         if (simulation) simulation.visibility?.(visible);
         else if (visible) sync();
       },

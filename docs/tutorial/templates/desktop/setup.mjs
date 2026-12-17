@@ -54,8 +54,8 @@ export const DESKTOP_SANDBOX = Object.freeze({
   drive: 'vfs',
   claimedAccounts: false,
   anonymousNames: 'allow',
-  topics: ['source/desktop', 'procs', 'db'],
-  writes: ['procs', 'source/desktop', 'mail', 'sudo'],
+  topics: ['source/desktop', 'proc-tree', 'db'],
+  writes: ['proc-tree', 'source/desktop', 'mail', 'sudo'],
   installBuilder: true,
   installSdk: true,
   // The preinstalled /pkg image includes the programs built with Wasm exceptions (less, lua, diff).

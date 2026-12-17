@@ -358,7 +358,7 @@ test('desktop snapshots fetch package metadata without command history and read 
     if (topic === 'os/journals') return [{ id: 'terminal' }];
     return null;
   } };
-  const read = inspect => desktopSnapshot(view, 'os/desktop', 'procs', inspect);
+  const read = inspect => desktopSnapshot(view, 'os/desktop', inspect);
   const initial = await read(false);
   assert.equal(databaseReads, 0);
   assert.equal(initial.dbRoot, null);
@@ -388,7 +388,7 @@ test('single-process reads stay on the supplied session or historical view witho
   assert.deepEqual(await readDesktopProcess(live, 'nano'), { step: 3 });
   assert.deepEqual(await readDesktopProcess(past, 'nano'), { step: 1 });
   assert.equal(await readDesktopProcess(live, 'gone'), null);
-  assert.deepEqual(reads, ['nano', 'nano', 'gone'].map(pid => ['procs', { query: 'get', arguments: { pid } }]));
+  assert.deepEqual(reads, ['nano', 'nano', 'gone'].map(pid => ['proc-tree/' + pid, { query: 'get', arguments: { pid } }]));
 });
 
 test('only a locally started foreground job inherits focus from its active shell', async () => {
@@ -486,7 +486,7 @@ test('draft file metadata uses a warm tree exactly once and stays on the capture
     pinned++;
     return tree('B',2);
   }};
-  const snapshot = () => desktopSnapshot(view,'os/desktop','procs',false,cache,session);
+  const snapshot = () => desktopSnapshot(view,'os/desktop',false,cache,session);
   assert.equal((await snapshot()).processReads['/notes'].version,1);
   assert.equal((await snapshot()).processReads['/notes'].version,1);
   assert.equal(loads,1);
@@ -494,4 +494,20 @@ test('draft file metadata uses a warm tree exactly once and stays on the capture
   root='B';
   assert.equal((await snapshot()).processReads['/notes'].version,2);
   assert.equal(pinned,1);
+});
+
+test('desktop reads each process binding once and keeps identical child PIDs distinct',async()=>{
+  const { desktopSnapshot }=await import('../../docs/tutorial/templates/desktop/startup.mjs');
+  const reads=[];
+  const view={async query(topic) {
+    reads.push(topic);
+    if(topic==='wm') return {list:['a','a','b'].map(root=>({pid:'child',procTopic:'proc-tree/'+root}))};
+    if(topic.startsWith('proc-tree/')) return {procs:{child:{stdout:topic}}};
+    return null;
+  }};
+  const snapshot=await desktopSnapshot(view,'os/desktop',false);
+  assert.equal(reads.filter(t=>t==='proc-tree/a').length,1);
+  assert.equal(snapshot.trees['proc-tree/b'].child.stdout,'proc-tree/b');
+  assert.equal(snapshot.trees['proc-tree/a'].child.stdout,'proc-tree/a');
+  assert.ok(!reads.includes('procs') && !reads.includes('proc-tree'));
 });

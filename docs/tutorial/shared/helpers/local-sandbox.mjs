@@ -7,6 +7,7 @@ export function guestsOf(app) {
   const targets = below.filter(g => g.subject === (who === 'anyone' ? '@anyone' : '@signed-in')).map(g => g.target);
   return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
 }
+import { isProcessTreeTopic, processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mjs';
 
 const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
@@ -23,7 +24,7 @@ const processPermissions = (permissions, inherited, replacement) => Object.fromE
 // signer has no writer role on the published log.
 function scratchpadUpdates(updates) {
   return updates.map(update => {
-    if (update.topic !== 'procs' || (update.command ?? update.input?.command) !== 'spawn') return update;
+    if ((update.topic !== 'procs' && !isProcessTreeTopic(update.topic)) || (update.command ?? update.input?.command) !== 'spawn') return update;
     const args = update.input?.arguments;
     if (!args || typeof args !== 'object') return update;
     return {
@@ -49,6 +50,10 @@ function sameValue(a, b) {
 // Send every PID in order, but omit unchanged rows and the retained suffix of
 // each scrubber's previous history. The first reply (also after lost replies,
 // another tab or a reset) contains every row. The originals stay immutable.
+function processTopicOf(submission) {
+  return submission.selectProcess?.topic ?? submission.updates?.find(u => u.topic === 'procs' || isProcessTreeTopic(u.topic))?.topic;
+}
+
 function processRows(procs, previous) {
   return Object.entries(procs).map(([pid, proc]) => {
     const prior = previous?.[pid];
@@ -70,7 +75,8 @@ export function localProcessBranch(session, domain = 'os') {
   let baseline = null;
   const call = (name, args) => session.extensions.call(name, [{ domain, ...args }]);
   async function request(name, submission) {
-    const prior = baseline;
+    const topic = processTopicOf(submission);
+    const prior = baseline?.topic === topic ? baseline : null;
     const result = await call(name, { ...submission, processBase: prior?.token ?? null });
     if (!result.processRows) return result; // Older worker or a rejected submission.
     const { processRows, processToken, ...reply } = result;
@@ -81,8 +87,8 @@ export function localProcessBranch(session, domain = 'os') {
       const retained = prior.procs[pid].stepHistory.slice(start, start + count);
       return [pid, { ...proc, stepHistory: retained.concat(proc.stepHistory) }];
     }));
-    if (processToken) baseline = { token: processToken, procs };
-    return { ...reply, states: { procs: { ...reply.states?.procs, procs } } };
+    if (processToken) baseline = { topic, token: processToken, procs };
+    return { ...reply, states: { [topic]: { ...reply.states?.[topic], procs } } };
   }
   // Branch.apply clones before awaiting the fold. Two overlapping writes
   // would both start from the same head and the last one would erase its
@@ -154,7 +160,9 @@ export function localSandboxExtensions({ app, names }) {
       if (processBase === undefined) return result;
       const { states, ...receipt } = result;
       if (!result.accepted) return receipt;
-      const procs = states?.procs?.procs ?? branch.topicState?.('procs')?.procs;
+      const topic = processTopicOf({ updates });
+      if (!topic) return result;
+      const procs = states?.[topic]?.procs ?? branch.topicState?.(topic)?.procs;
       if (!procs) return result;
       const rows = processRows(procs, previous(branch, processBase));
       const token = crypto.randomUUID();
@@ -176,9 +184,9 @@ export function localSandboxExtensions({ app, names }) {
       if (mode === 'private') {
         const branch = await get(domain);
         const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), authorTimeMs, assumes }));
-        if (processBase === undefined || selectProcess?.topic !== 'procs') return result;
-        const { procs, ...effects } = result.states.procs;
-        return { ...result, states: { procs: effects }, processRows: processRows(procs, previous(branch, processBase)) };
+        if (processBase === undefined || !selectProcess?.topic) return result;
+        const { procs, ...effects } = result.states[selectProcess.topic];
+        return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs, previous(branch, processBase)) };
       }
       if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
         return reply(await app.simulate({
@@ -314,25 +322,25 @@ export function localSandboxExtensions({ app, names }) {
       await closeDomain(domain);
       return { ok: true };
     },
-    'sandbox.shareDesktopProcess': async ({ sourcePid, window, control = 'source' } = {}) => {
+    'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic, window, control = 'source' } = {}) => {
       const domain = 'os';
       const guests = guestsOf(app);
       const guestAllowed = Boolean(guests) && (guests.who === 'anyone' || Boolean((await names?.state())?.signedIn));
       if (!app.can('write') && (!guestAllowed ||
-          (guests.topics !== null && !['procs', 'wm'].every(topic => guests.topics.includes(topic))))) {
+          (guests.topics !== null && !['proc-tree', 'wm'].every(topic => guests.topics.includes(topic))))) {
         throw new Error('Sign in with access to the Shared Workspace to share an app.');
       }
       if (app.genesis.domains.find(d => d.domain === domain)?.privacy.content !== 'public') {
         throw new Error('Checkpoint sharing is only available on a public workspace.');
       }
-      if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('procs') !== domain)
+      if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('proc-tree') !== domain)
         throw Error('Sharing a process and its window requires both topics in the same domain.');
       if (!['source', 'room'].includes(control) ||
           !/^[A-Za-z0-9._-]{1,60}$/u.test(window?.pid ?? '') || !['canvas', 'view', 'tui'].includes(window?.kind)) {
         throw new Error('Invalid shared app window.');
       }
       const branch = await get(domain);
-      const proc = await branch.query('procs', { query: 'get', arguments: { pid: sourcePid } });
+      const proc = await branch.query(sourceTopic, { query: 'get', arguments: { pid: sourcePid } });
       const virtualRequest = proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request;
       if (!proc?.checkpointRoot || proc.status === 'exited' || proc.status === 'killed' || proc.httpRequest || virtualRequest) {
         throw new Error('This app has no shareable checkpoint.');
@@ -341,7 +349,7 @@ export function localSandboxExtensions({ app, names }) {
       const nodes = await branch.exportCas(roots, { maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
       await app.cas.putManyVerified(nodes);
       await app.session.publishContent(roots);
-      const spawnCmd = command('procs', 'spawn', {
+      const spawnCmd = command(processTreeTopic(window.pid), 'spawn', {
         pid: window.pid, descriptorRef: proc.descriptorRef, lifecycle: 'resident', halt: proc.halt,
         tty: proc.tty, args: proc.args, argv: proc.argv, env: proc.env, entry: proc.entry, wasi: proc.wasi,
         // `room`: what the scratchpad kept for its signer goes to the room, by the rules of every
