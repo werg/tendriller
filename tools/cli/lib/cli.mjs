@@ -80,6 +80,7 @@ Workspace (one agent credential and signing key for many pages):
                                         may not hold materialize on the owner's next visit
   page init|build|publish <slug> [--sandbox] [--all-branches]  Initialize genesis (optional --access/--paranoid/…), build dist/ (Oxc Wasm + /_tendril/sdk/* for declarative pages, --sandbox=false for compatibility), or sign and publish (--all-branches publishes every declared branchGroups branch)
        [--init]                       With page publish, initialize and publish main with the page's configured build.
+       [--bootstrap]                  With page publish on a browser-first encrypted page whose log does not exist yet, publish the initial public owner-setup UI.
        [--publication auto|encrypted|public]  Auto encrypts Notes, Session and generic-worker bundles on initialized private logs. Encrypted releases use the publisher builder. Omit --sandbox.
   page checkpoint <slug> [--domain NAME]  Publish a fresh log checkpoint so cold opens stay fast
   page info <slug> [--show-url]         Alias for tendril --page <slug> info [--show-url]
@@ -273,7 +274,7 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -623,7 +624,12 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       };
     }
     if (action === 'build' && args.length === 2) {
-      const { built, build } = await buildWorkspacePage(workspace, slug, { sandbox: flags.sandbox, signal });
+      const pubMode = typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication;
+      const pubGroup = typeof flags.group === 'string' ? flags.group.trim() : flags.group;
+      const explicitBranch = typeof flags.branch === 'string' ? flags.branch.trim() : flags.branch;
+      const { built, build } = await buildWorkspacePage(workspace, slug, {
+        mode: pubMode, group: pubGroup, branch: explicitBranch, sandbox: flags.sandbox, signal,
+      });
       return { slug, built, ...(flags.sandbox || build.engine === 'tendril-build.wasm' ? { build } : build.startup ? {startup:build.startup} : {}), next: `tendril page publish ${slug}` };
     }
     if (action === 'checkpoint' && args.length === 2) {
@@ -647,9 +653,17 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       let result;
       let extraBranches = null;
       if (flags.init) {
-        if (flags['all-branches'] || explicitBranch || pubMode || pubGroup || flags['skip-public-shell'] || flags.sandbox !== undefined)
+        if (flags['all-branches'] || flags.bootstrap || explicitBranch || pubMode || pubGroup || flags['skip-public-shell'] || flags.sandbox !== undefined)
           throw invalid('Use page publish --init for the configured main publication, or run page init and page publish separately to override the build or branch.');
         ({ published: result } = await initializeAndPublishWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal }));
+      } else if (flags.bootstrap) {
+        if (flags['all-branches'] || explicitBranch || pubMode || pubGroup)
+          throw invalid('Use page publish --bootstrap alone to publish the initial owner-setup UI before the page log exists.');
+        result = await buildAndPublishWorkspacePage(workspace, slug, {
+          bootstrap: true,
+          sandbox: flags.sandbox,
+          signal,
+        });
       } else if (flags['all-branches'] && !explicitBranch && declaredBranches.length > 0) {
         const ordered = ['main', ...declaredBranches.filter(b => b !== 'main')];
         extraBranches = [];

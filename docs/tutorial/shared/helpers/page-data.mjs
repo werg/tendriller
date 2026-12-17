@@ -56,8 +56,11 @@ export async function initializePageData(context, { imports, topics, browserFirs
     context.host.request('/log/page', { signal: context.signal })))?.logId === 'string';
   if (!browserFirst || dataInitialized) {
     // Keep creator governance until init settings and template setup (`withOwner`) finish,
-    // instead of racing with background `giveAwayAgentCreation`.
-    const owner = await openNativePage(context, { ...open, deferHandover: true, imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
+    // instead of racing with background `giveAwayAgentCreation`. When none of those need creator
+    // governance, let `openLogPage` hand over ownership immediately in genesis so `agents: false`
+    // groups start unkeyed (epoch 0) with zero key material ever created on the agent.
+    const deferHandover = Boolean(paranoid || grantRole || access !== null || withOwner);
+    const owner = await openNativePage(context, { ...open, ...(deferHandover ? { deferHandover: true } : {}), imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
     try {
       created = owner.created;
       // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it

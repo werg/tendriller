@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { buildWorkspacePage, inspectPageBuildPlan } from '../lib/templates.mjs';
+import { buildAndPublishWorkspacePage, buildWorkspacePage, inspectPageBuildPlan } from '../lib/templates.mjs';
 
 const require = createRequire(import.meta.url);
 const esbuildPkgDir = dirname(require.resolve('esbuild/package.json'));
@@ -97,6 +97,7 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
       html: 'index.html',
       publication: { mode: 'encrypted', publicBranding: false },
     }),
+    'domain.mjs': 'export const definition = { id: "std-encrypted", version: "1", commands: {}, queries: {} }; export const imports = {}; export const topics = { board: {} };\n',
     'index.html': '<!doctype html><html><head><title>Secret Clinic Board</title></head><body><div id="app">Private body</div><script type="module" src="./page.mjs"></script></body></html>\n',
     'page.mjs': 'document.getElementById("app").textContent = "Top Secret UI";\n',
   });
@@ -120,6 +121,26 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
   assert.match(shellJs, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
   assert.doesNotMatch(shellJs, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');
+
+  // An explicit public bootstrap override (for browser-first pages whose owner creates the log
+  // before encrypted branches exist) builds the standard single-layer app bundle, not the empty shell.
+  const bootstrap = await buildWorkspacePage(workspace, 'std-encrypted', { mode: 'public', group: 'default', sandbox: false });
+  assert.notEqual(bootstrap.build.encrypted, true);
+  assert.ok(existsSync(join(pageDir, 'dist/page.mjs')), 'public bootstrap override emits real page.mjs');
+  assert.equal(existsSync(join(pageDir, 'dist/shell.mjs')), false, 'public bootstrap override does not emit empty shell.mjs');
+
+  // Publishing an encrypted page whose browser-first log does not exist yet fails cleanly with
+  // actionable `--bootstrap` guidance, and `--bootstrap` refuses once a log already exists.
+  const noLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: null }) } };
+  await assert.rejects(
+    buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: noLogContext }),
+    err => err?.code === 'browser_first_awaiting_owner' && /--bootstrap/u.test(err.message),
+  );
+  const hasLogContext = { ...(await workspace.pageContext('std-encrypted')), host: { request: async () => ({ logId: 'log_123' }) } };
+  await assert.rejects(
+    buildAndPublishWorkspacePage(workspace, 'std-encrypted', { context: hasLogContext, bootstrap: true }),
+    err => err?.code === 'bootstrap_not_needed',
+  );
 });
 
 test('build modes matrix: custom build.mjs runs as external (trust-only) and cannot mix with encrypted mode', async t => {

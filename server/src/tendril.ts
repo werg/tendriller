@@ -285,9 +285,20 @@ export class Tendril extends DurableObject<Env> {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
       }
+      // Lifecycle (archive/purge/start-over) and owner deletion must stay reachable
+      // even when the page's R2 notary manifest is unreadable or incompatible.
+      if (kind === "lifecycle") return await handleLifecycle(this, req, url);
+      if (
+        url.pathname === "/account/delete" &&
+        req.method === "POST" &&
+        req.headers.get("x-account-id") &&
+        req.headers.get("x-account-id") === this.db.get<string | null>("owner_account", null)
+      ) {
+        await this.destroy();
+        return json({ ok: true });
+      }
       await refreshNotaryProjection(this);
       if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
-      if (kind === "lifecycle") return await handleLifecycle(this, req, url);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
       }
@@ -444,7 +455,6 @@ export class Tendril extends DurableObject<Env> {
           version_files: this.db.all("SELECT version, path, hash, type, size FROM version_files ORDER BY version, path"),
           stored_files: this.db.all("SELECT hash, size FROM stored_files ORDER BY hash"),
         });
-        if (url.pathname === "/account/delete" && req.method === "POST") { await this.destroy(); return json({ ok: true }); }
         // The page log as its owner's Home reaches it (home-account-api.ts `account/t/<page>/log/*`)
         if (url.pathname.startsWith("/account/log/")) {
           if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");

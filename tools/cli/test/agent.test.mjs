@@ -205,3 +205,27 @@ test('runAgent deduplicates identical page status ticks while reporting real sta
     ]);
   } finally { stop.abort(); await running; }
 });
+
+test('a browser-first page awaiting owner log creation reports awaiting_owner_init without page_failed faults', async () => {
+  const reports = [], stop = new AbortController();
+  const supervisor = { socketPath: '/tmp/fixture-bf.sock', addPage: async () => ({ publicKey: 'b'.repeat(3904), applicationId: 'c'.repeat(64) }),
+    removePage: async () => false, close: async () => {} };
+  const hub = { events: () => () => {}, onStatus: () => () => {}, connect() {}, close() {} };
+  const client = { hub, pages: { all: async function* () { yield { id: PAGE }; } }, close() {} };
+  const workspace = { root: '/w', paths: { owner: '/tmp/fixture-owner', pages: '/nonexistent-pages' }, config: { agent: { id: 'ag_fixture' } },
+    client: async () => client, attachBinding: async () => ({ id: 'terminal', token: 'td_n_' + 'a'.repeat(64) }),
+    pages: async () => [{ id: PAGE, slug: 'recovery', initialized: true, module: true }],
+    pageContext: async () => ({}),
+    pageModule: async () => ({
+      openPage: async () => { throw Object.assign(Error('Open from the owner browser first'), { code: 'RECOVERY_OWNER_MUST_CREATE_LOG' }); },
+    }) };
+  const running = runAgent(workspace, { signal: stop.signal, report: value => reports.push(value), openOwnerSupervisor: async () => supervisor });
+  try {
+    await until(() => reports.some(value => value.state === 'awaiting_owner_init'), 'awaiting_owner_init is reported');
+    assert.equal(reports.some(value => value.state === 'page_failed'), false, 'must not emit critical page_failed fault');
+    assert.equal(reports.some(value => value.state === 'page_retry'), false, 'must not emit noisy page_retry event');
+    const notice = reports.find(value => value.state === 'awaiting_owner_init');
+    assert.equal(notice.code, 'RECOVERY_OWNER_MUST_CREATE_LOG');
+    assert.match(notice.next, /owner/i);
+  } finally { stop.abort(); await running; }
+});

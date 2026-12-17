@@ -307,6 +307,67 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   for (const s of [guest, owner, agent]) await s.app.close();
 });
 
+test('declared groups: zero-key genesis hands over ownership at creation so an agent never generates an agents:false key', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groupImports = { ...imports, 'app/journal': imports['app/notes'], 'app/ops': imports['app/notes'] };
+  const groupTopics = {
+    ...topics,
+    journal: { module: 'app/journal', initialState: [] },
+    ops: { module: 'app/ops', initialState: [] },
+  };
+  const groups = {
+    journal: { members: ['owner'], agents: false, topics: ['journal'] },
+    ops: { members: ['owner', 'agents'], topics: ['ops'] },
+  };
+  const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
+  // Owner is already known on the host when the agent initializes the page
+  host.claim('acct:owner');
+  host.agents.add('agent:maker');
+  host.managers.add('agent:maker');
+  const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('maker') });
+  assert.equal(agent.created, true);
+  assert.deepEqual(await agent.background, { failures: [] });
+  assert.deepEqual(agent.app.genesis.domains.map(d => d.domain).sort(), ['app', 'g-journal', 'g-ops']);
+  const journalGroup = agent.app.groupOfTopic('journal');
+  const opsGroup = agent.app.groupOfTopic('ops');
+  // Immediate handover in genesis: agent is admin (never owner after genesis), never keys or holds `journal`, keeps `ops`
+  assert.deepEqual(grantsTo(registersOf(agent.app), 'acct:agent:maker'), ['admin']);
+  assert.equal(agent.app.holdsGroup(journalGroup), false);
+  assert.equal(agent.app.session.getGroupKey(journalGroup), null);
+  assert.equal(registersOf(agent.app).groups.has(journalGroup), false, 'agents:false group starts at epoch 0 with zero key generated on the agent');
+  assert.equal(agent.app.holdsGroup(opsGroup), true);
+  assert.ok(agent.app.session.getGroupKey(opsGroup), 'agent-entitled group is keyed normally');
+  assert.equal(agent.app.status.awaitingKeys, false);
+  await assert.rejects(agent.app.write('journal', 'add', { command: 'add', arguments: { text: 'no' } }), { code: 'GROUP_NOT_HELD' });
+  await (await agent.app.write('notes', 'add', { command: 'add', arguments: { text: 'shared from agent' } })).finalized();
+  await (await agent.app.write('ops', 'add', { command: 'add', arguments: { text: 'ops from agent' } })).finalized();
+
+  // Owner opens for the first time: receives default + ops keys from the agent and mints epoch 1 of `journal` locally
+  const owner = await open({ fetch: host.fetchAs('acct:owner') });
+  await handKeys(agent);
+  await owner.app.sync();
+  assert.deepEqual(await owner.background, { failures: [] });
+  assert.equal(owner.app.holdsGroup(journalGroup), true);
+  assert.equal(registersOf(owner.app).groups.get(journalGroup)?.currentEpoch, 1, 'owner browser mints epoch 1 locally');
+  assert.ok(owner.app.session.getGroupKey(journalGroup, 1));
+  await (await owner.app.write('journal', 'add', { command: 'add', arguments: { text: 'owner-only secret' } })).finalized();
+  assert.deepEqual(owner.app.topic('journal').map(n => n.text), ['owner-only secret']);
+  assert.deepEqual(owner.app.topic('notes').map(n => n.text), ['shared from agent']);
+  assert.deepEqual(owner.app.topic('ops').map(n => n.text), ['ops from agent']);
+
+  // Second owner device receives epoch 1 from the owner and reads the journal; agent still never sees epoch 1
+  const phone = await open({ fetch: host.fetchAs('acct:owner') });
+  await handKeys(owner);
+  await phone.app.sync();
+  await agent.app.sync();
+  assert.deepEqual(phone.app.topic('journal').map(n => n.text), ['owner-only secret']);
+  assert.equal(agent.app.session.getGroupKey(journalGroup), null);
+  assert.deepEqual(agent.app.topic('journal'), []);
+  assert.equal(agent.app.status.awaitingKeys, false);
+  for (const s of [phone, owner, agent]) await s.app.close();
+});
+
 test('an agent granted host:manage is an admin on the log and delivers the page key while the owner is away', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();

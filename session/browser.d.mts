@@ -25,8 +25,8 @@ export interface BrowserOwnerOptions {
    * 5 s, so an open that keeps working is never cut off. Opening as a whole is bounded at 15 minutes.
    */
   timeoutMs?: number;
-  /** Called on each heartbeat of a Worker that is still opening (`elapsedMs` since its boot). */
-  onProgress?: (progress: { readonly elapsedMs: number }) => void;
+  /** Called on each heartbeat or opening stage transition of a Worker that is still opening (`elapsedMs` since its boot). */
+  onProgress?: (progress: { readonly elapsedMs: number; readonly stage?: string }) => void;
   /** Retry an open that failed for a transient reason (default true). */
   retry?: boolean;
   /** Called before each automatic retry wait. */

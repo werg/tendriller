@@ -10,6 +10,8 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
     return { title: 'Sign in to sync', detail: `Your sign-in expired. Sign in again to open and sync ${appName} on this device.`, action: 'sign-in', technical };
   if (['host_unreachable', 'host_timeout', 'host_unavailable', 'rate_limited', 'read_budget_exhausted', 'page_rate_limited', 'account_rate_limited'].includes(code) || error?.status === 429)
     return { title: 'Waiting for the host', detail: 'The host could not be reached. Opening retries by itself; your local work stays on this device.', retry: true, technical };
+  if (code === 'PAGE_LOG_MISSING')
+    return { title: 'Waiting for the page owner', detail: `The owner of ${appName} needs to open this page once to set up its encrypted log and keys.`, retry: true, technical };
   if (['browser_account_required', 'owner_required', 'unauthorized', 'AUTH_REQUIRED'].includes(code) || error?.status === 401)
     return { title: 'Sign in to initialize this device', detail: `Open the signed ${appName} page with its actual owner/account session.`, action: 'reload', technical };
   if (['AUTHORITY_CACHE_MISSING', 'BOOTSTRAP_KEY_MISSING', 'APPLICATION_DEVICE_KEYS_MISSING'].includes(code))
@@ -116,9 +118,16 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
         // Pass `onRetry` to `openBrowserOwner`: transient failures retry by themselves.
         const onRetry = ({ delayMs, error }) => emit({ phase: 'opening', title: 'Waiting for the host',
           detail: `Opening retries in ${Math.ceil(delayMs / 1000)} s. Your local work stays on this device.`, technical: codeOf(error) });
-        // A long open (a large history folding on this device) says it is still working
-        const onProgress = ({ elapsedMs }) => { if (elapsedMs >= 10_000) emit({ phase: 'opening', title: 'Opening this device…',
-          detail: `Loading this page’s history on this device (${Math.round(elapsedMs / 1000)} s). It continues by itself.` }); };
+        // Surface first-open encrypted log creation immediately, and long opens (large history folds) after 10 s
+        const onProgress = ({ elapsedMs, stage }) => {
+          if (stage === 'creating-log') {
+            emit({ phase: 'opening', title: 'Setting up your encrypted page…',
+              detail: 'Creating your private page log and keys on this device. This only happens once.' });
+            return;
+          }
+          if (elapsedMs >= 10_000) emit({ phase: 'opening', title: 'Opening this device…',
+            detail: `Loading this page’s history on this device (${Math.round(elapsedMs / 1000)} s). It continues by itself.` });
+        };
         const connected = await connect({ signal: lifetime.signal, onRetry, onProgress }); lifetime.signal.throwIfAborted();
         const session = connected?.session ?? connected;
         let lastStatus = session?.status, admission = null;
