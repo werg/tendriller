@@ -49,7 +49,7 @@ export async function checkLazy(a, b, { launch }) {
   await run(notebook(a), 'load');
   await expect(output(notebook(a), 'load')).toHaveText('6', { timeout: 120_000 });
   await run(notebook(a), 'regions');
-  await expect(output(notebook(a), 'regions')).toContainText("('APAC'", { timeout: 120_000 });
+  await expect(output(notebook(a), 'regions')).toContainText("'APAC': 8200", { timeout: 120_000 });
   await expect(cell(notebook(a), 'regions').locator('.prompt')).toHaveText('[2]:', { timeout: 45_000 });
 
   // Bob folded all of it: Ada's windows, her file, her processes, without running or loading them.
@@ -68,7 +68,7 @@ export async function checkLazy(a, b, { launch }) {
   // Bob opens the notebook: Ada's outputs, from the saved document, and still no kernel.
   await b.locator('.wtab', { hasText: 'Notebook' }).click();
   await expect(output(notebook(b), 'load')).toHaveText('6', { timeout: 60_000 });
-  await expect(output(notebook(b), 'regions')).toContainText("('APAC'", { timeout: 45_000 });
+  await expect(output(notebook(b), 'regions')).toContainText("'APAC': 8200", { timeout: 45_000 });
   const kernel = procs.find(p => p.pid.startsWith('nb-'));
   assert.ok(kernel?.checkpointRoot, "Ada's kernel is folded as a process");
   const opened = await counters(b, checkpoints);
