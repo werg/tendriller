@@ -1,4 +1,4 @@
-export type Submission = { action: string; text: string; plan?: string; revision: number };
+export type Submission = { action: string; text: string; revision: number };
 export type Entry = {
   key: string;
   version: string;
@@ -25,7 +25,6 @@ export type State = {
   production: Record<string, Candidate>;
   os: Record<string, Candidate>;
   revoked: Record<string, boolean>;
-  plan?: { id: string; host: string; packages: string; os: string; status: string; revision: number };
   registry?: string;
   live?: string;
 };
@@ -38,8 +37,7 @@ export function hash(value: unknown): string;
 export function initial(): State;
 export function advance(
   before: State,
-  event: Submission & { run: string; attempt: number; sha: string; at: number; observed?: string },
-  pins: Record<string, string>
+  event: Submission & { run: string; attempt: number; sha: string; at: number }
 ): {
   state: State;
   writes: { product: string; stream: string; value: Candidate }[];
