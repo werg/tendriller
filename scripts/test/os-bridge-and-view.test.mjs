@@ -1408,3 +1408,17 @@ test('single file reads bypass full views while missing files and editor snapsho
   const routed=createOsBridge({definition:{queries:{vfs:{}}},query:()=>assert.fail('wrong route'),readView:async()=>({query})});
   assert.equal(await routed.file('/sample').readText(),'ok');
 });
+
+test('process refusals expose the failed update and operation id to agent callers', async () => {
+  const os = createOsBridge({
+    async submit() {
+      return { materialized: async () => ({
+        outcome: 'rejected', rejectionCode: 'ATOMIC_FACT_ROLLED_BACK',
+        outcomes: [{ outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' },
+          { outcome: 'rejected', reason: 'proc:input_moved' }],
+      }) };
+    },
+  }, { topic: 'os/desktop' });
+  await assert.rejects(os.job.submitBatch([{ topic: 'procs' }, { topic: 'procs' }], { operationId: 'retry' }),
+    error => error.outcome === 'rejected' && error.code === 'proc:input_moved' && error.operationId === 'retry');
+});

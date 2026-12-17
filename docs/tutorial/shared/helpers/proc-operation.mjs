@@ -273,12 +273,19 @@ export function terminalJobUpdates({ topic, procTopic = 'procs', pid, argv, cwd,
  * Atomic O(1) CoW fork from a shared warm interactive Python REPL template (`tpl-python-repl-*`)
  * plus `setPermissions` and `wm.openWindow` (guarded by `expectedPid`) in one signed fact.
  */
-export function pythonTemplateForkUpdates({ procTopic, templatePid, childPid, permissions, win, expectedPid }) {
+export function pythonTemplateForkUpdates({ procTopic, templatePid, childPid, permissions, win, expectedPid, fromStep, fromCheckpointRoot, tty }) {
+  const args = { pid: templatePid, childPid };
+  if (Number.isSafeInteger(fromStep)) args.fromStep = fromStep;
+  if (typeof fromCheckpointRoot === 'string') args.fromCheckpointRoot = fromCheckpointRoot;
   const updates = [
-    { topic: procTopic, command: 'fork', input: { command: 'fork', arguments: { pid: templatePid, childPid } } },
+    { topic: procTopic, command: 'fork', input: { command: 'fork', arguments: args } },
   ];
   if (permissions) {
     updates.push({ topic: procTopic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid: childPid, permissions } } });
+  }
+  if (tty) {
+    updates.push({ topic: procTopic, command: 'resize', input: { command: 'resize',
+      arguments: { pid: childPid, cols: tty.cols, rows: tty.rows } } });
   }
   if (win) {
     updates.push({ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {

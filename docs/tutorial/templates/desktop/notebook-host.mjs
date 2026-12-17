@@ -103,6 +103,7 @@ export function kernelRequest(request) {
 const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: null, failed: [] });
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs', topicFor = () => topic, onTree = () => {},
   writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now(), list = null, deviceKey = null,
+  onError = (error, operation) => console.warn(operation, error),
   onContentProgress = null, signals = null, rootPidFor = pid => pid, autoCoprocess = false, leaseMs = 2500 }) {
   // The operations this tab signed: its device ran them.
   const signedHere = new Set();
@@ -152,10 +153,13 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   async function pushStatus(mode, pid) {
     const listeners = statusListeners.get(`${mode}:${pid}`);
     if (!listeners || listeners.size === 0) return;
-    const status = await liveStatus(mode, pid).catch(() => null);
+    const status = await liveStatus(mode, pid).catch(error => {
+      onError(error, 'Reading notebook status');
+      return null;
+    });
     if (!status) return;
     for (const fn of [...listeners]) {
-      try { fn(status); } catch {}
+      try { fn(status); } catch (error) { onError(error, 'Updating notebook status'); }
     }
   }
 
@@ -167,6 +171,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     if (!mayAutoCoprocess() || !PID.test(pid ?? '') || coprocessors.has(pid)) return;
     let stopped = false;
     let stepping = false;
+    let reading = false;
+    let pending = false;
+    const controller = new AbortController();
     let stepsTaken = 0;
     let timer = null;
     const clear = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
@@ -177,8 +184,15 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     };
     const tick = async () => {
       if (stopped || stepping || !mayAutoCoprocess() || activeRuns.has('shared:' + pid)) return;
+      if (reading) { pending = true; return; }
+      reading = true;
       let proc;
-      try { proc = (await read('shared', pid))?.proc; } catch { proc = null; }
+      try { proc = (await read('shared', pid))?.proc; }
+      catch (error) { if (!stopped) onError(error, 'Reading shared kernel'); return; }
+      finally {
+        reading = false;
+        if (pending) { pending = false; schedule(0); }
+      }
       if (stopped || stepping || !mayAutoCoprocess() || activeRuns.has('shared:' + pid)) return;
       if (!proc || proc.status !== 'yielded') {
         remoteLeases.delete(pid);
@@ -202,6 +216,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const tx = transport('shared');
         const nextProcs = await tx.apply(kernelUpdates.step({ topic, pid }), {
           expected: kernelBasis(proc, pid),
+          signal: controller.signal,
           check: () => {},
         });
         const next = nextProcs?.[pid] ?? (await read('shared', pid)).proc ?? null;
@@ -211,6 +226,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         else sendSignal(pid, { status: 'idle', step: next?.step ?? claimedStep, by });
       } catch (error) {
         if (error?.code === 'kernel:stale' && !stopped) schedule(0);
+        else if (!stopped) onError(error, 'Stepping shared kernel');
       } finally {
         stepping = false;
         void pushStatus('shared', pid);
@@ -221,6 +237,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       tick,
       stop() {
         stopped = true;
+        controller.abort();
         clear();
         coprocessors.delete(pid);
       },
@@ -233,7 +250,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     if (!signals?.available || typeof signals.subscribe !== 'function' || !pid) return;
     const previous = watchedSignals.get(pid);
     let address;
-    try { address = processTreeTopic(rootPidFor(pid)); } catch { /* No valid live route. */ }
+    try { address = processTreeTopic(rootPidFor(pid)); } catch (error) { onError(error, 'Opening notebook activity'); }
     if (previous?.address === address) return;
     if (previous) {
       previous.controller.abort();
@@ -267,7 +284,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           } else continue;
           void pushStatus('shared', pid);
         }
-      } catch { /* A closed transport cannot affect the log. */ }
+      } catch (error) {
+        if (!watch.controller.signal.aborted) onError(error, 'Receiving notebook activity');
+      }
       finally {
         if (watchedSignals.get(pid) === watch) watchedSignals.delete(pid);
       }
@@ -278,7 +297,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     if (!signals?.available || typeof signals.send !== 'function' || !pid) return;
     void Promise.resolve().then(() => signals.send(processTreeTopic(rootPidFor(pid)), {
       ...payload, format: NOTEBOOK_SIGNAL_FORMAT, pid, peerId: localPeerId,
-    })).catch(() => {});
+    })).catch(error => onError(error, 'Sending notebook activity'));
   }
 
   function currentRunner(mode, pid) {
@@ -365,10 +384,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         let preview = await simulate(mode, { updates: all, selectProcess, ...options, ...abortable });
         const refused = result => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
         const throwRefused = result => {
-          const rawReason = String(refused(result)?.reason ?? 'The kernel operation was refused.');
+          const rejected = result?.outcomes?.find(item => item?.outcome !== 'accepted' &&
+            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes(item?.reason ?? item?.rejectionCode))
+            ?? result?.outcomes?.find(item => item?.outcome !== 'accepted');
+          const rawReason = String(rejected?.reason ?? rejected?.rejectionCode ?? 'The kernel operation was refused.');
           const friendly = friendlyError(rawReason);
           const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
-          throw refusal('kernel:refused', message, { reason: rawReason });
+          throw refusal('kernel:refused', message, {
+            reason: rawReason,
+            templateForkRefused: Boolean(template && args.pid === template.pid && updates[0].command === 'fork'),
+          });
         };
         if (refused(preview)) throwRefused(preview);
         // A cell that wrote files under /mnt publishes them in the same operation.
@@ -383,17 +408,21 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         if (signal?.aborted) throw interrupted();
         try {
           await submit(mode, all, { ...options, attest: true, ...abortable });
-          onTree(mode, selectProcess.pid, topic);
-          // The run a cell's record names is the last operation it signed (after any spawn or fork).
-          runs?.push({ operationId: options.operationId, at: options.authorTimeMs });
-          signedHere.add(options.operationId);
         } catch (error) {
-          if (signal?.aborted) throw interrupted();
+          if (signal?.aborted && (error === signal.reason || error?.name === 'AbortError')) throw interrupted();
+          // A lost acknowledgement can also leave a newer head. Only a
+          // definitive ordering refusal establishes that this input lost.
+          if (!['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.code) &&
+              !['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.reason)) throw error;
           // The log refused the run's position: another run was accepted in between.
           const now = expected ? kernelBasis((await read(mode, expected.pid)).proc, expected.pid) : null;
           if (expected && !sameKernelState(now, expected)) throw refusal('kernel:stale', 'Another run was accepted first.', { head: now });
           throw error;
         }
+        runs?.push({ operationId: options.operationId, at: options.authorTimeMs });
+        signedHere.add(options.operationId);
+        try { onTree(mode, selectProcess.pid, topic); }
+        catch (error) { onError(error, 'Tracking the committed kernel'); }
         // A private window's sandbox runs the batch again under its own
         // operation id; its committed state answers, not the preview.
         return mode === 'private' ? null : procs;
@@ -530,14 +559,23 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       ? { ...granted, deliver: 'admins', signal: 'admins' }
       : { compute: 'writers', deliver: 'admins', signal: 'admins', fork: 'writers' };
     const tx = transport(mode);
+    const check = procs => {
+      const proc = procs[tplPid];
+      if (isCleanTemplateProc(proc, program.descriptorRef) || proc?.status === 'yielded') return;
+      const detail = String(proc?.stderr ?? '').trim().split('\n').at(-1);
+      throw refusal('kernel:start', detail || 'The Python kernel did not reach a ready checkpoint.');
+    };
     const spawned = await tx.apply(kernelUpdates.spawn({
       topic, pid: tplPid, descriptorRef: program.descriptorRef, permissions: tplPerms,
-    }), { check: () => {} });
+    }), { check });
     let proc = spawned?.[tplPid] ?? (await tx.get(tplPid));
     for (let q = 1; !isCleanTemplateProc(proc, program.descriptorRef) && q < KERNEL_LIMITS.startQuanta; q++) {
       if (!proc || proc.status === 'exited' || proc.status === 'killed' || proc.status === 'waiting') break;
-      const stepped = await tx.apply(kernelUpdates.step({ topic, pid: tplPid }), { check: () => {} });
+      const stepped = await tx.apply(kernelUpdates.step({ topic, pid: tplPid }), { check });
       proc = stepped?.[tplPid] ?? (await tx.get(tplPid));
+    }
+    if (!isCleanTemplateProc(proc, program.descriptorRef)) {
+      throw refusal('kernel:start', 'The Python kernel did not reach a ready checkpoint.');
     }
     return { pid: tplPid, step: proc?.step ?? null, checkpointRoot: proc?.checkpointRoot ?? null, reused: false };
   }
@@ -603,7 +641,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   function runRequest(win, mode) {
     return async (request, { signal = null, progress = null } = {}) => {
       if (request.op === 'warm-template') {
-        return warmSharedTemplate(mode);
+        return kernelFor.warmTemplate(mode);
       }
       if (request.op === 'end-as-of') return { ended: await endComparison(mode, win, request.cell) };
       if (request.op === 'sweep-comparisons') {
@@ -680,11 +718,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
             signal.addEventListener('abort', onAbort, { once: true });
             pendingWarm.then(
               () => { signal.removeEventListener('abort', onAbort); resolve(); },
-              () => { signal.removeEventListener('abort', onAbort); resolve(); },
+              error => { signal.removeEventListener('abort', onAbort); reject(error); },
             );
           });
         } else {
-          await pendingWarm.catch(() => {});
+          await pendingWarm;
         }
       } else if (request.op === 'execute') {
         progress?.({ stage: named ? 'running' : 'starting', message: named ? 'Running cell…' : 'Starting Python kernel…' });
@@ -714,7 +752,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const result = await session(asOfWindow(win), () => id).execute({
           named: { ...named, ...point }, cell, source, intent: 'restore', signal, onProgress: progress,
         }).catch(async error => {
-          await endComparison(mode, win, cell).catch(() => {});
+          await endComparison(mode, win, cell).catch(cleanup => onError(cleanup, 'Closing comparison kernel'));
           throw error;
         });
         return { reply: await stored(mode, result.reply), kernel: result.kernel, point: { step: point.step, timeMs: point.timeMs } };
@@ -734,11 +772,11 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
             ...(stream === true && { stream: true }),
           });
         } catch (error) {
-          // If forking a pre-warmed shared template is denied (e.g. an older template created
-          // with narrower permissions before room access opened), fall back cleanly to a cold
-          // spawn instead of failing with proc:fork_denied.
-          const reason = String(error?.reason ?? error?.code ?? error?.message ?? '');
-          if (!template || !/proc:fork_denied|proc:compute_denied|proc:not_found/u.test(reason)) throw error;
+          // Compatibility with SDKs that do not handle template refusal internally.
+          // Never replay a cell after signing its fork or delivering its input.
+          if (!template || !error?.templateForkRefused ||
+              !['proc:fork_denied', 'proc:compute_denied', 'proc:not_found', 'proc:unknown_pid', 'proc:unknown_checkpoint'].includes(error.reason)) throw error;
+          if (signal?.aborted) throw interrupted();
           const coldSession = createKernelSession({
             transport: transport(mode, runs, progress, null), window: win.id, descriptorRef: program.descriptorRef, topic,
             ...(mode === 'shared' && { permissions: granted }),

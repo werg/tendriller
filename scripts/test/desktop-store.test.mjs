@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { queueProcessPrefetch } from '../../docs/tutorial/templates/desktop/process-prefetch.mjs';
 import assert from 'node:assert/strict';
 import {
   createAdmissionCache,
@@ -8,8 +9,8 @@ import {
   slimStepHistory,
   stepHasContent,
 } from '../../docs/tutorial/templates/desktop/desktop-store.mjs';
-import { createProcessPrefetcher, createShellWarmer } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
-import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
+import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
+import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, pythonTemplateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
@@ -231,9 +232,12 @@ test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane worker
     assert.equal(queued.length, 1);
     // Aborting before idle fires cancels the pending warm cleanly.
     warm.abort();
-    queued.pop()();
+    // Remount before the cancelled callback runs. Only the new callback may warm.
+    warm();
+    assert.equal(queued.length, 2);
+    queued.shift()();
     assert.deepEqual(calls, [['os.prefetchShell', [{ warmWorker: false }]]]);
-    // Next mount re-schedules and completes when idle fires.
+    // Repeated mount requests still share the new callback.
     warm();
     assert.equal(queued.length, 1);
     queued.pop()();
@@ -256,6 +260,8 @@ test('createProcessPrefetcher deduplicates os.prefetchProcess calls per descript
   prefetch(proc);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], ['os.prefetchProcess', [{ ...proc, priority: 'high' }]]);
+  prefetch({ ...proc, checkpointRoot: 'cas:sha256-ddd' });
+  assert.deepEqual(calls[1], ['os.prefetchProcess', [{ checkpointRoot: 'cas:sha256-ddd', priority: 'high' }]]);
 });
 
 test('cooked line-mode REPL omits committing ops on broadcast and skips passive-viewer Wasm previews', async () => {
@@ -391,6 +397,34 @@ test('createDesktopSnapshotReader batches all changed topics in one view.queryMa
   assert.deepEqual(queryManyBatches[1], ['proc-tree/p1']);
 });
 
+test('closed process trees invalidate once and stay idle until their window reopens', async () => {
+  const reader = createDesktopSnapshotReader();
+  const tree = 'proc-tree/p1';
+  const reads = [];
+  const view = (stateRoot, wm, visible) => ({
+    stateRoot, bindingsRoot: 'b', authorityRoot: 'a',
+    topics: ['wm', 'os/desktop', 'os/journals', tree],
+    topicLastOpId: topic => topic === 'wm' ? wm : topic === tree ? stateRoot : 'fixed',
+    async query(topic) {
+      if (topic === 'wm') return { list: visible ? [{ procTopic: tree }] : [] };
+      if (topic === tree) {
+        reads.push(stateRoot);
+        return { procs: { p1: { step: stateRoot } } };
+      }
+      return {};
+    },
+  });
+  await reader.read(view('1', 'open', true));
+  const closed = await reader.read(view('2', 'closed', false));
+  assert.ok(closed.changedTopics.has(tree));
+  const idle = await reader.read(view('3', 'closed', false));
+  assert.equal(idle.changedTopics.has(tree), false);
+  assert.equal(reads.includes('3'), false);
+  const reopened = await reader.read(view('4', 'reopened', true));
+  assert.equal(reopened.trees[tree].p1.step, '4');
+  assert.ok(reopened.changedTopics.has(tree));
+});
+
 test('app-manifest unifies simulations, document/puzzle apps, and interactive processes', async () => {
   const { APP_MANIFEST, INLINE_APP_IDS, appManifestOf, processManifestOf } = await import('../../docs/tutorial/templates/desktop/app-manifest.mjs');
   assert.ok(APP_MANIFEST.length >= 10);
@@ -429,4 +463,150 @@ test('guestsOf recognizes page-wide write-anonymous (@anyone target:page) grants
   assert.deepEqual(roomTemplatePermissions(guestsOf(openApp)), {
     compute: 'anyone', deliver: 'admins', signal: 'admins', fork: 'anyone',
   });
+});
+
+test('a late admission read cannot replace a newer room policy', async () => {
+  let finish;
+  const cache = createAdmissionCache({ extensions: { call: () => new Promise(resolve => { finish = resolve; }) } });
+  const pending = cache.guests();
+  cache.set({ guests: { who: 'none' } });
+  finish({ guests: { who: 'anyone' } });
+  assert.deepEqual(await pending, { who: 'none' });
+  assert.deepEqual(await cache.guests(), { who: 'none' });
+});
+
+test('desktop keeps job names and only picks the template for the active Python descriptor', async () => {
+  const trees = ['old', 'new'].map(id => 'proc-tree/tpl-python-repl-' + id);
+  const view = {
+    stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', ...trees],
+    topicLastOpId: () => 'op',
+    async query(topic, input) {
+      if (input?.query === 'jobs') {
+        assert.equal(input.includeDescriptors, true);
+        return [{ name: 'python3', descriptor: 'new' }];
+      }
+      if (!trees.includes(topic)) return {};
+      const pid = topic.slice('proc-tree/'.length);
+      return { procs: { [pid]: { pid, descriptorRef: pid.split('-').at(-1), status: 'waiting',
+        waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } } };
+    },
+  };
+  const snapshot = await createDesktopSnapshotReader().read(view);
+  assert.deepEqual(snapshot.jobs, ['python3']);
+  assert.equal(findWarmPythonReplTemplate(snapshot)?.topic, trees[1]);
+  const proc = snapshot.trees[trees[1]]['tpl-python-repl-new'];
+  proc.cwd = '/mnt';
+  assert.equal(findWarmPythonReplTemplate(snapshot), null);
+  proc.cwd = '/mnt/shared';
+  proc.tty = { raw: true };
+  assert.equal(findWarmPythonReplTemplate(snapshot), null);
+  proc.tty.raw = false;
+  assert.equal(findWarmPythonReplTemplate(snapshot)?.topic, trees[1]);
+  delete proc.descriptorRef;
+  assert.equal(findWarmPythonReplTemplate(snapshot), null);
+});
+
+test('warm Python launch pins the observed checkpoint, resizes the child and never retries an uncertain fork', async () => {
+  const pid = 'tpl-python-repl-a';
+  const topic = 'proc-tree/' + pid;
+  const checkpointRoot = 'cas:sha256-' + 'b'.repeat(64);
+  const proc = { pid, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef: 'active',
+    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 } };
+  const ops = [];
+  let result = { outcome: 'accepted' };
+  const launch = () => launchSharedTerminalJob({
+    session: { async submit(op) { ops.push(op); return { materialized: async () => result }; } },
+    snapshot: { jobs: ['python3'], jobDescriptors: { python3: 'active' }, trees: { [topic]: { [pid]: proc } } },
+    pid: 'child', win: { id: 'win' }, processTreeTopic: id => 'proc-tree/' + id,
+    argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
+    getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
+    pythonTemplateForkUpdates,
+    terminalJobUpdates: () => [{ command: 'exec' }],
+  });
+  assert.equal((await launch()).forkedFromTemplate, true);
+  assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
+  assert.deepEqual(ops[0].updates[0].input.arguments, { pid, childPid: 'child', fromStep: 7, fromCheckpointRoot: checkpointRoot });
+  assert.deepEqual(ops[0].updates[2].input.arguments, { pid: 'child', cols: 120, rows: 42 });
+  result = { outcome: 'unknown' };
+  await assert.rejects(launch());
+  assert.equal(ops.length, 2);
+});
+
+test('overlapping inspector and normal reads keep independent settings', async () => {
+  const view = {
+    stateRoot: 'root', authorityRoot: 'a', bindingsRoot: 'b', topics: ['wm', 'os/desktop', 'os/journals', 'db'],
+    topicLastOpId: () => 'op',
+    async query(topic) { return topic === 'db' ? { dbRoot: 'inspected' } : {}; },
+  };
+  const reader = createDesktopSnapshotReader();
+  const [inspected, normal] = await Promise.all([reader.read(view, { inspect: true }), reader.read(view)]);
+  assert.equal(inspected.dbRoot, 'inspected');
+  assert.equal(normal.dbRoot, null);
+});
+
+test('large rooms keep worker batches within the read-view limit', async () => {
+  const topics = Array.from({ length: 130 }, (_, i) => 'proc-tree/nb-' + i);
+  const sizes = [];
+  const snapshot = await createDesktopSnapshotReader().read({
+    stateRoot: 'r', authorityRoot: 'a', bindingsRoot: 'b', topics: ['wm', 'os/desktop', 'os/journals', ...topics],
+    topicLastOpId: () => 'op',
+    async queryMany(requests) {
+      sizes.push(requests.length);
+      return requests.map(() => ({ ok: true, value: {} }));
+    },
+  });
+  assert.deepEqual(sizes, [128, 6]);
+  assert.equal(Object.keys(snapshot.trees).length, 130);
+});
+
+test('process hints use supported priorities on both descriptor-aware and legacy workers', () => {
+  const descriptorRef = 'cas:sha256-' + '1'.repeat(64);
+  const checkpointRoot = 'cas:sha256-' + '2'.repeat(64);
+  const request = { descriptorRef, checkpointRoot, ramRoot: checkpointRoot, priority: 'high' };
+  const calls = [];
+  const app = { prefetch(refs, options) {
+    assert.equal(options.priority, 'idle');
+    calls.push(refs);
+  } };
+  assert.equal(queueProcessPrefetch(app, request).queued, 2);
+  assert.deepEqual(calls, [[descriptorRef, checkpointRoot]]);
+  calls.length = 0;
+  app.prefetchWasiDescriptor = target => calls.push(target);
+  queueProcessPrefetch(app, request);
+  assert.deepEqual(calls, [{ descriptorRef, priority: 'explicit' }, [checkpointRoot]]);
+  assert.equal(queueProcessPrefetch(app, { descriptorRef: 'invalid' }).queued, 0);
+});
+
+test('failed background requests report their original errors and allow retry', async () => {
+  const failure = new Error('LOG_OWNER_UNREACHABLE');
+  const reports = [];
+  const onError = (err, operation) => reports.push([err, operation]);
+  const session = { extensions: { call: async () => { throw failure; } } };
+  const warm = createShellWarmer({ session, savesData: () => false, isHidden: () => false, onError });
+  const prefetch = createProcessPrefetcher(session, { onError });
+  for (let i = 0; i < 2; i++) {
+    warm(null, { prefetchOnly: true });
+    prefetch({ descriptorRef: 'cas:sha256-a' });
+    await Promise.resolve();
+  }
+  assert.deepEqual(reports, [
+    [failure, 'Shell prefetch'], [failure, 'Process prefetch'],
+    [failure, 'Shell prefetch'], [failure, 'Process prefetch'],
+  ]);
+});
+
+test('invalidating admission detaches pending calls and does not restore stale guest access', async () => {
+  const calls = [];
+  const cache = createAdmissionCache({ extensions: { call: () => new Promise(resolve => calls.push(resolve)) } });
+  const first = cache.guests();
+  cache.set(null);
+  const next = cache.guests();
+  calls[0]({ guests: { who: 'anyone' } });
+  assert.equal(await first, null);
+  const joined = cache.guests();
+  assert.equal(calls.length, 2);
+  calls[1]({ guests: { who: 'signed-in' } });
+  assert.deepEqual(await joined, await next);
+  cache.set(null);
+  assert.equal(cache.get(), null);
 });

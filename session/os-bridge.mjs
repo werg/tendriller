@@ -614,10 +614,11 @@ export function createOsBridge(session, {
    * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
+    const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const op = await session.submit({
       ...(signal ? { signal } : {}),
       domain,
-      operationId: operationId ?? `proc.${crypto.randomUUID()}`,
+      operationId: id,
       ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
       ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
       attest,
@@ -625,9 +626,13 @@ export function createOsBridge(session, {
     });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') {
-      const error = new Error(done.rejectionCode ?? 'proc_refused');
-      error.outcome = done.outcome;
-      throw error;
+      const placeholder = code => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
+      let code = done.rejectionCode;
+      if (!code || placeholder(code)) {
+        const failed = done.outcomes?.find(item => item?.outcome !== 'accepted' && item?.reason && !placeholder(item.reason));
+        code = failed?.reason ?? code ?? 'proc_refused';
+      }
+      throw Object.assign(new Error(code), { code, reason: code, outcome: done.outcome, operationId: id });
     }
     return done;
   };
@@ -687,7 +692,7 @@ export function createOsBridge(session, {
           input: { command: 'applyFrom', arguments: { topic: procTopicFor(pid) } },
         }], { attest: false });
       } catch (err) {
-        if (!String(err?.message ?? err).includes('nothing_to_apply')) throw err;
+        if (err?.outcome !== 'rejected' || err.code !== 'vfs:nothing_to_apply') throw err;
       }
     },
     step: (pid, { attest = true } = {}) => procSubmit([{

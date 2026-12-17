@@ -10,8 +10,22 @@ import { definition, imports, topics } from './domain.mjs';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
 export { definition, imports, topics };
 
+async function readTemplate(app, topic, pid) {
+  try {
+    return await app.query(topic, { query: 'get', arguments: { pid, history: 'refs' } });
+  } catch (error) {
+    if (error?.message === 'UNKNOWN_TOPIC:' + topic) return null;
+    throw error;
+  }
+}
+
+function reportFailure(context, code, error) {
+  if (!context.report) { console.error(code, error); return; }
+  context.report({ error: { code, message: String(error?.message ?? error).slice(0, 300) } });
+}
+
 async function reconcileTemplatePermissions(app, topic, pid, desired) {
-  const existing = await app.query(topic, { query: 'get', arguments: { pid } }).catch(() => null);
+  const existing = await readTemplate(app, topic, pid);
   if (!existing || existing.status !== 'waiting' || existing.lastInput != null || existing.inbox?.length) return false;
   const cur = existing.permissions ?? {};
   const matches = ['compute', 'deliver', 'signal', 'fork'].every(
@@ -25,7 +39,9 @@ async function reconcileTemplatePermissions(app, topic, pid, desired) {
     updates: [{ topic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid, permissions: desired } } }],
   });
   const done = await op.materialized();
-  return done.outcome === 'accepted';
+  if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Template permission update refused.');
+  await app.caughtUp?.();
+  return true;
 }
 
 async function warmPythonReplTemplate(app, permissions, callerDir) {
@@ -42,10 +58,14 @@ async function warmPythonReplTemplate(app, permissions, callerDir) {
   const topic = jobsMod.processTreeTopic(tplPid);
   const isClean = proc => proc && proc.status === 'waiting' && proc.waitReason === 'stdin' &&
     proc.lastInput == null && !proc.inbox?.length && typeof proc.stdout === 'string' && proc.stdout.endsWith('>>> ');
-  const existing = await app.query(topic, { query: 'get', arguments: { pid: tplPid } }).catch(() => null);
+  const existing = await readTemplate(app, topic, tplPid);
   if (isClean(existing)) {
     const permissionsUpdated = await reconcileTemplatePermissions(app, topic, tplPid, permissions);
-    return { pid: tplPid, topic, step: existing.step ?? null, reused: true, ready: true, ...(permissionsUpdated && { permissionsUpdated }) };
+    const current = permissionsUpdated ? await readTemplate(app, topic, tplPid) : existing;
+    if (!isClean(current) || !Object.keys(permissions).every(key => current.permissions?.[key] === permissions[key])) {
+      throw Error('Python template changed during permission reconciliation.');
+    }
+    return { pid: tplPid, topic, step: current.step ?? null, reused: true, ready: true, ...(permissionsUpdated && { permissionsUpdated }) };
   }
   if (existing && existing.status !== 'exited' && existing.status !== 'killed') {
     return { pid: tplPid, topic, step: existing.step ?? null, reused: false, skipped: 'dirty' };
@@ -55,7 +75,7 @@ async function warmPythonReplTemplate(app, permissions, callerDir) {
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw new Error(String(done.rejectionCode ?? 'prewarm refused'));
     await app.caughtUp?.();
-    return app.query(topic, { query: 'get', arguments: { pid: tplPid } }).catch(() => null);
+    return app.query(topic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } });
   };
   const env = { ...jobsMod.pythonEnv(), ...(pyJob?.env && typeof pyJob.env === 'object' ? pyJob.env : {}) };
   const argv = Array.isArray(pyJob?.argv) && pyJob.argv.length > 0 ? [...pyJob.argv] : [jobsMod.PYTHON_EXECUTABLE];
@@ -97,24 +117,47 @@ export const openPage = async context => {
       // Pre-boot (and reconcile permissions on) the shared CPython Notebook and REPL templates
       // using the room's actual guest policy so every visitor gets instant O(1) CoW forks.
       .then(async () => {
-        await owner.app.sync?.().catch(() => {});
-        const tplPerms = roomTemplatePermissions(guestsOf(owner.app));
-        const [{ ensureWarmNotebookKernel }, { processTreeTopic }] = await Promise.all([
-          importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname }),
-          importWasmOs('jobs.mjs', { callerDir: import.meta.dirname }),
-        ]);
-        const kernel = await ensureWarmNotebookKernel(owner.app, { permissions: tplPerms });
-        if (kernel?.pid && kernel.reused && !kernel.permissionsUpdated) {
-          await reconcileTemplatePermissions(owner.app, processTreeTopic(kernel.pid), kernel.pid, tplPerms).catch(() => {});
+        await owner.app.sync?.();
+        // Hydrate the Python job descriptors + stdlib package trees into local CAS before spawning
+        // warm templates so cold CPython boot never hits FOLD_INTERRUPTED on missing stdlib nodes.
+        const osCfg = owner.app.session?.authority?.latest?.()?.registers?.bindings?.get('os/desktop')?.config;
+        const pyJobs = [osCfg?.jobs?.['python-kernel'], osCfg?.jobs?.python3].filter(Boolean);
+        const pyHashes = new Set();
+        const addHash = ref => {
+          const m = typeof ref === 'string' ? /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(ref) : null;
+          if (m) pyHashes.add(m[1]);
+        };
+        for (const job of pyJobs) {
+          addHash(typeof job === 'string' ? job : job?.descriptor);
+          if (job?.packages && typeof job.packages === 'object') {
+            for (const pkgRef of Object.values(job.packages)) addHash(pkgRef);
+          }
         }
-        return { kernel, tplPerms };
+        if (pyHashes.size > 0 && typeof owner.app.session?.fetchContent === 'function') {
+          await owner.app.session.fetchContent([...pyHashes]).catch(error => reportFailure(context, 'python_content_prefetch_failed', error));
+        }
+        const tplPerms = roomTemplatePermissions(guestsOf(owner.app));
+        // Both launches write the OS domain. Keep them sequential, but a failed
+        // notebook warm-up should not prevent the independent REPL warm-up.
+        try {
+          const [{ ensureWarmNotebookKernel }, { processTreeTopic }] = await Promise.all([
+            importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname }),
+            importWasmOs('jobs.mjs', { callerDir: import.meta.dirname }),
+          ]);
+          const kernel = await ensureWarmNotebookKernel(owner.app, { permissions: tplPerms });
+          if (kernel?.pid && kernel.reused && !kernel.permissionsUpdated) {
+            await reconcileTemplatePermissions(owner.app, processTreeTopic(kernel.pid), kernel.pid, tplPerms);
+          }
+          if (kernel?.skipped || kernel?.ready === false) context.report?.({ state: 'notebook_kernel_warm_skipped', message: kernel.skipped ?? 'Kernel did not reach its prompt.' });
+          else if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
+        } catch (error) { reportFailure(context, 'notebook_kernel_warm_failed', error); }
+        try {
+          const repl = await warmPythonReplTemplate(owner.app, tplPerms, import.meta.dirname);
+          if (repl?.skipped || repl?.ready === false) context.report?.({ state: 'python_repl_warm_skipped', message: repl.skipped ?? 'Python did not reach its prompt.' });
+          else if (repl?.pid && !repl.reused && repl.ready) context.report?.({ state: 'python_repl_warmed', pid: repl.pid });
+        } catch (error) { reportFailure(context, 'python_repl_warm_failed', error); }
       })
-      .then(async ({ kernel, tplPerms }) => {
-        if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
-        const repl = await warmPythonReplTemplate(owner.app, tplPerms, import.meta.dirname);
-        if (repl?.pid && !repl.reused && repl.ready) context.report?.({ state: 'python_repl_warmed', pid: repl.pid });
-      },
-        error => context.report?.({ state: 'notebook_kernel_warm_skipped', message: String(error?.message ?? error).slice(0, 200) }));
+      .catch(error => reportFailure(context, 'template_setup_failed', error));
   }, 0);
   return owner;
 };

@@ -4,38 +4,43 @@
 // run-lane Worker pre-warming) is clean, focused, and unit-testable.
 import { findWarmPythonReplTemplate } from './desktop-store.mjs';
 
+const warn = (error, operation) => console.warn(operation, error);
+
 /**
  * Schedule a low-priority idle warm of `chronolog-shell.wasm` (CAS prefetch) and,
  * once a terminal mounts, pre-spawn the nested `chronolog-reducer:run` Worker without
  * running a command or taking the `os` domain lock.
  */
-export function createShellWarmer({ session, savesData, isHidden = () => document.hidden }) {
+export function createShellWarmer({ session, savesData, isHidden = () => document.hidden, onError = warn }) {
   let prefetchStarted = false;
   let workerWarmStarted = false;
-  let cancelled = false;
+  let pendingWarm = null;
   function warm(_branch = null, { prefetchOnly = false } = {}) {
     if (isHidden() || savesData()) return;
     if (!prefetchStarted) {
       prefetchStarted = true;
-      void session.extensions.call('os.prefetchShell', [{ warmWorker: false }]).catch(() => { prefetchStarted = false; });
+      void session.extensions.call('os.prefetchShell', [{ warmWorker: false }]).catch(error => {
+        prefetchStarted = false;
+        onError(error, 'Shell prefetch');
+      });
     }
-    if (prefetchOnly || workerWarmStarted) return;
-    workerWarmStarted = true;
-    cancelled = false;
+    if (prefetchOnly || workerWarmStarted || pendingWarm) return;
     const run = () => {
-      if (cancelled || isHidden() || savesData()) {
+      if (pendingWarm !== run) return;
+      pendingWarm = null;
+      if (isHidden() || savesData()) return;
+      workerWarmStarted = true;
+      void session.extensions.call('os.prefetchShell', [{ warmWorker: true }]).catch(error => {
         workerWarmStarted = false;
-        return;
-      }
-      void session.extensions.call('os.prefetchShell', [{ warmWorker: true }]).catch(() => {
-        workerWarmStarted = false;
+        onError(error, 'Terminal worker startup');
       });
     };
+    pendingWarm = run;
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1_200 });
     else setTimeout(run, 250);
   }
   warm.abort = () => {
-    cancelled = true;
+    pendingWarm = null;
   };
   return warm;
 }
@@ -44,20 +49,26 @@ export function createShellWarmer({ session, savesData, isHidden = () => documen
  * Deduplicated high-priority prefetch of a live/template process's Wasm descriptor
  * and checkpoint pages so interactive execution starts immediately on first Enter.
  */
-export function createProcessPrefetcher(session, { savesData } = {}) {
-  const seen = new Set();
+export function createProcessPrefetcher(session, { savesData, onError = warn } = {}) {
+  const seen = new Map();
   return function prefetchProcess(proc, { priority = 'high' } = {}) {
     if (!proc || savesData?.()) return;
-    const descriptorRef = typeof proc.descriptorRef === 'string' ? proc.descriptorRef : null;
-    const checkpointRoot = typeof proc.checkpointRoot === 'string' ? proc.checkpointRoot : null;
-    const ramRoot = typeof proc.ramRoot === 'string' ? proc.ramRoot : null;
-    if (!descriptorRef && !checkpointRoot && !ramRoot) return;
-    const key = `${priority}|${descriptorRef ?? ''}|${checkpointRoot ?? ''}|${ramRoot ?? ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    if (seen.size > 64) seen.delete(seen.values().next().value);
-    void session.extensions.call('os.prefetchProcess', [{ descriptorRef, checkpointRoot, ramRoot, priority }]).catch(() => {
-      seen.delete(key);
+    const request = {};
+    const keys = [];
+    for (const field of ['descriptorRef', 'checkpointRoot', 'ramRoot']) {
+      const ref = proc[field];
+      if (typeof ref !== 'string' || !ref) continue;
+      const key = priority + '|' + ref;
+      if (seen.has(key)) continue;
+      request[field] = ref;
+      keys.push(key);
+      seen.set(key, request);
+      if (seen.size > 64) seen.delete(seen.keys().next().value);
+    }
+    if (!keys.length) return;
+    void session.extensions.call('os.prefetchProcess', [{ ...request, priority }]).catch(error => {
+      for (const key of keys) if (seen.get(key) === request) seen.delete(key);
+      onError(error, 'Process prefetch');
     });
   };
 }
@@ -86,18 +97,23 @@ export async function launchSharedTerminalJob({
   jobFailure,
   signal,
 }) {
+  signal?.throwIfAborted();
   const permissions = roomProcessPermissions(await getGuests());
   signal?.throwIfAborted();
   const job = { topic: osTopic, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
   const isBarePython = argv.length === 1 && (argv[0] === 'python' || argv[0] === 'python3') && cwd === '/mnt/shared';
   const warmTpl = isBarePython && typeof pythonTemplateForkUpdates === 'function'
-    ? findWarmPythonReplTemplate(snapshot, { member })
+    ? findWarmPythonReplTemplate(snapshot, { member, program: argv[0] })
     : null;
 
-  if (warmTpl) {
+  const parent = warmTpl && snapshot.trees[warmTpl.topic]?.[warmTpl.pid];
+  if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot)) {
     const forkUpdates = pythonTemplateForkUpdates({
       procTopic: warmTpl.topic,
       templatePid: warmTpl.pid,
+      fromStep: parent.step,
+      fromCheckpointRoot: parent.checkpointRoot,
+      tty: tty && (tty.cols !== parent.tty?.cols || tty.rows !== parent.tty?.rows) ? tty : null,
       childPid: pid,
       permissions,
       win,
@@ -111,13 +127,18 @@ export async function launchSharedTerminalJob({
       ...(signal ? { signal } : {}),
     });
     const done = await forkOp.materialized();
-    if (done.outcome === 'accepted') {
+    if (done.outcome === 'accepted' && !done.conflictRecorded) {
       return { status: 'started', pid, procTopic: warmTpl.topic, forkedFromTemplate: true };
     }
     if (done.rejectionCode === 'wm:job_already_running') {
       return { status: 'already_running' };
     }
-    // Fall back cleanly to standard cold exec if the template became stale or denied.
+    // A second operation is safe only when the atomic fork was definitively refused.
+    if (done.outcome !== 'rejected' || !['proc:fork_denied', 'proc:compute_denied', 'proc:unknown_pid',
+      'proc:unknown_checkpoint', 'proc:terminated', 'proc:resize_denied', 'proc:not_found'].includes(done.rejectionCode)) {
+      throw jobFailure(done.rejectionCode ?? 'Could not confirm the template launch.');
+    }
+    signal?.throwIfAborted();
   }
 
   const updates = terminalJobUpdates({ ...job, permissions, win, expectedPid });
@@ -129,7 +150,7 @@ export async function launchSharedTerminalJob({
     ...(signal ? { signal } : {}),
   });
   const done = await op.materialized();
-  if (done.outcome !== 'accepted') {
+  if (done.outcome !== 'accepted' || done.conflictRecorded) {
     if (done.rejectionCode === 'wm:job_already_running') {
       return { status: 'already_running' };
     }

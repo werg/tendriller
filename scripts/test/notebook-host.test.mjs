@@ -692,3 +692,67 @@ test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on
   assert.equal(second.pid, first.pid);
   assert.equal(spawns, 1, 'repeat pre-warm must not spawn a second template');
 });
+
+test('a refused delivery after a successful template fork never retries the cell', async () => {
+  const desk = fakeDesktop();
+  const simulate = desk.deps.simulate;
+  const host = notebookKernels({ ...desk.deps, simulate: async (mode, submission) => {
+    if (submission.updates[0].command === 'deliver') {
+      return { outcomes: [{ outcome: 'rejected', reason: 'proc:compute_denied' }] };
+    }
+    return simulate(mode, submission);
+  } });
+  await host.warmTemplate('shared');
+  const win = host({ id: 'nb-retry' }, 'shared');
+  await assert.rejects(win({ op: 'execute', cell: 'c1', source: '1' }), { code: 'kernel:refused' });
+  assert.deepEqual(desk.log.submitted.map(s => s.updates[0].command), ['spawn', 'fork']);
+});
+
+test('notebook startup reports a failed warm read and clears the outstanding warm-up', async () => {
+  const desk = fakeDesktop();
+  const failure = new Error('CAS read failed');
+  const read = desk.deps.read;
+  let rejectRead;
+  const blocked = new Promise((_, reject) => { rejectRead = reject; });
+  let first = true;
+  const host = notebookKernels({ ...desk.deps, read: (...args) => {
+    if (!first) return read(...args);
+    first = false;
+    return blocked;
+  } });
+  const warm = host.warmTemplate('shared');
+  const win = host({ id: 'nb-failed' }, 'shared');
+  const pending = win({ op: 'execute', cell: 'c1', source: '1' });
+  await Promise.resolve();
+  rejectRead(failure);
+  await Promise.all([assert.rejects(warm, err => err === failure), assert.rejects(pending, err => err === failure)]);
+  assert.equal(desk.log.submitted.length, 0);
+  assert.equal((await host.warmTemplate('shared')).reused, false);
+});
+
+test('warm-up surfaces a failed boot and never presents it as a ready checkpoint', async () => {
+  const desk = fakeDesktop();
+  const simulate = desk.deps.simulate;
+  const host = notebookKernels({ ...desk.deps, async simulate(mode, request) {
+    const preview = await simulate(mode, request);
+    const pid = request.updates[0].input.arguments.pid;
+    Object.assign(preview.states.procs.procs[pid], { status: 'exited', stdout: '', stderr: 'boot failed' });
+    return preview;
+  } });
+  await assert.rejects(host.warmTemplate(), error => error.code === 'kernel:start' && error.message.includes('boot failed'));
+  assert.equal(desk.log.submitted.length, 0);
+});
+
+test('a lost submission response retains its original error when the kernel advanced', async () => {
+  const desk = fakeDesktop();
+  const run = notebookKernels(desk.deps)({ id: 'w1' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: '1' });
+  const failure = Error('lost acknowledgement');
+  const submit = desk.deps.submit;
+  const host = notebookKernels({ ...desk.deps, async submit(...args) {
+    await submit(...args);
+    throw failure;
+  } });
+  await assert.rejects(host({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'b', source: '2', named: first.kernel }),
+    error => error === failure);
+});
