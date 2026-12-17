@@ -16,7 +16,7 @@ export { shapeSessionView, burndown };
 //   await c.status('Running tests');            await c.todos.set([{ id: 'a', title: 'Write tests' }]);
 //   await c.metrics.push('cpu', 42);            await c.chart.series('tests', 'passed', [[Date.now(), 12]]);
 //   await c.notes.keyPoint('Chose SQLite');     await c.log.event('Build passed', { kind: 'milestone' });
-import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
+import { createTopicReader, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import { readAgentFeed as readPipeAgentFeed, agentRequestCommands, askItems, askPeople } from './agent-requests.mjs';
 import { agentPipe } from './agent-pipe.mjs';
 
@@ -398,13 +398,24 @@ export function controlText(action, note) {
 }
 
 /** The whole companion page from one coherent materialized snapshot. */
+const dashboardQueries = ['sessionView', 'agentFeed'].map(query => ({
+  topic: SESSION_TOPIC, key: query, input: { query, arguments: null },
+}));
+const dashboard = (result, feed) => ({ ...(result ?? shapeSessionView({})), decisions: askItems(feed) });
+
 export async function deriveSessionView(view) {
-  // A fresh device can read a coherent snapshot before this topic materializes.
-  // Only an absent topic is empty; a query failure still reaches the error UI.
-  const result = await view.query(SESSION_TOPIC, { query: 'sessionView', arguments: null });
-  // What waits for people (asks) lives in the conversation, read from the same snapshot
-  const feed = await view.query(SESSION_TOPIC, { query: 'agentFeed', arguments: null });
-  return { ...(result ?? shapeSessionView({})), decisions: askItems(feed) };
+  const [summary, feed] = dashboardQueries;
+  return dashboard(await view.query(summary.topic, summary.input), await view.query(feed.topic, feed.input));
+}
+
+/** One bounded reader per attachment. Both dashboard queries see the same pinned revision. */
+export function createSessionReader() {
+  const reader = createTopicReader({
+    queries: () => dashboardQueries,
+    assemble: (_, values) => dashboard(values.get('sessionView'), values.get('agentFeed')),
+  });
+  return view => view.stateRoot && typeof view.topicLastOpId === 'function'
+    ? reader.derive(view) : deriveSessionView(view);
 }
 
 export const sessionQueries = Object.freeze({

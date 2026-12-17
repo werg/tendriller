@@ -410,6 +410,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           await submit(mode, all, { ...options, attest: true, ...abortable });
         } catch (error) {
           if (signal?.aborted && (error === signal.reason || error?.name === 'AbortError')) throw interrupted();
+          if (error instanceof Error && Object.isExtensible(error)) {
+            error.operationId ??= options.operationId;
+            error.phase ??= 'submit';
+          }
           // A lost acknowledgement can also leave a newer head. Only a
           // definitive ordering refusal establishes that this input lost.
           if (!['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.code) &&

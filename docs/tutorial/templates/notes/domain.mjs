@@ -176,21 +176,44 @@ const NOTES_PAGE = 200;
  * The newest `limit` notes (in author-time order) and the total, read page by page from one
  * coherent view: no single query result grows with the collection.
  */
-export async function readNotes(view, { limit = NOTES_PAGE } = {}) {
-  let notes = [], before = null;
-  while (notes.length < limit) {
-    const size = Math.min(NOTES_PAGE, limit - notes.length);
+async function latestNotes(view, limit) {
+  const pages = [];
+  let before = null;
+  let remaining = limit;
+  while (remaining > 0) {
+    const size = Math.min(NOTES_PAGE, remaining);
     const page = await view.query('notes', { query: 'notes', arguments: before ? { limit: size, before } : { limit: size } });
-    notes = page.concat(notes);
+    pages.push(page);
     if (page.length < size) break;
+    remaining -= page.length;
     before = { authorTimestampMs: page[0].authorTimestampMs, id: page[0].id };
   }
+  return pages.length === 1 ? pages[0] : pages.reverse().flat();
+}
+
+export async function readNotes(view, { limit = NOTES_PAGE } = {}) {
+  const notes = await latestNotes(view, limit);
   return { notes, total: await view.query('notes', { query: 'notes', arguments: { count: true } }) };
 }
 
-/** The newest `limit` notes (default one page), in author-time order: the starter page's list. */
-export async function deriveNotes(view, options) {
-  return (await readNotes(view, { limit: options?.limit ?? NOTES_PAGE })).notes;
+export function deriveNotes(view, options) {
+  return latestNotes(view, options?.limit ?? NOTES_PAGE);
+}
+
+/** Keyset pages depend on the notes head and local limit. Retain one completed list per attachment. */
+export function createNotesReader() {
+  let previous, generation = 0;
+  return async (view, limit = NOTES_PAGE) => {
+    const current = ++generation;
+    if (!view.stateRoot || typeof view.topicLastOpId !== 'function') return latestNotes(view, limit);
+    const head = view.topicLastOpId('notes');
+    const { authorityRoot, bindingsRoot } = view;
+    if (previous && previous.limit === limit && previous.head === head &&
+        previous.authorityRoot === authorityRoot && previous.bindingsRoot === bindingsRoot) return previous.notes;
+    const notes = await latestNotes(view, limit);
+    if (current === generation) previous = { head, limit, authorityRoot, bindingsRoot, notes };
+    return notes;
+  };
 }
 
 export const definition = defineApplication({

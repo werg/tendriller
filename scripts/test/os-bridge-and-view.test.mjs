@@ -1422,3 +1422,108 @@ test('process refusals expose the failed update and operation id to agent caller
   await assert.rejects(os.job.submitBatch([{ topic: 'procs' }, { topic: 'procs' }], { operationId: 'retry' }),
     error => error.outcome === 'rejected' && error.code === 'proc:input_moved' && error.operationId === 'retry');
 });
+
+test('bridge retains caller identity on lost write and process acknowledgements', async () => {
+  const ids = [];
+  const fail = options => {
+    ids.push(options.operationId);
+    return { async materialized() { throw Error('worker went away'); } };
+  };
+  const os = createOsBridge({
+    write: async (_, cmd, input, options) => fail(options),
+    submit: async options => fail(options),
+  });
+  const uncertain = error => error.operationId === 'same' && error.phase === 'materialized' && error.message === 'worker went away';
+  await assert.rejects(os.file('/test').writeText('x', { expectedVersion: 0, operationId: 'same' }), uncertain);
+  await assert.rejects(os.job.submitBatch([], { operationId: 'same' }), uncertain);
+  assert.deepEqual(ids, ['same', 'same']);
+});
+
+test('a lost batch response exposes the parent ID and retries the same chunks', async () => {
+  const ids = [];
+  const os = createOsBridge({
+    async submit({ operationId }) {
+      ids.push(operationId);
+      if (ids.length === 2) throw Error('reply lost');
+      return { async materialized() { return { outcome: 'accepted' }; } };
+    },
+  });
+  const entries = Array.from({ length: 17 }, (_, i) => ({ path: '/f' + i, expectedVersion: 0, text: 'a' }));
+  await assert.rejects(os.writeFiles(entries, { operationId: 'batch' }), err =>
+    err.batchOperationId === 'batch' && err.operationId === 'batch.2' && err.phase === 'submit');
+  await os.writeFiles(entries, { operationId: 'batch' });
+  assert.deepEqual(ids, ['batch', 'batch.2', 'batch', 'batch.2']);
+});
+
+test('batch metadata uses bounded worker messages and refuses partial results', async () => {
+  const calls = [];
+  let truncate = false, writes = 0, releases = 0;
+  const os = createOsBridge({
+    async readView() {
+      return {
+        async queryMany(items) {
+          calls.push(items.length);
+          return truncate ? [] : items.map(() => ({ ok: true, value: null }));
+        },
+        release() { releases++; },
+      };
+    },
+    async submit({ updates }) {
+      writes += updates.length;
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  });
+  const entries = Array.from({ length: 17 }, (_, i) => ({ path: '/f' + i, text: 'x' }));
+  await os.writeFiles(entries);
+  assert.deepEqual(calls, [16, 1]);
+  truncate = true;
+  await assert.rejects(os.writeFiles(entries), /READ_VIEW_QUERY_COUNT_MISMATCH/);
+  assert.equal(writes, 17);
+  assert.equal(releases, 2);
+});
+
+test('VFS watch coalesces changes while reading and reports a failed scan', async () => {
+  let notify, release, reads = 0;
+  const failure = Error('drive offline');
+  const errors = [];
+  const os = createOsBridge({
+    onChange(fn) { notify = fn; },
+    async readView() {
+      if (++reads === 1) return new Promise((_, reject) => { release = () => reject(failure); });
+      return { query: async () => null };
+    },
+  });
+  const stop = os.watch(['/a'], () => assert.fail('unexpected change'), { onError: error => errors.push(error) });
+  notify();
+  notify();
+  assert.equal(reads, 1);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  stop();
+  assert.equal(reads, 2);
+  assert.deepEqual(errors, [failure]);
+});
+
+test('mkdir drops directory hints after the view changes', async () => {
+  let reads = 0;
+  const ids = [];
+  const session = {
+    revision: { stateRoot: 'before' },
+    async readView() {
+      const revision = this.revision;
+      return { revision, async query() { reads++; return revision.stateRoot === 'before' ? { kind: 'dir' } : null; } };
+    },
+    async submit({ operationId }) {
+      ids.push(operationId);
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+  const dir = createOsBridge(session).tree('/example');
+  await dir.mkdir();
+  await dir.mkdir();
+  assert.equal(reads, 1);
+  session.revision = { stateRoot: 'removed' };
+  await dir.mkdir({ operationId: 'recreate' });
+  assert.equal(reads, 2);
+  assert.deepEqual(ids, ['recreate']);
+});
