@@ -1,23 +1,75 @@
 import { fingerprint } from './app-saves.mjs';
 import { catalog } from './gui-catalog.mjs';
 import { downloadProgress } from './download-progress.mjs';
+import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.mjs';
 
 const loading = new Map();
 export const builtinIsReady = id => loading.get(id)?.done === true;
-async function asset(name, progress = () => {}) {
-  const response = await fetch(new URL(name + '.json', import.meta.url));
-  if (!response.ok) throw Error('Missing published asset ' + name);
-  if (!response.body) return response.json();
+
+/** Resolve the page's scope root (supporting custom subdomains, `/s/<key>/`, `_publications/`, and `_tendril/private/`). */
+export function pageScopeBase(moduleUrl = import.meta.url, pageHref = typeof location !== 'undefined' ? location.href : undefined) {
+  const here = new URL('.', moduleUrl);
+  for (const marker of ['/_publications/', '/_tendril/private/']) {
+    const idx = here.pathname.indexOf(marker);
+    if (idx >= 0) return new URL(here.pathname.slice(0, idx + 1), here.origin);
+  }
+  if (pageHref) {
+    try {
+      const current = new URL(pageHref);
+      if (current.origin && current.origin !== 'null') return new URL('./', current);
+    } catch { /* fall back to module directory */ }
+  }
+  return here;
+}
+
+/** Resolve a desktop asset URL (content-addressed `_tendril/assets/<sha256>/<name>.json` when externalized, else local). */
+export function assetUrl(name, { externalAssets = EXTERNAL_DESKTOP_ASSETS, moduleUrl = import.meta.url, pageHref } = {}) {
+  const file = name + '.json';
+  const external = externalAssets?.[file];
+  if (external && typeof external.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(external.sha256)) {
+    return new URL(`_tendril/assets/${external.sha256}/${file}`, pageScopeBase(moduleUrl, pageHref)).href;
+  }
+  return new URL(file, moduleUrl).href;
+}
+
+async function readResponseBytes(response, progress) {
+  if (!response.body) return new Uint8Array(await response.arrayBuffer());
   const total = Number(response.headers.get('content-length'));
   let received = 0;
   const stream = response.body.pipeThrough(new TransformStream({
     transform(chunk, controller) {
       received += chunk.length;
-      progress(received,total);
+      progress(received, total);
       controller.enqueue(chunk);
     },
   }));
-  return new Response(stream).json();
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function asset(name, progress = () => {}) {
+  const file = name + '.json';
+  const external = EXTERNAL_DESKTOP_ASSETS[file];
+  const expectedSha = external && typeof external.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(external.sha256)
+    ? external.sha256
+    : null;
+  let fromExternal = Boolean(expectedSha);
+  let response = await fetch(
+    fromExternal
+      ? new URL(`_tendril/assets/${expectedSha}/${file}`, pageScopeBase())
+      : new URL(file, import.meta.url),
+  );
+  if (!response.ok && fromExternal) {
+    fromExternal = false;
+    response = await fetch(new URL(file, import.meta.url));
+  }
+  if (!response.ok) throw Error('Missing published asset ' + name);
+  const bytes = await readResponseBytes(response, progress);
+  if (fromExternal && expectedSha) {
+    if ((await fingerprint(bytes)) !== expectedSha) {
+      throw Error('The bundled asset failed its integrity check.');
+    }
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 // `report(text, progress)`: progress is download-progress.mjs's reading (bytes so far, and of how
 // many once every part's size is known)
