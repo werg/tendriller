@@ -114,12 +114,14 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
     submit(session.onStatus?.(probe));
     submit(session.extensions?.subscribe?.(message => {
       if (message?.topic !== 'admission') return;
+      const st = message.state;
+      const key = st?.phase === 'admitted' && st?.waitingForKeys ? 'waiting-keys' : st?.phase;
       const hint = {
-        'waiting-approval':'Approve this device to open the encrypted page.',
-        'waiting-keys':'Device admitted. Retrieving the encrypted page keys…',
-        'waiting-admission':'Checking access for this browser…',
-        removed:'This device was removed from the page.',
-      }[message.state?.phase];
+        'waiting-approval': 'Approve this browser on one of your devices to open this encrypted page.',
+        'waiting-keys': 'Browser admitted. Retrieving the encrypted page keys…',
+        'waiting-admission': 'Waiting for one of your devices or your agent to let this browser in.',
+        removed: 'This browser was removed from the page.',
+      }[key];
       if (hint) onStatus?.(hint);
       void probe();
     }));

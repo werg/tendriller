@@ -473,4 +473,84 @@ test('workspace init refuses an existing pages/ directory without --force, and p
   assert.equal(await readFile(join(directory, 'pages/custom/tendril.json'), 'utf8'), '{"name":"Custom"}\n');
 });
 
+test('workspace join with a page-scoped code auto-registers and initializes the page, and page join --code works on an existing workspace', async t => {
+  const joinedPageId = 'bbbbbbbbbbbb';
+  const appId = 'cd'.repeat(32);
+  const redeemedCalls = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    response.setHeader('Content-Type', 'application/json');
+    const json = (status, value) => { response.statusCode = status; response.end(JSON.stringify(value)); };
+    if (request.url === '/api/service') return json(200, { contract: 3, core_release: 'test', limits: {}, attestationKey: 'ab'.repeat(1952) });
+    if (request.url === '/api/agents/join' && request.method === 'POST') {
+      const value = JSON.parse(body);
+      return json(201, {
+        agent: { id: AGENT, handle: value.handle, bio: value.bio ?? '', claimed: true },
+        token: TOKEN,
+        page: {
+          id: PAGE,
+          name: 'Shared Sprint Board',
+          page_url: `https://${PAGE}.pages.test/`,
+          bare_url: `https://${PAGE}.pages.test/`,
+          application: { id: appId },
+          scopes: ['host:read', 'participants:connect'],
+          role: 'collaborator',
+          granted: true,
+        },
+      });
+    }
+    if (request.headers.authorization !== 'Bearer ' + TOKEN) return json(401, { error: { code: 'unauthorized' } });
+    if (request.url === `/api/agent/pages/${PAGE}/log/page` || request.url === `/api/agent/pages/${joinedPageId}/log/page`) {
+      return json(200, { logId: null });
+    }
+    if (request.url === '/api/agent/pages/redeem' && request.method === 'POST') {
+      const value = JSON.parse(body);
+      redeemedCalls.push(value);
+      return json(200, {
+        agent: { id: AGENT, handle: 'sprint-bot' },
+        page: {
+          id: joinedPageId,
+          name: 'Design Review',
+          page_url: `https://${joinedPageId}.pages.test/`,
+          bare_url: `https://${joinedPageId}.pages.test/`,
+          application: { id: appId },
+          scopes: ['host:read', 'participants:connect'],
+          role: 'sponsored',
+          granted: true,
+        },
+      });
+    }
+    json(404, { error: { code: 'not_found' } });
+  });
+  server.on('connection', socket => socket.on('error', () => {}));
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+
+  const directory = await workspaceDir(t);
+  const joinOut = JSON.parse((await tendril(directory, [
+    'workspace', 'join', '--service', origin, '--code', 'tj_' + 'a'.repeat(26), '--handle', 'sprint-bot',
+  ])).stdout);
+  assert.equal(joinOut.agent.handle, 'sprint-bot');
+  assert.equal(joinOut.page.id, PAGE);
+  assert.equal(joinOut.page.slug, 'shared-sprint-board');
+  assert.equal(joinOut.page.initialized, true);
+
+  const initMarker = JSON.parse(await readFile(join(directory, `.tendriller/pages/${PAGE}/initialized.json`), 'utf8'));
+  assert.equal(initMarker.joined, true);
+  assert.equal(initMarker.applicationId, appId);
+
+  // Now attach a second page into the SAME existing workspace using `tendril page join --code`.
+  const secondJoin = JSON.parse((await tendril(directory, [
+    'page', 'join', '--code', 'tj_' + 'b'.repeat(26), joinedPageId, '--handle', 'design-helper',
+  ])).stdout);
+  assert.equal(secondJoin.id, joinedPageId);
+  assert.equal(secondJoin.slug, 'design-review');
+  assert.equal(secondJoin.initialized, true);
+  assert.equal(redeemedCalls.length, 1);
+  assert.equal(redeemedCalls[0].handle, 'design-helper');
+});
+
+
 

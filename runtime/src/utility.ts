@@ -506,7 +506,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     onOpenVoiceModal: () => openModal("voice", talkBtn),
     onRequestOpen: () => openModal("chat", talkBtn),
   });
-  const shareModal = createShareModal(api, shared, updateMenuMeta);
+  const shareModal = createShareModal(api, shared, updateMenuMeta, () => openModal("agents", optionsBtn, "add"));
   const agentsModal = createAgentsModal(api, shared, updateMenuMeta);
   const voiceModal = createVoiceModal(api);
   const syncModal = createSyncModal(api);

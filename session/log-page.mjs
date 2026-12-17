@@ -943,7 +943,15 @@ export async function openLogPage({
         if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
-        await keepInStep(page);
+        // The host only offers central access once the page log exists (`centralAccessOffer` returns
+        // null before `openLog`). Re-read `log/page` after creating a private log so the creator
+        // admits the central-access keyring immediately, even when Personal Home is not set up yet.
+        let info = page;
+        if (created && info.centralAccess === null && app.can('admit') && (app.session.authority?.latest().registers.groups.size ?? 0) > 0) {
+          const fresh = await (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal })).catch(() => null);
+          if (fresh && typeof fresh === 'object') info = { ...info, ...fresh };
+        }
+        await keepInStep(info);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
     let handoverDone = null;

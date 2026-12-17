@@ -8,6 +8,11 @@ import { applyPageSessionRevocation, synchronizePageOwner, pageOwnershipFence } 
 
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
 /**
+ * Owner-granted collaborator agent: participates in chat and data writes without page management,
+ * publication, or admin rights (`courier` on the log).
+ */
+export const COLLABORATOR_AGENT_SCOPES = ['host:read', 'participants:connect'] as const;
+/**
  * A member's own agent on someone else's page ("bring your own agent"): it joins the conversation
  * and writes like its sponsor, and nothing more (no page management, publication or notifications).
  */
@@ -19,14 +24,21 @@ export const sponsorOf = (grantedBy: string | null | undefined): string | null =
 /** Deploy/operator scopes for agent-less or publish-only pages (no participant/chat connection). */
 export const OPERATOR_AGENT_SCOPES = ['host:read', 'host:manage', 'control:write', 'publication:write'] as const;
 export type AgentScope = typeof AGENT_SCOPES[number];
-export type AgentGrantRole = 'participant' | 'operator';
+export type AgentGrantRole = 'participant' | 'collaborator' | 'operator';
+export type PageAgentRole = AgentGrantRole | 'sponsored';
 export function isParticipantGrant(scopes: readonly string[]): boolean {
   return scopes.includes('participants:connect');
 }
 export function scopesForAgentRole(role: unknown): AgentScope[] {
   if (role === undefined || role === 'participant') return [...AGENT_SCOPES];
+  if (role === 'collaborator') return [...COLLABORATOR_AGENT_SCOPES];
   if (role === 'operator') return [...OPERATOR_AGENT_SCOPES];
-  throw new HttpError(400, 'invalid_agent_role', 'role must be "participant" or "operator".');
+  throw new HttpError(400, 'invalid_agent_role', 'role must be "participant", "collaborator", or "operator".');
+}
+export function roleForAgentGrant(scopes: readonly string[], grantedBy?: string | null): PageAgentRole {
+  if (sponsorOf(grantedBy)) return 'sponsored';
+  if (!isParticipantGrant(scopes)) return 'operator';
+  return scopes.includes('host:manage') ? 'participant' : 'collaborator';
 }
 /** Internal headers the service router (or an agent hub) sets after its D1 grant check. */
 export const AGENT_HEADER = 'x-tendril-agent';

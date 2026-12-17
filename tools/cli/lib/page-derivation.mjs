@@ -830,14 +830,19 @@ async function start() {
       cleanupUnlockDevices();
       return;
     }
+    if (st.phase === 'waiting-approval') setShellStatus('Approval required', 'Approve this browser on one of your devices to unlock this page.');
+    else if (st.phase === 'waiting-keys' || (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true))) {
+      setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.');
+    } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.');
+    else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.');
     unlockRequested = true;
     if (unlockDevicesHandle || unlockDevicesLoading) return;
     unlockDevicesLoading = Promise.all([import('@tendriller/kit/helpers/devices-view'), import('@tendriller/kit/helpers/page-api')]).then(([{mountDevices}, {pageApiBase}]) => {
       if (!unlockRequested || attachment.session.signal?.aborted) return;
       const shell = root.querySelector('#tendril-private-shell') || root;
       unlockDevicesHost = document.createElement('div');
-      // The view's cards are light: keep their text dark on the shell's dark page
-      unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;text-align:left;color-scheme:light;color:#1d2330';
+      // Give the access view its own themed surface so cards, banners and links stay legible in both light and dark modes.
+      unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;padding:1.15rem;border-radius:16px;text-align:left;background:var(--ds-paper,#101113);border:1px solid var(--ds-line,rgba(255,255,255,.12));color:var(--ds-ink,#f1f1ef)';
       shell.append(unlockDevicesHost);
       unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url ? pageApiBase(configuration) : location.href, configuration});
     }).catch(() => {

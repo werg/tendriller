@@ -61,15 +61,35 @@ const adminBadge = () => { const node = badge('Admin', 'info', { dot: false }); 
 // joins). The user never has to know which of the two is new.
 const phoneLike = () => { try { return matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820; } catch { return false; } };
 const checkCode = key => key.slice(-4).toUpperCase();
+const sha256Hex = async text => {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+};
+// ML-DSA-65 public keys (3904 hex chars) exceed the 271-byte QR limit; hash them into a compact
+// `sha256:<64-hex>` token so the phone-admit QR code still fits and binds the full key.
+const admitTokenFor = async publicKey => (publicKey.length > 128 && globalThis.crypto?.subtle
+  ? `sha256:${await sha256Hex(publicKey)}` : publicKey);
+const matchesAdmitToken = async (candidateKey, token) => {
+  if (typeof candidateKey !== 'string') return false;
+  if (candidateKey === token) return true;
+  return token.startsWith('sha256:') && globalThis.crypto?.subtle
+    ? await sha256Hex(candidateKey) === token.slice(7) : false;
+};
 const LINK_MINUTES = 15;
 // A same-account device is usually let in automatically within a few seconds when one of the
 // owner's devices is online; the code only appears when that did not happen.
 const LINK_GRACE_MS = 4000;
 const qrBlock = (text, label) => {
-  // The encoder holds at most 271 bytes; a longer page URL falls back to a plain link.
+  // The encoder holds at most 271 bytes; a longer page URL falls back to a copyable plain link.
   let svg = null; try { svg = globalThis.tendril?.qrSvg?.(text, { sizePx: 208, label }) ?? null; } catch { svg = null; }
-  if (!svg) return element('p', {}, element('a', { href: text, textContent: 'Open this link on your phone' }));
-  const box = element('div', { className: 'device-link-qr' }); box.innerHTML = svg; return box;
+  if (!svg) {
+    const row = element('div', { className: 'device-link-fallback' },
+      element('a', { href: text, textContent: 'Open this link on your phone' }),
+      copyButton(() => text, { label: 'Copy link' }));
+    return { node: row, hasQr: false };
+  }
+  const box = element('div', { className: 'device-link-qr' }); box.innerHTML = svg;
+  return { node: box, hasQr: true };
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const button = (text, onClick, { className = 'ds-btn secondary sm', iconName, ...props } = {}) => {
@@ -96,21 +116,23 @@ function segmented(name, options, value, label) {
 const STYLE = `
 .dv [hidden],.dv[hidden]{display:none!important}
 .dv,.dv *{box-sizing:border-box}
-.dv{display:grid;gap:1.1rem;min-width:0}
+.dv{display:grid;gap:1.1rem;min-width:0;color:var(--ds-ink)}
+.dv a{color:var(--ds-accent-ink,var(--ds-accent));text-underline-offset:3px}
 .dv .dv-h{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .dv h3{margin:0;font-size:.95rem;font-weight:650;letter-spacing:-.01em;color:var(--ds-ink);display:flex;align-items:center;gap:.4rem}
 .dv section{display:grid;gap:.6rem;min-width:0}
-.dv .admission-banner{margin:0;padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface));display:grid;gap:.5rem}
+.dv .admission-banner{margin:0;padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-warn) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-warn) 9%,var(--ds-surface));color:var(--ds-ink);display:grid;gap:.5rem}
 .dv .admission-banner .row{display:flex;gap:.45rem;flex-wrap:wrap;align-items:center}
-.dv .admission-stuck{padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-danger) 7%,var(--ds-surface));display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.dv .admission-stuck{padding:.8rem 1rem;border-radius:14px;border:1px solid color-mix(in srgb,var(--ds-danger) 40%,var(--ds-line));background:color-mix(in srgb,var(--ds-danger) 7%,var(--ds-surface));color:var(--ds-ink);display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 .dv .admission-stuck p{margin:0;flex:1 1 14rem}
-.dv .card{padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);display:grid;gap:.6rem;justify-items:start}
+.dv .card{padding:1rem 1.1rem;border-radius:16px;border:1px solid var(--ds-line);background:var(--ds-surface);color:var(--ds-ink);display:grid;gap:.6rem;justify-items:start}
 .dv .card p{margin:0}
 .dv .card-head{display:flex;gap:.75rem;align-items:center}
 .dv .card-head .bubble{display:grid;place-items:center;width:2.5rem;height:2.5rem;border-radius:12px;background:color-mix(in srgb,var(--ds-accent) 12%,var(--ds-surface));color:var(--ds-accent-ink);flex:none}
 .dv .card-head .bubble .ds-icon{width:1.3rem;height:1.3rem}
-.dv .card-head b{display:block}.dv .card-head span{color:var(--ds-muted);font-size:.88rem}
+.dv .card-head b{display:block;color:var(--ds-ink)}.dv .card-head span{color:var(--ds-muted);font-size:.88rem}
 .dv .device-link:empty,.dv .passkey-unlock:empty,.dv .home-unlock:empty{display:none}
+.dv .device-link-fallback{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 .dv .home-unlock .row{display:flex;gap:.45rem;align-items:center;flex-wrap:wrap;width:100%}
 .dv .home-unlock .row input{flex:1 1 13rem;min-width:0}
 .dv .device-link-qr{padding:.6rem;border-radius:14px;background:#fff;border:1px solid var(--ds-line);justify-self:center}
@@ -263,9 +285,10 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     element('section', {}, element('h3', {}, icon('send'), 'Invite someone'), inviteForm),
     element('section', {}, element('h3', {}, icon('inbox'), 'Invites'), invites),
     element('section', {}, element('h3', {}, icon('shield'), 'Security'), accessRow, modeLabel, ownerGrantRow));
+  const whoSection = element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members);
   root.classList.add('dv');
   root.replaceChildren(element('h2', { id: `${prefix}-heading`, className: 'dv-h', textContent: 'Devices and access' }), banner, waitingName, stuckCard, homeUnlockCard, passkeyCard, linkCard, notices,
-    element('section', {}, element('h3', {}, icon('user'), 'Who has access'), summary, members), pendingSection, adminTools, selfKeyDetails, status);
+    whoSection, pendingSection, adminTools, selfKeyDetails, status);
   banner.hidden = true;
   let state, closed = false, pendingSeen = '';
   const seen = new Set((() => { try { return JSON.parse(storage?.getItem('admission:seen') ?? '[]'); } catch { return []; } })());
@@ -322,6 +345,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     renderList(notices, value.notices.filter(item => !seen.has(item.id) && item.kind !== 'removed' || item.kind === 'removed' && item.self), item => item.id, item => element('li', { dataset: { kind: item.kind } },
       icon(NOTICE_ICONS[item.kind] ?? 'info'), element('span', { textContent: noticeText(item) }),
       button('Dismiss', () => { seen.add(item.id); try { storage?.setItem('admission:seen', JSON.stringify([...seen].slice(-50))); } catch {} render(state); }, { className: 'ds-btn ghost sm', dataset: { action: 'dismiss' } })));
+    whoSection.hidden = value.phase !== 'admitted' && value.members.length === 0;
     const admins = value.members.filter(member => member.administrator).length;
     summary.textContent = `${value.members.length} with access · ${admins} administrator${admins === 1 ? '' : 's'}${value.administrator ? ' (including this one)' : ''}`;
     renderList(members, value.members, member => member.publicKey, member => {
@@ -617,11 +641,21 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     linkShown = kind; invitePanel = null;
     linkCard.classList.toggle('card', kind !== 'none');
     if (kind === 'waiting-computer') {
-      const link = new URL(pageUrl); link.hash = `admit=${value.publicKey}`;
-      linkCard.replaceChildren(cardHead('phone', 'Let this computer in with your phone', 'Your phone must already have this page.'),
-        qrBlock(link.href, 'Scan with your phone'),
-        element('p', {}, 'Point your phone’s camera at this code. It opens this page on your phone, which lets this computer in. Check code: ', element('span', { className: 'check-code', textContent: checkCode(value.publicKey) }), '.'),
-        element('p', { className: 'dv-status', textContent: 'Or simply open this page on any other device that already has it.' }));
+      const targetKey = value.publicKey;
+      const renderWaitingCard = token => {
+        if (closed || linkShown !== 'waiting-computer' || state?.publicKey !== targetKey) return;
+        const link = new URL(pageUrl); link.hash = `admit=${token}`;
+        const qr = qrBlock(link.href, 'Scan with your phone');
+        linkCard.replaceChildren(cardHead('phone', 'Let this computer in with your phone', 'Your phone must already have this page.'),
+          qr.node,
+          element('p', {}, qr.hasQr
+            ? 'Point your phone’s camera at this code. It opens this page on your phone, which lets this computer in. Check code: '
+            : 'Open or copy this link on a device that already has this page to let this computer in. Check code: ',
+          element('span', { className: 'check-code', textContent: checkCode(targetKey) }), '.'),
+          element('p', { className: 'dv-status', textContent: 'Or simply open this page on any other device that already has it.' }));
+      };
+      if (targetKey.length <= 128 || !globalThis.crypto?.subtle) renderWaitingCard(targetKey);
+      else void admitTokenFor(targetKey).then(renderWaitingCard, () => renderWaitingCard(targetKey));
     } else if (kind === 'waiting-phone') {
       linkCard.replaceChildren(cardHead('devices', 'Let this phone in', null),
         element('p', { textContent: 'To let this phone in, open this page on your computer or another device that already has it. If that screen shows a code, point this phone’s camera at it.' }));
@@ -638,22 +672,33 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     if (!invite) return;
     const link = new URL(pageUrl); link.hash = invite.fragment;
     invitePanel?.remove();
-    invitePanel = element('div', { style: 'display:grid;gap:.5rem;justify-items:center;width:100%' }, qrBlock(link.href, 'Scan with the new phone'),
-      element('p', { textContent: `Point the new phone's camera at this code. It works once, for ${LINK_MINUTES} minutes.` }));
+    const qr = qrBlock(link.href, 'Scan with the new phone');
+    invitePanel = element('div', { style: 'display:grid;gap:.5rem;justify-items:center;width:100%' }, qr.node,
+      element('p', { textContent: qr.hasQr
+        ? `Point the new phone's camera at this code. It works once, for ${LINK_MINUTES} minutes.`
+        : `Open or copy this link on the new device. It works once, for ${LINK_MINUTES} minutes.` }));
     linkCard.append(invitePanel);
   }
   // Opened from a waiting computer's code: let exactly that key in (same-account devices are
   // admitted automatically by the refresh; others after one confirmation naming the account).
-  async function admitScanned(publicKey) {
+  async function admitScanned(token) {
     banner.dataset.busy = '1'; attention();
     setBanner('Letting your other device in…');
     try {
       for (let attempt = 0; attempt < 8 && !closed; attempt++) {
         const current = await call('admission.refresh').catch(() => null);
-        if (current?.members.some(member => member.publicKey === publicKey)) { setBanner('Done: your other device is in.'); return; }
+        for (const member of current?.members ?? []) {
+          if (await matchesAdmitToken(member.publicKey, token)) { setBanner('Done: your other device is in.'); return; }
+        }
         if (current && current.phase !== 'admitted') { setBanner('This device is not in yet either. Open the code with a device that already has this page.'); return; }
-        const entry = current?.canAdmit ? current.pending.find(item => item.publicKey === publicKey) : null;
+        let entry = null;
+        if (current?.canAdmit) {
+          for (const item of current.pending ?? []) {
+            if (await matchesAdmitToken(item.publicKey, token)) { entry = item; break; }
+          }
+        }
         if (entry) {
+          const publicKey = entry.publicKey;
           const who = [entry.label, entry.accountId].filter(Boolean).join(', ') || 'this device';
           // The one security question: the codes on both screens must match.
           const answer = await new Promise(resolve => {
@@ -710,7 +755,7 @@ export function mountDevices({ root, session, pageUrl = location.href, storage, 
     const line = mountNameLine(inviteName, { call: (name, ...args) => session.extensions.call(name, args), invite: true });
     attention();
   }
-  const scanned = /^admit=([0-9A-Za-z_-]{32,128})$/u.exec(fragment);
+  const scanned = /^admit=(sha256:[0-9a-f]{64}|[0-9A-Za-z_-]{32,4096})$/u.exec(fragment);
   if (scanned) {
     history.replaceState(history.state, '', location.pathname + location.search);
     void admitScanned(scanned[1]);

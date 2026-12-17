@@ -1,7 +1,7 @@
 import type { Tendril } from './tendril';
 import { validOptionalEmail } from './tendril';
 import type { PagePrincipal } from './access';
-import { AGENT_SCOPES, currentPrincipal, localAgentGrant } from './access';
+import { AGENT_SCOPES, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole } from './access';
 import { addActivity } from './activity';
 import { brandMark } from './brand';
 import { renderQrSvg } from './qr';
@@ -17,8 +17,8 @@ import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
 import { getPageSubdomain, isSemanticPageSubdomain, setPageSubdomain, subdomainPlanAllowed } from './subdomains';
 import { getAccountEntitlements } from './billing/entitlements';
 import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPolicy } from './owner-review';
-import { listAccountAgents, type AccountAgent } from './agents';
-import { deleteAgentGrant, mirroredAgents, pageAgents, putAgentGrant, setPrimaryAgent } from './agent-grants';
+import { createJoinCode, listAccountAgents, type AccountAgent } from './agents';
+import { deleteAgentGrant, mirroredAgents, notifyRosterChanged, pageAgents, putAgentGrant, setPrimaryAgent } from './agent-grants';
 import { accountCanManageTeamPage } from './teams';
 
 export interface PageManagementView {
@@ -36,6 +36,8 @@ export interface PageManagementView {
   tab: 'device' | 'person' | 'agent';
   message?: string;
   createdLink?: { url: string; role: string; email: string | null } | null;
+  createdAgentInvite?: { code: string; blurb: string; role: string; expires_at: number } | null;
+  allowMemberAgents?: boolean;
   pendingGuests: number;
   pendingGuestList?: Array<{ account_id: string; link_id: string; email: string | null; link_label: string | null; created_at: number }>;
   primaryAgentId: string | null;
@@ -145,7 +147,23 @@ export function renderPageManagementHtml(view: PageManagementView): string {
               <div class="actions"><button>${icon('link')} Create share link</button></div>
             </form>${linkResult}</div>
           <div class="tab-panel" id="panel-agent"><h3${c('pageManage.add.agentTitle', pm.add.agentTitle)}>${txt(pm.add.agentTitle)}</h3><p class="muted" style="font-size:.9rem"${c('pageManage.add.agentLead', pm.add.agentLead)}>${txt(pm.add.agentLead)}</p>
-            ${view.accountAgents.length ? `<form action="${actionURL}" method="post"><input type="hidden" name="action" value="agent-access"><div class="check-list">${agentChecks}</div><div class="actions"><button>${icon('bot')} Save agent access</button></div></form>` : `<p class="empty">No agents in your account yet. <a href="${text(view.publicBase + '/dashboard#agents')}">Add an agent</a> from your dashboard.</p>`}</div>
+            <form action="${actionURL}" method="post" class="stack-sm" style="margin-bottom:1rem">
+              <input type="hidden" name="action" value="create-agent-invite">
+              <div class="field"><label class="field-label" for="agent-invite-role">Invite a new agent (paste-ready prompt with one-time code)</label>
+                <select id="agent-invite-role" name="role">
+                  <option value="participant">Maintain, publish &amp; chat (full control)</option>
+                  <option value="collaborator">Collaborate &amp; chat only (no publish or admin)</option>
+                  <option value="operator">Manage &amp; publish only (no chat)</option>
+                </select>
+              </div>
+              <div class="actions"><button type="submit">${icon('bot')} Generate agent invite prompt</button></div>
+            </form>${view.createdAgentInvite ? `<div class="stack-sm" style="margin-bottom:1rem"><div class="copy-box"><textarea class="blurb-full" readonly aria-label="Agent invite prompt">${text(view.createdAgentInvite.blurb)}</textarea><button type="button" class="sm copy-btn" data-copy-target="prev">Copy prompt</button></div><p class="fine">Paste this directly into any agent chat. Valid for 10 minutes (code <code>${text(view.createdAgentInvite.code)}</code>); access to this page is granted automatically when redeemed.</p></div>` : ''}
+            ${view.accountAgents.length ? `<form action="${actionURL}" method="post"><input type="hidden" name="action" value="agent-access"><div class="check-list">${agentChecks}</div><div class="actions"><button>${icon('bot')} Save agent access</button></div></form>` : `<p class="empty">No existing agents in your account yet. Generate an invite prompt above to connect your first agent.</p>`}
+            <form action="${actionURL}" method="post" class="stack-sm" style="margin-top:1rem;padding-top:.85rem;border-top:1px solid var(--line)">
+              <input type="hidden" name="action" value="member-agent-policy">
+              <label class="check-row"><input type="checkbox" name="allow_member_agents" value="1"${view.allowMemberAgents !== false ? ' checked' : ''}><span><strong>Allow members to invite their own agents</strong><span class="fine" style="display:block">Signed-in collaborators can invite or bring an agent as a writer under their name (no publish or admin access).</span></span></label>
+              <div class="actions tight"><button type="submit" class="secondary sm">Save member invite setting</button></div>
+            </form></div>
         </div>
       </div>
     </section>`;
@@ -254,6 +272,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
   let message = '';
   let tab: 'device' | 'person' | 'agent' = 'device';
   let createdLink: { url: string; role: string; email: string | null } | null = null;
+  let createdAgentInvite: { code: string; blurb: string; role: string; expires_at: number } | null = null;
   const accountAgents: AccountAgent[] = owner ? await listAccountAgents(t.env, principal.accountId!) : [];
   if (req.method === 'POST') {
     if (!owner) throw new HttpError(403, 'forbidden', 'Only the signed-in owner can manage this page');
@@ -271,7 +290,34 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     };
     const form = new URLSearchParams(new TextDecoder().decode(await readBody(req, 4096)));
     const action = form.get('action');
-    if (action === 'agent-access') {
+    if (action === 'create-agent-invite') {
+      const requestedRole = form.get('role') || 'participant';
+      const scopes = scopesForAgentRole(requestedRole);
+      const role = roleForAgentGrant(scopes, 'owner');
+      await commit(() => {});
+      const pageName = t.db.get('name', 'Tendril');
+      const pageUrl = t.barePageUrl();
+      const created = await createJoinCode(t.env, principal.accountId!, {
+        page: { id: t.tid, name: pageName, url: pageUrl, role, scopes, sponsored: false },
+      });
+      addActivity(t, { kind: 'agent_join_code', summary: `Created a one-time agent invite for this page (${role})`, by: `owner:${principal.accountId}` });
+      createdAgentInvite = { code: created.code, blurb: created.blurb, role, expires_at: created.expires_at };
+      tab = 'agent';
+      message = 'Agent invite prompt ready. Copy and paste it directly into your agent chat.';
+    } else if (action === 'member-agent-policy') {
+      const allow = form.get('allow_member_agents') === '1';
+      await commit(() => {
+        t.db.set('allow_member_agents', allow);
+        addActivity(t, {
+          kind: 'agent_policy',
+          summary: allow ? 'Allowed members to invite their own agents' : 'Restricted agent invites to the page owner',
+          by: `owner:${principal.accountId}`,
+        });
+        t.afterCommit(() => notifyRosterChanged(t));
+      });
+      tab = 'agent';
+      message = allow ? 'Members can now invite their own agents (writer only).' : 'Only the page owner can invite or add new agents.';
+    } else if (action === 'agent-access') {
       // One checkbox per account agent; `known` names every box the owner saw.
       const known = new Set(form.getAll('known')), checked = new Set(form.getAll('agent'));
       let granted = 0, removed = 0;
@@ -458,6 +504,8 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     tab,
     message,
     createdLink,
+    createdAgentInvite,
+    allowMemberAgents: t.db.get<boolean>('allow_member_agents', true),
     pendingGuests,
     pendingGuestList,
     primaryAgentId: roster.primary_agent_id,

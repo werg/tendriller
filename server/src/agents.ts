@@ -3,7 +3,7 @@ import { enforcePreDoQuota } from './do-quotas';
 import { cancelAnonymousCreation, releaseAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Account-level maintenance agents: self-chosen @handle + bio, credentials, page grants, and service-origin agent API. */
 import type { Env } from './env';
-import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, agentScopes, scopesForAgentRole, type AgentGrantRole, type AgentScope } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, agentScopes, roleForAgentGrant, scopesForAgentRole, SPONSORED_AGENT_SCOPES, type AgentGrantRole, type AgentScope, type PageAgentRole } from './access';
 import { AGENT_HANDLE_RE, AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, validAgentBio, validAgentHandle } from './agent-grants';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { AGENT_ID_RE, AGENT_TOKEN_RE, newAgentId, newAgentToken, newTendrilId, randomB32, sha256Hex, TENDRIL_ID_RE } from './ids';
@@ -13,7 +13,7 @@ import { archivePage, keepPage, lifecycleUsage, listAccountPages, listedPage, pa
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { broadcastSummary, getAgentVersions, recordAgentVersions } from './broadcasts';
 import { publicBase } from './urls';
-import { joinBlurb } from './sharing';
+import { joinBlurb, pageInviteBlurb, type PageInviteBlurbTarget } from './sharing';
 import { routeAgentConnectionsApi } from './oauth-outbound/routes';
 import { checkSubdomainAvailability, semanticPageSubdomain, setPageSubdomain, validateSubdomainForNewPage } from './subdomains';
 import { clearHomeTendril, getAccountHomes, setHomeTendril } from './home-tendrils';
@@ -200,6 +200,11 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
     if (req.method === 'POST') return createAgentPage(req, env, agent);
     throw new HttpError(405, 'method_not_allowed');
   }
+  if (path === '/api/agent/pages/redeem') {
+    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST');
+    const agent = await authenticateAgentRequest(env, req);
+    return redeemPageJoinCode(req, env, agent);
+  }
   const connResponse = await routeAgentConnectionsApi(req, env, url);
   if (connResponse) return connResponse;
   const page = /^\/api\/agent\/pages\/([^/]+)(?:\/(.*))?$/.exec(path);
@@ -265,6 +270,100 @@ async function createUnclaimedAgent(req: Request, env: Env): Promise<Response> {
   }, 201);
 }
 
+interface GrantedPageInfo {
+  id: string;
+  name: string;
+  subdomain: string | null;
+  page_url: string;
+  bare_url: string;
+  application: { id: string } | null;
+  scopes: AgentScope[];
+  role: PageAgentRole;
+  granted: true;
+}
+
+async function grantAgentFromJoinCode(
+  env: Env,
+  accountId: string,
+  agent: Pick<AgentRow, 'id' | 'handle' | 'bio' | 'public_key' | 'wrap_key'>,
+  pageId: string,
+  rawScopes: string,
+  sponsored: boolean,
+): Promise<GrantedPageInfo> {
+  if (!TENDRIL_ID_RE.test(pageId)) throw new HttpError(404, 'not_found', 'No such page');
+  const pageRow = sponsored
+    ? await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id=? AND state='active'").bind(pageId).first()
+    : await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id=? AND owner_account=? AND state='active'").bind(pageId, accountId).first();
+  if (!pageRow) throw new HttpError(404, 'not_found', 'This page is no longer available for granting.');
+  let parsedScopes: AgentScope[];
+  if (sponsored) {
+    parsedScopes = [...SPONSORED_AGENT_SCOPES];
+  } else {
+    try { parsedScopes = agentScopes(JSON.parse(rawScopes)); }
+    catch { parsedScopes = [...AGENT_SCOPES]; }
+  }
+  const res = await pageGrantCall(env, pageId, 'put', {
+    agentId: agent.id,
+    handle: agent.handle,
+    bio: agent.bio,
+    publicKey: agent.public_key,
+    wrapKey: agent.wrap_key,
+    scopes: parsedScopes,
+    sponsored,
+  }, accountId);
+  const data = await res.json() as {
+    name?: string;
+    subdomain?: string | null;
+    page_url?: string;
+    bare_url?: string;
+    application?: { id: string } | null;
+    scopes?: AgentScope[];
+    role?: PageAgentRole;
+  };
+  const finalScopes = data.scopes ?? parsedScopes;
+  return {
+    id: pageId,
+    name: data.name ?? 'Tendril',
+    subdomain: data.subdomain ?? null,
+    page_url: data.page_url ?? data.bare_url ?? '',
+    bare_url: data.bare_url ?? data.page_url ?? '',
+    application: data.application ?? null,
+    scopes: finalScopes,
+    role: data.role ?? roleForAgentGrant(finalScopes, sponsored ? `member:${accountId}` : 'owner'),
+    granted: true,
+  };
+}
+
+async function redeemPageJoinCode(req: Request, env: Env, agent: GrantedAgent): Promise<Response> {
+  if (!agent.account_id) throw new HttpError(409, 'claim_required', 'Claim this agent before redeeming a page join code.');
+  const input = await body(req);
+  const code = typeof input.code === 'string' ? input.code.trim() : '';
+  const customHandle = input.handle !== undefined ? validAgentHandle(input.handle) : agent.handle;
+  const customBio = input.bio !== undefined ? validAgentBio(input.bio) : agent.bio;
+  const fail = async () => {
+    if (env.FAILED_AUTH_RATE && !(await env.FAILED_AUTH_RATE.limit({ key: ip(req) })).success)
+      throw new HttpError(429, 'rate_limited', 'Too many failed attempts');
+    return new HttpError(404, 'invalid_code', 'Unknown, used, expired, or non-page join code. Ask the page owner or member for a new one.');
+  };
+  if (!JOIN_CODE_RE.test(code)) throw await fail();
+  const hash = await sha256Hex(code), now = Date.now();
+  const joinRow = await env.ACCOUNTS.prepare(`SELECT account_id, scopes, page_id, sponsored FROM agent_join_codes WHERE code_hash=? AND used_at IS NULL AND expires_at>?`)
+    .bind(hash, now).first<{ account_id: string; scopes: string; page_id: string | null; sponsored: number }>();
+  if (!joinRow || joinRow.account_id !== agent.account_id || !joinRow.page_id) throw await fail();
+  const consumed = await env.ACCOUNTS.prepare(`UPDATE agent_join_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>? AND account_id=? AND page_id IS NOT NULL`)
+    .bind(now, hash, now, agent.account_id).run();
+  if (!consumed.meta.changes) throw await fail();
+  const page = await grantAgentFromJoinCode(
+    env,
+    agent.account_id,
+    { id: agent.id, handle: customHandle, bio: customBio, public_key: agent.public_key, wrap_key: agent.wrap_key },
+    joinRow.page_id,
+    joinRow.scopes,
+    Boolean(joinRow.sponsored),
+  );
+  return json({ agent: agentView(agent), page, service: publicBase(env) }, 200);
+}
+
 async function joinAgent(req: Request, env: Env): Promise<Response> {
   if (env.AUTH_RATE && !(await env.AUTH_RATE.limit({ key: 'agent-join:' + ip(req) })).success) throw new HttpError(429, 'rate_limited');
   const input = await body(req);
@@ -277,8 +376,8 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
   };
   if (!JOIN_CODE_RE.test(code)) throw await fail();
   const hash = await sha256Hex(code), token = newAgentToken(), now = Date.now(), id = newAgentId();
-  const joinRow = await env.ACCOUNTS.prepare(`SELECT account_id FROM agent_join_codes WHERE code_hash=? AND used_at IS NULL AND expires_at>?`)
-    .bind(hash, now).first<{ account_id: string }>();
+  const joinRow = await env.ACCOUNTS.prepare(`SELECT account_id, scopes, page_id, sponsored FROM agent_join_codes WHERE code_hash=? AND used_at IS NULL AND expires_at>?`)
+    .bind(hash, now).first<{ account_id: string; scopes: string; page_id: string | null; sponsored: number }>();
   if (!joinRow) throw await fail();
   const ent = await getAccountEntitlements(env, joinRow.account_id, now);
   const effectiveCap = ent.quotas.agents ?? 1_000_000;
@@ -328,9 +427,25 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
     });
   }
   const row: AgentRow = { id, account_id: account, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: now };
+  let page: GrantedPageInfo | { id: string; granted: false; code: string; message: string } | undefined;
+  if (joinRow.page_id) {
+    try {
+      page = await grantAgentFromJoinCode(env, account, row, joinRow.page_id, joinRow.scopes, Boolean(joinRow.sponsored));
+    } catch (error) {
+      page = {
+        id: joinRow.page_id,
+        granted: false,
+        code: error instanceof HttpError ? error.code : 'page_grant_failed',
+        message: error instanceof Error ? error.message : 'Could not grant the target page automatically.',
+      };
+    }
+  }
   return json({
     agent: agentView(row), token, service: publicBase(env),
-    next_step: 'Store this token privately. The owner grants existing pages from their dashboard; pages you create are granted to you automatically.',
+    ...(page ? { page } : {}),
+    next_step: page?.granted
+      ? `Store this token privately. Page ${page.id} ("${page.name}") is already granted to you — attach it with \`tendril page join ${page.id}\` and qualify your harness receive route.`
+      : 'Store this token privately. The owner grants existing pages from their dashboard; pages you create are granted to you automatically.',
   }, 201);
 }
 
@@ -662,14 +777,32 @@ export async function accountGrants(env: Env, accountId: string): Promise<Map<st
   return grants;
 }
 
-export async function createJoinCode(env: Env, accountId: string): Promise<{ code: string; expires_at: number; blurb: string }> {
+export interface CreateJoinCodeOptions {
+  page?: PageInviteBlurbTarget & { scopes: AgentScope[]; sponsored?: boolean };
+}
+
+export async function createJoinCode(
+  env: Env,
+  accountId: string,
+  options: CreateJoinCodeOptions = {},
+): Promise<{ code: string; expires_at: number; blurb: string; page_id?: string; role?: PageAgentRole }> {
   const code = 'tj_' + randomB32(26), now = Date.now(), expiresAt = now + AGENT_JOIN_CODE_TTL;
+  const page = options.page ?? null;
+  const scopes = page ? (page.sponsored ? [...SPONSORED_AGENT_SCOPES] : agentScopes(page.scopes)) : [...AGENT_SCOPES];
+  const sponsored = page?.sponsored ? 1 : 0;
   await env.ACCOUNTS.prepare('DELETE FROM agent_join_codes WHERE expires_at<? OR used_at IS NOT NULL AND used_at<?').bind(now, now - DAY).run();
-  const inserted = await env.ACCOUNTS.prepare(`INSERT INTO agent_join_codes(code_hash,account_id,scopes,expires_at)
-    SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM agent_join_codes WHERE account_id=? AND used_at IS NULL AND expires_at>?) < 10 RETURNING code_hash`)
-    .bind(await sha256Hex(code), accountId, JSON.stringify(AGENT_SCOPES), expiresAt, accountId, now).first();
+  const inserted = await env.ACCOUNTS.prepare(`INSERT INTO agent_join_codes(code_hash,account_id,scopes,expires_at,page_id,sponsored)
+    SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM agent_join_codes WHERE account_id=? AND used_at IS NULL AND expires_at>?) < 10 RETURNING code_hash`)
+    .bind(await sha256Hex(code), accountId, JSON.stringify(scopes), expiresAt, page?.id ?? null, sponsored, accountId, now).first();
   if (!inserted) throw new HttpError(429, 'join_code_capacity', 'Ten join codes are already waiting. Use one or wait for them to expire.');
-  return { code, expires_at: expiresAt, blurb: joinBlurb(publicBase(env), code, expiresAt) };
+  const origin = publicBase(env);
+  const blurb = page ? pageInviteBlurb(origin, code, expiresAt, page) : joinBlurb(origin, code, expiresAt);
+  return {
+    code,
+    expires_at: expiresAt,
+    blurb,
+    ...(page ? { page_id: page.id, role: page.role } : {}),
+  };
 }
 
 async function ownedAgent(env: Env, accountId: string, agentId: string): Promise<AgentRow> {

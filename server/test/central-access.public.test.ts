@@ -19,6 +19,7 @@ import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
 // @ts-expect-error: a plain JS session module (no declarations)
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
+import { openLogPage } from '../../session/log-page.mjs';
 
 const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', slackMs: 300, intervalMs: 20 };
 
@@ -275,5 +276,45 @@ describe('central access (the host as a key courier on a private page log)', () 
     // Anything else changed with it: delivery runs
     expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]], { wrapKeys: new Map([['k1', 'w1'], ['k2', 'w2']]) }))).toBe(false);
     expect(onlyWithdrewImportedGrants(before, regs([['account:a', grant('writer')]], { groups: new Map([['g', { currentEpoch: 2 }]]) }))).toBe(false);
+  });
+
+  it('admits the central-access keyring during openLogPage creation so a new browser unlocks without Home or an online creator', { timeout: 120_000 }, async () => {
+    const h = await create();
+    const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`;
+    const creator = await openLogPage({
+      base,
+      store: new MemoryBytesStore(),
+      imports: { 'app/notes': 'export default (s = []) => s;' },
+      topics: { notes: { module: 'app/notes' } },
+      privateLog: true,
+      syncIntervalMs: 0,
+      peers: false,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init),
+    });
+    const devices: LogApplicationSession[] = [];
+    try {
+      await creator.background;
+      expect(creator.created).toBe(true);
+      expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'on', onLog: true });
+      const group = [...creator.app.session.authority!.latest().registers.groups.keys()][0]!;
+      const genesis = creator.app.genesis;
+      await creator.app.sync();
+      await creator.app.close();
+
+      // With the creator closed and no Home set up, a new device of the owner joins and immediately gets keys.
+      const device = await newDevice(h, genesis);
+      devices.push(device);
+      const keyed = await eventually(async () => {
+        await inDO(h.id, t => deliverCentralKeys(t));
+        await device.sync();
+        return device.session.getGroupKey(group, 1);
+      }, k => k !== null);
+      expect(keyed).not.toBeNull();
+      expect(device.status.awaitingKeys).toBe(false);
+    } finally {
+      for (const d of devices) await d.close().catch(() => {});
+      await creator.app.close().catch(() => {});
+    }
   });
 });

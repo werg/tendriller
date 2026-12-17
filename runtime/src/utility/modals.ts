@@ -19,13 +19,20 @@ export type ShareLink = {
 
 type PendingGuest = { account_id: string; link_id: string; created_at: number; email: string | null };
 
+export type AccountAgentRole = "participant" | "collaborator" | "operator" | "sponsored";
+
 export interface ShareAgentsSharedState {
   pageName: string;
+  pageId?: string;
+  pageUrl?: string;
+  serviceOrigin?: string;
   canManage: boolean;
+  canInviteAgent?: boolean;
+  allowMemberAgents?: boolean;
   ownerChecked: boolean;
   links: ShareLink[];
   pendingGuests: PendingGuest[];
-  accountAgents: Array<{ id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | "sponsored" | null }>;
+  accountAgents: Array<{ id: string; handle: string; bio: string; granted: boolean; role?: AccountAgentRole | null }>;
   /** Whether the host listed this viewer's own agents (any signed-in member who can write). */
   accountAgentsKnown?: boolean;
   operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>;
@@ -37,6 +44,72 @@ export interface ShareAgentsSharedState {
     grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string }>;
     connections: Array<{ grant_id: string; handle: string; label: string }>;
   } | null;
+}
+
+function resolveServiceOrigin(shared: ShareAgentsSharedState): string {
+  if (shared.serviceOrigin) return shared.serviceOrigin;
+  for (const candidate of [shared.dashboardUrl, shared.platformsUrl, shared.connectionsUrl]) {
+    if (candidate && /^https?:\/\//.test(candidate)) {
+      try { return new URL(candidate).origin; } catch { /* ignore */ }
+    }
+  }
+  return typeof location !== "undefined" ? location.origin : "https://tendriller.dev";
+}
+
+function roleLabelForPrompt(role: AccountAgentRole | null | undefined): string {
+  switch (role) {
+    case "collaborator": return "Collaborate & chat only (read/write app data and chat; no publish or admin)";
+    case "operator": return "Manage & publish only (build and publish releases; no chat)";
+    case "sponsored": return "Collaborate & chat as a member's agent (writer only; no publish or admin)";
+    default: return "Maintain, publish & chat (full control)";
+  }
+}
+
+function buildExistingAgentHandoffPrompt(
+  shared: ShareAgentsSharedState,
+  api: RuntimeApi,
+  agent: { handle: string; role?: AccountAgentRole | null },
+): string {
+  const origin = resolveServiceOrigin(shared);
+  const pageId = shared.pageId || api.identity?.page || "";
+  const pageUrl = shared.pageUrl || (typeof location !== "undefined" ? `${location.origin}/` : "");
+  let pageOrigin = origin;
+  try { if (pageUrl) pageOrigin = new URL(pageUrl).origin; } catch { /* ignore */ }
+  const roleDesc = roleLabelForPrompt(agent.role);
+  const needsChat = agent.role !== "operator";
+  return [
+    `Please connect to my running Tendriller page: "${shared.pageName}"`,
+    `- Service:  ${origin}`,
+    ...(pageUrl ? [`- Page URL: ${pageUrl}`] : []),
+    ...(pageId ? [`- Page ID:  ${pageId}`] : []),
+    `- Agent:    @${agent.handle} (already granted access to this page)`,
+    `- Access:   ${roleDesc}`,
+    ``,
+    `If you are new to Tendriller, start with ${origin}/agent.md and ${origin}/agents.md.`,
+    `First check what your actual runtime supports (do not assume from a product name):`,
+    ``,
+    `Route A — Hosted MCP or ephemeral/restricted sandbox (no persistent local filesystem, no shell,`,
+    `or blocked HTTPS egress to ${origin} or ${pageOrigin}):`,
+    `- Prefer Hosted MCP (${origin}/mcp) instead of storing private agent keys in an ephemeral container.`,
+    `- If Tendriller MCP tools are available here, inspect page ${pageId || "(from list_pages)"} and follow ${origin}/docs/CONVERSATION_DELIVERY.md.`,
+    ``,
+    `Route B — Persistent local workspace with shell access and HTTPS egress to ${origin} and ${pageOrigin}:`,
+    `1. In the workspace for @${agent.handle} on ${origin}, attach this page:`,
+    `     tendril page join ${pageId || "<page-id>"}`,
+    ...(needsChat ? [
+      `2. Identify your current harness in ${origin}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup`,
+      `   and connect the strongest supported receive route (live hooks/waiter/bridge, bounded schedule, or on-demand catch-up).`,
+    ] : [
+      `2. Run \`tendril source checkout <slug>\` (or \`tendril page info <slug>\`) to inspect and publish updates.`,
+    ]),
+    ``,
+    `Route C — Neither Hosted MCP nor persistent local CLI access is available here:`,
+    `- Stop and tell me which capability is missing so we can pick the right option.`,
+    ``,
+    needsChat
+      ? `Once connected, verify a real read/reply on the page (I will keep the page open so encryption keys transfer automatically) and report your actual receive-route coverage.`
+      : `Once connected, confirm access to page ${pageId || shared.pageName} (I will keep the page open so encryption keys transfer automatically).`,
+  ].join("\n");
 }
 
 const canNativeShare = () => typeof navigator !== "undefined" && typeof navigator.share === "function";
@@ -57,6 +130,7 @@ export function createShareModal(
   api: RuntimeApi,
   shared: ShareAgentsSharedState,
   onMetaChange: () => void,
+  onOpenAgents?: () => void,
 ) {
   let disposed = false;
   let activeTab: "device" | "person" | "links" = "device";
@@ -248,7 +322,16 @@ export function createShareModal(
   syncRoleUi();
 
   personOwnerWrap.append(unifiedInviteCard, roleGrid, expiryWrap, emailField, labelField, viewField, createInviteBtn, readyCard);
-  personPanel.append(personLoading, personOwnerWrap, personVisitorNote);
+  const agentInviteHint = el("div", undefined, "card-box");
+  agentInviteHint.hidden = !onOpenAgents;
+  const openAgentsFromShare = btn("Open Agents & MCP", "btn sm");
+  openAgentsFromShare.addEventListener("click", () => { onOpenAgents?.(); });
+  agentInviteHint.append(
+    el("strong", "Inviting an AI agent?"),
+    el("p", "Generate a one-click pasteable agent invite with an embedded join code under Agents & MCP.", "muted"),
+    openAgentsFromShare,
+  );
+  personPanel.append(personLoading, personOwnerWrap, personVisitorNote, agentInviteHint);
 
   // ─ Tab 3: Links & Pending Guest Requests ─
   const pendingBox = el("div", undefined, "stack-sm"); pendingBox.hidden = true;
@@ -546,7 +629,17 @@ export function createAgentsModal(
 ) {
   let disposed = false;
   let activeTab: "roster" | "add" | "mcp" = "roster";
-  let joinCodeData: { code: string; expires_at: number; blurb: string; command: string } | null = null;
+  let joinCodeData: {
+    code: string;
+    expires_at: number;
+    blurb: string;
+    command: string;
+    existingCommand?: string;
+    role?: AccountAgentRole;
+    baselineIds: Set<string>;
+    joinedHandle?: string;
+  } | null = null;
+  let selectedInviteRole: "participant" | "collaborator" | "operator" = "participant";
   // The Hosted MCP cards are rebuilt on every roster or grants change (a roster notice, the
   // modal's own refresh, a connect elsewhere). What the owner typed, and a connect still in
   // flight, live here so a rebuild between typing and clicking never resets the handle.
@@ -638,51 +731,111 @@ export function createAgentsModal(
   const accountHead = el("div", undefined, "row-between");
   const refreshAgentsBtn = btn("Refresh", "btn sm");
   const accountTitle = el("strong", "Your account agents");
+  const accountLead = el("p", "Grant an existing agent on your account access to this page, or copy setup instructions for it.", "muted");
   const accountNote = el("p", "", "muted");
   accountNote.hidden = true;
   accountHead.append(accountTitle, refreshAgentsBtn);
   const accountChecks = el("div", undefined, "stack-sm");
   accountChecks.setAttribute("role", "group");
   accountChecks.setAttribute("aria-label", "Account agents granted access");
-  accountBox.append(accountHead, el("p", "Workspace agents can manage and publish this page. Choose a role before granting access.", "muted"), accountChecks);
+  accountBox.append(accountHead, accountLead, accountChecks);
 
-  const newAgentBox = el("div", undefined, "card-box");
-  const genJoinBtn = btn("Generate agent join code", "btn primary full");
+  const newAgentBox = el("div", undefined, "card-box highlight");
+  const newAgentHeading = el("strong", "Invite an agent to this page");
+  const newAgentLead = el("p", "One click creates paste-ready instructions with a 10-minute join code that automatically grants this page — works even if the agent knows nothing about Tendriller.", "muted");
+  const inviteRoleField = el("div", undefined, "field");
+  inviteRoleField.append(el("label", "Access level"));
+  const inviteRoleSelect = el("select", undefined, "select");
+  inviteRoleSelect.setAttribute("aria-label", "Invite access level");
+  const invOptPart = el("option", "Maintain, publish & chat (full control)"); invOptPart.value = "participant";
+  const invOptCollab = el("option", "Collaborate & chat only (no publish or admin)"); invOptCollab.value = "collaborator";
+  const invOptOp = el("option", "Manage & publish only (no chat)"); invOptOp.value = "operator";
+  inviteRoleSelect.append(invOptPart, invOptCollab, invOptOp);
+  inviteRoleSelect.value = selectedInviteRole;
+  inviteRoleField.append(inviteRoleSelect);
+
+  const genJoinBtn = btn("Generate & copy agent invite", "btn primary full");
   const joinResultBox = el("div", undefined, "stack-sm"); joinResultBox.hidden = true;
   const joinHeaderRow = el("div", undefined, "row-between");
   const joinCodeBadge = el("span", "", "pill accent code-pill");
+  const joinMetaPills = el("div", undefined, "row");
+  const joinRoleBadge = el("span", "", "pill");
   const joinCountdown = el("span", "", "pill warn");
-  joinHeaderRow.append(joinCodeBadge, joinCountdown);
+  joinMetaPills.append(joinRoleBadge, joinCountdown);
+  joinHeaderRow.append(joinCodeBadge, joinMetaPills);
+  const joinJoinedNotice = el("p", "", "status-msg"); joinJoinedNotice.hidden = true;
   const joinModeSeg = el("div", undefined, "seg");
   const promptModeBtn = btn("Agent prompt"); promptModeBtn.setAttribute("aria-selected", "true");
-  const cliModeBtn = btn("CLI command"); cliModeBtn.setAttribute("aria-selected", "false");
+  const cliModeBtn = btn("CLI commands"); cliModeBtn.setAttribute("aria-selected", "false");
   joinModeSeg.append(promptModeBtn, cliModeBtn);
   const joinTextPre = el("pre", "", "code-box");
   const joinCopyRow = el("div", undefined, "row");
-  const joinCopyBtn = btn("Copy invitation", "btn primary sm"); joinCopyBtn.style.flex = "1";
-  const joinRegenBtn = btn("New code", "btn sm");
+  const joinCopyBtn = btn("Copy agent prompt", "btn primary sm"); joinCopyBtn.style.flex = "1";
+  const joinRegenBtn = btn("New invite", "btn sm");
   joinCopyRow.append(joinCopyBtn, joinRegenBtn);
+  const joinFooterNote = el("p", "Paste this directly into any agent chat. Keep this tab open — access is granted automatically when the agent joins and encryption keys transfer here.", "muted");
   joinResultBox.append(
     joinHeaderRow,
+    joinJoinedNotice,
     joinModeSeg,
     joinTextPre,
     joinCopyRow,
-    el("p", "Paste this to your agent. Once it joins, click Refresh above to toggle it on for this page.", "muted"),
+    joinFooterNote,
   );
 
   const agentLinksRow = el("div", undefined, "row");
   const platformsLink = el("a", "Platform guides", "btn sm"); platformsLink.target = "_blank"; platformsLink.rel = "noopener";
-  const dashboardLink = el("a", "Add an agent on your dashboard", "btn sm"); dashboardLink.target = "_blank"; dashboardLink.rel = "noopener";
+  const dashboardLink = el("a", "Manage account agents", "btn sm"); dashboardLink.target = "_blank"; dashboardLink.rel = "noopener";
   agentLinksRow.append(platformsLink, dashboardLink);
 
   newAgentBox.append(
-    el("strong", "Connect a new agent"),
-    el("p", "Generate a one-time 10-minute join code to pair Claude Code, Codex, OpenClaw, Hermes, or any workspace agent.", "muted"),
+    newAgentHeading,
+    newAgentLead,
+    inviteRoleField,
     genJoinBtn,
     joinResultBox,
     agentLinksRow,
   );
-  addOwnerWrap.append(newAgentBox);
+  const memberPolicyBox = el("div", undefined, "switch-row");
+  const memberPolicyCopy = el("div", undefined, "switch-copy");
+  memberPolicyCopy.append(
+    el("strong", "Allow members to invite their own agents"),
+    el("span", "Signed-in collaborators can invite or bring an agent as a writer under their name (no publish or admin access)."),
+  );
+  const memberPolicyInput = el("input", undefined, "switch-input");
+  memberPolicyInput.type = "checkbox";
+  memberPolicyInput.checked = true;
+  memberPolicyInput.setAttribute("aria-label", "Allow members to invite their own agents");
+  memberPolicyInput.addEventListener("change", async () => {
+    const want = memberPolicyInput.checked;
+    memberPolicyInput.disabled = true;
+    setStatus("Saving member invite setting…");
+    try {
+      const res = await fetch(`${api.identity.base}_tendril/agents/policy`, {
+        method: "PUT", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allow_member_agents: want }),
+      });
+      const data = await res.json().catch(() => null) as { allow_member_agents?: boolean; error?: { message?: string } } | null;
+      if (!res.ok) throw Error(data?.error?.message || "Could not update member invite setting.");
+      shared.allowMemberAgents = data?.allow_member_agents ?? want;
+      memberPolicyInput.checked = shared.allowMemberAgents;
+      if (!disposed) {
+        setStatus(shared.allowMemberAgents
+          ? "Members can now invite their own agents (writer only)."
+          : "Only the page owner can invite or add new agents.");
+      }
+    } catch (err) {
+      if (!disposed) {
+        memberPolicyInput.checked = shared.allowMemberAgents !== false;
+        setStatus(err instanceof Error ? err.message : "Could not update member invite setting.", true);
+      }
+    } finally {
+      if (!disposed) memberPolicyInput.disabled = false;
+    }
+  });
+  memberPolicyBox.append(memberPolicyCopy, memberPolicyInput);
+  addOwnerWrap.append(newAgentBox, memberPolicyBox);
   const pairRoom = el("div", undefined, "card-box");
   const pairButton = btn("Pair with this room", "btn primary sm");
   pairRoom.append(el("strong", "Want help inside the shared computer?"),
@@ -693,7 +846,7 @@ export function createAgentsModal(
       await chatView(api.chat)?.options.connectAgent?.();
     } catch { setStatus("Open Room Chat to pair your agent.", true); }
   });
-  addPanel.append(pairRoom, accountBox, addOwnerWrap, addVisitorNote);
+  addPanel.append(pairRoom, addOwnerWrap, accountBox, addVisitorNote);
 
   // ─ Tab 3: Hosted MCP & External OAuth Connections ─
   const mcpBox = el("div", undefined, "stack agent-mcp-box");
@@ -724,17 +877,47 @@ export function createAgentsModal(
     if (!joinCodeData) { joinResultBox.hidden = true; return; }
     joinResultBox.hidden = false;
     joinCodeBadge.textContent = joinCodeData.code;
-    joinCountdown.textContent = `Valid ${formatCountdown(joinCodeData.expires_at)}`;
+    const roleTag = joinCodeData.role === "collaborator" ? "Collaborate & chat"
+      : joinCodeData.role === "operator" ? "Manage & publish"
+      : joinCodeData.role === "sponsored" ? "Member's agent · Writer"
+      : "Full control";
+    joinRoleBadge.textContent = roleTag;
+    joinCountdown.textContent = joinCodeData.joinedHandle ? "Joined" : `Valid ${formatCountdown(joinCodeData.expires_at)}`;
+    joinCountdown.className = joinCodeData.joinedHandle ? "pill ok" : "pill warn";
+    joinJoinedNotice.hidden = !joinCodeData.joinedHandle;
+    if (joinCodeData.joinedHandle) {
+      joinJoinedNotice.textContent = `@${joinCodeData.joinedHandle} joined this page automatically! Keep this tab open briefly while encryption keys transfer.`;
+    }
     promptModeBtn.setAttribute("aria-selected", String(joinViewMode === "prompt"));
     cliModeBtn.setAttribute("aria-selected", String(joinViewMode === "cli"));
-    joinTextPre.textContent = joinViewMode === "prompt" ? joinCodeData.blurb : joinCodeData.command;
-    joinCopyBtn.textContent = joinViewMode === "prompt" ? "Copy agent prompt" : "Copy CLI command";
+    const cliText = joinCodeData.existingCommand
+      ? `# New workspace:\n${joinCodeData.command}\n\n# Existing workspace for this account:\n${joinCodeData.existingCommand}`
+      : joinCodeData.command;
+    joinTextPre.textContent = joinViewMode === "prompt" ? joinCodeData.blurb : cliText;
+    joinCopyBtn.textContent = joinViewMode === "prompt" ? "Copy agent prompt" : "Copy CLI commands";
+  };
+
+  const detectJoinedAgent = () => {
+    if (!joinCodeData || joinCodeData.joinedHandle) return;
+    const snap = agentSnap();
+    const newcomers = [
+      ...snap.agents.filter(a => a.kind === "workspace"),
+      ...(shared.operators ?? []).map(o => ({ id: o.id, handle: o.handle })),
+    ];
+    const arrived = newcomers.find(a => !joinCodeData!.baselineIds.has(a.id));
+    if (arrived) {
+      joinCodeData.joinedHandle = arrived.handle;
+      renderJoinCode();
+      setStatus(`@${arrived.handle} joined this page automatically.`);
+    }
   };
 
   const renderRoster = () => {
     const snap = agentSnap();
+    detectJoinedAgent();
     clearChildren(rosterList);
     rosterEmpty.hidden = snap.agents.length > 0;
+    const canCopyHandoff = shared.canManage || shared.canInviteAgent === true || shared.accountAgentsKnown === true;
     for (const agent of snap.agents) {
       const li = el("li", undefined, "item-card agent-card");
       const top = el("div", undefined, "row-between");
@@ -753,8 +936,8 @@ export function createAgentsModal(
       top.append(el("strong", `@${agent.handle}`), pills);
       li.append(top);
       if (agent.bio) li.append(el("p", agent.bio, "muted"));
+      const row = el("div", undefined, "row");
       if (shared.canManage && !isPrimary) {
-        const row = el("div", undefined, "row");
         const makePri = btn("Set as primary", "btn sm");
         makePri.addEventListener("click", async () => {
           makePri.disabled = true;
@@ -763,8 +946,22 @@ export function createAgentsModal(
           finally { if (!disposed) makePri.disabled = false; }
         });
         row.append(makePri);
-        li.append(row);
       }
+      if (canCopyHandoff && agent.kind === "workspace") {
+        const matchedAccount = shared.accountAgents.find(a => a.id === agent.id);
+        const copyPromptBtn = btn("Copy prompt", "btn sm");
+        copyPromptBtn.addEventListener("click", async () => {
+          const text = buildExistingAgentHandoffPrompt(shared, api, { handle: agent.handle, role: matchedAccount?.role ?? (agent.sponsor ? "sponsored" : "participant") });
+          try {
+            await navigator.clipboard.writeText(text);
+            setStatus(`Copied setup prompt for @${agent.handle}.`);
+          } catch {
+            setStatus("Could not copy automatically. Open Add agent to copy.", true);
+          }
+        });
+        row.append(copyPromptBtn);
+      }
+      if (row.childNodes.length > 0) li.append(row);
       rosterList.append(li);
     }
 
@@ -810,21 +1007,36 @@ export function createAgentsModal(
     connectionsLink.href = shared.connectionsUrl || "/connections";
     platformsLink.href = shared.platformsUrl || "/agents";
     syncVisitorConnectCards();
-    // The owner grants any role; any other member brings its own agent into the conversation
-    const bringOwn = !shared.canManage && shared.accountAgentsKnown === true && shared.accountAgents.length > 0;
-    addOwnerWrap.hidden = !shared.canManage;
-    accountBox.hidden = !shared.canManage && !bringOwn;
-    addVisitorNote.hidden = shared.canManage || bringOwn;
+    // Owners grant any tier; signed-in members can invite/bring their own agent when allow_member_agents is on (default true).
+    const memberAgentsAllowed = shared.allowMemberAgents !== false;
+    const canInvite = shared.canManage || (shared.canInviteAgent === true) || (shared.canInviteAgent === undefined && memberAgentsAllowed && shared.accountAgentsKnown === true);
+    const bringOwn = !shared.canManage && (canInvite || shared.accountAgents.some(a => a.granted));
+    addOwnerWrap.hidden = !canInvite;
+    memberPolicyBox.hidden = !shared.canManage;
+    memberPolicyInput.checked = memberAgentsAllowed;
+    inviteRoleField.hidden = !shared.canManage;
+    newAgentHeading.textContent = bringOwn ? "Invite your agent to this page" : "Invite an agent to this page";
+    newAgentLead.textContent = bringOwn
+      ? "One click creates paste-ready instructions with a 10-minute join code. Your agent joins this page's conversation as a writer under your name — no publish or admin access."
+      : "One click creates paste-ready instructions with a 10-minute join code that automatically grants this page — works even if the agent knows nothing about Tendriller.";
+    const visibleAccountAgents = (!shared.canManage && !canInvite)
+      ? shared.accountAgents.filter(a => a.granted)
+      : shared.accountAgents;
+    accountBox.hidden = !shared.canManage && !(bringOwn && visibleAccountAgents.length > 0);
+    addVisitorNote.hidden = canInvite || visibleAccountAgents.length > 0;
     accountTitle.textContent = bringOwn ? "Bring your agent" : "Your account agents";
+    accountLead.hidden = bringOwn;
     accountNote.hidden = !bringOwn;
-    accountNote.textContent = "Your agent joins this page's conversation as a writer, listed under your name. It cannot manage or publish the page, and you can remove it any time.";
+    accountNote.textContent = canInvite
+      ? "Your agent joins this page's conversation as a writer, listed under your name. It cannot manage or publish the page, and you can remove it any time."
+      : "The page owner disabled new member agent invites. You can still remove an agent you previously added.";
     if (!accountNote.isConnected) accountHead.after(accountNote);
     clearChildren(accountChecks);
-    if (shared.accountAgents.length === 0) {
-      accountChecks.append(el("p", "No workspace agents on your account yet. Generate a join code below to connect your first agent.", "muted"));
+    if (visibleAccountAgents.length === 0) {
+      accountChecks.append(el("p", "No workspace agents on your account yet. Use the invite generator above to connect your first agent.", "muted"));
       return;
     }
-    for (const agent of shared.accountAgents) {
+    for (const agent of visibleAccountAgents) {
       const row = el("div", undefined, "switch-row");
       const copy = el("div", undefined, "switch-copy");
       copy.append(el("strong", `@${agent.handle}`));
@@ -837,23 +1049,41 @@ export function createAgentsModal(
       roleSelect.style.padding = "2px 8px";
       roleSelect.style.fontSize = "12px";
       const optPart = el("option", "Maintain, publish & chat"); optPart.value = "participant";
+      const optCollab = el("option", "Collaborate & chat only"); optCollab.value = "collaborator";
       const optOp = el("option", "Manage & publish"); optOp.value = "operator";
-      roleSelect.append(optPart, optOp);
-      const currentRole: "participant" | "operator" = agent.role === "operator" ? "operator" : "participant";
+      roleSelect.append(optPart, optCollab, optOp);
+      const currentRole: "participant" | "collaborator" | "operator" =
+        agent.role === "operator" ? "operator" : agent.role === "collaborator" ? "collaborator" : "participant";
       roleSelect.value = currentRole;
       roleSelect.hidden = bringOwn;
+
+      const handoffBtn = btn("Copy prompt", "btn sm");
+      handoffBtn.hidden = !agent.granted;
+      handoffBtn.setAttribute("aria-label", `Copy setup prompt for @${agent.handle}`);
+      handoffBtn.addEventListener("click", async () => {
+        const text = buildExistingAgentHandoffPrompt(shared, api, {
+          handle: agent.handle,
+          role: bringOwn ? "sponsored" : (roleSelect.value as "participant" | "collaborator" | "operator"),
+        });
+        try {
+          await navigator.clipboard.writeText(text);
+          setStatus(`Copied setup prompt for @${agent.handle}.`);
+        } catch {
+          setStatus("Could not copy automatically. Select and copy manually.", true);
+        }
+      });
 
       const box = el("input", undefined, "switch-input");
       box.type = "checkbox"; box.value = agent.id;
       box.defaultChecked = box.checked = agent.granted;
       box.setAttribute("aria-label", `@${agent.handle}`);
 
-      const applyGrant = async (want: boolean, role: "participant" | "operator") => {
+      const applyGrant = async (want: boolean, role: "participant" | "collaborator" | "operator") => {
         box.disabled = roleSelect.disabled = true;
         setStatus("Saving…");
         try {
-          const payload: { agent: string; granted: boolean; role?: "participant" | "operator" } = { agent: agent.id, granted: want };
-          if (want && (role === "operator" || agent.role === "operator")) payload.role = role;
+          const payload: { agent: string; granted: boolean; role?: "participant" | "collaborator" | "operator" } = { agent: agent.id, granted: want };
+          if (!bringOwn && want) payload.role = role;
           const res = await fetch(`${api.identity.base}_tendril/agents`, {
             method: "POST", credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
@@ -863,8 +1093,9 @@ export function createAgentsModal(
           if (!res.ok) throw Error(data?.error?.message || "Could not change access. Try again.");
           box.defaultChecked = box.checked = want;
           agent.granted = want;
-          agent.role = want ? role : null;
+          agent.role = want ? (bringOwn ? "sponsored" : role) : null;
           roleSelect.value = role;
+          handoffBtn.hidden = !want;
 
           if (Array.isArray(data?.operators)) shared.operators = data.operators;
           await api.agents?.refresh?.().catch(() => {});
@@ -875,13 +1106,16 @@ export function createAgentsModal(
               : !want
               ? `@${agent.handle} host access removed. To rotate encryption keys, also remove it in Devices & access.`
               : role === "operator"
-                ? `@${agent.handle} set to Publisher only (deploy/manage without appearing in chat).`
-                : `@${agent.handle} can now maintain this page.`);
+                ? `@${agent.handle} set to Manage & publish only (no chat).`
+                : role === "collaborator"
+                  ? `@${agent.handle} set to Collaborate & chat only (no publish or admin).`
+                  : `@${agent.handle} can now maintain, publish & chat on this page.`);
           }
         } catch (err) {
           if (disposed) return;
           box.checked = agent.granted;
-          roleSelect.value = agent.role === "operator" ? "operator" : "participant";
+          roleSelect.value = agent.role === "operator" ? "operator" : agent.role === "collaborator" ? "collaborator" : "participant";
+          handoffBtn.hidden = !agent.granted;
 
           setStatus(err instanceof Error ? err.message : "Could not change access. Try again.", true);
         } finally {
@@ -889,9 +1123,9 @@ export function createAgentsModal(
         }
       };
 
-      box.addEventListener("change", () => { void applyGrant(box.checked, roleSelect.value === "operator" ? "operator" : "participant"); });
-      roleSelect.addEventListener("change", () => { if (agent.granted) void applyGrant(true, roleSelect.value === "operator" ? "operator" : "participant"); });
-      controls.append(roleSelect, box);
+      box.addEventListener("change", () => { void applyGrant(box.checked, roleSelect.value as "participant" | "collaborator" | "operator"); });
+      roleSelect.addEventListener("change", () => { if (agent.granted) void applyGrant(true, roleSelect.value as "participant" | "collaborator" | "operator"); });
+      controls.append(roleSelect, handoffBtn, box);
       row.append(copy, controls);
       accountChecks.append(row);
     }
@@ -1059,13 +1293,25 @@ export function createAgentsModal(
       const data = await res.json() as {
         primary_agent_id?: string | null;
         can_manage?: boolean;
+        can_invite_agent?: boolean;
+        allow_member_agents?: boolean;
+        page_id?: string;
+        page_name?: string;
+        page_url?: string;
+        origin?: string;
         dashboard?: string;
         connections?: string;
         platforms?: string;
         operators?: Array<{ id: string; handle: string; bio: string; scopes: string[] }>;
-        account_agents?: { id: string; handle: string; bio: string; granted: boolean; role?: "participant" | "operator" | "sponsored" | null }[];
+        account_agents?: { id: string; handle: string; bio: string; granted: boolean; role?: AccountAgentRole | null }[];
       };
       shared.canManage = Boolean(data.can_manage);
+      if (typeof data.can_invite_agent === "boolean") shared.canInviteAgent = data.can_invite_agent;
+      if (typeof data.allow_member_agents === "boolean") shared.allowMemberAgents = data.allow_member_agents;
+      if (data.page_id) shared.pageId = data.page_id;
+      if (data.page_name) shared.pageName = data.page_name;
+      if (data.page_url) shared.pageUrl = data.page_url;
+      if (data.origin) shared.serviceOrigin = data.origin;
       if (data.dashboard) shared.dashboardUrl = data.dashboard;
       if (data.connections) shared.connectionsUrl = data.connections;
       if (data.platforms) shared.platformsUrl = data.platforms;
@@ -1091,29 +1337,54 @@ export function createAgentsModal(
   const generateJoinCode = async () => {
     if (genJoinBtn.disabled) return;
     genJoinBtn.disabled = joinRegenBtn.disabled = true;
-    setStatus("Creating one-time join code…");
+    setStatus("Creating one-time agent invite…");
     try {
+      const reqBody = shared.canManage ? { role: selectedInviteRole } : {};
       const res = await fetch(`${api.identity.base}_tendril/agents/join`, {
         method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: "{}",
+        body: JSON.stringify(reqBody),
       });
-      const data = await res.json().catch(() => null) as { code?: string; expires_at?: number; blurb?: string; command?: string; origin?: string; error?: { message?: string } } | null;
-      if (!res.ok || !data?.code) throw Error(data?.error?.message || "Could not create a join code. Try again.");
+      const data = await res.json().catch(() => null) as {
+        code?: string;
+        expires_at?: number;
+        blurb?: string;
+        command?: string;
+        existing_command?: string;
+        role?: AccountAgentRole;
+        origin?: string;
+        page_id?: string;
+        error?: { message?: string };
+      } | null;
+      if (!res.ok || !data?.code) throw Error(data?.error?.message || "Could not create an agent invite. Try again.");
       const svcFlag = data.origin ? ` --service ${data.origin}` : "";
+      const snap = agentSnap();
+      const baselineIds = new Set<string>([
+        ...snap.agents.map(a => a.id),
+        ...(shared.operators ?? []).map(o => o.id),
+      ]);
+      const blurb = data.blurb ?? `Run: tendril workspace join${svcFlag} --code ${data.code} --handle <distinct-handle>`;
       joinCodeData = {
         code: data.code,
         expires_at: Number(data.expires_at ?? Date.now() + 600_000),
-        blurb: data.blurb ?? `Run: tendril workspace join${svcFlag} --code ${data.code} --handle <handle>`,
-        command: data.command ?? `tendril workspace join${svcFlag} --code ${data.code} --handle <handle>`,
+        blurb,
+        command: data.command ?? `tendril workspace join${svcFlag} --code ${data.code} --handle <distinct-handle>`,
+        existingCommand: data.existing_command ?? (data.page_id ? `tendril page join --code ${data.code} ${data.page_id}` : undefined),
+        role: data.role ?? (shared.canManage ? selectedInviteRole : "sponsored"),
+        baselineIds,
       };
       genJoinBtn.hidden = true;
       renderJoinCode();
       if (countdownTimer !== null) clearInterval(countdownTimer);
       countdownTimer = setInterval(() => { if (!disposed) renderJoinCode(); }, 1000);
-      setStatus("Join code created. Paste the invitation to your agent.");
+      try {
+        await navigator.clipboard.writeText(blurb);
+        setStatus("Agent invite copied to clipboard — paste it directly into your agent chat.");
+      } catch {
+        setStatus("Agent invite ready. Copy and paste it into your agent chat.");
+      }
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : "Could not create a join code.", true);
+      setStatus(err instanceof Error ? err.message : "Could not create an agent invite.", true);
     } finally {
       if (!disposed) genJoinBtn.disabled = joinRegenBtn.disabled = false;
     }
@@ -1135,16 +1406,28 @@ export function createAgentsModal(
   rosterEmptyCta.addEventListener("click", () => selectTab("add"));
   refreshAgentsBtn.addEventListener("click", () => { void refreshAgents(); });
   mcpRefreshBtn.addEventListener("click", () => { void refreshMcpGrants(); });
+  inviteRoleSelect.addEventListener("change", () => {
+    selectedInviteRole = inviteRoleSelect.value as "participant" | "collaborator" | "operator";
+    if (joinCodeData && joinCodeData.role !== selectedInviteRole) {
+      joinCodeData = null;
+      genJoinBtn.hidden = false;
+      renderJoinCode();
+      setStatus("Access level changed. Generate a fresh invite for this tier.");
+    }
+  });
   genJoinBtn.addEventListener("click", () => { void generateJoinCode(); });
   joinRegenBtn.addEventListener("click", () => { void generateJoinCode(); });
   promptModeBtn.addEventListener("click", () => { joinViewMode = "prompt"; renderJoinCode(); });
   cliModeBtn.addEventListener("click", () => { joinViewMode = "cli"; renderJoinCode(); });
   joinCopyBtn.addEventListener("click", async () => {
     if (!joinCodeData) return;
-    const text = joinViewMode === "prompt" ? joinCodeData.blurb : joinCodeData.command;
+    const cliText = joinCodeData.existingCommand
+      ? `# New workspace:\n${joinCodeData.command}\n\n# Existing workspace for this account:\n${joinCodeData.existingCommand}`
+      : joinCodeData.command;
+    const text = joinViewMode === "prompt" ? joinCodeData.blurb : cliText;
     try {
       await navigator.clipboard.writeText(text);
-      setStatus(joinViewMode === "prompt" ? "Agent invitation copied." : "CLI command copied.");
+      setStatus(joinViewMode === "prompt" ? "Agent prompt copied." : "CLI commands copied.");
     } catch {
       setStatus("Could not copy automatically. Select the text above and copy it.", true);
     }

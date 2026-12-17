@@ -9,7 +9,7 @@ import { servePageFile, servedVersion, versionFiles, publicationManifest } from 
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
-import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, isParticipantGrant, localAgentGrant, scopesForAgentRole, sponsorOf, type Principal } from "./access";
+import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole, type PageAgentRole, type Principal } from "./access";
 import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
 import { logBranchState } from "./log-service";
 import { handleManagement } from "./management";
@@ -17,7 +17,7 @@ import { handlePageForks } from './page-forks';
 import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
-import { deleteAgentGrant, mirroredAgents, operatorAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
+import { deleteAgentGrant, mirroredAgents, notifyRosterChanged, operatorAgents, pageAgents, putAgentGrant, setPrimaryAgent } from "./agent-grants";
 import { createJoinCode, listAccountAgents } from "./agents";
 import { handlePageMcp } from "./mcp-participant";
 import { handleHomeAccountRequest } from "./home-account-api";
@@ -318,7 +318,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
             bio: agent.bio,
             public_key: agent.public_key,
             granted: granted.has(agent.id),
-            ...(local ? { scopes: local.scopes, role: sponsorOf(local.granted_by) ? 'sponsored' as const : isParticipantGrant(local.scopes) ? 'participant' as const : 'operator' as const } : { role: null }),
+            ...(local ? { scopes: local.scopes, role: roleForAgentGrant(local.scopes, local.granted_by) } : { role: null }),
           };
         })
       : undefined;
@@ -382,12 +382,21 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const pending_guests = isOwner
       ? (t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0")?.n ?? 0)
       : undefined;
+    const allowMemberAgents = t.db.get<boolean>("allow_member_agents", true);
+    const canInviteAgent = isOwner || (allowMemberAgents && principal.kind === "page" && !!principal.accountId && allows(principal, "page.write"));
+    const origin = publicBase(t.env);
     return json({
       ...roster,
       can_manage: isOwner,
-      dashboard: `${publicBase(t.env)}/dashboard#agents`,
-      connections: `${publicBase(t.env)}/connections`,
-      platforms: `${publicBase(t.env)}/agents`,
+      can_invite_agent: canInviteAgent,
+      allow_member_agents: allowMemberAgents,
+      page_id: t.tid,
+      page_name: t.db.get("name", "Tendril"),
+      page_url: t.barePageUrl(),
+      origin,
+      dashboard: `${origin}/dashboard#agents`,
+      connections: `${origin}/connections`,
+      platforms: `${origin}/agents`,
       viewer,
       people,
       ...(pending_guests !== undefined ? { pending_guests } : {}),
@@ -395,18 +404,58 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
       ...(account_agents ? { account_agents } : {}),
     }, 200, { "Cache-Control": "no-store" });
   }
-  if (sub === "agents/join" && m === "POST") {
-    if (!allows(principal, "page.owner") || !principal.accountId) throw new HttpError(403, "forbidden");
+  if (sub === "agents/policy" && m === "PUT") {
+    if (!await canManagePage(t, principal) || principal.kind !== "page" || !principal.accountId) throw new HttpError(403, "forbidden");
     await requireWritesOpen(t.env);
+    const b = await readJson(req, 4096);
+    if (typeof b.allow_member_agents !== "boolean") {
+      throw new HttpError(400, "bad_request", "Expected { allow_member_agents: boolean }");
+    }
     if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "The owner session changed. Sign in again.");
-    const created = await createJoinCode(t.env, principal.accountId);
-    addActivity(t, { kind: "agent_join_code", summary: "Created a one-time agent join code", by: `owner:${principal.accountId}` });
+    const allow = b.allow_member_agents;
+    t.transaction(() => {
+      t.db.set("allow_member_agents", allow);
+      addActivity(t, {
+        kind: "agent_policy",
+        summary: allow ? "Allowed members to invite their own agents" : "Restricted agent invites to the page owner",
+        by: `owner:${principal.accountId}`,
+      });
+      t.afterCommit(() => notifyRosterChanged(t));
+    });
+    return json({ allow_member_agents: allow }, 200, { "Cache-Control": "no-store" });
+  }
+  if (sub === "agents/join" && m === "POST") {
+    if (principal.kind !== "page" || !principal.accountId || !allows(principal, "page.write")) throw new HttpError(403, "forbidden");
+    await requireWritesOpen(t.env);
+    if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "Your session changed. Sign in again.");
+    const isOwner = allows(principal, "page.owner");
+    if (!isOwner && !t.db.get<boolean>("allow_member_agents", true)) {
+      throw new HttpError(403, "member_agents_disabled", "Only the page owner can invite agents to this page.");
+    }
+    const rawBody = req.headers.get("content-type")?.includes("json") ? await readJson(req, 4096) : {};
+    const sponsored = !isOwner || rawBody.sponsored === true;
+    const scopes = sponsored ? [...SPONSORED_AGENT_SCOPES] : rawBody.scopes !== undefined ? agentScopes(rawBody.scopes) : scopesForAgentRole(rawBody.role);
+    const role: PageAgentRole = roleForAgentGrant(scopes, sponsored ? `member:${principal.accountId}` : "owner");
+    const pageName = t.db.get("name", "Tendril");
+    const pageUrl = t.barePageUrl();
+    const created = await createJoinCode(t.env, principal.accountId, {
+      page: { id: t.tid, name: pageName, url: pageUrl, role, scopes, sponsored },
+    });
+    addActivity(t, {
+      kind: "agent_join_code",
+      summary: sponsored ? "A member created a one-time agent invite for this page" : `Created a one-time agent invite for this page (${role})`,
+      by: `${sponsored ? "member" : "owner"}:${principal.accountId}`,
+    });
     const origin = publicBase(t.env);
     return json({
       ...created,
-      command: `tendril workspace join --service ${origin} --code ${created.code} --handle <handle>`,
+      command: `tendril workspace join --service ${origin} --code ${created.code} --handle <distinct-handle>`,
+      existing_command: `tendril page join --code ${created.code} ${t.tid}`,
       page_id: t.tid,
-      page_name: t.db.get("name", "Tendril"),
+      page_name: pageName,
+      page_url: pageUrl,
+      role,
+      sponsored,
       origin,
     }, 201, { "Cache-Control": "no-store" });
   }
@@ -433,6 +482,9 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     if (!currentPrincipal(t, principal, effectiveKey)) throw new HttpError(401, "unauthorized", "Your session changed. Sign in again.");
     const sponsored = !manager || b.sponsored === true;
     if (b.granted) {
+      if (!manager && !t.db.get<boolean>("allow_member_agents", true)) {
+        throw new HttpError(403, "member_agents_disabled", "Only the page owner can add agents to this page.");
+      }
       const agent = (await listAccountAgents(t.env, principal.accountId)).find(row => row.id === b.agent);
       if (!agent) throw new HttpError(404, "not_found", "No such agent on your account");
       const scopes = sponsored ? [...SPONSORED_AGENT_SCOPES] : b.scopes !== undefined ? agentScopes(b.scopes) : scopesForAgentRole(b.role);

@@ -84,8 +84,13 @@ export async function receiveForkSeed({ configuration, identity, signal, timeout
 
 /** The source page's fork provider: the host allocates the new page, and the pop-up receives the sealed copy. */
 export function createBrowserPageForkProvider({ session, configuration, fetch: fetcher = globalThis.fetch, openWindow = (...args) => window.open(...args) }) {
-  const base = new URL('_tendril/', configuration.page_url);
-  if (base.origin !== window.location.origin) throw failure('PAGE_FORK_HOST_MISMATCH');
+  const configured = new URL(configuration.page_url);
+  const hostedPageId = window.tendril?.identity?.page ?? window.__TENDRIL__?.id ?? null;
+  const authorizedOrigin = configured.origin === window.location.origin
+    || Boolean(configuration?.pageId && hostedPageId === configuration.pageId);
+  if (!authorizedOrigin) throw failure('PAGE_FORK_HOST_MISMATCH');
+  const link = /^\/s\/([A-Za-z0-9_-]+)\//u.exec(window.location.pathname);
+  const base = new URL(link ? `/s/${link[1]}/_tendril/` : '/_tendril/', window.location.origin);
   return async request => {
     assertValid('pageForkRequest', request);
     const popup = openWindow('about:blank', `tendriller-fork-${request.requestId}`);

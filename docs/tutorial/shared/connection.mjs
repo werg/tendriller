@@ -106,7 +106,10 @@ export function createOwnerConnection({ configuration, connect, onState = () => 
   function start() {
     if (closed) return Promise.reject(lifetime.signal.reason);
     if (opening) return opening;
-    if (globalThis.location?.origin !== new URL(configuration.page_url).origin) { emit({ phase: 'preview', title: 'Layout preview only', detail: 'Open the signed page at its authorized origin for actual local storage and enrollment.' }); return Promise.resolve(); }
+    const hostedPageId = globalThis.tendril?.identity?.page ?? globalThis.__TENDRIL__?.id ?? null;
+    const authorizedOrigin = globalThis.location?.origin === new URL(configuration.page_url).origin
+      || Boolean(configuration?.pageId && hostedPageId === configuration.pageId);
+    if (!authorizedOrigin) { emit({ phase: 'preview', title: 'Layout preview only', detail: 'Open the signed page at its authorized origin for actual local storage and enrollment.' }); return Promise.resolve(); }
     emit({ phase: 'opening', title: 'Opening this device…', detail: 'A native participant or peer is not a prerequisite.' });
     opening = (async () => {
       try {

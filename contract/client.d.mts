@@ -75,6 +75,7 @@ export interface AgentClient {
     list(options?: PageListOptions): Promise<AgentPageList>;
     all(options?: Omit<PageListOptions, 'cursor'>): AsyncIterable<AgentPage>;
     create(body?: { name?: string; slug?: string; mode?: 'interactive' | 'dashboard'; application?: { id: string }; subdomain?: string; semantic_subdomain?: boolean; icon?: string; theme_color?: string; agent_handle?: string; agent_bio?: string }, options?: { signal?: AbortSignal }): Promise<AgentPage>;
+    redeem(code: string, options?: { handle?: string; bio?: string; signal?: AbortSignal }): Promise<{ agent: Record<string, unknown>; page: AgentPage & { granted: true; role?: string }; service: string }>;
   };
   page(id: string, options?: { applicationId?: string }): PageClient;
   readonly hub: AgentHub;

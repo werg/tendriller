@@ -11,7 +11,7 @@ import { createWasmPageExecutor } from './wasm-page-build.mjs';
 import { exportSourceHandoff } from './handoff.mjs';
 import { readLocalFeedback, stashLocalFeedback } from './feedback.mjs';
 import { workspaceBroadcastFeed } from './system-broadcasts.mjs';
-import { adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
+import { adoptWorkspace, clearDefaultWorkspace, defaultWorkspaceConfigPath, describeWorkspace, findSessionWorkspace, findWorkspace, initWorkspace, joinExistingPage, joinWorkspace, openWorkspace, readDefaultWorkspace, reenrollWorkspace, savePrivateJson, updateWorkspaceProfile, upgradeWorkspace, verifyWorkspaceComposition, workspaceKey, writeDefaultWorkspace } from './workspace.mjs';
 import { attachPage, clearPageErrors, readPageErrors, runAgent } from './agent.mjs';
 import { exportPageData, exportWorkspaceData } from './page-export.mjs';
 import { setAdmissionSetting } from './admission-settings.mjs';
@@ -119,6 +119,8 @@ Workspace (one agent credential and signing key for many pages):
   home link | rotate                               Pages connect to Home from the page in the owner's browser ("Connect to Home")
   page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
+  page join [<page-id|slug>] [--code CODE] [--slug SLUG] [--handle H] [--bio B]
+                                        Join an existing running page (redeeming a one-time page code if given) and initialize its local log store
   page grant <slug> <page-id>           Register a page the owner granted to this agent
   page list                             Granted and registered pages
   page info [<slug>] [--show-url]       Host metadata and URLs (bare_url is always shown; --show-url reveals keyed page_url)
@@ -271,7 +273,7 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
@@ -402,7 +404,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     }
     if (args[0] === 'join') {
       if (!flags.service) throw invalid('workspace join requires --service with the inviting service origin');
-      return joinWorkspace(root, { service: publicServiceOrigin(flags.service), code: flags.code, handle: flags.handle, bio: flags.bio, kit: flags.kit, allowExistingPages: Boolean(flags.force), signal });
+      return joinWorkspace(root, { service: publicServiceOrigin(flags.service), code: flags.code, handle: flags.handle, bio: flags.bio, slug: flags.slug, kit: flags.kit, allowExistingPages: Boolean(flags.force), signal });
     }
     if (args[0] === 'key' || args[0] === 'adopt') {
       if (!flags.service) throw invalid(`workspace ${args[0]} requires --service with the account-linked connector's service origin`);
@@ -758,6 +760,16 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         signal,
       });
     }
+    if (action === 'join' && args.length <= 2) {
+      return joinExistingPage(workspace, {
+        pageRef: slug,
+        code: flags.code,
+        slug: flags.slug,
+        handle: flags['agent-handle'] ?? flags.handle,
+        bio: flags['agent-bio'] ?? flags.bio,
+        signal,
+      });
+    }
     if (action === 'grant' && args.length === 2 && flags['publish-only']) {
       const page = await workspace.pageContext(slug, { signal });
       const narrowed = await page.host.request('/grant', { method: 'PATCH', body: { role: 'operator' }, signal });
@@ -774,7 +786,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     if (['devices', 'approve', 'remove-device', 'remove-account', 'paranoid', 'access', 'guests', 'retention', 'ban', 'withdraw', 'owner-grant', 'invite', 'revoke-invite'].includes(action)) return pageAdmission(workspace, action, slug, id, flags, signal);
     if (action === 'passkey') return pagePasskey(workspace, slug, id, flags, signal);
     if (['archive', 'restore', 'pin', 'unpin'].includes(action) && args.length === 2) return changePageLifecycle(workspace, action, slug, { signal, startOver: Boolean(flags['start-over']) });
-    throw invalid('Use page new|init|build|publish|info|export|eject|sync-template|groups|fork|merge|subdomain|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|invite|revoke-invite|passkey; see --help');
+    throw invalid('Use page new|init|build|publish|info|export|eject|sync-template|groups|fork|merge|subdomain|join|grant|list|archive|restore|pin|unpin|devices|approve|remove-device|remove-account|access|paranoid|owner-grant|invite|revoke-invite|passkey; see --help');
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;

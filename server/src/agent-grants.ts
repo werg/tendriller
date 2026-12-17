@@ -1,6 +1,7 @@
 /** Page-object side of agent grants, @handle/bio mirrors, primary-agent selection, and hub events. */
-import { agentScopes, isParticipantGrant, localAgentGrant, sponsorOf, type AgentGrantor, type AgentScope, type LocalAgentGrant } from './access';
+import { agentScopes, isParticipantGrant, localAgentGrant, roleForAgentGrant, SPONSORED_AGENT_SCOPES, sponsorOf, type AgentGrantor, type AgentScope, type LocalAgentGrant } from './access';
 import { addActivity } from './activity';
+import { selectedApplication } from './application';
 import { HttpError, json, readJson } from './http';
 import { AGENT_ID_RE } from './ids';
 import { notifyAgentsWatchers } from './publication-watch';
@@ -436,11 +437,39 @@ export async function handleAgentGrants(t: Tendril, req: Request, url: URL): Pro
   }
   if (typeof body.agentId !== 'string' || !AGENT_ID_RE.test(body.agentId)) throw new HttpError(400, 'invalid_agent');
   if (url.pathname === '/agent-grant/put') {
-    if (!account) throw new HttpError(403, 'forbidden', 'Only the page owner can grant agents');
+    if (!account) throw new HttpError(403, 'forbidden', 'Only the page owner or an invited member can grant agents');
     if (typeof body.publicKey !== 'string') throw new HttpError(400, 'invalid_public_key');
     if (typeof body.wrapKey !== 'string') throw new HttpError(400, 'invalid_wrap_key');
-    const grant = await putAgentGrant(t, account, body.agentId, body.handle, body.bio, body.publicKey, body.wrapKey, agentScopes(body.scopes));
-    return json({ agentId: body.agentId, handle: grant.handle, bio: grant.bio, page: t.tid, scopes: grant.scopes, revision: grant.revision, granted_by: grant.granted_by });
+    const sponsored = body.sponsored === true;
+    if (sponsored) {
+      if (!t.db.get<boolean>('allow_member_agents', true)) {
+        throw new HttpError(403, 'member_agents_disabled', 'Only the page owner can invite or add agents to this page.');
+      }
+      const owner = t.db.get<string | null>('owner_account', null);
+      const isApprovedGuest = Boolean(t.db.one('SELECT 1 FROM guest_accounts WHERE account_id=? AND approved=1', account));
+      const hasSession = Boolean(t.db.one('SELECT 1 FROM page_sessions WHERE account_id=? AND role!=? AND expires_at>?', account, 'display', t.now()));
+      if (account !== owner && !isApprovedGuest && !hasSession) {
+        throw new HttpError(403, 'forbidden', 'This member no longer has write access to this page.');
+      }
+    }
+    const scopes = sponsored ? [...SPONSORED_AGENT_SCOPES] : agentScopes(body.scopes);
+    const grant = await putAgentGrant(t, account, body.agentId, body.handle, body.bio, body.publicKey, body.wrapKey, scopes, { sponsored });
+    const bareUrl = t.barePageUrl();
+    return json({
+      agentId: body.agentId,
+      handle: grant.handle,
+      bio: grant.bio,
+      page: t.tid,
+      name: t.db.get('name', 'Tendril'),
+      subdomain: t.activeSubdomain(),
+      page_url: sponsored ? bareUrl : t.mainPageUrl(),
+      bare_url: bareUrl,
+      application: selectedApplication(t),
+      scopes: grant.scopes,
+      role: roleForAgentGrant(grant.scopes, grant.granted_by),
+      revision: grant.revision,
+      granted_by: grant.granted_by,
+    });
   }
   if (url.pathname === '/agent-grant/profile') {
     const updated = syncAgentProfile(t, body.agentId, body.handle, body.bio);

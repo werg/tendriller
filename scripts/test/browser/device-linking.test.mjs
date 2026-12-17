@@ -331,3 +331,54 @@ test('removing a device from Home confirms what it removes on Home\'s pages, the
     assert.equal(await page.evaluate(()=>window.calls.some(c=>c.name==='admission.remove')),false);
   }finally{await context.close();}
 });
+
+test('waiting-admission hides the empty member count, keeps dark-mode contrast legible, and uses link copy when QR fallback triggers', async () => {
+  const { context, page } = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { members: [] } });
+  try {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => { window.tendril.qrSvg = () => null; });
+    assert.equal(await page.locator('.admission-summary').isVisible(), false, '0 with access should stay hidden while waiting');
+    // Wait past LINK_GRACE_MS (4 s) for the fallback phone-link card to appear.
+    await page.waitForSelector('.device-link-fallback', { timeout: 8000 });
+    const linkText = await page.locator('.device-link').innerText();
+    assert.match(linkText, /Open this link on your phone/);
+    assert.match(linkText, /Copy link/);
+    assert.doesNotMatch(linkText, /Point your phone’s camera at this code/);
+    // Verify text inside the waiting banner and link card uses light ink in dark mode (not dark-on-dark).
+    const bannerColor = await page.locator('.admission-banner').evaluate(el => getComputedStyle(el).color);
+    const [r, g, b] = bannerColor.match(/\d+/g).map(Number);
+    assert.ok(r > 180 && g > 180 && b > 180, `expected light ink on dark banner, got ${bannerColor}`);
+  } finally { await context.close(); }
+});
+
+test('ML-DSA-65 public keys (3904 hex chars) fit in a QR code via sha256 token and admit the exact pending device', async () => {
+  const { createHash } = await import('node:crypto');
+  const ML_KEY = `${'f'.repeat(3900)}9a7c`;
+  const digest = createHash('sha256').update(ML_KEY).digest('hex');
+
+  // 1. Waiting desktop with a 3904-char ML-DSA-65 key renders a real QR code (not the fallback link).
+  const desktop = await mount(browser, { phase: 'waiting-admission', viewport: { width: 1280, height: 800 }, state: { publicKey: ML_KEY, members: [] } });
+  try {
+    await desktop.page.waitForSelector('.device-link-qr svg', { timeout: 8000 });
+    assert.equal(await desktop.page.locator('.device-link-fallback').count(), 0);
+    assert.match(await desktop.page.locator('.device-link').innerText(), /Check code: 9A7C/);
+  } finally { await desktop.context.close(); }
+
+  // 2. Member phone opening the compact `#admit=sha256:<digest>` QR link approves the exact 3904-char key.
+  const pending = [{ publicKey: ML_KEY, label: 'Workstation', email: 'owner@example.test', reason: 'paranoid_mode' }];
+  const phone = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, hash: `admit=sha256:${digest}`, state: { pending } });
+  try {
+    await phone.page.waitForFunction(() => window.calls.some(c => c.name === 'admission.approve'), null, { timeout: 6000 });
+    const approve = (await phone.page.evaluate(() => window.calls)).find(c => c.name === 'admission.approve');
+    assert.deepEqual(approve.args, [ML_KEY]);
+    await phone.page.waitForFunction(() => /that device is in/i.test(document.querySelector('.admission-banner')?.textContent ?? ''));
+  } finally { await phone.context.close(); }
+
+  // 3. Full 3904-char `#admit=<key>` links are also accepted.
+  const phoneFull = await mount(browser, { phase: 'admitted', viewport: { width: 390, height: 844 }, mobile: true, hash: `admit=${ML_KEY}`, state: { pending } });
+  try {
+    await phoneFull.page.waitForFunction(() => window.calls.some(c => c.name === 'admission.approve'), null, { timeout: 6000 });
+    const approve = (await phoneFull.page.evaluate(() => window.calls)).find(c => c.name === 'admission.approve');
+    assert.deepEqual(approve.args, [ML_KEY]);
+  } finally { await phoneFull.context.close(); }
+});
