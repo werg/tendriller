@@ -78,7 +78,6 @@ export async function restoreBackup(t: Tendril) {
   state.enabled = false;
   state.revision++;
   state.next++;
-  if (state.plan && state.plan.status !== 'live') state.plan.status = 'abandoned';
   t.db.run('DELETE FROM log_store');
   for (const name of pages) {
     const data = await store.get(name);

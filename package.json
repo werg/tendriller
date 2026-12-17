@@ -6,6 +6,8 @@
     "build": "node scripts/build.mjs && node scripts/package-engine.mjs",
     "desktop:os-image": "node scripts/desktop-os-image.mjs",
     "build:deploy": "node scripts/build.mjs --clean-public && node scripts/package-engine.mjs",
+    "deploy:staging": "node scripts/deploy.mjs staging",
+    "deploy:prod": "node scripts/deploy.mjs production",
     "dev": "node scripts/dev.mjs",
     "dev:host": "node scripts/dev-host.mjs",
     "copy:edit": "node scripts/copy-editor.mjs",
@@ -69,7 +71,8 @@
     "bench:compare": "node scripts/bench/compare.mjs",
     "programs:generate": "node scripts/compile-program-sources.mjs",
     "programs:check": "node scripts/compile-program-sources.mjs --check",
-    "bump:chronolog": "node scripts/bump-chronolog.mjs"
+    "bump:chronolog": "node scripts/bump-chronolog.mjs",
+    "sync:upstream": "node scripts/sync-upstream.mjs"
   },
   "devDependencies": {
     "@chronolog/pack": "file:test/artifacts/chronolog-pack-566f5cc8.tgz",

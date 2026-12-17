@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { releasePins } from '../release-pins.mjs';
-import { deployConfigPath, writeDeployConfig } from '../deploy-config.mjs';
+import { deployConfigPath, builtIdentity, writeDeployConfig } from '../deploy-config.mjs';
 import { assetRouting } from '../deployment-defaults.mjs';
 import { deploymentConfig } from '../provision.mjs';
 import { durableObjectClasses, requiredStorageSchema } from '../storage-schema.mjs';
@@ -132,4 +132,22 @@ test('Team Home public configuration selects the distinct signed host channel', 
   assert.deepEqual(releasePins(JSON.stringify({base,pins})).sources.host, {logId:pins.tendriller,logUrl:base+'/_tendril/log'});
   assert.throws(() => releasePins(JSON.stringify({base,pins:{...pins,chronolog:pins.tendriller}})),/RELEASE_CHANNELS/);
   assert.throws(() => releasePins(JSON.stringify({base:base.replace('.dev','.example'),pins})),/RELEASE_CHANNELS/);
+});
+
+test('builtIdentity refuses a stale dist/manifest.json whose runtime does not match the built runtime', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'stale-manifest-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const distDir = join(dir, 'dist');
+  writeFileSync(join(dir, 'package.json'), '{}\n');
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(distDir, 'manifest.json'), JSON.stringify({
+    source_commit: 'c'.repeat(40),
+    runtime: 'a'.repeat(64),
+    composition: { id: 'd'.repeat(64) },
+  }));
+  assert.throws(() => builtIdentity(dir, 'b'.repeat(64)), /Stale dist\/manifest\.json/);
+  assert.deepEqual(builtIdentity(dir, 'a'.repeat(64)), {
+    sourceCommit: 'c'.repeat(40),
+    compositionId: 'd'.repeat(64),
+  });
 });

@@ -1,11 +1,10 @@
 import { hasBackup, restoreBackup, saveBackup } from './release-backup';
-import { actions, advance, policy, products, type State, type Submission } from '../../contract/release-plan.mjs';
+import { actions, advance, policy, type State, type Submission } from '../../contract/release-plan.mjs';
 import { TeamLogs, readMethods } from './release-log';
 import { verifyWorkflow } from './release-github';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 import { json, readJson, HttpError } from './http';
-import { serviceIdentity } from './service-identity';
 import { publicBase } from './urls';
 import { requireWritesOpen } from './service-state';
 
@@ -46,7 +45,7 @@ export async function releaseRoute(env: Env, req: Request, url: URL) {
   const [, team, path] = match as unknown as [string, string, string];
   const method = path.split('/')[3];
   const read = path === '/_tendril/log/' + method && readMethods.some((m) => m === method);
-  if (!read && path !== '/submit' && path !== '/status' && path !== '/wait') return reply({}, 404);
+  if (!read && path !== '/submit' && path !== '/status') return reply({}, 404);
   if (path === '/submit') {
     if (req.method !== 'POST' || !req.headers.get('authorization')?.startsWith('Bearer ')) return reply({}, 403);
     await requireWritesOpen(env);
@@ -55,12 +54,11 @@ export async function releaseRoute(env: Env, req: Request, url: URL) {
   const forwarded = new Headers();
   for (const k of ['accept', 'authorization', 'content-type'])
     if (req.headers.has(k)) forwarded.set(k, req.headers.get(k)!);
-  const result = await stub(env, team).fetch('https://release.internal' + path + url.search, {
+  return stub(env, team).fetch('https://release.internal' + path + url.search, {
     method: req.method,
     headers: forwarded,
     body: req.body,
   });
-  return result;
 }
 
 type Decision = ReturnType<typeof advance>;
@@ -71,9 +69,7 @@ async function commit(logs: TeamLogs, result: Decision, at: number, product: str
   for (const write of result.writes) {
     await logs.publish(write.product, write.stream, write.value, at, result.state.next - 1);
   }
-  const histories = product === 'tendriller' ? products : [product];
-  for (const history of histories)
-    await logs.sign(history, 'decision-' + result.proof.seq, [{ key: 'decision', ...result.proof }]);
+  await logs.sign(product, 'decision-' + result.proof.seq, [{ key: 'decision', ...result.proof }]);
   t.transaction(() => {
     logs.state = result.state;
     t.db.set('releases:pending', null);
@@ -91,13 +87,14 @@ export async function renewReleases(t: Tendril) {
   await logs.refresh();
   if (t.db.get('backup-needed', false)) await saveBackup(t);
 }
-const subscribers = new WeakMap<Tendril, Set<() => void>>();
-function notify(t: Tendril) {
-  for (const wake of subscribers.get(t) ?? []) wake();
+
+function activeState(logs: TeamLogs): State {
+  const s = logs.state;
+  return s.enabled && s.policy !== policy ? { ...s, policy } : s;
 }
 
 function status(logs: TeamLogs) {
-  const s = logs.state;
+  const s = activeState(logs);
   const describe = (rows: State['staged']) =>
     Object.fromEntries(
       Object.entries(rows).map(([k, v]) => [
@@ -113,7 +110,6 @@ function status(logs: TeamLogs) {
     next: s.next,
     staged: describe(s.staged),
     production: describe(s.production),
-    plan: s.plan,
     live: s.live,
     registry: s.registry,
   };
@@ -125,22 +121,6 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
   const base = baseFor(t.env, team);
   const exists = t.db.get('releases:active', false);
   if (!managed && !exists) return reply({}, 404);
-  if (url.pathname === '/wait') {
-    const current = t.db.get<State | null>('releases:state', null);
-    if (current && url.searchParams.get('next') === String(current.next))
-      await new Promise<void>((resolve) => {
-        const waiting = subscribers.get(t) ?? new Set();
-        subscribers.set(t, waiting);
-        const wake = () => {
-          clearTimeout(timer);
-          waiting.delete(wake);
-          resolve();
-        };
-        const timer = setTimeout(wake, 55000);
-        waiting.add(wake);
-      });
-    return reply(status(new TeamLogs(t)));
-  }
   if (url.pathname === '/status') return reply(status(new TeamLogs(t)));
   if (url.pathname.startsWith('/_tendril/log/')) return new TeamLogs(t).read(req);
   if (managed) {
@@ -160,7 +140,7 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
       }
       const logs = new TeamLogs(t);
       await resume(logs);
-      const state = structuredClone(logs.state);
+      const state = structuredClone(activeState(logs));
       if (action !== 'status') {
         if (exists !== t.db.get<boolean>('releases:active', false) || (exists && state.revision !== revision))
           return reply({ error: 'Refresh the release settings.' }, 409);
@@ -181,7 +161,6 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
           else if (!['enable', 'pause'].includes(action)) return reply({}, 400);
           state.revision++;
           state.next++;
-          if (state.plan && state.plan.status !== 'live') state.plan.status = 'abandoned';
         }
         state.enabled = action === 'pause' ? false : action === 'enable' ? true : state.enabled;
         if (action === 'enable') state.policy = policy;
@@ -189,7 +168,6 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
         t.db.set('backup-needed', true);
         await logs.refresh(true);
         await saveBackup(t);
-        notify(t);
       }
       return reply({ ...status(logs), base, policyChanged: state.policy !== policy });
     });
@@ -201,53 +179,34 @@ export async function teamReleaseRequest(t: Tendril, req: Request, team: string)
       return reply({}, 400);
     const evidence = await verifyWorkflow(base, input, req.headers.get('authorization')!.slice(7), t.env);
     const { sha, run, product } = evidence;
-    let observed: string | undefined;
-    if (input.action === 'observe-host') {
-      const { build, serviceOrigin } = serviceIdentity(t.env);
-      const manifest = JSON.parse(input.text);
-      if (
-        build.sourceCommit &&
-        serviceOrigin === publicBase(t.env) &&
-        manifest.composition?.id === build.compositionId &&
-        manifest.runtime === build.runtimeId
-      )
-        observed = build.sourceCommit;
-    }
     return await t.ctx.blockConcurrencyWhile(async () => {
       try {
         const logs = new TeamLogs(t);
         await resume(logs);
         const at = t.now();
-        const result = advance(
-          logs.state,
-          {
-            action: input.action,
-            text: input.text,
-            revision: input.revision,
-            plan: input.plan,
-            at,
-            sha,
-            run,
-            attempt: evidence.attempt,
-            observed,
-          },
-          logs.pins
-        );
+        const result = advance(activeState(logs), {
+          action: input.action,
+          text: input.text,
+          revision: input.revision,
+          at,
+          sha,
+          run,
+          attempt: evidence.attempt,
+        });
         if (result.proof) {
-          if (input.action === 'stage-host') {
+          if (product === 'tendriller') {
             if (!Array.isArray(input.nodes)) return reply({ error: 'Missing Home tree' }, 400);
             await logs.home(input.nodes, JSON.parse(input.text).home.treeRoot.slice(11));
           }
           await commit(logs, result, at, product);
         }
         if (t.db.get('backup-needed', false)) await saveBackup(t);
-        notify(t);
         return reply({ id: result.id, ...status(logs) });
       } catch (e) {
         return reply({ error: e instanceof Error ? e.message.slice(0, 160) : 'Release refused' }, 409);
       }
     });
   } catch (e) {
-    return reply({ error: e instanceof Error ? e.message.slice(0, 160) : 'Release refused' }, 409);
+    return reply({ error: e instanceof Error ? e.message.slice(0, 160) : 'Release unauthorized' }, 403);
   }
 }

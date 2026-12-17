@@ -74,12 +74,12 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
     }));
     const text = JSON.stringify({ format: 'chronolog-os-release/v1', source_commit: sha, archives }) + '\n';
     const at = t.now();
-    const result = advance(logs.state, { action: 'stage-os', run: '1', attempt: 1, sha, text, revision, at }, pins);
+    const result = advance(logs.state, { action: 'record-os', run: '1', attempt: 1, sha, text, revision, at });
     t.db.set('releases:pending', { result, at, product: 'chronolog-os' });
-    await logs.publish('chronolog-os', 'staging', result.writes[0]!.value, at, 1);
+    await logs.publish('chronolog-os', 'production', result.writes[0]!.value, at, 1);
   });
   const resumed = await req(path, { headers: { Cookie: owner.cookie } });
-  expect(await resumed.json()).toMatchObject({ next: 2, staged: { 'chronolog-os': { source: 'a'.repeat(40) } } });
+  expect(await resumed.json()).toMatchObject({ next: 2, production: { 'chronolog-os': { source: 'a'.repeat(40) } } });
   const decision = await log.readExportedView(pins['chronolog-os']!, 'channel/decision-1', { limit: 1 });
   expect(decision.cut?.auth.kind).toBe('quorum');
   await inDO(id, async (t) => {
@@ -143,7 +143,7 @@ it('binds the signed workflow to one submission and checks protected main and th
   )) as CryptoKeyPair;
   const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
   const base = 'https://tendriller.dev/team/releases/aaaaaaaaaaaa';
-  const input = { action: 'stage-os', revision: 1, text: 'catalog' };
+  const input = { action: 'record-os', revision: 1, text: 'catalog' };
   const sha = 'a'.repeat(40);
   const now = Math.floor(Date.now() / 1000);
   const encode = (s: string) => btoa(s).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -170,6 +170,8 @@ it('binds the signed workflow to one submission and checks protected main and th
   const token = body + '.' + encode(String.fromCharCode(...new Uint8Array(signature)));
   const branch = { protected: true, commit: { sha } };
   const job = { name: 'build-and-verify', run_attempt: 1, head_sha: sha, conclusion: 'success' };
+  const publishArchives = { name: 'publish-archives', run_attempt: 1, head_sha: sha, conclusion: 'success' };
+  const verifyRegistry = { name: 'verify-registry', run_attempt: 1, head_sha: sha, conclusion: 'success' };
   const app = { GITHUB_CLIENT_ID: 'test-client', GITHUB_CLIENT_SECRET: 'test-secret' };
   const request: typeof fetch = async (url, init) => {
     const api = new URL(String(url)).origin === 'https://api.github.com';
@@ -180,7 +182,7 @@ it('binds the signed workflow to one submission and checks protected main and th
         ? { keys: [{ ...jwk, kid: 'test' }] }
         : String(url).endsWith('/branches/main')
         ? branch
-        : { total_count: 1, jobs: [job] }
+        : { total_count: 3, jobs: [job, publishArchives, verifyRegistry] }
     );
   };
   await expect(verifyWorkflow(base, input, token, app, async () =>
