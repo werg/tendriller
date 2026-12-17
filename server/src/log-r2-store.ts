@@ -14,8 +14,8 @@ type Garbage = { name: string; key?: string };
 // (96 base64 strings of 384 raw bytes each). Existing leaves use the same format.
 const INLINE_BYTES = 4096;
 const LEAF_PAYLOAD = 48 * 1024;
-const STAGE_WRITE_PARALLEL = 4;
-const PAGE_READ_PARALLEL = 4;
+const STAGE_WRITE_PARALLEL = 16;
+const PAGE_READ_PARALLEL = 16;
 const READER_GRACE_MS = 10 * 60_000;
 // A sparse CAS upload can touch hundreds of disjoint ranges. Keep small
 // ordered leaves for scans, but stage many of them in one immutable R2 put.
