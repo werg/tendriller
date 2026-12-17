@@ -205,7 +205,7 @@ function addBatch(map: RootMap, key: string, entries: readonly Entry[]): void {
 }
 
 /** Roots whose records and indexes are read at once (`loadRoots`). */
-export const SHARED_ROOT_LOAD_PARALLEL = 8;
+export const SHARED_ROOT_LOAD_PARALLEL = 32;
 /** A root's record and node map being read (`loadRoots`): one read for every caller meanwhile. */
 const rootLoads = new Map<string, Promise<void>>();
 
@@ -216,13 +216,27 @@ const rootLoads = new Map<string, Promise<void>>();
  */
 async function loadRoots(env: Env, now: number): Promise<void> {
   const roots = await rootList(env, now);
-  for (let at = 0; at < roots.length; at += SHARED_ROOT_LOAD_PARALLEL) {
-    await Promise.all(roots.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(root => {
+  const toLoad = roots.filter(root => {
+    const hit = rootCache.get(root);
+    const freshRecord = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS;
+    if (freshRecord && (hit.record === null || hit.record.state === 'collecting')) return false;
+    const map = mapCache.get(root);
+    if (freshRecord && map?.complete) return false;
+    return true;
+  });
+  for (let at = 0; at < toLoad.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+    await Promise.all(toLoad.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(root => {
       let load = rootLoads.get(root);
       if (load === undefined) {
         load = (async () => {
-          const record = await sharedRoot(env, root, now);
-          if (record !== null && record.state !== 'collecting') await rootMap(env, root, now);
+          const mapHit = mapCache.get(root);
+          if (mapHit?.complete) {
+            await sharedRoot(env, root, now);
+            return;
+          }
+          // Fetch root record and index in parallel on cold isolates to halve R2 round trips.
+          const [record] = await Promise.all([sharedRoot(env, root, now), rootMap(env, root, now)]);
+          if (record !== null && record.state === 'collecting') return;
         })().finally(() => rootLoads.delete(root));
         rootLoads.set(root, load);
       }
@@ -236,9 +250,12 @@ async function holders(env: Env, hash: string, now: number): Promise<{ record: S
   const out: { record: SharedRootRecord; entry: Entry }[] = [];
   await loadRoots(env, now);
   for (const root of await rootList(env, now)) {
-    const record = await sharedRoot(env, root, now);
+    const hit = rootCache.get(root);
+    const record = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS ? hit.record : await sharedRoot(env, root, now);
     if (record === null || record.state === 'collecting') continue;
-    const entry = (await rootMap(env, root, now)).entries.get(hash);
+    const cachedMap = mapCache.get(root);
+    const map = cachedMap?.complete ? cachedMap : await rootMap(env, root, now);
+    const entry = map.entries.get(hash);
     if (entry !== undefined) out.push({ record, entry });
   }
   return out;
