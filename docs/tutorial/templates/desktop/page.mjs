@@ -685,9 +685,25 @@ const boot = async () => {
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
 
+  let shellWarmStarted = false;
+  function scheduleShellWarm(branch = null) {
+    if (shellWarmStarted || document.hidden || savesData()) return;
+    shellWarmStarted = true;
+    const run = () => {
+      if (document.hidden || savesData()) { shellWarmStarted = false; return; }
+      void os.run(':', { mode: 'ephemeral', cwd: '/mnt/shared', ...(branch ? { branch } : {}) }).catch(() => {
+        shellWarmStarted = false;
+      });
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1_200 });
+    else setTimeout(run, 250);
+  }
+
   function mountShellBody(win, body, onSyncStatus) {
     let cwd = '/mnt/shared';
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
+    // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
+    scheduleShellWarm(branch);
     // Each run already has a signed operation ID and a bounded result in the
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.
@@ -2533,9 +2549,13 @@ const boot = async () => {
         syncRoomChat();
         renderStatus();
         // The template's demoMode starts the primary scene for whoever arrives at an empty desktop
-        if (configuration.params?.demoMode && !autoDemoStarted && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
-          autoDemoStarted = true;
-          startPrimaryScene();
+        // and opportunistically warms the WASI shell while idle so the first terminal command is fast.
+        if (configuration.params?.demoMode) {
+          scheduleShellWarm();
+          if (!autoDemoStarted && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
+            autoDemoStarted = true;
+            startPrimaryScene();
+          }
         }
       }
     });

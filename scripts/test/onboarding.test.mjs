@@ -243,3 +243,9 @@ test('the first-app kit ships all Home modules including lazy panels', () => {
   const sources = readdirSync(join(root, 'docs/tutorial/templates/home')).filter(file => file.endsWith('.mjs'));
   for (const file of sources) assert(TUTORIAL_FILES.includes('templates/home/' + file), 'Missing Home module ' + file);
 });
+
+test('the packaged @tendriller/kit Desktop template includes splash art, wallpapers, and core app metadata', () => {
+  for (const asset of ['chronolog-os.webp', 'chronolog-icon.png', 'wallpaper-light.webp', 'wallpaper-dark.webp', 'life.json', 'notebook.json']) {
+    assert.equal(existsSync(join(root, 'dist/kit/templates/desktop', asset)), true, 'Missing Desktop kit asset ' + asset);
+  }
+});
