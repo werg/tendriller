@@ -8,9 +8,6 @@ import { putContentBlob, readChunks } from './shared-points.mjs';
 import { captureRecording } from './sim-recording.mjs';
 
 const { tapeText } = simulationLedger({}, null);
-// Staged files are immutable chunks read back by readChunks (shared-points.mjs uses the same)
-const CHUNK = 28 * 1024;
-const chunkPath = (file, i) => '/shared/.gui-' + file + '-' + i;
 
 /** Readers over `os` (and optional `session` for CAS-backed points) for matches with segment length `S`. */
 export function simTape(os, S, session = null) {
@@ -85,22 +82,15 @@ export async function recordMatch({ os, session = null, app, profile, win, peopl
 }
 
 /**
- * Stage sealed segments `segments` (from segment `from`, one per segment) in Chronolog CAS when
- * `session.content.put` is available, falling back to legacy VFS chunks otherwise.
+ * Stage sealed segments `segments` (from segment `from`, one per segment) in Chronolog CAS.
  */
-export async function stageTape(os, from, segments, session = null) {
+export async function stageTape(_os, from, segments, session = null) {
   const text = tapeText(from, segments);
   const bytes = new TextEncoder().encode(text);
   const file = 'rec-' + crypto.randomUUID();
-  if (typeof session?.content?.put === 'function') {
-    const content = await putContentBlob(session, bytes);
-    if (session.content.unpublished > 0 && typeof session.sync === 'function') void session.sync().catch(() => {});
-    return { from, to: from + segments.length, file, size: bytes.length, digest: await fingerprint(bytes), content };
-  }
-  const entries = [];
-  for (let i = 0; i * CHUNK < bytes.length; i++) entries.push({ path: chunkPath(file, i), bytes: bytes.slice(i * CHUNK, (i + 1) * CHUNK), expectedVersion: 0 });
-  await os.writeFiles(entries);
-  return { from, to: from + segments.length, file, size: bytes.length, digest: await fingerprint(bytes) };
+  const content = await putContentBlob(session, bytes);
+  if (session.content.unpublished > 0 && typeof session.sync === 'function') void session.sync().catch(() => {});
+  return { from, to: from + segments.length, file, size: bytes.length, digest: await fingerprint(bytes), content };
 }
 
 /**

@@ -352,3 +352,71 @@ test('findWarmPythonReplTemplate enforces guest fork permission and clean prompt
     pid: 'tpl-python-repl-123',
   });
 });
+
+test('createDesktopSnapshotReader batches all changed topics in one view.queryMany RPC via upstream createTopicReader', async () => {
+  let queryCalls = 0;
+  const queryManyBatches = [];
+  const makeView = (stateRoot, lastOps) => ({
+    stateRoot,
+    bindingsRoot: 'b1',
+    authorityRoot: 'a1',
+    topics: Object.keys(lastOps),
+    topicLastOpId(topic) { return lastOps[topic] ?? null; },
+    async query() { queryCalls += 1; throw new Error('expected queryMany instead of individual query'); },
+    async queryMany(reqs) {
+      queryManyBatches.push(reqs.map(r => r.topic));
+      return reqs.map(({ topic, input }) => {
+        if (topic === 'wm') return { ok: true, value: { windows: {}, list: [{ id: 'w1', procTopic: 'proc-tree/p1' }], apps: {} } };
+        if (topic === 'os/desktop') return { ok: true, value: input?.query === 'jobs' ? [] : { packages: {} } };
+        if (topic === 'os/journals') return { ok: true, value: {} };
+        if (topic === 'proc-tree/p1') return { ok: true, value: { procs: { p1: { pid: 'p1', step: 1, stepHistory: [{ step: 1, stdout: 'big' }] } } } };
+        return { ok: true, value: null };
+      });
+    },
+  });
+
+  const reader = createDesktopSnapshotReader();
+  const s1 = await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', vfs: 'v1' }));
+  assert.equal(queryCalls, 0);
+  assert.equal(queryManyBatches.length, 1, 'initial snapshot uses exactly 1 queryMany RPC');
+  assert.deepEqual(s1.trees['proc-tree/p1'].p1.stepHistory, [{ step: 1 }]);
+
+  // Identical stateRoot -> 0 RPCs
+  await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', vfs: 'v1' }));
+  assert.equal(queryManyBatches.length, 1);
+
+  // Only proc-tree/p1 moved -> 1 batch containing only proc-tree/p1
+  await reader.read(makeView('r2', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p2', vfs: 'v1' }));
+  assert.equal(queryManyBatches.length, 2);
+  assert.deepEqual(queryManyBatches[1], ['proc-tree/p1']);
+});
+
+test('app-manifest unifies simulations, document/puzzle apps, and interactive processes', async () => {
+  const { APP_MANIFEST, INLINE_APP_IDS, appManifestOf, processManifestOf } = await import('../../docs/tutorial/templates/desktop/app-manifest.mjs');
+  assert.ok(APP_MANIFEST.length >= 10);
+  assert.equal(INLINE_APP_IDS.has('life'), true);
+  assert.equal(INLINE_APP_IDS.has('notebook'), true);
+  assert.equal(INLINE_APP_IDS.has('freedoom'), false);
+
+  assert.equal(appManifestOf('life')?.inputModel, 'open-canvas');
+  assert.equal(appManifestOf('life')?.openGate, false);
+  assert.equal(appManifestOf('freedoom')?.openGate, true);
+  assert.equal(appManifestOf('notebook')?.warmTemplate, 'python-kernel');
+  assert.equal(appManifestOf('chess')?.inputModel, 'turns');
+
+  const py = processManifestOf('python3', { isJob: true });
+  assert.equal(py.rebaseLineMode, true);
+  assert.equal(py.isNano, false);
+  assert.equal(py.warmTemplate, 'python3');
+
+  const nano = processManifestOf('/pkg/bin/nano', { isJob: true });
+  assert.equal(nano.isNano, true);
+  assert.equal(nano.rebaseLineMode, false);
+  assert.equal(nano.stagedEditor, true);
+
+  const pi = processManifestOf('pi', { isJob: false });
+  assert.equal(pi.virtualHttp, true);
+  assert.equal(pi.holdForBarrier, true);
+  assert.equal(pi.frameLayout, 'transcript');
+  assert.equal(pi.predictMinCol, 4);
+});

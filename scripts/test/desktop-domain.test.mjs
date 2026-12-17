@@ -1141,31 +1141,39 @@ test('a window picture rides on a public page\'s save to the fork family, and a 
   assert.notEqual(next.factId, saved.factId);
 });
 
-test('split-domain GUI saves stage bytes before the conditional pointer and never retry ambiguous failures', async () => {
+test('CAS-backed GUI saves put immutable bytes with background publish and never retry ambiguous failures', async () => {
   const { writePoint } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
   const calls = [];
   const input = {
-    os:{writeFiles:async (files,options)=>{
-      assert.equal(files[0].expectedVersion,0);
-      assert.notEqual(options?.settle,true,'staged bytes never wait for settlement');
-      calls.push(files[0].path);
-    }},
-    session:{submit:async ({operationId,updates})=>{
-      assert.equal(operationId,'gui.turn');
-      calls.push(updates.map(update=>update.topic).join(','));
-      if (updates.length===2) throw Error('CROSS_DOMAIN_WRITE:vfs,wm');
-      assert.equal(updates[0].input.arguments.base,'old');
-      return {materialized:async()=>({outcome:'accepted'})};
-    }},
-    id:'turn',win:{id:'game',build:'b'},branch:{head:'old',entries:[]},
-    bytes:new Uint8Array([42]),closed:()=>false
+    os: {},
+    session: {
+      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+      content: {
+        unpublished: 0,
+        async put(bytes, opts) {
+          assert.equal(opts.visibility, 'public');
+          assert.equal(opts.publish, 'background');
+          calls.push('content.put');
+          return { visibility: 'public', hash: 'a'.repeat(64), bytes: bytes.byteLength };
+        },
+      },
+      submit: async ({ operationId, updates }) => {
+        assert.equal(operationId, 'gui.turn');
+        calls.push(updates.map(update => update.topic).join(','));
+        assert.equal(updates[0].input.arguments.base, 'old');
+        assert.equal(updates[0].input.arguments.point.content.hash, 'a'.repeat(64));
+        return { materialized: async () => ({ outcome: 'accepted' }) };
+      },
+    },
+    id: 'turn', win: { id: 'game', build: 'b' }, branch: { head: 'old', entries: [] },
+    bytes: new Uint8Array([42]), closed: () => false,
   };
-  assert.equal((await writePoint(input)).id,'turn');
-  assert.deepEqual(calls,['vfs,wm','/shared/.gui-turn-0','wm']);
-  calls.length=0;
-  input.session.submit=async()=>{calls.push('submit');throw Error('offline');};
-  await assert.rejects(writePoint(input),/offline/);
-  assert.deepEqual(calls,['submit']);
+  assert.equal((await writePoint(input)).id, 'turn');
+  assert.deepEqual(calls, ['content.put', 'wm']);
+  calls.length = 0;
+  input.session.submit = async () => { calls.push('submit'); throw Error('offline'); };
+  await assert.rejects(writePoint(input), /offline/);
+  assert.deepEqual(calls, ['content.put', 'submit']);
 });
 
 test('Files hides only generated shared checkpoint chunks by default', async () => {
@@ -1313,21 +1321,13 @@ test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts 
   assert.equal(receivedSignal?.aborted, true, 'worker branch signal is aborted via sandbox.abort');
 });
 
-test('writeChunked stores large simulation snapshots in CAS (zero VFS chunk facts) and readChunks reads both CAS and legacy VFS chunks', async () => {
+test('writeChunked stores large simulation snapshots in CAS with background publish and readChunks rejects missing CAS refs', async () => {
   const { writeChunked, readChunks } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
   const casStore = new Map();
   let vfsWrites = 0;
   const submitted = [];
   const os = {
     async writeFiles() { vfsWrites += 1; },
-    file(p) {
-      return {
-        async readBytes() {
-          if (p === '/shared/.gui-legacy-0') return new Uint8Array([1, 2, 3, 4]);
-          return null;
-        },
-      };
-    },
   };
   const session = {
     genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
@@ -1336,6 +1336,7 @@ test('writeChunked stores large simulation snapshots in CAS (zero VFS chunk fact
       async put(bytes, opts) {
         assert.equal(opts.visibility, 'public');
         assert.equal(opts.deduplicate, true);
+        assert.equal(opts.publish, 'background');
         const hash = 'a'.repeat(64);
         casStore.set(hash, new Uint8Array(bytes));
         return { visibility: 'public', hash };
@@ -1376,9 +1377,8 @@ test('writeChunked stores large simulation snapshots in CAS (zero VFS chunk fact
     wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'sim-proxy' } } },
   });
   assert.equal(seenVis, 'public');
-  // Legacy points without .content still fall back to VFS chunks cleanly.
-  const legacy = new Uint8Array(await (await readChunks(os, 'legacy', 4, session)).arrayBuffer());
-  assert.deepEqual(legacy, new Uint8Array([1, 2, 3, 4]));
+  // Points without a CAS content reference are rejected outright (no legacy VFS chunk fallback).
+  await assert.rejects(readChunks(os, { file: 'legacy', size: 4 }, 4, session), /missing CAS/);
 });
 
 test('wm.openWindow rejects clobbering a running terminal job and prefers evicting idle windows', async () => {

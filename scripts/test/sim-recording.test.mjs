@@ -182,8 +182,21 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
   const sha = text => createHash('sha256').update(text).digest('hex');
   const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
   // The shared drive: tape files are staged in chunks, as the window writes them
-  const drive = new Map();
-  const os = { file: path => ({ readBytes: async () => drive.get(path) ?? null }) };
+  const cas = new Map();
+  let casSeq = 0;
+  const session = {
+    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    content: {
+      unpublished: 0,
+      async put(bytes) {
+        const hash = String(++casSeq).padStart(64, '0');
+        cas.set(hash, new Uint8Array(bytes));
+        return { visibility: 'public', hash, bytes: bytes.byteLength };
+      },
+      async get(ref) { return cas.get(ref?.hash) ?? null; },
+    },
+  };
+  const os = {};
   let w = { id: 'gui-life-1', appName: 'life', seats: [{ author: 'ada' }, { author: 'bo' }, null, null], sim: ledger.open('life') };
   const apply = result => { assert.equal(result.ok, true, result.code); w = result.w; };
   for (let k = 0; k < 6 + profile.lag; k++) {
@@ -195,15 +208,15 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
       apply(ledger.input(w, { seat, k, runs, ...(mark && { mark }) }, author));
     }
     if (k === 4) {
-      // Compact the first sealed segments into a tape file
+      // Compact the first sealed segments into a CAS-backed tape blob
       const to = w.sim.sealed, text = ledger.tapeText(w.sim.base, w.sim.tail.slice(0, to - w.sim.base));
-      drive.set('/shared/.gui-tape-1-0', new TextEncoder().encode(text));
-      apply(ledger.tape(w, { from: w.sim.base, to, point: { file: 'tape-1', size: text.length, digest: sha(text) } }, 'ada'));
+      const content = await session.content.put(new TextEncoder().encode(text));
+      apply(ledger.tape(w, { from: w.sim.base, to, point: { file: 'tape-1', size: text.length, digest: sha(text), content } }, 'ada'));
     }
   }
   assert.ok(w.sim.tape.length === 1 && w.sim.sealed >= 6, 'part on a tape file, part inline');
   assert.equal(sealedFinals(w.sim).length, 6);
-  const recording = stored(await recordMatch({ os, app, profile, win: w, people: ['Ada', 'Bo'], savedBy: 'Ada', savedAtMs: 1 }));
+  const recording = stored(await recordMatch({ os, session, app, profile, win: w, people: ['Ada', 'Bo'], savedBy: 'Ada', savedAtMs: 1 }));
   assert.equal(recording.until, w.sim.sealed * S);
   const playback = createPlayback({ profile, engine: await engineOf(), recording });
   for (const t of [1, S, 2 * S + 3, 6 * S]) {
@@ -214,7 +227,7 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
 
   // Where the players' digests disagree, the recording stops before it
   const split = { ...w, sim: { ...w.sim, split: 3 * S, marks: [...w.sim.marks, [3 * S, 'ffff', 1]] } };
-  const shorter = await recordMatch({ os, app, profile, win: split, savedBy: 'Ada', savedAtMs: 1 });
+  const shorter = await recordMatch({ os, session, app, profile, win: split, savedBy: 'Ada', savedAtMs: 1 });
   assert.equal(shorter.until, 3 * S, 'the recording stops where the replicas disagree');
   assert.deepEqual(shorter.finals.map(([t]) => t), [S, 2 * S], 'a disputed digest is not kept');
 });
@@ -223,29 +236,39 @@ test('a recording whose window is closed is taken over: its inputs are staged as
   const match = await originalMatch(5);
   const sha = text => createHash('sha256').update(text).digest('hex');
   const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
-  const drive = new Map();
-  const os = {
-    file: path => ({ readBytes: async () => drive.get(path) ?? null }),
-    async writeFiles(entries) { for (const e of entries) { assert.equal(drive.has(e.path), false, 'staged files are new'); drive.set(e.path, e.bytes); } },
+  const cas = new Map();
+  let casSeq = 0;
+  const session = {
+    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    content: {
+      unpublished: 0,
+      async put(bytes) {
+        const hash = String(++casSeq).padStart(64, '0');
+        cas.set(hash, new Uint8Array(bytes));
+        return { visibility: 'public', hash, bytes: bytes.byteLength };
+      },
+      async get(ref) { return cas.get(ref?.hash) ?? null; },
+    },
   };
+  const os = {};
   for (const [base, point] of [[fresh, null], [{ tick: S, digest: match.digestAt(S), point: pointOf('snap-4') }, pointOf('snap-4')]]) {
     const recording = stored(captureRecording({ app, profile, windowId: 'gui-closed', base, segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 }));
-    await assert.rejects(adoptRecording({ os, profile, recording, tick: base.tick }), /Play a little further/u);
-    const origin = await adoptRecording({ os, profile, recording, tick: 4 * S });
+    await assert.rejects(adoptRecording({ os, session, profile, recording, tick: base.tick }), /Play a little further/u);
+    const origin = await adoptRecording({ os, session, profile, recording, tick: 4 * S });
     const r = ledger.adopt('life', JSON.parse(JSON.stringify(origin)));
     assert.equal(r.ok, true, r.code);
     assert.equal(r.origin.recorded, true, 'the new match says it came from a recording');
     const win = { id: 'gui-new', appName: 'life', seats: [null, null, null, null], sim: ledger.open('life', r.origin) };
     assert.equal(win.sim.start, 4, 'the new match starts at the moment taken over');
     // Anyone joining rebuilds it from the same inputs: the frames are the recording's
-    const again = stored(await recordMatch({ os, app, profile, win, savedBy: 'Bo', savedAtMs: 2 }));
+    const again = stored(await recordMatch({ os, session, app, profile, win, savedBy: 'Bo', savedAtMs: 2 }));
     assert.deepEqual([again.base.tick, again.until], [base.tick, 4 * S]);
     const playback = createPlayback({ profile, engine: await engineOf(), recording: again, ...(point && { state: match.states.get(S) }) });
     playback.seek(4 * S);
     assert.equal(hash(playback.frame()), match.frames[4 * S], 'the new match continues from the frame the players saw');
   }
   // The window manager refuses an origin that does not fit together
-  const ok = await adoptRecording({ os, profile, recording: stored(captureRecording({ app, profile, windowId: null, base: fresh, segments: match.sealed, until: 3 * S, savedBy: 'Ada', savedAtMs: 1 })), tick: 3 * S });
+  const ok = await adoptRecording({ os, session, profile, recording: stored(captureRecording({ app, profile, windowId: null, base: fresh, segments: match.sealed, until: 3 * S, savedBy: 'Ada', savedAtMs: 1 })), tick: 3 * S });
   for (const bad of [
     { ...ok, to: ok.to + 1 },
     { ...ok, parts: [] },

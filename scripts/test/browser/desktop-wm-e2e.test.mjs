@@ -265,7 +265,8 @@ async function world(directory) {
             guiGate = new Promise(resolve => { window.fixtureGuiRelease = resolve; });
           };
           const guiSession = {
-            identity:session.identity, extensions:session.extensions, readView:(...args)=>session.readView(...args),
+            identity:session.identity, genesis:session.genesis, content:session.content, extensions:session.extensions,
+            sync:(...args)=>session.sync?.(...args), readView:(...args)=>session.readView(...args),
             async submit(update) {
             window.fixtureLastGuiUpdate = update;
             if (guiGate) {

@@ -71,12 +71,30 @@ async function bundleApp(app) {
         return settlements.get(operationId).promise;
       };
       window.settle = outcome => { for (const entry of settlements.values()) entry.resolve(outcome); };
-      const session = {async submit(intent) {
-        const done = await json('/submit?tab='+tabId,intent);
-        return {materialized:async()=>done,finalized:()=>settled(intent.operationId,done)};
-      },operations:{async get(operationId) {
-        return manual ? {finalized:()=>settled(operationId)} : null;
-      }}};
+      const session = {
+        content: {
+          unpublished: 0,
+          async put(bytes) {
+            const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+            const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', raw))].map(b => b.toString(16).padStart(2, '0')).join('');
+            await fetch('/file?path=' + encodeURIComponent('/cas/' + digest), { method: 'POST', body: raw });
+            return { profile: 'chronolog-blob-v2', visibility: 'public', hash: digest, bytes: raw.byteLength, mediaType: 'application/octet-stream' };
+          },
+          async get(ref) {
+            const hash = typeof ref === 'string' ? ref : ref?.hash;
+            if (!hash) return null;
+            const res = await fetch('/file?path=' + encodeURIComponent('/cas/' + hash));
+            return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+          },
+        },
+        async submit(intent) {
+          const done = await json('/submit?tab='+tabId,intent);
+          return {materialized:async()=>done,finalized:()=>settled(intent.operationId,done)};
+        },
+        operations:{async get(operationId) {
+          return manual ? {finalized:()=>settled(operationId)} : null;
+        }},
+      };
       async function refresh() {
         const state = await json('/state');
         if (!state) return;

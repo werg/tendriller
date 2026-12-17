@@ -75,7 +75,7 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   const host = await import('data:text/javascript;base64,' + Buffer.from(
     (await build({ entryPoints: [join(root, 'server/src/boot-hints.ts')], bundle: true, write: false, format: 'esm', logLevel: 'silent' })).outputFiles[0].text).toString('base64'));
   const fileMap = new Map();
-  for (const path of ['index.html', 'configuration.json', ...hints.modules, hints.worker, ...hints.wasm, ...Object.values(hints.builtins)]) {
+  for (const path of ['index.html', 'configuration.json', ...hints.modules, hints.worker, ...hints.workerModules, ...hints.wasm, ...Object.values(hints.builtins)]) {
     fileMap.set(path, { path, size: 1, type: types[extname(path)] ?? 'application/octet-stream' });
   }
   const validated = host.parseBootHints(hintsText, fileMap, 'index.html');
@@ -134,6 +134,9 @@ test('the runtime starts the page Worker and its WASM compiles before page.mjs h
   assert.equal(requests.has(sqliteWasm), false, 'startup alone never downloads SQLite-CAS');
   for (const path of ['configuration.json', ...hints.modules, hints.worker, ...bootWasm]) {
     assert.equal(requests.get(path)?.length, 1, `${path} fetched once (Link header and <link> share one request): ${requests.get(path)?.length}`);
+  }
+  for (const path of hints.workerModules) {
+    assert.ok((requests.get(path)?.length ?? 0) <= 1, `worker module ${path} fetched at most once (never double-fetched via rel=prefetch): ${requests.get(path)?.length}`);
   }
 
   // A warm visit: the immutable files come from the cache, nothing is fetched twice.

@@ -1,5 +1,6 @@
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
+import { processManifestOf } from './app-manifest.mjs';
 import { readDesktopProcess, readDesktopProcessBasis } from './startup.mjs';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
@@ -165,14 +166,15 @@ export function desktopProcessViews({
     let scrubber;
     let latestDisplayProc = null;
     const staged = stagedFor(win);
-    const isPiAgent = win.appName === 'pi';
+    const isJob = Boolean(win.job);
+    const manifest = processManifestOf(win.appName, { isJob });
+    const isPiAgent = manifest.virtualHttp;
     // A foreground job of a terminal: keys go to its tty as typed, and its line discipline
     // echoes, edits and turns ^C, ^\ and ^Z into signals as its termios says.
-    const isJob = Boolean(win.job);
-    const isRawTui = isPiAgent || isJob;
-    const isNano = isJob && isNanoEditor(win.appName);
+    const isRawTui = manifest.isRawTui;
+    const isNano = manifest.isNano;
     const sharedNano = isNano && !win.isLocal;
-    const getLineTty = isJob && !isNano ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
+    const getLineTty = manifest.rebaseLineMode ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
     let exitChoice, pendingExit = false;
     let displayedTty = sharedNano ? procOf(win)?.tty : null;
     let llmServer = null;
@@ -346,8 +348,8 @@ export function desktopProcessViews({
       previewDebounceMs: isRawTui ? 70 : 0,
       previewMaxWaitMs: 170,
       orderedInput: true,
-      rebaseLineMode: Boolean(isJob && !isNano),
-      holdForBarrier: isPiAgent,
+      rebaseLineMode: manifest.rebaseLineMode,
+      holdForBarrier: manifest.holdForBarrier,
       onDisplayProc: (proc, meta) => {
         latestDisplayProc = proc;
         if (!scrubber?.historical) {
@@ -428,8 +430,8 @@ export function desktopProcessViews({
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
       getSharedGrid: sharedNano ? () => displayedTty : null,
-      frameLayout: isPiAgent ? 'transcript' : isJob ? 'stream' : 'grid',
-      predictMinCol: isPiAgent ? 4 : 0,
+      frameLayout: manifest.frameLayout,
+      predictMinCol: manifest.predictMinCol,
       historyKey: `desktop-tui:${pageId}:${win.pid}`,
       prompt: () => `${win.pid}>`,
       getLineTty,

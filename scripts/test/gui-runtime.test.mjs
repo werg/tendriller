@@ -222,41 +222,55 @@ test('verification detects a divergent successor and a refusal that changes stat
 });
 
 test('a shared save holds on the session\'s fold and never waits for settlement; a later refusal reaches its device copy', async () => {
-  const writes = [], files = [];
+  const writes = [], puts = [];
   let final;
   const options = {
-    os:{ async writeFiles(entries, opts) { files.push([entries.length, opts]); } },
-    session:{ async submit(update) {
-      writes.push(update);
-      return { materialized:async () => ({outcome:'accepted'}),
-        finalized:() => new Promise(resolve => { final = resolve; }) };
-    } },
-    win:{id:'win',build:'a'.repeat(64)},branch:{head:'first',entries:[]},
-    bytes:bytes({source:'before'}),label:'Edit',parent:'first',route:'/',action:{summary:'Edit'},
-    tabId:'tab',closed:()=>false,id:'edit-123',
+    os: {},
+    session: {
+      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+      content: {
+        unpublished: 0,
+        async put(data, opts) {
+          puts.push([data.byteLength, opts]);
+          return { visibility: 'public', hash: 'b'.repeat(64), bytes: data.byteLength };
+        },
+      },
+      async submit(update) {
+        writes.push(update);
+        return {
+          materialized: async () => ({ outcome: 'accepted' }),
+          finalized: () => new Promise(resolve => { final = resolve; }),
+        };
+      },
+    },
+    win: { id: 'win', build: 'a'.repeat(64) }, branch: { head: 'first', entries: [] },
+    bytes: bytes({ source: 'before' }), label: 'Edit', parent: 'first', route: '/', action: { summary: 'Edit' },
+    tabId: 'tab', closed: () => false, id: 'edit-123',
   };
   // Settlement never comes here: the save still returns on the session's own fold
   const saved = await writePoint(options);
-  assert.equal(saved.id,options.id);
-  assert.equal(writes[0].operationId,'gui.edit-123');
-  assert.equal(writes[0].updates[1].input.arguments.base,'first');
+  assert.equal(saved.id, options.id);
+  assert.equal(writes[0].operationId, 'gui.edit-123');
+  assert.equal(writes[0].updates[0].input.arguments.base, 'first');
   // A save keeping a device copy hears the settled outcome later, a refusal included
   const settled = [];
-  await writePoint({...options,id:'edit-456',onSettled:outcome => settled.push(outcome)});
-  assert.deepEqual(settled,[]);
-  final({outcome:'rejected',rejectionCode:'wm:gui_stale'});
+  await writePoint({ ...options, id: 'edit-456', onSettled: outcome => settled.push(outcome) });
+  assert.deepEqual(settled, []);
+  final({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(settled,[{outcome:'rejected',rejectionCode:'wm:gui_stale'}]);
+  assert.deepEqual(settled, [{ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }]);
   // Refused by the session's own fold: an ordinary rejection at once
-  options.session.submit = async () => ({ materialized:async () => ({outcome:'rejected',rejectionCode:'wm:gui_stale'}),
-    finalized:() => assert.fail('a refused fold has nothing to settle for') });
-  await assert.rejects(writePoint({...options,id:'edit-789'}),error => error.rejected === true && error.code === 'wm:gui_stale');
-  // A checkpoint in several chunks stages them without waiting for settlement either
-  options.session.submit = async update => { writes.push(update); return { materialized:async () => ({outcome:'accepted'}) }; };
+  options.session.submit = async () => ({
+    materialized: async () => ({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }),
+    finalized: () => assert.fail('a refused fold has nothing to settle for'),
+  });
+  await assert.rejects(writePoint({ ...options, id: 'edit-789' }), error => error.rejected === true && error.code === 'wm:gui_stale');
+  // A large checkpoint stores in CAS with background publish without waiting for settlement either
+  options.session.submit = async update => { writes.push(update); return { materialized: async () => ({ outcome: 'accepted' }) }; };
   const big = new Uint8Array(196_608);
   for (let at = 0; at < big.length; at += 65_536) crypto.getRandomValues(big.subarray(at, at + 65_536)); // incompressible
-  await writePoint({...options,id:'edit-big',bytes:big});
-  assert.ok(files.length > 0 && files.every(([, opts]) => !opts?.settle), 'chunks never wait for settlement');
+  await writePoint({ ...options, id: 'edit-big', bytes: big });
+  assert.ok(puts.length > 0 && puts.every(([, opts]) => opts?.publish === 'background'), 'CAS uploads use background publish and never wait for settlement');
 });
 
 test('a reopened recovery can only merge through its retained original ancestor', () => {
@@ -399,22 +413,15 @@ test('only a locally started foreground job inherits focus from its active shell
   assert.equal(shouldFocusJob(null, 'peer', true), false, 'restored window');
 });
 
-test('shared checkpoint reads overlap within a fixed limit and preserve block order and length checks',async()=>{
-  const {readChunks} = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
-  const chunk=28*1024;
-  let active=0,peak=0,broken=false;
-  const os={file:path=>({async readBytes(){
-    const i=Number(path.split('-').at(-1));
-    peak=Math.max(peak,++active);
-    await new Promise(resolve=>setTimeout(resolve,i%2?1:6));
-    active--;
-    return new Uint8Array(i===8?3:broken&&i===2?2:chunk).fill(i);
-  }})};
-  const data=new Uint8Array(await (await readChunks(os,'test',8*chunk+3)).arrayBuffer());
-  assert.equal(peak,4);
-  for(let i=0;i<9;i++)assert.equal(data[i*chunk],i);
-  broken=true;
-  await assert.rejects(readChunks(os,'test',8*chunk+3),/incomplete/);
+test('shared checkpoint reads verify CAS content presence and exact length', async () => {
+  const { readChunks } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
+  const payload = new Uint8Array(256).map((_, i) => i & 0xff);
+  const cas = new Map([['h1', payload], ['bad', payload.slice(0, 10)]]);
+  const session = { content: { get: async ref => cas.get(ref.hash) ?? null } };
+  const data = new Uint8Array(await (await readChunks(null, { file: 'test', size: 256, content: { hash: 'h1' } }, 256, session)).arrayBuffer());
+  assert.deepEqual(data, payload);
+  await assert.rejects(readChunks(null, { file: 'test', size: 256, content: { hash: 'bad' } }, 256, session), /incomplete/);
+  await assert.rejects(readChunks(null, { file: 'test', size: 256 }, 256, session), /missing CAS/);
 });
 
 test('explicit app links share one checked download with the window and can retry damaged data',async t=>{

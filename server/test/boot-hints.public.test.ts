@@ -134,7 +134,7 @@ describe('boot hint parsing and WASM type (unit)', () => {
     ]);
   });
 
-  it('prefetches only the Worker dependencies that are absent from the document module graph', () => {
+  it('does not emit rel=prefetch for Worker chunks (avoids Chromium no-cors/CORS double-download)', () => {
     const files = new Map([
       ['index.html', { path: 'index.html', type: 'text/html', size: 1 }],
       ['page.mjs', { path: 'page.mjs', type: 'text/javascript', size: 1 }],
@@ -148,7 +148,6 @@ describe('boot hint parsing and WASM type (unit)', () => {
     expect(bootLinks(hints, '/_publications/3/')).toEqual([
       '</_publications/3/page.mjs>; rel=preload; as=script; crossorigin',
       '</_publications/3/x.wasm>; rel=preload; as=fetch; crossorigin',
-      '</_publications/3/chunks/a.mjs>; rel=prefetch',
     ]);
   });
 

@@ -31,6 +31,7 @@ import {
   FIFTEEN_SEED, FORK_HINT, PRIMARY_SCENE, REPORT_COMMAND, REPORT_PATH, REPORT_SCRIPT, availableScene, resolveLauncher,
 } from './desktop-scenes.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
+import { INLINE_APP_IDS, appManifestOf } from './app-manifest.mjs';
 import { showInvite } from './invite.mjs';
 import { offerSeat } from './seat-invites.mjs';
 import './games-tour.mjs';
@@ -661,8 +662,7 @@ const boot = async () => {
   const refusals = refusalLog();
   mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
-  const inlineGuiApps = new Set(guiCatalog.filter(app => app.bundleCost === 'inline').map(app => app.id));
-  const partHere = win => partOfWindow(win, { opened: openedHere, inlineApps: inlineGuiApps,
+  const partHere = win => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.mjs).
@@ -2507,12 +2507,14 @@ const boot = async () => {
         $('computer-section').scrollIntoView({block:'start'});
         await wmCommand('openWindow',args);
         // A shared kernel spawn writes to the room. Only the device that
-        // opened this notebook should request it, never a joining reader.
-        if (args.appName === 'notebook' && !savesData()) {
+        // opened this app should request its warm template, never a joining reader.
+        const openedManifest = appManifestOf(args.appName);
+        if (openedManifest?.warmTemplate === 'python-kernel' && !savesData()) {
           const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
           if (kernelDesc) prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
+          const prefix = openedManifest.warmTemplateTopicPrefix;
           for (const [treeTopic, tree] of Object.entries(snapshot.trees ?? {})) {
-            if (!treeTopic.startsWith('proc-tree/tpl-python-kernel-')) continue;
+            if (!prefix || !treeTopic.startsWith(prefix)) continue;
             const tpl = Object.values(tree ?? {})[0];
             if (tpl) prefetchProcess?.(tpl, { priority: 'high' });
           }
