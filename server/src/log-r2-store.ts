@@ -41,8 +41,8 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 // Only immutable UUID objects reached from the freshly read manifest. A new
 // head never reuses a replaced body's name, even after a lost CAS. Keep
 // completed reads scoped to their bucket and give callers private byte copies.
-const indexes = new TtlCache<Leaf[]>(60_000, 0, 32);
-const bodies = new TtlCache<Uint8Array>(60_000, 0, 96);
+const indexes = new TtlCache<Leaf[]>(60_000, 0, 512);
+const bodies = new TtlCache<Uint8Array>(60_000, 0, 512);
 const MAX_CACHED_BODY = 64 * 1024;
 
 async function snapshot(env: Env, tid: string) {

@@ -711,9 +711,20 @@ try {
       await runStage('termapp.python_warm_expr', () => runTerminalLine(
         peerA, observers, termId, 'sum(range(1000))', /499500/u,
       ));
-      await runStage('termapp.python_exit', () => runTerminalLine(
-        peerA, observers, termId, 'exit()', /Back in the shell|exited with status|shared:\/mnt/u, { checkFromEnd: false },
-      ));
+      await runStage('termapp.python_exit', () => measureAction(peerA, observers, async t0 => {
+        const win = peerA.page.locator(`.wm-window[data-win-id="${termId}"]`);
+        await win.locator('.xterm:visible').last().click();
+        await peerA.page.keyboard.type('exit()');
+        await peerA.page.keyboard.press('Enter');
+        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 25_000 });
+        const actorMs = Math.round(performance.now() - t0);
+        const peerMs = {};
+        await Promise.all(observers.map(async obs => {
+          await obs.page.locator(`.wm-window[data-win-id="${termId}"] .shell-quickbar`).waitFor({ state: 'hidden', timeout: 25_000 });
+          peerMs[obs.label] = Math.round(performance.now() - t0);
+        }));
+        return { actorMs, peerMs };
+      }));
     }
 
     // 3b. GNU Nano (open + type + exit without save)
@@ -744,7 +755,7 @@ try {
         } else {
           await peerA.page.keyboard.press('n');
         }
-        await waitForWindowText(peerA, termId, /Back in the shell|shared:\/mnt/u, { timeout: 20_000 });
+        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 20_000 });
         return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
       }));
     }
@@ -759,22 +770,32 @@ try {
         'CREATE TABLE t(x INT); INSERT INTO t VALUES (1000),(337); SELECT SUM(x) FROM t;',
         /1337/u,
       ));
-      await runStage('termapp.sqlite3_exit', () => runTerminalLine(
-        peerA, observers, termId, '.quit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
-      ));
+      await runStage('termapp.sqlite3_exit', () => measureAction(peerA, [], async t0 => {
+        const win = peerA.page.locator(`.wm-window[data-win-id="${termId}"]`);
+        await win.locator('.xterm:visible').last().click();
+        await peerA.page.keyboard.type('.quit');
+        await peerA.page.keyboard.press('Enter');
+        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 25_000 });
+        return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
+      }));
     }
 
     // 3d. Interactive bc
     const bcLaunch = await runStage('termapp.bc_launch', () => runTerminalLine(
-      peerA, observers, termId, 'bc', /bc|warranty|Copyright/iu, { timeout: 25_000, checkFromEnd: false },
+      peerA, observers, termId, 'bc', /Free Software Foundation|warranty|Copyright/iu, { timeout: 25_000, checkFromEnd: false },
     ));
     if (!bcLaunch.error) {
       await runStage('termapp.bc_eval', () => runTerminalLine(
         peerA, observers, termId, '2^10', /1024/u,
       ));
-      await runStage('termapp.bc_exit', () => runTerminalLine(
-        peerA, observers, termId, 'quit', /Back in the shell|shared:\/mnt/u, { checkFromEnd: false },
-      ));
+      await runStage('termapp.bc_exit', () => measureAction(peerA, [], async t0 => {
+        const win = peerA.page.locator(`.wm-window[data-win-id="${termId}"]`);
+        await win.locator('.xterm:visible').last().click();
+        await peerA.page.keyboard.type('quit');
+        await peerA.page.keyboard.press('Enter');
+        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 25_000 });
+        return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
+      }));
     }
 
     // 3e. Pi Agent TUI window (open from dock + verify terminal mounts)
