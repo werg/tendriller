@@ -162,7 +162,13 @@ export function servePageWorker({
         },
         async openSession({ signal: openSignal, rtcEndpoint }) {
           const base = pageApiBase(configuration);
-          const pageInfo = startPageLookup(() => fetchPageLog(base, { signal: openSignal }));
+          const pageInfo = startPageLookup(async () => {
+            const info = await fetchPageLog(base, { signal: openSignal });
+            if (info && !info.logId && (info.role === 'owner' || info.mayCreate === true)) {
+              try { self.postMessage?.({ protocol: 'tendriller/tab-owner', type: 'status', stage: 'creating-log' }); } catch {}
+            }
+            return info;
+          });
           const store = await openStore();
           try {
             quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsWasmUrl));

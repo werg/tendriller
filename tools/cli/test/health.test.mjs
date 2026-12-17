@@ -13,6 +13,8 @@ test('classifyAgentReport detects critical and warning faults across hub, grants
   assert.equal(classifyAgentReport({ state: 'grants_unavailable', code: 'page_unavailable' }).severity, 'warn');
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', error: 'host_unreachable' }).severity, 'warn');
   assert.equal(classifyAgentReport({ page: 'p1', slug: 'notes', peerLinks: { direct: 0, neighbours: 0, groups: 0, requested: 0 } }), null);
+  assert.equal(classifyAgentReport({ page: 'p1', slug: 'recovery', state: 'awaiting_owner_init', code: 'PAGE_LOG_MISSING' }), null);
+  assert.equal(classifyAgentReport({ page: 'p1', slug: 'recovery', state: 'awaiting_initialization' }), null);
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 16000 }).severity, 'warn');
   assert.equal(classifyAgentReport({ hub: 'reconnecting', retryInMs: 1000 }), null);
   assert.deepEqual(classifyAgentReport({ hub: 'connected' }), { kind: 'healthy', source: 'hub', page: null });

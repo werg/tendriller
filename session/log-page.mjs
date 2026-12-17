@@ -29,7 +29,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf } from './log-grants.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -651,14 +651,35 @@ export async function openLogPage({
     // (its own sign-ins, `trustedIssuers`) writes. A declared group's readers by role are named
     // from these grants (session/log-groups.mjs).
     const grants = [{ subject: '@signed-in', role: 'writer', target: 'page' }];
-    const pageGrants = [...grants, ...(identity.accountId ? [{ subject: `acct:${identity.accountId}`, role: 'owner', target: 'page' }] : [])];
-    const policies = layout ? layout.policies : Object.values(groups).map(decl => ({ group: groupIds[decl.label], policy: logGroupPolicy(decl, { pageGrants }) }));
-    // The creator governs the page, so it keys the page's group and every declared group. An agent
-    // that creates the page for its owner gives it away once the owner claims it (`syncOwnerRole`):
-    // the groups it no longer reads go stale, and the next write rekeys them without it.
+    const isAgentCreator = Boolean(identity.accountId && (AGENT_ACCOUNT.test(identity.accountId) || HOSTED_ACCOUNT.test(identity.accountId)));
+    const hasAgentExcludedGroup = !layout && Object.values(groups).some(decl => decl.agents === false);
+    // When an agent creates a page for an already-known owner and the page declares `agents: false`
+    // key groups, hand over `owner` to `page.owner` inside the genesis fact itself (keeping `admin`
+    // for the agent) and omit every group the agent will not hold from `initialGroups`. The agent
+    // never generates, sees or caches an epoch key for those groups; Chronolog's `#rotateStale` on
+    // the owner's first open mints epoch 1 locally.
+    const immediateHandover = Boolean(isAgentCreator && hasAgentExcludedGroup && !deferHandover && typeof page.owner === 'string' && page.owner && page.owner !== identity.accountId);
+    const pageGrants = [
+      ...grants,
+      ...(immediateHandover
+        ? [{ subject: OWNERS_GROUP, role: 'owner', target: 'page' }, { subject: accountSubject(identity.accountId), role: 'admin', target: 'page' }]
+        : (identity.accountId ? [{ subject: accountSubject(identity.accountId), role: 'owner', target: 'page' }] : [])),
+    ];
+    const policies = layout
+      ? layout.policies
+      : Object.values(groups).map(decl => ({ group: groupIds[decl.label], agents: decl.agents, policy: logGroupPolicy(decl, { pageGrants }) }));
+    const agentHoldsPolicy = p => {
+      if (p.agents === false) return false;
+      if (p.policy === null) return true;
+      return p.policy.some(g => g.subject === AGENTS_GROUP || g.subject === accountSubject(identity.accountId));
+    };
+    // The creator governs the page, so it keys the page's group and every declared group it holds.
+    // With `immediateHandover`, the agent drops `owner` in the genesis fact itself and leaves every
+    // excluded group unkeyed (epoch 0) for the owner's device to mint locally. Otherwise, an agent
+    // that creates an unclaimed page gives it away once the owner claims it (`syncOwnerRole`).
     const keys = [
       ...(privateLog ? [{ group, key: generateEpochKey() }] : []),
-      ...policies.map(p => ({ group: p.group, key: generateEpochKey() })),
+      ...policies.filter(p => !immediateHandover || agentHoldsPolicy(p)).map(p => ({ group: p.group, key: generateEpochKey() })),
     ];
     if (privateLog && (compute || builders)) throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
     // Use the service's clock from the fresh page lookup for both browser and agent opens.
@@ -666,7 +687,16 @@ export async function openLogPage({
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
     const opener = { info, openLog: openLog ?? (params => host.openLog(params)) };
-    const initialAuthority = policies.flatMap(p => groupPolicyAssertions(p.group, p.policy));
+    const initialAuthority = [
+      ...policies.flatMap(p => groupPolicyAssertions(p.group, p.policy)),
+      ...(immediateHandover ? [
+        { relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(page.owner) },
+        { relation: 'grant', subject: OWNERS_GROUP, role: 'owner', target: PAGE },
+        { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(identity.accountId) },
+        { relation: 'grant', subject: accountSubject(identity.accountId), role: 'admin', target: PAGE },
+        { relation: 'revoke_grant', subject: accountSubject(identity.accountId), role: 'owner', target: PAGE },
+      ] : []),
+    ];
     // A private page already signs its first key epoch. Include the same
     // device profile that boot and background name sync would otherwise send.
     if (keys.length && page.creatorProfile === true) {

@@ -168,11 +168,16 @@ async function openOwnerOnce(options) {
     signal,
     pagehide: 'retire',
     onWorker(worker, { signal }) {
+      let stage = null;
       // The Worker forwards its boot/admission timeline; replay it onto this page's timeline.
       const onMessage = ({ data }) => {
         if (data?.protocol !== TAB_OWNER_PROTOCOL) return;
         watchdog.beat();
-        if (data.type === 'alive') { try { options.onProgress?.({ elapsedMs: data.elapsedMs }); } catch {} }
+        if (data.type === 'alive') { try { options.onProgress?.({ elapsedMs: data.elapsedMs, ...(stage ? { stage } : {}) }); } catch {} }
+        else if (data.type === 'status' && typeof data.stage === 'string') {
+          stage = data.stage;
+          try { options.onProgress?.({ elapsedMs: Math.max(0, Math.round(now() - openedAt)), stage }); } catch {}
+        }
         else if (data.type === 'timeline') replayTimeline(data.entries, { source: 'worker' });
         else if (data.type === 'ready') { readyAt = now(); measure('owner:worker-ready', openedAt); }
       };

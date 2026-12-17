@@ -153,3 +153,26 @@ test('a member whose keys only a member can share is told plainly that its chang
   assert.equal(describeAdmissionStatus({ canAuthor: true, keyState: 'missing-keys' }, { phase: 'admitted', waitingForKeys: true, keysNeedMember: false }).title, 'Waiting for page keys');
   assert.equal(alone(2, { homeUnlock: true }).title, 'Open this page with your Home');
 });
+
+test('first-open browser-first log creation shows clear setup status and PAGE_LOG_MISSING explains owner init', async t => {
+  let resolveConnect, progress;
+  const session = { status: { canAuthor: true, connectedPeers: 0 }, onStatus(fn) { fn(this.status); return () => {}; } };
+  const f = fixture(t, ({ onProgress }) => {
+    progress = onProgress;
+    return new Promise(resolve => { resolveConnect = () => resolve({ session }); });
+  });
+  const pending = f.controller.start();
+  await tick();
+  progress({ elapsedMs: 120, stage: 'creating-log' });
+  assert.equal(f.controller.state.phase, 'opening');
+  assert.equal(f.controller.state.title, 'Setting up your encrypted page…');
+  assert.match(f.controller.state.detail, /Creating your private page log and keys on this device/);
+  resolveConnect();
+  await pending;
+  assert.equal(f.controller.state.phase, 'connected');
+
+  const waitingOwner = describeConnectionError({ code: 'PAGE_LOG_MISSING' }, { appName: 'Daily Anchor' });
+  assert.equal(waitingOwner.title, 'Waiting for the page owner');
+  assert.match(waitingOwner.detail, /owner of Daily Anchor needs to open this page once/);
+  assert.equal(waitingOwner.retry, true);
+});

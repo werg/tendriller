@@ -206,4 +206,27 @@ describe("page lifecycle", () => {
     const second = await joinAccountAgent(owner, "helper");
     expect((await agentReq(second.token, "POST", `/api/agent/pages/${owner.id}/restore`)).status).toBe(404);
   });
+
+  it("archives and deletes pages even when their R2 notary manifest is unreadable", async () => {
+    const { owner, page } = await accountWithAgent();
+    const brokenArchive = await page({ name: "Broken archive" });
+    const brokenDelete = await page({ name: "Broken delete" });
+    for (const p of [brokenArchive, brokenDelete]) {
+      await inDO(p.id, t => t.db.set("log_service_log", "deadbeef".repeat(8)));
+      // Legacy / incompatible 2-tuple boundary whose missing offset fails notary reads.
+      await env.FILES.put(`t/${p.id}/log-store/manifest`, JSON.stringify({ leaves: [["l:tendriller/page", "legacy-leaf"]], bytes: 123 }));
+    }
+
+    await apiJson(brokenArchive, "POST", "archive", undefined, 200);
+    expect(await row(brokenArchive.id)).toMatchObject({ state: "archived" });
+
+    const del = await dashboard(owner, "/dashboard/pages/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: `action=delete&confirm=delete&ids=${brokenDelete.id}`,
+    });
+    expect(del.status).toBe(303);
+    expect(await row(brokenDelete.id)).toBeNull();
+    expect(await env.FILES.get(`t/${brokenDelete.id}/log-store/manifest`)).toBeNull();
+  });
 });

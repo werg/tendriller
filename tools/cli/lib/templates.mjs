@@ -620,7 +620,7 @@ async function buildExternalPage(workspace, page, plan) {
  * over the files a commit of the page folder would hold, so dist/ is byte-identical to what
  * `tendril source publish` derives; a custom build.mjs runs as written.
  */
-export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, sandbox, signal } = {}) {
+export async function buildWorkspacePage(workspace, slug, { context, plan: suppliedPlan, branch, group, mode, sandbox, signal } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   let plan;
   try { plan = suppliedPlan ?? await traceSpan('build:plan', () => pageBuildPlan(workspace, slug, page)); }
@@ -633,7 +633,7 @@ export async function buildWorkspacePage(workspace, slug, { context, plan: suppl
     const built = await buildExternalPage(workspace, page, plan);
     return { built, source: plan.source, context: page, build: { mode: 'external', verifiable: false, reason: plan.reason } };
   }
-  const target = publicationTarget(plan);
+  const target = publicationTarget(plan, { branch, group, mode });
   const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.mjs');
   if (sandbox !== false && !target.encrypted && usePortableBuild(plan)) {
     try {
@@ -1110,11 +1110,11 @@ const timed = async (timings, label, run) => {
 };
 
 export async function buildAndPublishWorkspacePage(workspace, slug, {
-  context, branch, group, mode, derivation, skipPublicShell = false, sandbox, attach, signal, timings = {},
+  context, branch, group, mode, bootstrap = false, derivation, skipPublicShell = false, sandbox, attach, signal, timings = {},
 } = {}) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
-  return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, derivation, skipPublicShell, sandbox, attach, signal, timings });
+  return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, bootstrap, derivation, skipPublicShell, sandbox, attach, signal, timings });
 }
 
 function usesAutomaticPrivateRelease(plan, target) {
@@ -1124,31 +1124,57 @@ function usesAutomaticPrivateRelease(plan, target) {
 }
 
 async function publishBuildPlan(workspace, slug, page, plan, {
-  branch, group, mode, derivation, skipPublicShell, sandbox, attach, signal, timings, built: preparedBuild,
+  branch, group, mode, bootstrap = false, derivation, skipPublicShell, sandbox, attach, signal, timings, built: preparedBuild,
 }) {
   const target = publicationTarget(plan, { branch, group, mode });
-  const publishStandard = async session => {
-    if (preparedBuild) {
+  const probeLogId = async () => (typeof page.host?.request === 'function'
+    ? (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId ?? null
+    : null);
+  const publishStandard = async (session, overrides = {}) => {
+    const outBranch = overrides.branch ?? branch;
+    const outGroup = overrides.group ?? group;
+    const outMode = overrides.mode ?? mode;
+    if (preparedBuild && !overrides.forceRebuild) {
       const { writePageOutput } = await import('./page-derivation.mjs');
       await writePageOutput(plan.source.output, preparedBuild.files);
       if (session && preparedBuild.publish) {
-        return timed(timings, 'publish', () => traceSpan('publish:page', () => preparedBuild.publish(session, branch)));
+        return timed(timings, 'publish', () => traceSpan('publish:page', () => preparedBuild.publish(session, outBranch)));
       }
     } else {
-      await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, { context: page, plan, sandbox, signal }));
+      await timed(timings, 'build', () => buildWorkspacePage(workspace, slug, {
+        context: page, plan, branch: outBranch ?? target.branch, group: outGroup ?? target.group, mode: 'public', sandbox, signal,
+      }));
     }
     return timed(timings, 'publish', () => publishWorkspacePage(workspace, slug, {
-      context: page, plan, source: plan.source, session, branch, group, publicationMode: mode, signal,
+      context: page, plan, source: plan.source, session, branch: outBranch, group: outGroup, publicationMode: outMode, signal,
     }));
   };
+  if (bootstrap) {
+    if (!attach && await probeLogId()) {
+      throw failure('bootstrap_not_needed', `pages/${slug} already has a page log. Run \`tendril page publish ${slug}\` without \`--bootstrap\` to publish its configured release.`);
+    }
+    const published = await publishStandard(undefined, { group: 'default', mode: 'public', forceRebuild: true });
+    return {
+      ...published,
+      bootstrap: true,
+      next: `Open ${page.page_url || slug} in the owner’s browser to create the page log and keys, then run \`tendril page publish ${slug}\` to switch to the encrypted release.`,
+    };
+  }
   const automatic = usesAutomaticPrivateRelease(plan, target);
   const standard = !target.encrypted && !automatic;
   if (!target.encrypted) {
     if (standard && !attach) return publishStandard();
     // A browser-first page has no log yet. Publish its initial bootstrap as before.
-    if (!attach) {
-      const connected = typeof page.host?.request === 'function' && (await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal })))?.logId;
-      if (!connected) return publishStandard();
+    if (!attach && !await probeLogId()) return publishStandard();
+  } else if (!attach && typeof page.host?.request === 'function') {
+    // An encrypted two-layer release cannot be sealed until the page log exists. Fail cleanly
+    // with actionable guidance rather than crashing inside session attachment.
+    if (!await probeLogId()) {
+      throw failure(
+        'browser_first_awaiting_owner',
+        `pages/${slug} has no log yet (browser-first), so an encrypted release cannot be sealed yet. Run \`tendril page publish ${slug} --bootstrap\` to serve the initial owner-setup UI, open the page in the owner’s browser, then run \`tendril page publish ${slug}\` to publish the encrypted release.`,
+        { awaitingOwnerInit: true },
+      );
     }
   }
   const { withSession } = await import('./session.mjs');
@@ -1199,17 +1225,19 @@ export async function initializeAndPublishWorkspacePage(workspace, slug, { conte
       await publishPrepared(async () => ({ session, detach: async () => {} }));
     },
   } : undefined;
-  async function publishPrepared(attach) {
+  async function publishPrepared(attach, { bootstrap = false } = {}) {
     if (!preparation) {
-      published = await buildAndPublishWorkspacePage(workspace, slug, { context: page, attach, signal, timings });
+      published = await buildAndPublishWorkspacePage(workspace, slug, { context: page, attach, bootstrap, signal, timings });
       return;
     }
     const { plan, built } = await preparation;
-    published = await publishBuildPlan(workspace, slug, page, plan, { attach, signal, timings, built });
+    published = await publishBuildPlan(workspace, slug, page, plan, { attach, bootstrap, signal, timings, built });
   }
   try {
     const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication }));
-    if (publish && published === undefined) await publishPrepared();
+    if (publish && published === undefined) {
+      await publishPrepared(undefined, { bootstrap: Boolean(genesis?.browserFirst && !initialized?.dataInitialized) });
+    }
     return { initialized, published };
   } finally {
     await preparation?.catch(() => {});

@@ -52,6 +52,9 @@ export function classifyAgentReport(obj) {
     ? obj.slug
     : (typeof obj.page === 'string' ? obj.page : null);
 
+  if (obj.state === 'awaiting_owner_init' || obj.state === 'awaiting_initialization') {
+    return null;
+  }
   if (obj.state === 'agent_revoked') {
     return { kind: 'fault', severity: 'critical', code: 'agent_revoked', page, message: obj.next || 'Agent token revoked or host namespace cut over' };
   }

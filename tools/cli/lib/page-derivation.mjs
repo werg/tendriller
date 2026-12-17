@@ -802,7 +802,13 @@ async function start() {
     applicationId: configuration.applicationId,
     configuration,
     timeoutMs: 30_000,
-    onProgress: ({ elapsedMs }) => setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s'),
+    onProgress: ({ elapsedMs, stage }) => {
+      if (stage === 'creating-log') {
+        setShellStatus('Setting up your encrypted page…', 'Creating your private page log and keys on this device…');
+        return;
+      }
+      setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s');
+    },
     onRetry: ({ delayMs }) => setShellStatus('Reconnecting…', \`Retrying in \${Math.ceil(delayMs / 1000)} s…\`),
   });
   phase('access', 'Checking access to the encrypted release…');

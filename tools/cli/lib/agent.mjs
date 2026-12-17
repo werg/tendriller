@@ -166,6 +166,10 @@ export async function clearPageErrors(workspace, slug = null) {
   return { cleared };
 }
 
+const AWAITING_OWNER_INIT_CODES = new Set(['PAGE_LOG_MISSING', 'RECOVERY_OWNER_MUST_CREATE_LOG', 'browser_first_awaiting_owner']);
+const AWAITING_OWNER_INIT_POLL_MS = 15_000;
+const isAwaitingOwnerInit = error => Boolean(error && typeof error === 'object' && (error.awaitingOwnerInit === true || AWAITING_OWNER_INIT_CODES.has(safeCode(error))));
+
 /** Run until the signal aborts (or, when `onDemand`, until all session leases clear + idleGraceMs). `report` receives one JSON-safe object per event. */
 export async function runAgent(workspace, {
   signal: callerSignal,
@@ -490,6 +494,7 @@ export async function runAgent(workspace, {
     if (stopping || pages.get(id) !== entry) return;
     const lifetime = entry.lifetime = new AbortController();
     const pageSignal = AbortSignal.any([lifetime.signal, ...(signal ? [signal] : [])]);
+    let awaitingOwner = false;
     try {
       let pageHandle = entry.handle ?? workspace.config.agent?.handle ?? null;
       let pageBio = '';
@@ -603,13 +608,34 @@ export async function runAgent(workspace, {
       if (!pageSignal.aborted) report({ page: id, slug: entry.slug, state: 'session_ended', code: safeCode(owner.session.signal?.reason) });
     } catch (error) {
       if (pageSignal.aborted) return;
-      report({ page: id, slug: entry.slug, state: 'page_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) });
+      if (isAwaitingOwnerInit(error)) {
+        awaitingOwner = true;
+        if (entry.state !== 'awaiting_owner_init') {
+          report({
+            page: id,
+            slug: entry.slug,
+            state: 'awaiting_owner_init',
+            code: safeCode(error),
+            message: String(error?.message ?? error).slice(0, 300),
+            next: 'Open this page in the owner’s browser to create its log and keys; this agent will attach automatically.',
+          });
+        }
+      } else {
+        report({ page: id, slug: entry.slug, state: 'page_failed', code: safeCode(error), message: String(error?.message ?? error).slice(0, 300) });
+      }
       if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch { try { await entry.owner.close(); } catch {} } entry.owner = undefined; }
     }
     entry.stopChanges?.();
     if (stopping || pages.get(id) !== entry || pageSignal.aborted) return;
     entry.procTimers?.close(); entry.stopPeerLinks?.(); entry.stopStatus?.(); entry.contentPinner?.close(); entry.pageErrorCollector?.close();
     if (entry.owner) { try { if (!await supervisor.removePage(id)) await entry.owner.close(); } catch {} entry.owner = undefined; }
+    if (awaitingOwner) {
+      entry.state = 'awaiting_owner_init';
+      entry.failures = 0;
+      const ms = Math.min(PAGE_MAX_RETRY_MS, AWAITING_OWNER_INIT_POLL_MS);
+      entry.retryTimer = setTimeout(() => { void start(id, entry); }, ms);
+      return;
+    }
     const ms = Math.min(PAGE_MAX_RETRY_MS, PAGE_RETRY_MS * 2 ** Math.min(entry.failures++, 6));
     entry.state = 'retrying';
     report({ page: id, slug: entry.slug, state: 'page_retry', retryInMs: ms });
