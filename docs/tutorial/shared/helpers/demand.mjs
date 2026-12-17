@@ -158,8 +158,14 @@ export function createDemand({
   const onPage = () => { for (const view of views.values()) view.refresh(); };
   document?.addEventListener?.('visibilitychange', onPage);
 
+  const sameTarget = (a, b) => {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    return a.topic === b.topic && a.domain === b.domain && a.factId === b.factId;
+  };
+
   function view(id, { target = null, ...meta } = {}) {
-    if (views.has(id)) return views.get(id).update(meta);
+    if (views.has(id)) return views.get(id).update({ target, ...meta });
     const state = { visible: false, interacting: false };
     let closed = false, lease = null;
     const listeners = new Set(), materializers = new Map(), verifiers = new Set();
@@ -192,7 +198,7 @@ export function createDemand({
     };
     const handle = {
       id,
-      target,
+      get target() { return target; },
       meta: { ...meta },
       get state() { return { visible: shown(), interacting: state.interacting }; },
       /** On screen, on a shown page. */
@@ -206,7 +212,18 @@ export function createDemand({
         if (before.visible !== state.visible || before.interacting !== state.interacting) handle.refresh();
         return handle;
       },
-      update(more = {}) { Object.assign(handle.meta, more); return handle; },
+      update(more = {}) {
+        if (closed) return handle;
+        const { target: nextTarget, ...rest } = more;
+        Object.assign(handle.meta, rest);
+        if ('target' in more && !sameTarget(target, nextTarget ?? null)) {
+          if (lease) { lease.release(); lease = null; }
+          target = nextTarget ?? null;
+          syncLease();
+          notify(handle);
+        }
+        return handle;
+      },
       /** Whether this device runs `point` (a step someone else signed): its user acts, or the policy picks it. */
       executes(point = null) {
         return state.interacting || policyPicks(point, policy());

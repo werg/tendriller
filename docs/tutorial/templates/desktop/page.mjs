@@ -700,8 +700,15 @@ const boot = async () => {
       try { return await view.query(OS_TOPIC, { query: 'image' }); } finally { view.release?.(); }
     },
   });
-  const windowView = win => demand.get(win.id) ?? demand.view(win.id, { pid: win.pid,
-    target: win.kind === 'gui' ? { topic: 'wm' } : win.pid && !win.isLocal ? { topic: win.procTopic ?? processTreeTopic(win.pid) } : null });
+  const windowTarget = win => (win.isLocal ? null
+    : win.pid ? { topic: win.procTopic ?? processTreeTopic(win.pid) }
+    : win.kind === 'gui' ? { topic: 'wm' }
+    : null);
+  const windowView = win => {
+    const target = windowTarget(win);
+    const existing = demand.get(win.id);
+    return existing ? existing.update({ pid: win.pid, target }) : demand.view(win.id, { pid: win.pid, target });
+  };
   function focusAnyWindow(win) {
     if (win.kind === 'gui') openedHere.add(win.id);
     minimized.delete(win.id);
@@ -1730,8 +1737,8 @@ const boot = async () => {
       }
       // Acting on a window: it is focused here, and for a shared app, this visitor is part of it
       windowView(win).set({ visible: !shouldHide, interacting: !shouldHide && win.id === focused && (win.kind !== 'gui' || partHere(win)) });
-      // Keep per-process topic affinity aligned when a terminal or notebook attaches/detaches a job.
-      if (!win.isLocal && ['tui', 'canvas', 'view', 'terminal', 'notebook'].includes(win.kind)) {
+      // Keep per-process topic affinity aligned when a terminal, GUI app, or notebook attaches/detaches a job.
+      if (!win.isLocal && ['tui', 'canvas', 'view', 'terminal', 'notebook', 'gui'].includes(win.kind)) {
         let desiredTopic = null;
         if (win.pid) {
           try { desiredTopic = processGroupRoot(win.pid, snapshot.trees?.[win.procTopic], win.procTopic); } catch (error) { backgroundError(error, 'Finding process signals'); desiredTopic = null; }

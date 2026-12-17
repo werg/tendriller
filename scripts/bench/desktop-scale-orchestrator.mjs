@@ -13,6 +13,7 @@
 //   node scripts/bench/desktop-scale-orchestrator.mjs --peers 100 --writers 10 --history 400 --cold-topics 40 --checkpoint-every 100 --latecomers 10
 //   node scripts/bench/desktop-scale-orchestrator.mjs --url https://chronolog-os.tendriller.site/ --peers 20 --rtt 100
 import { writeFile } from 'node:fs/promises';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { parseArgs } from 'node:util';
 import {
   ContentAddressedStore,
@@ -24,6 +25,8 @@ import {
   createLog,
   createLogIdentity,
   notaryPolicy,
+  perfCounters,
+  resetPerfCounters,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
 import { imports as desktopImports } from '../../docs/tutorial/templates/desktop/domain.mjs';
@@ -78,8 +81,60 @@ function summarize(samples) {
   };
 }
 
+function memSnapshot() {
+  const m = process.memoryUsage();
+  const toMb = b => Math.round((b / (1024 * 1024)) * 10) / 10;
+  return {
+    rssMb: toMb(m.rss),
+    heapUsedMb: toMb(m.heapUsed),
+    externalMb: toMb(m.external),
+    arrayBuffersMb: toMb(m.arrayBuffers),
+  };
+}
+
 function rssMb() {
-  return Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
+  return memSnapshot().rssMb;
+}
+
+function beginPhaseProbe() {
+  resetPerfCounters();
+  const el = monitorEventLoopDelay({ resolution: 10 });
+  el.enable();
+  const t0 = performance.now();
+  const cpu0 = process.cpuUsage();
+  const mem0 = memSnapshot();
+  return () => {
+    const wallMs = Math.max(1, Math.round(performance.now() - t0));
+    const cpu = process.cpuUsage(cpu0);
+    el.disable();
+    const mem1 = memSnapshot();
+    const counters = {};
+    for (const [k, v] of Object.entries(perfCounters())) {
+      if (v) counters[k] = v;
+    }
+    const cpuUserMs = Math.round(cpu.user / 1000);
+    const cpuSysMs = Math.round(cpu.system / 1000);
+    return {
+      wallMs,
+      cpuUserMs,
+      cpuSysMs,
+      cpuPct: Math.round(((cpuUserMs + cpuSysMs) / wallMs) * 100),
+      eventLoopLagMs: {
+        p50: Math.round(el.percentile(50) / 1e6),
+        p95: Math.round(el.percentile(95) / 1e6),
+        p99: Math.round(el.percentile(99) / 1e6),
+        max: Math.round(el.max / 1e6),
+      },
+      memDeltaMb: {
+        rss: Math.round((mem1.rssMb - mem0.rssMb) * 10) / 10,
+        heapUsed: Math.round((mem1.heapUsedMb - mem0.heapUsedMb) * 10) / 10,
+        external: Math.round((mem1.externalMb - mem0.externalMb) * 10) / 10,
+        arrayBuffers: Math.round((mem1.arrayBuffersMb - mem0.arrayBuffersMb) * 10) / 10,
+      },
+      memEndMb: mem1,
+      perfCounters: counters,
+    };
+  };
 }
 
 // Lightweight proc-tree/app topic reducer for long-history multi-topic scale testing:
@@ -311,6 +366,7 @@ async function runSelfContainedScale() {
   console.log(`\n=== PHASE 2: Booting ${PEER_COUNT} browser-equivalent peers (${WRITER_COUNT} writers, ${PEER_COUNT - WRITER_COUNT} observers, rtt=${RTT_MS}ms) ===`);
   const peers = [];
   const bootTimes = [];
+  const endBootProbe = beginPhaseProbe();
   const swarmStart = performance.now();
   try {
     // Open in waves of 20 to mirror realistic burst arrival.
@@ -341,11 +397,16 @@ async function runSelfContainedScale() {
         if (p.net.fetchedHashes.has(h)) leakedColdFetches += 1;
       }
     }
+    const bootProbe = endBootProbe();
     const bootSummary = summarize(bootTimes);
-    console.log(`  Booted ${PEER_COUNT} peers in ${Math.round(performance.now() - swarmStart)}ms | bootMs p50=${bootSummary.p50} p95=${bootSummary.p95} p99=${bootSummary.p99} max=${bootSummary.max} | leakedColdTopicFetches=${leakedColdFetches} | rss=${rssMb()}MB (${Math.round(((rssMb() - startRss) / PEER_COUNT) * 100) / 100}MB/peer)`);
+    console.log(`  Booted ${PEER_COUNT} peers in ${bootProbe.wallMs}ms | bootMs p50=${bootSummary.p50} p95=${bootSummary.p95} p99=${bootSummary.p99} max=${bootSummary.max} | leakedColdTopicFetches=${leakedColdFetches}`);
+    console.log(`  Boot machine probe: cpu=${bootProbe.cpuPct}% (user=${bootProbe.cpuUserMs}ms sys=${bootProbe.cpuSysMs}ms) | elLag p50=${bootProbe.eventLoopLagMs.p50}ms p99=${bootProbe.eventLoopLagMs.p99}ms max=${bootProbe.eventLoopLagMs.max}ms`);
+    console.log(`  Boot mem delta: rss=+${bootProbe.memDeltaMb.rss}MB (${Math.round((bootProbe.memDeltaMb.rss / PEER_COUNT) * 100) / 100}MB/peer) heap=+${bootProbe.memDeltaMb.heapUsed}MB ext=+${bootProbe.memDeltaMb.external}MB ab=+${bootProbe.memDeltaMb.arrayBuffers}MB`);
+    console.log(`  Boot perfCounters:`, JSON.stringify(bootProbe.perfCounters));
 
     // Multi-round concurrent multi-writer mixed workload across all N peers!
     console.log(`\n=== PHASE 2b: ${SWARM_ROUNDS} rounds of concurrent ${WRITER_COUNT}-writer mutations + ${PEER_COUNT}-peer convergence ===`);
+    const endSwarmProbe = beginPhaseProbe();
     const writerCommitMs = [];
     const fanoutSyncMs = [];
     const verifyReadMs = [];
@@ -387,6 +448,7 @@ async function runSelfContainedScale() {
 
     // Verify exact cryptographic stateRoot convergence across ALL N peers + admin!
     await admin.sync();
+    const swarmProbe = endSwarmProbe();
     const adminRoot = admin.stateRoot('os');
     const uniqueRoots = new Set(peers.map(p => p.stateRoot('os')));
     uniqueRoots.add(adminRoot);
@@ -394,6 +456,9 @@ async function runSelfContainedScale() {
     console.log(`  Writer commit ms:  ${JSON.stringify(summarize(writerCommitMs))}`);
     console.log(`  ${PEER_COUNT}-peer sync ms: ${JSON.stringify(summarize(fanoutSyncMs))}`);
     console.log(`  Observer read ms:  ${JSON.stringify(summarize(verifyReadMs))}`);
+    console.log(`  Swarm machine probe: cpu=${swarmProbe.cpuPct}% (user=${swarmProbe.cpuUserMs}ms sys=${swarmProbe.cpuSysMs}ms) | elLag p50=${swarmProbe.eventLoopLagMs.p50}ms p99=${swarmProbe.eventLoopLagMs.p99}ms max=${swarmProbe.eventLoopLagMs.max}ms`);
+    console.log(`  Swarm mem delta: rss=+${swarmProbe.memDeltaMb.rss}MB heap=+${swarmProbe.memDeltaMb.heapUsed}MB ext=+${swarmProbe.memDeltaMb.external}MB ab=+${swarmProbe.memDeltaMb.arrayBuffers}MB`);
+    console.log(`  Swarm perfCounters:`, JSON.stringify(swarmProbe.perfCounters));
     console.log(`  StateRoot convergence across ${PEER_COUNT + 1} replicas: ${converged ? '100% IDENTICAL' : `DIVERGED (${uniqueRoots.size} roots!)`}`);
 
     // Phase 3: Fresh segmented checkpoint after swarm + cold latecomer O(1) boot & selective hydration test!
@@ -469,10 +534,12 @@ async function runSelfContainedScale() {
         },
         phase2: {
           bootMs: bootSummary,
+          bootProbe,
           leakedColdTopicFetches: leakedColdFetches,
           writerCommitMs: summarize(writerCommitMs),
           fanoutSyncMs: summarize(fanoutSyncMs),
           observerReadMs: summarize(verifyReadMs),
+          swarmProbe,
           converged,
           uniqueRoots: uniqueRoots.size,
         },
