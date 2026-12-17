@@ -25,7 +25,7 @@ servePageWorker({
     mode: 'focused',
     always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs'],
   },
-  idlePrefetch: { budget: { totalBytes: 16 * 1024 * 1024 } },
+  idlePrefetch: { budget: { totalBytes: 32 * 1024 * 1024 } },
   // "Check the proof again" needs the process-proof verifier; it is fetched (and its digest
   // checked) only when a proof is first checked, never when the Desktop opens.
   processProofs: {
@@ -59,9 +59,26 @@ servePageWorker({
             addRef(desc.module);
           }
         }
+        // Also idle-prefetch common interactive job descriptors (python3, nano, sqlite3, bc)
+        // at lowest priority so they never compete with demand reads but are warm when opened.
+        const jobs = binding.config?.jobs;
+        if (jobs && typeof jobs === 'object') {
+          for (const name of ['python3', 'nano', 'sqlite3', 'bc']) {
+            const entry = jobs[name];
+            addRef(typeof entry === 'string' ? entry : entry?.descriptor);
+          }
+        }
         const list = [...refs];
         if (list.length) app.prefetch(list, { priority: 'idle' });
         return { queued: list.length };
+      },
+      'os.prefetchProcess': ({ descriptorRef, checkpointRoot, ramRoot, priority = 'high' } = {}) => {
+        const refs = [];
+        for (const value of [descriptorRef, checkpointRoot, ramRoot]) {
+          if (typeof value === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(value)) refs.push(value);
+        }
+        if (refs.length) app.prefetch(refs, { priority: priority === 'idle' ? 'idle' : 'high' });
+        return { queued: refs.length };
       },
       'os.installWasiTool': async ({ name, bytes, description = '' }) => {
         const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -99,6 +116,7 @@ servePageWorker({
       'compute.grant': 'admin',
       'compute.enabled': 'read',
       'os.prefetchShell': 'read',
+      'os.prefetchProcess': 'read',
       'os.installWasiTool': 'admin',
     },
    };

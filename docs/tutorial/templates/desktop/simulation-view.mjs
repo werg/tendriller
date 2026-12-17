@@ -930,8 +930,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         const hasRemoteViewer = peers.length > 0 || hasSpectatorPing || (group?.viewers?.()?.length ?? 0) > 0;
         if (seat >= 0 && group && hasRemoteViewer && !document.hidden && step.tick - sent >= Math.ceil(profile.hz / 18)) {
           sent = step.tick;
-          const presenceEmpty = (group?.viewers?.()?.length ?? 0) === 0;
-          void group.signals.send('sim', link.packet(step.tick, step.sealed), presenceEmpty ? { force: true, bypassAloneGate: true } : { bypassAloneGate: true }).catch(() => {});
+          // Use bypassAloneGate (not force) so spectator streaming works before presence settles
+          // while still honoring the relay rate cap so background ticks never flood the Worker.
+          void group.signals.send('sim', link.packet(step.tick, step.sealed), { bypassAloneGate: true }).catch(() => {});
         }
         if (seat >= 0) {
           committed = Math.max(committed, current.sim.sealed);

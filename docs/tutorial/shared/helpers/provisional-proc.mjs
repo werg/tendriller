@@ -391,6 +391,10 @@ export function createProvisionalProcController({
       signalTimer = null;
       const active = staleDraft || echoOnly(localDraft) ? null : localDraft ?? committingBatch;
       if (active) {
+        // Cooked line-mode REPLs (e.g. Python, SQLite, bc) commit signed attested steps on Enter;
+        // omit ops from committing signals so passive viewers trust the signed result instead of
+        // cold-downloading/executing heavy Wasm runtimes speculatively.
+        const omitRemoteOps = rebaseLineMode && active.status === 'committing';
         sendSignalNow({
           batchId: active.batchId,
           rev: active.rev,
@@ -402,7 +406,7 @@ export function createProvisionalProcController({
           createdAtMs: active.createdAtMs,
           updatedAtMs: active.updatedAtMs,
           status: active.status,
-          ops: active.ops,
+          ops: omitRemoteOps ? [] : active.ops,
           draftOverlay: localDraftOverlay,
         });
       } else if (release || localDraftOverlay !== null) {
@@ -1183,13 +1187,15 @@ export function createProvisionalProcController({
             } else {
               remoteBatches.set(key, { ...prev, ...msg, ops: prev?.ops ?? [], receivedAt: now() });
             }
-          } else if (Array.isArray(msg.ops) && msg.ops.length > 0) {
+          } else if (Array.isArray(msg.ops) && msg.ops.length > 0 && !rebaseLineMode) {
             remoteBatches.set(key, { ...msg, conflict: false, receivedAt: now() });
           } else {
             remoteBatches.delete(key);
           }
-          lastPreviewSig = '';
-          schedulePreview();
+          if (!rebaseLineMode) {
+            lastPreviewSig = '';
+            schedulePreview();
+          }
           emitStatus();
         }
       } catch {}
@@ -1202,9 +1208,11 @@ export function createProvisionalProcController({
     void operationJournal.recover().catch(error => onError?.(error)).finally(() => {
       if (destroyed) return;
       emitStatus();
-      // Pending input, and settled input the log may still revise until it is final
+      // Pending input polls every 1.5 s for prompt recovery; already-folded operations watched until
+      // finality wake reactively via `ref.finalized()`, so only keep a sparing 15 s safety fallback.
       const journal = operationJournal.status();
-      if (journal.pending || journal.watching) recoveryTimer = setTimeout(pollRecovery, 1500);
+      if (journal.pending) recoveryTimer = setTimeout(pollRecovery, 1500);
+      else if (journal.watching) recoveryTimer = setTimeout(pollRecovery, 15_000);
     });
   }
   if (operationJournal) queueMicrotask(pollRecovery);

@@ -8,7 +8,8 @@ import {
   slimStepHistory,
   stepHasContent,
 } from '../../docs/tutorial/templates/desktop/desktop-store.mjs';
-import { createShellWarmer } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
+import { createProcessPrefetcher, createShellWarmer } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
+import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
@@ -210,27 +211,116 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   assert.deepEqual(submitted[1].updates.map(u => u.topic), ['os/desktop', 'vfs', 'mail', 'sudo', 'os/journals']);
 });
 
-test('createShellWarmer passes an AbortSignal so the run-lane Worker is pre-warmed', async () => {
+test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane on terminal mount, and aborts cleanly', async () => {
   const calls = [];
+  let aborted = false;
   const origIdle = globalThis.requestIdleCallback;
   globalThis.requestIdleCallback = fn => fn();
   try {
     const warm = createShellWarmer({
       session: { extensions: { async call(m) { calls.push(m); } } },
       os: {
-        async run(cmd, opts) {
+        run(cmd, opts) {
           calls.push({ cmd, mode: opts.mode, hasSignal: opts.signal instanceof AbortSignal });
+          return new Promise((_, reject) => {
+            opts.signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('Aborted'));
+            });
+          });
         },
       },
       savesData: () => false,
       isHidden: () => false,
     });
+    // Boot prefetchOnly queues CAS prefetch without blocking the Worker with Wasm execution.
+    warm(null, { prefetchOnly: true });
+    assert.deepEqual(calls, ['os.prefetchShell']);
+    // Terminal mount schedules run-lane warm with AbortSignal; abort() cancels it immediately.
     warm();
-    await Promise.resolve();
     assert.deepEqual(calls, ['os.prefetchShell', { cmd: ':', mode: 'ephemeral', hasSignal: true }]);
+    warm.abort();
+    assert.equal(aborted, true);
   } finally {
     globalThis.requestIdleCallback = origIdle;
   }
+});
+
+test('createProcessPrefetcher deduplicates os.prefetchProcess calls per descriptor/checkpoint', () => {
+  const calls = [];
+  const prefetch = createProcessPrefetcher({
+    extensions: { async call(m, args) { calls.push([m, args]); } },
+  }, { savesData: () => false });
+  const proc = { descriptorRef: 'cas:sha256-aaa', checkpointRoot: 'cas:sha256-bbb', ramRoot: 'cas:sha256-ccc' };
+  prefetch(proc);
+  prefetch(proc);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ['os.prefetchProcess', [{ ...proc, priority: 'high' }]]);
+});
+
+test('cooked line-mode REPL omits committing ops on broadcast and skips passive-viewer Wasm previews', async () => {
+  const sent = [];
+  const listeners = [];
+  let previewCalls = 0;
+  const signals = {
+    available: true,
+    async send(topic, payload) {
+      sent.push(payload);
+      for (const fn of listeners) fn({ payload });
+    },
+    subscribe() {
+      return {
+        async *[Symbol.asyncIterator]() {
+          while (true) {
+            const next = await new Promise(resolve => listeners.push(resolve));
+            yield next;
+          }
+        },
+      };
+    },
+  };
+  const committed = {
+    pid: 'py-1', incarnation: 1, step: 1, status: 'waiting', waitReason: 'stdin',
+    checkpointRoot: 'cp1', stateRoot: 'sr1', lastInput: null, stdout: '>>> ', tty: { cols: 80, rows: 24, echo: true, raw: false },
+  };
+  const viewer = createProvisionalProcController({
+    topic: 'proc-tree/tpl-python-repl-1',
+    pid: 'py-1',
+    mode: 'shared',
+    authorId: 'peer-viewer',
+    signals,
+    canWrite: () => true,
+    getCommittedProc: () => committed,
+    orderedInput: true,
+    rebaseLineMode: true,
+    previewProvisional: async () => { previewCalls += 1; return { proc: committed, batchResults: [] }; },
+    commitUpdates: async () => {},
+  });
+  const actor = createProvisionalProcController({
+    topic: 'proc-tree/tpl-python-repl-1',
+    pid: 'py-1',
+    mode: 'shared',
+    authorId: 'peer-actor',
+    signals,
+    canWrite: () => true,
+    getCommittedProc: () => committed,
+    orderedInput: true,
+    rebaseLineMode: true,
+    previewProvisional: async () => ({ proc: committed, batchResults: [] }),
+    commitUpdates: async () => {},
+    refreshCommitted: async () => ({ ...committed, step: 2, stdout: '>>> 2\n>>> ' }),
+  });
+
+  actor.enqueue({ opKind: 'stdin', data: '1+1\r', barrier: true });
+  await new Promise(r => setTimeout(r, 40));
+
+  const committingSignal = sent.find(s => s.format === PROVISIONAL_SIGNAL_FORMAT && s.status === 'committing');
+  assert.ok(committingSignal, 'actor broadcasts committing status');
+  assert.deepEqual(committingSignal.ops, [], 'cooked line-mode committing broadcast must omit ops so passive viewers do not download/run Wasm');
+  assert.equal(previewCalls, 0, 'passive viewer must never execute previewProvisional for remote cooked REPL input');
+
+  actor.destroy();
+  viewer.destroy();
 });
 
 test('findWarmPythonReplTemplate enforces guest fork permission and clean prompt', () => {

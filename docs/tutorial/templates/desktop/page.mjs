@@ -2,7 +2,7 @@
 import { engineSupport } from './engine-support.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
 import { createAdmissionCache, createDesktopSnapshotReader, slimProcessRecord } from './desktop-store.mjs';
-import { createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
+import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch } from '@tendriller/kit/helpers/local-sandbox';
@@ -338,6 +338,7 @@ const boot = async () => {
   let snapshotReader = null;
   let admissionCache = null;
   let shellWarmer = null;
+  let prefetchProcess = null;
   let lastWelcomeVfsKey = null;
   const derive = view => {
     snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session });
@@ -698,8 +699,8 @@ const boot = async () => {
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
 
-  function scheduleShellWarm(branch = null) {
-    shellWarmer?.(branch);
+  function scheduleShellWarm(branch = null, options = undefined) {
+    shellWarmer?.(branch, options);
   }
 
   let demoAssetsPrefetched = false;
@@ -746,6 +747,7 @@ const boot = async () => {
       trustStrip?.update();
     }
     async function runShell(cmd, options) {
+      shellWarmer?.abort?.();
       if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch });
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
@@ -1064,6 +1066,10 @@ const boot = async () => {
     }
     function openJobView(pid) {
       closeJobView();
+      if (!win.isLocal) {
+        const curProc = jobProc(pid);
+        if (curProc) prefetchProcess?.(curProc, { priority: 'high' });
+      }
       const bar = document.createElement('div');
       bar.className = 'shell-quickbar';
       const label = document.createElement('span');
@@ -2424,6 +2430,7 @@ const boot = async () => {
     });
     admissionCache = createAdmissionCache(session);
     shellWarmer = createShellWarmer({ session, os, savesData });
+    prefetchProcess = createProcessPrefetcher(session, { savesData });
     // Owner/admin inline Welcome copy editor backed by admin-only /system/welcome-copy.json (vfs:admin_only).
     if ($('welcome')) {
       void loadInlineCopy().then(({ mountInlineCopy, vfsCopyStorage }) => {
@@ -2501,8 +2508,17 @@ const boot = async () => {
         await wmCommand('openWindow',args);
         // A shared kernel spawn writes to the room. Only the device that
         // opened this notebook should request it, never a joining reader.
-        if (args.appName === 'notebook' && canWrite() && !savesData() && snapshot.wm?.apps?.['python-kernel']?.descriptorRef) {
-          void notebookKernel?.warmTemplate?.('shared').catch(() => {});
+        if (args.appName === 'notebook' && !savesData()) {
+          const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+          if (kernelDesc) prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
+          for (const [treeTopic, tree] of Object.entries(snapshot.trees ?? {})) {
+            if (!treeTopic.startsWith('proc-tree/tpl-python-kernel-')) continue;
+            const tpl = Object.values(tree ?? {})[0];
+            if (tpl) prefetchProcess?.(tpl, { priority: 'high' });
+          }
+          if (canWrite() && kernelDesc) {
+            void notebookKernel?.warmTemplate?.('shared').catch(() => {});
+          }
         }
       },
     });
@@ -2639,7 +2655,9 @@ const boot = async () => {
         // The template's demoMode starts the primary scene for whoever arrives at an empty desktop
         // and opportunistically warms the WASI shell & demo scene assets while idle.
         if (configuration.params?.demoMode) {
-          scheduleShellWarm();
+          // Only queue non-blocking CAS idle prefetch at boot (never run Wasm on the Worker
+          // until a terminal mounts so opening Notebook/Life/Files has 0 Worker contention).
+          scheduleShellWarm(null, { prefetchOnly: true });
           scheduleDemoAssetPrefetch();
           if (!autoDemoStarted && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
             autoDemoStarted = true;
