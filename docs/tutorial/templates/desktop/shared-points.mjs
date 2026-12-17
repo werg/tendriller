@@ -1,6 +1,5 @@
 import { encode, decodePoint } from './app-saves.mjs';
-const chunk = 28 * 1024;
-const path = (id, i) => '/shared/.gui-' + id + '-' + i;
+
 export function record(w) {
   return {
     id: w.id,
@@ -26,8 +25,15 @@ function contentVisibility(session, explicit = null) {
   return globalThis.__TENDRIL__?.privateLog === true ? 'private' : 'public';
 }
 
-/** Store immutable checkpoint/tape bytes in Chronolog CAS (`session.content`) instead of chunked VFS log facts. */
+/**
+ * Store immutable checkpoint/tape bytes in Chronolog CAS (`session.content`).
+ * Uses `publish: 'background'` so local UI & `submit` proceed in ~3 ms while the CAS upload
+ * overlaps with signing/pushing (deduplicated automatically by `LogSession.publishContent`).
+ */
 export async function putContentBlob(session, blobOrBytes, visibility = null) {
+  if (typeof session?.content?.put !== 'function') {
+    throw Error('Shared checkpoints require Chronolog content storage (session.content.put).');
+  }
   const bytes = blobOrBytes instanceof Uint8Array
     ? blobOrBytes
     : new Uint8Array(await blobOrBytes.arrayBuffer());
@@ -36,56 +42,36 @@ export async function putContentBlob(session, blobOrBytes, visibility = null) {
     visibility: resolvedVisibility,
     deduplicate: true,
     mediaType: 'application/octet-stream',
+    publish: 'background',
   });
   return JSON.parse(JSON.stringify(ref));
 }
 
-/** Read legacy VFS chunked files (`/shared/.gui-<file>-<i>`) for older checkpoints recorded before CAS storage. */
-async function readVfsChunks(os, file, size) {
-  const blocks = [];
-  // Checkpoints are immutable. Read small groups concurrently while
-  // keeping their original order and bounding work after an error.
-  const read = async i => {
-    const bytes = await os.file(path(file, i)).readBytes();
-    if (!bytes || bytes.length !== Math.min(chunk, size - i * chunk))
-      throw Error('Shared checkpoint is incomplete.');
-    return bytes;
-  };
-  const count = Math.ceil(size / chunk);
-  for (let i = 0; i < count; i += 4) {
-    blocks.push(...await Promise.all(Array.from({length:Math.min(4,count-i)}, (_,j) => read(i+j))));
-  }
-  return new Blob(blocks);
-}
-
 /**
- * Read a shared checkpoint or tape blob as one `Blob`.
- * Prefers Chronolog CAS (`point.content` via `session.content.get`) and falls back to legacy
- * chunked VFS files (`/shared/.gui-<file>-<i>`) for checkpoints written before CAS storage.
- * Accepts either `(os, pointObj, sizeOrSession, session)` or `(os, file, size, session)`.
+ * Read a CAS-backed shared checkpoint or tape blob as one `Blob`.
+ * Accepts either `(os, pointObj, sizeOrSession, session)` or `(pointObj, session)`.
  */
-export async function readChunks(os, fileOrPoint, size, session = null) {
-  let file = fileOrPoint;
+export async function readChunks(osOrPoint, fileOrPoint, size, session = null) {
+  let point = fileOrPoint;
   let expectedSize = size;
-  let content = undefined;
   let effectiveSession = session;
-  if (fileOrPoint && typeof fileOrPoint === 'object') {
-    file = fileOrPoint.file;
-    content = fileOrPoint.content;
-    if (typeof size === 'number') expectedSize = size;
-    else {
-      expectedSize = fileOrPoint.size;
-      effectiveSession = size ?? session;
-    }
+  if (!point || typeof point !== 'object') {
+    point = osOrPoint;
+    expectedSize = point?.size;
+    effectiveSession = fileOrPoint ?? session;
+  } else if (typeof size !== 'number') {
+    expectedSize = point.size;
+    effectiveSession = size ?? session;
   }
-  if (content !== undefined && typeof effectiveSession?.content?.get === 'function') {
-    const bytes = await effectiveSession.content.get(content, { cache: true });
-    if (!bytes || bytes.byteLength !== expectedSize) {
-      throw Error('Shared checkpoint is incomplete.');
-    }
-    return new Blob([bytes]);
+  const content = point?.content;
+  if (content === undefined || typeof effectiveSession?.content?.get !== 'function') {
+    throw Error('Shared checkpoint is missing CAS content reference.');
   }
-  return readVfsChunks(os, file, expectedSize);
+  const bytes = await effectiveSession.content.get(content, { cache: true });
+  if (!bytes || (typeof expectedSize === 'number' && bytes.byteLength !== expectedSize)) {
+    throw Error('Shared checkpoint is incomplete.');
+  }
+  return new Blob([bytes]);
 }
 
 export async function readPoint(os, build, branch, point, session = null) {
@@ -94,63 +80,25 @@ export async function readPoint(os, build, branch, point, session = null) {
 }
 
 /**
- * Persist `blob` and submit `wm` (a `{ command, arguments }` input).
- * When `session.content.put` is available (every real Chronolog session), `blob` is stored once in
- * content-addressed storage (`session.content`) and attached as `wm.arguments.point.content`,
- * keeping binary snapshots completely out of the SQL/DO log. Falls back to chunked VFS staging
- * only for synthetic sessions without a content store.
- * Resolves to the materialized operation.
+ * Persist `blob` in Chronolog CAS and submit the `wm` command carrying its `content` reference.
+ * Resolves to the submitted operation annotated with `{ contentRef }`.
  */
-export async function writeChunked({ os, session, operationId, file, blob, wm, closed = () => false, preview = null, visibility = null }) {
-  const submit = batch => session.submit({operationId, attest:true, updates:batch, ...(preview && { preview: { ...preview, topic: 'wm' } })});
-  if (typeof session?.content?.put === 'function') {
-    const ref = await putContentBlob(session, blob, visibility);
-    if (closed()) throw Error('Window closed.');
-    const wmWithRef = wm?.arguments?.point && typeof wm.arguments.point === 'object'
-      ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref } } }
-      : wm;
-    const op = await submit([{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }]);
-    if (session.content.unpublished > 0 && typeof session.sync === 'function') {
-      void session.sync().catch(() => {});
-    }
-    return Object.assign(op, { contentRef: ref });
-  }
-  const updates = [];
-  const entries = [];
-  for (let i = 0; i * chunk < blob.size; i++)
-    entries.push({
-      path: path(file, i), expectedVersion:0,
-      bytes: new Uint8Array(await blob.slice(i * chunk, (i + 1) * chunk).arrayBuffer()),
-    });
-  if (entries.length > 1) await os.writeFiles(entries);
-  else
-    updates.push({
-      topic: 'vfs',
-      command: 'writeFile',
-      input: {
-        command: 'writeFile',
-        arguments: {
-          path: path(file, 0), expectedVersion:0, onConflict:'reject',
-          base64: btoa(String.fromCharCode(...entries[0].bytes)),
-        },
-      },
-    });
+export async function writeChunked({ session, operationId, blob, wm, closed = () => false, preview = null, visibility = null }) {
+  const ref = await putContentBlob(session, blob, visibility);
   if (closed()) throw Error('Window closed.');
-  updates.push({ topic: 'wm', command: wm.command, input: wm });
-  // A pre-admission domain mismatch means this batch was never signed.
-  // Stage immutable content first on split machines, then publish the same
-  // conditional pointer. Never retry a lost or ambiguous submission.
-  // A picture of the window rides on the `wm` write, signed in its batch, never as state
-  // (previews.mjs); only a public page asks for one (`sharedGui`'s `pictures`).
-  let op;
-  try { op = await submit(updates); }
-  catch (error) {
-    if (updates.length !== 2 || !/^CROSS_DOMAIN_WRITE:vfs,wm$/.test(error.message)) throw error;
-    await os.writeFiles(entries);
-    if (closed()) throw Error('Window closed.');
-    op = await submit(updates.slice(1));
+  const wmWithRef = wm?.arguments?.point && typeof wm.arguments.point === 'object'
+    ? { ...wm, arguments: { ...wm.arguments, point: { ...wm.arguments.point, content: ref } } }
+    : wm;
+  const op = await session.submit({
+    operationId,
+    attest: true,
+    updates: [{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }],
+    ...(preview && { preview: { ...preview, topic: 'wm' } }),
+  });
+  if (session.content.unpublished > 0 && typeof session.sync === 'function') {
+    void session.sync().catch(() => {});
   }
-  return op;
+  return Object.assign(op, { contentRef: ref });
 }
 export async function writePoint({
   os,

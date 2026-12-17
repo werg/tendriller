@@ -464,10 +464,15 @@ async function readWindowScreenText(peer, winId) {
   return peer.page.evaluate(id => {
     const el = document.querySelector(`.wm-window[data-win-id="${id}"]`);
     if (!el) return '';
-    // Normalize non-breaking spaces that xterm renders in spans.
-    return [...el.querySelectorAll('.cterm-screen, .xterm-rows')]
+    const panes = [...el.querySelectorAll('.cterm-screen, .xterm-rows')].filter(n => {
+      const box = n.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    });
+    const sourceNodes = panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')];
+    return sourceNodes
       .map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' '))
-      .join('\n');
+      .join('\n')
+      .trimEnd();
   }, winId);
 }
 
@@ -484,13 +489,13 @@ async function waitForWindowText(peer, winId, pattern, { timeout = 30_000, fromO
       return box.width > 0 && box.height > 0;
     });
     const sourceNodes = panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')];
-    const full = sourceNodes.map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' ')).join('\n');
-    const slice = offset > 0 && offset < full.length ? full.slice(offset) : full;
+    const full = sourceNodes.map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' ')).join('\n').trimEnd();
+    const slice = offset > 0 && offset <= full.length ? full.slice(offset) : full;
     const match = re.exec(slice);
     if (!match) return false;
     if (!needPrompt) return true;
-    const afterMatch = slice.slice(match.index + match[0].length);
-    return /(?:shared|local):\/[^\n]*\$\s*$/u.test(afterMatch) || /\$\s*$/u.test(afterMatch.trimEnd());
+    const afterMatch = slice.slice(match.index + match[0].length).trimEnd();
+    return /(?:shared|local):\/[^\n]*\$$/u.test(afterMatch) || /\$$/u.test(afterMatch);
   }, { id: winId, source: pattern.source, flags: pattern.flags, offset: fromOffset, needPrompt: requirePromptAfter }, { timeout });
 }
 

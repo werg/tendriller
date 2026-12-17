@@ -40,8 +40,10 @@ export interface BootHints {
    */
   builtins: Partial<Record<LazyBuiltin, string>>;
   /**
-   * The Worker's first module wave. The runtime starts the entry directly. The remaining
-   * imports use `rel=prefetch` to warm the HTTP cache without parsing them in the document.
+   * The Worker's first module wave. Retained in hints metadata for diagnostics; when `worker` is
+   * prestarted by `prestart.ts`, `bootLinks()` does NOT emit `rel=prefetch` for these chunks
+   * because Chromium's `no-cors` prefetch cache is not shared with CORS Worker module fetches
+   * (emitting `rel=prefetch` double-downloads the entire multi-megabyte Worker bundle on boot).
    */
   workerModules: string[];
 }
@@ -124,7 +126,6 @@ export function bootLinks(
     ...(hints.configuration ? [`${url(hints.configuration)}; rel=preload; as=fetch; crossorigin`] : []),
     ...hints.modules.map(path => `${url(path)}; ${moduleHint}`),
     ...startupWasm(hints).map(path => `${url(path)}; rel=preload; as=fetch; crossorigin`),
-    ...hints.workerModules.filter(path => path !== hints.worker && !hints.modules.includes(path)).map(path => `${url(path)}; rel=prefetch`),
   ];
 }
 
