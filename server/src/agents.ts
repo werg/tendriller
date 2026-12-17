@@ -1,4 +1,4 @@
-import { agentRequest } from './agent-requests';
+import { downgradePrincipalDelegation, handleAgentActions, type AgentDelegation } from './agent-actions';
 import { enforcePreDoQuota } from './do-quotas';
 import { cancelAnonymousCreation, releaseAnonymousCreation, reserveAnonymousCreation } from './creation-gate';
 /** Account-level maintenance agents: self-chosen @handle + bio, credentials, page grants, and service-origin agent API. */
@@ -29,15 +29,16 @@ const UNCLAIMED_AGENT_RETENTION = 7 * DAY;
 
 export interface AgentRow {
   id: string; account_id: string | null; owner_email: string | null; handle: string; bio: string; public_key: string;
-  wrap_key: string; created_at: number; claimed_at: number | null;
+  wrap_key: string; delegation: AgentDelegation; created_at: number; claimed_at: number | null;
 }
 export interface GrantedAgent extends AgentRow { scopes: AgentScope[] | null }
 
-const AGENT_COLUMNS = 'a.id,a.account_id,a.owner_email,a.handle,a.bio,a.public_key,a.wrap_key,a.created_at,a.claimed_at';
+const AGENT_COLUMNS = 'a.id,a.account_id,a.owner_email,a.handle,a.bio,a.public_key,a.wrap_key,a.delegation,a.created_at,a.claimed_at';
 
 export function agentView(row: AgentRow) {
   return {
-    id: row.id, handle: row.handle, bio: row.bio, public_key: row.public_key, wrap_key: row.wrap_key, claimed: row.account_id !== null,
+    id: row.id, handle: row.handle, bio: row.bio, public_key: row.public_key, wrap_key: row.wrap_key,
+    delegation: row.delegation ?? 'scoped', claimed: row.account_id !== null,
     ...(row.account_id === null ? { owner_email: row.owner_email } : {}), created_at: row.created_at, claimed_at: row.claimed_at,
   };
 }
@@ -132,9 +133,21 @@ export async function routeAgentApi(req: Request, env: Env, url: URL): Promise<R
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed', 'Use POST');
     return joinAgent(req, env);
   }
-  if (path === '/api/agent/requests' || path.startsWith('/api/agent/requests/')) {
+  if (path === '/api/agent/actions' || path.startsWith('/api/agent/actions/')) {
     const agent = await authenticateAgentRequest(env, req);
-    return agentRequest(env, req, url, agent);
+    return handleAgentActions(env, req, url, agent);
+  }
+  if (path === '/api/agent/delegation') {
+    const agent = await authenticateAgentRequest(env, req);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return json({ agent_id: agent.id, delegation: agent.delegation });
+    }
+    if (req.method === 'PATCH') {
+      const input = await body(req, 1024);
+      const next = await downgradePrincipalDelegation(env, 'agent', agent.id, agent.delegation, input.delegation as AgentDelegation);
+      return json({ agent_id: agent.id, delegation: next });
+    }
+    throw new HttpError(405, 'method_not_allowed');
   }
   if (path === '/api/agent') {
     const agent = await authenticateAgentRequest(env, req);
@@ -259,7 +272,7 @@ async function createUnclaimedAgent(req: Request, env: Env): Promise<Response> {
   const owner = validOwner(input.owner), handle = validAgentHandle(input.handle), bio = validAgentBio(input.bio), publicKey = validPublicKey(input.publicKey), wrapKey = validWrapKey(input.wrapKey);
   await pruneUnclaimed(env);
   const token = newAgentToken(), now = Date.now();
-  const row: AgentRow = { id: newAgentId(), account_id: null, owner_email: owner, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: null };
+  const row: AgentRow = { id: newAgentId(), account_id: null, owner_email: owner, handle, bio, public_key: publicKey, wrap_key: wrapKey, delegation: 'scoped', created_at: now, claimed_at: null };
   const inserted = await env.ACCOUNTS.prepare(`INSERT INTO agents(id,account_id,owner_email,handle,bio,token_hash,public_key,wrap_key,created_at)
     SELECT ?,NULL,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM agents WHERE account_id IS NULL AND owner_email=? AND revoked_at IS NULL) < ? RETURNING id`)
     .bind(row.id, owner, handle, bio, await sha256Hex(token), publicKey, wrapKey, now, owner, UNCLAIMED_AGENT_CAPACITY).first();
@@ -426,7 +439,7 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
       localAlternative: 'One workspace agent can maintain many pages—reuse an existing agent or revoke an unused one from your dashboard.',
     });
   }
-  const row: AgentRow = { id, account_id: account, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: now };
+  const row: AgentRow = { id, account_id: account, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, delegation: 'scoped', created_at: now, claimed_at: now };
   let page: GrantedPageInfo | { id: string; granted: false; code: string; message: string } | undefined;
   if (joinRow.page_id) {
     try {
@@ -762,9 +775,9 @@ async function claimAgentPages(env: Env, agentId: string, ownerEmail: string, si
   }
 }
 
-export interface AccountAgent { id: string; handle: string; bio: string; public_key: string; wrap_key: string; created_at: number; claimed_at: number | null; grants: number }
+export interface AccountAgent { id: string; handle: string; bio: string; public_key: string; wrap_key: string; delegation: AgentDelegation; created_at: number; claimed_at: number | null; grants: number }
 export async function listAccountAgents(env: Env, accountId: string): Promise<AccountAgent[]> {
-  return (await env.ACCOUNTS.prepare(`SELECT a.id,a.handle,a.bio,a.public_key,a.wrap_key,a.created_at,a.claimed_at,
+  return (await env.ACCOUNTS.prepare(`SELECT a.id,a.handle,a.bio,a.public_key,a.wrap_key,a.delegation,a.created_at,a.claimed_at,
     (SELECT COUNT(*) FROM agent_grants g WHERE g.agent_id=a.id) AS grants FROM agents a
     WHERE a.account_id=? AND a.revoked_at IS NULL ORDER BY a.created_at, a.id`).bind(accountId).all<AccountAgent>()).results;
 }
@@ -884,7 +897,7 @@ export async function registerAccountAgent(env: Env, accountId: string, rawHandl
   }
   const ent = await getAccountEntitlements(env, accountId, now);
   const effectiveCap = ent.quotas.agents ?? 1_000_000;
-  const row: AgentRow = { id: newAgentId(), account_id: accountId, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, created_at: now, claimed_at: now };
+  const row: AgentRow = { id: newAgentId(), account_id: accountId, owner_email: null, handle, bio, public_key: publicKey, wrap_key: wrapKey, delegation: 'scoped', created_at: now, claimed_at: now };
   let inserted: unknown;
   try {
     inserted = await env.ACCOUNTS.prepare(`INSERT INTO agents(id,account_id,owner_email,handle,bio,token_hash,public_key,wrap_key,created_at,claimed_at)

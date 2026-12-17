@@ -1,4 +1,5 @@
 import { recentAccountPages, starterAgentPrompt } from './accounts/home-start';
+import { listPendingActions, setPrincipalDelegation, validDelegation, type AgentDelegation } from './agent-actions';
 import { listAttention } from './attention';
 import { ownedPageSummaries } from './page-summary-cache';
 /**
@@ -60,11 +61,13 @@ export async function handleHomeAccountRequest(
 
   const isOwnerBrowser = principal.kind === 'page' && principal.role === 'owner' && principal.accountId === ownerAccount;
   let isGrantedAgent = false;
+  let isTrustedAgent = false;
   if (!isOwnerBrowser && principal.kind === 'agent') {
     const ownedAgent = await t.env.ACCOUNTS.prepare(
-      'SELECT 1 AS ok FROM agents WHERE id = ? AND account_id = ? AND revoked_at IS NULL',
-    ).bind(principal.agentId, ownerAccount).first<{ ok: number }>().catch(() => null);
+      'SELECT delegation FROM agents WHERE id = ? AND account_id = ? AND revoked_at IS NULL',
+    ).bind(principal.agentId, ownerAccount).first<{ delegation: AgentDelegation }>().catch(() => null);
     isGrantedAgent = Boolean(ownedAgent);
+    isTrustedAgent = ownedAgent?.delegation === 'trusted';
   }
   if (!isOwnerBrowser && !isGrantedAgent) {
     throw new HttpError(403, 'owner_required', 'Sign in as the owner (or a granted Home agent) of your Personal Home Tendril.');
@@ -95,6 +98,9 @@ export async function handleHomeAccountRequest(
 
   const requireOwnerBrowser = (message = 'This action requires a signed-in owner browser session.') => {
     if (!isOwnerBrowser) throw new HttpError(403, 'owner_browser_required', message);
+  };
+  const requireOwnerOrTrusted = (message = 'This action requires a signed-in owner browser session or a trusted agent.') => {
+    if (!isOwnerBrowser && !isTrustedAgent) throw new HttpError(403, 'owner_browser_required', message);
   };
   const actor = isOwnerBrowser ? `owner:${accountId}` : `agent:${(principal as Extract<Principal, { kind: 'agent' }>).agentId}`;
   const origin = publicBase(t.env);
@@ -279,6 +285,7 @@ export async function handleHomeAccountRequest(
       broadcasts: (broadcastFeed.broadcasts ?? []).map(b => b.payload),
       notices: noticesRes.results ?? [],
       attention,
+      pendingActions: await listPendingActions(t.env, accountId).catch(() => []),
       homes,
       teams,
       verifiedOrgs,
@@ -364,9 +371,9 @@ export async function handleHomeAccountRequest(
         ORDER BY c.page_id LIMIT 50`).bind(accountId, now)
         .all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string }>().catch(() => ({ results: [] })),
       t.env.ACCOUNTS.prepare(
-        'SELECT id, client_id, resource, scope, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
+        'SELECT id, client_id, resource, scope, delegation, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
       ).bind(accountId)
-        .all<{ id: string; client_id: string; resource: string; scope: string; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
+        .all<{ id: string; client_id: string; resource: string; scope: string; delegation: AgentDelegation; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
       mcpListExternalConnections(t.env, accountId).catch(() => ({ connections: [], providers: [] })),
     ]);
     return json({
@@ -377,14 +384,26 @@ export async function handleHomeAccountRequest(
         clientId: g.client_id,
         resource: g.resource,
         scope: g.scope,
+        delegation: g.delegation ?? 'scoped',
         expiresAt: g.expires_at,
         active: g.revoked_at === null && g.expires_at > now,
       })),
     }, 200, HEADERS);
   }
+  const oauthDelegationMatch = /^account\/oauth-clients\/([^/]+)\/delegation$/.exec(sub);
+  if (oauthDelegationMatch && m === 'POST') {
+    requireOwnerBrowser('Changing OAuth client delegation requires your browser session.');
+    const body = await readJson(req, 1024);
+    const delegation = validDelegation(body.delegation);
+    const id = decodeURIComponent(oauthDelegationMatch[1]);
+    if (!(await setPrincipalDelegation(t.env, accountId, 'mcp', id, delegation))) {
+      throw new HttpError(404, 'not_found', 'No such OAuth authorization');
+    }
+    return json({ id, delegation }, 200, HEADERS);
+  }
   const revokeOAuthMatch = /^account\/oauth-clients\/([^/]+)\/revoke$/.exec(sub);
   if (revokeOAuthMatch && m === 'POST') {
-    requireOwnerBrowser('Revoking OAuth clients requires your browser session.');
+    requireOwnerOrTrusted('Revoking OAuth clients requires your browser session or a trusted agent.');
     await t.env.ACCOUNTS.prepare(
       'UPDATE integration_oauth_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND account_id = ?',
     ).bind(Date.now(), decodeURIComponent(revokeOAuthMatch[1]), accountId).run();
@@ -392,7 +411,7 @@ export async function handleHomeAccountRequest(
   }
   const revokeExternalMatch = /^account\/connections\/external\/(oc_[a-z2-7]{26})\/revoke$/.exec(sub);
   if (revokeExternalMatch && m === 'POST') {
-    requireOwnerBrowser('Revoking external connections requires your browser session.');
+    requireOwnerOrTrusted('Revoking external connections requires your browser session or a trusted agent.');
     await revokeOutboundConnection(t.env, accountId, revokeExternalMatch[1]);
     return json({ revoked: true, id: revokeExternalMatch[1] }, 200, HEADERS);
   }
@@ -402,7 +421,7 @@ export async function handleHomeAccountRequest(
     const body = await readJson(req, 16 * 1024);
     const action = typeof body.action === 'string' ? body.action : '';
     if (['archive', 'delete', 'delete_host_data'].includes(action) && Array.isArray(body.ids) && body.ids.includes(t.tid)) {
-      requireOwnerBrowser('Archiving or deleting your Personal Home Tendril requires your browser session.');
+      requireOwnerOrTrusted('Archiving or deleting your Personal Home Tendril requires your browser session or a trusted agent.');
     }
     const results = await bulkLifecycle(t.env, accountId, action, body.ids, actor,
       id => removeOwnedPage(t.env, accountId, id));
@@ -412,7 +431,7 @@ export async function handleHomeAccountRequest(
   // The account's name (docs/MEMBERSHIP.md "Names"): what its devices carry into pages it joins
   if (sub === 'account/name') {
     if (m === 'POST') {
-      requireOwnerBrowser('Only you change your name, from a signed-in browser.');
+      requireOwnerOrTrusted('Changing your account name requires a signed-in browser or a trusted agent.');
       const body = await readJson(req, 4096);
       if (!validName(body.name)) throw new HttpError(400, 'PAGE_NAME_INVALID', `A name is 1 to ${MAX_NAME} characters, not only spaces.`);
       await setAccountName(t.env, accountId, body.name);
@@ -438,13 +457,24 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/agents/join' && m === 'POST') {
-    requireOwnerBrowser('Creating an agent join code requires your browser session.');
+    requireOwnerOrTrusted('Creating an agent join code requires your browser session or a trusted agent.');
     return json(await createJoinCode(t.env, accountId), 201, HEADERS);
+  }
+
+  const agentDelegationMatch = /^account\/agents\/(ag_[a-z2-7]{26})\/delegation$/.exec(sub);
+  if (agentDelegationMatch && m === 'POST') {
+    requireOwnerBrowser('Changing an agent’s delegation level requires your browser session.');
+    const body = await readJson(req, 1024);
+    const delegation = validDelegation(body.delegation);
+    if (!(await setPrincipalDelegation(t.env, accountId, 'agent', agentDelegationMatch[1], delegation))) {
+      throw new HttpError(404, 'not_found', 'No such agent');
+    }
+    return json({ agent_id: agentDelegationMatch[1], delegation }, 200, HEADERS);
   }
 
   const revokeMatch = /^account\/agents\/(ag_[a-z2-7]{26})\/revoke$/.exec(sub);
   if (revokeMatch && m === 'POST') {
-    requireOwnerBrowser('Revoking an agent requires your browser session.');
+    requireOwnerOrTrusted('Revoking an agent requires your browser session or a trusted agent.');
     if (!await revokeAgent(t.env, revokeMatch[1], accountId)) throw new HttpError(404, 'not_found', 'No such agent');
     return json({ revoked: true, agent_id: revokeMatch[1] }, 200, HEADERS);
   }
@@ -464,7 +494,7 @@ export async function handleHomeAccountRequest(
 
   const grantMatch = /^account\/t\/([a-z2-7]{12})\/agents$/.exec(sub);
   if (grantMatch && m === 'POST') {
-    requireOwnerBrowser('Changing agent page grants requires your browser session.');
+    requireOwnerOrTrusted('Changing agent page grants requires your browser session or a trusted agent.');
     const body = await readJson(req, 4096);
     if (typeof body.agent !== 'string' || typeof body.granted !== 'boolean') {
       throw new HttpError(400, 'bad_request', 'Expected { agent, granted }');
@@ -513,7 +543,7 @@ export async function handleHomeAccountRequest(
 
   const inviteMatch = /^account\/t\/([a-z2-7]{12})\/invite$/.exec(sub);
   if (inviteMatch && m === 'POST') {
-    requireOwnerBrowser('Only the signed-in account owner can create share invitations.');
+    requireOwnerOrTrusted('Creating share invitations requires your browser session or a trusted agent.');
     const pageId = inviteMatch[1]!;
     const owned = await t.env.ACCOUNTS.prepare('SELECT 1 AS ok FROM tendrils WHERE id = ? AND owner_account = ?')
       .bind(pageId, accountId).first();
@@ -534,7 +564,7 @@ export async function handleHomeAccountRequest(
   const delMatch = /^account\/t\/([a-z2-7]{12})\/delete$/.exec(sub);
   if (delMatch && m === 'POST') {
     if (delMatch[1] === t.tid) {
-      requireOwnerBrowser('Deleting your Personal Home Tendril requires your browser session.');
+      requireOwnerOrTrusted('Deleting your Personal Home Tendril requires your browser session or a trusted agent.');
     }
     await removeOwnedPage(t.env, accountId, delMatch[1]);
     return json({ deleted: true, id: delMatch[1] }, 200, HEADERS);
@@ -542,14 +572,14 @@ export async function handleHomeAccountRequest(
 
   if (sub === 'account/teams' || sub.startsWith('account/teams/')) {
     if (m !== 'GET' && m !== 'HEAD') {
-      requireOwnerBrowser('Managing teams requires your signed-in browser session.');
+      requireOwnerOrTrusted('Managing teams requires your signed-in browser session or a trusted agent.');
     }
     return dispatchTeamsAction(t.env, req, sub.slice('account/'.length), accountId);
   }
 
   const transferMatch = /^account\/t\/([a-z2-7]{12})\/transfer-team$/.exec(sub);
   if (transferMatch && m === 'POST') {
-    requireOwnerBrowser('Transferring a page to a team requires your browser session.');
+    requireOwnerOrTrusted('Transferring a page to a team requires your browser session or a trusted agent.');
     const body = await readJson(req, 4096);
     if (!isPlainObject(body) || typeof body.teamSlug !== 'string' || !body.teamSlug.trim()) {
       throw new HttpError(400, 'team_slug_required', 'Provide a target teamSlug.');
@@ -562,7 +592,7 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/home' && m === 'POST') {
-    requireOwnerBrowser('Changing Home Tendril pointers requires your browser session.');
+    requireOwnerOrTrusted('Changing Home Tendril pointers requires your browser session or a trusted agent.');
     const body = await readJson(req, 4096);
     const action = typeof body.action === 'string' ? body.action : 'set';
     const pageId = typeof body.page_id === 'string' ? body.page_id.trim() : typeof body.pageId === 'string' ? body.pageId.trim() : '';
@@ -574,7 +604,7 @@ export async function handleHomeAccountRequest(
   }
 
   if (sub === 'account/home/provision' && m === 'POST') {
-    requireOwnerBrowser('Provisioning a Home Tendril requires your browser session.');
+    requireOwnerOrTrusted('Provisioning a Home Tendril requires your browser session or a trusted agent.');
     const body = await readJson(req, 4096).catch(() => ({}));
     const name = isPlainObject(body) && typeof body.name === 'string' ? body.name.trim() : undefined;
     const org = isPlainObject(body) && typeof body.org === 'string' && body.org.trim() ? body.org.trim() : null;

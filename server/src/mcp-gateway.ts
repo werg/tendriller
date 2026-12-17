@@ -7,6 +7,7 @@ import { channelNotices } from "./channel-notices";
  * or WebSocket adapter proxy.
  */
 import { archivePage, lifecycleUsage, listAccountPages, parseListQuery, restorePage, setPinned } from './page-lifecycle';
+import { actionCatalog, delegationManagePath, submitAgentAction, type AgentDelegation } from './agent-actions';
 import { registerAccountAgent } from './agents';
 import { getAccountEntitlements } from './billing/entitlements';
 import { listActiveBroadcasts } from './broadcasts';
@@ -109,6 +110,19 @@ const tools = [
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
   tool('pin_page', 'Pin or unpin a page. Pinned pages are never archived or deleted automatically.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' }, pinned: { type: 'boolean' } }, ['page', 'pinned'], false),
+  tool(
+    'account_action',
+    'Execute or propose any delegatable host action (page delete/purge/fork/subdomain/trust-version/display-links/guests/agent-grants, account settings/name/home/domains/agent-revoke/oauth-revoke, or team CRUD/members/invites/routes/transfer/releases). Executes immediately when this MCP grant has delegation="trusted"; otherwise returns a single-click owner reviewUrl. Call with no action to list available actions and current delegation level.',
+    'tendrils:create',
+    {
+      action: { type: 'string', maxLength: 64, description: 'Action name (e.g. page.delete, team.create, account.settings). Omit to list all actions.' },
+      params: { type: 'object', description: 'Action parameters.' },
+      check: { type: 'boolean', description: 'Dry-run to check whether this action runs approval-free or requires owner review.' },
+      request_id: { type: 'string', pattern: '^[a-f0-9-]{36}$', description: 'Poll an existing pending owner-review request by ID.' },
+    },
+    [],
+    false,
+  ),
   {
     ...tool(
       'open_tendriller_inbox',
@@ -1003,6 +1017,35 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           : selected.name === 'restore_page' ? await restorePage(env, principal.account, page, by)
             : await setPinned(env, principal.account, page, args.pinned === true);
         return complete(toolResult(result));
+      }
+      if (selected.name === 'account_action') {
+        const grantRow = await env.ACCOUNTS.prepare('SELECT delegation FROM integration_oauth_grants WHERE id = ? AND account_id = ?')
+          .bind(principal.grant, principal.account)
+          .first<{ delegation: AgentDelegation }>();
+        const delegation: AgentDelegation = grantRow?.delegation ?? 'scoped';
+        const requestId = typeof args.request_id === 'string' ? args.request_id : undefined;
+        if (!requestId && args.action === undefined) {
+          return complete(toolResult({
+            delegation,
+            mode: delegation === 'trusted' ? 'allow' : 'review',
+            managementUrl: config.issuer + delegationManagePath,
+            actions: actionCatalog(),
+          }));
+        }
+        const res = await submitAgentAction(
+          env,
+          {
+            kind: 'mcp',
+            id: principal.grant,
+            principal: `mcp:${principal.grant}`,
+            accountId: principal.account,
+            label: principal.client,
+            delegation,
+          },
+          requestId ? null : { action: args.action, params: isPlainObject(args.params) ? args.params : {} },
+          { check: args.check === true, requestId },
+        );
+        return complete(toolResult(res.body));
       }
       if (selected.name === 'open_tendriller_inbox') {
         const { applications } = await listConnected(env, principal.account, principal.grant, null);

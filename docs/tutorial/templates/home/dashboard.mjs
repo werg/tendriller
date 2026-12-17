@@ -1740,8 +1740,34 @@ function renderAccountTab() {
     },
   }, icon('plus'), el('span', 'Add agent'));
 
+  const delegationSelect = (current, onChange) => {
+    const sel = el('select.ds-input', {
+      style: 'width:auto;padding:.2rem .45rem;font-size:.82rem',
+      'aria-label': 'Delegation mode',
+      onchange: async () => {
+        sel.disabled = true;
+        try { await onChange(sel.value); }
+        catch (err) {
+          sel.value = current || 'scoped';
+          toast(err?.message || 'Could not update delegation', { tone: 'danger' });
+        } finally { sel.disabled = false; }
+      },
+    },
+      el('option', { value: 'scoped' }, 'Scoped'),
+      el('option', { value: 'review' }, 'Ask me (review)'),
+      el('option', { value: 'trusted' }, 'Trusted (approval-free)'),
+    );
+    sel.value = current || 'scoped';
+    return sel;
+  };
+
   const agentList = (accountOverview.agents ?? []).length
     ? el('div', { style: 'display:grid;gap:.55rem' }, (accountOverview.agents ?? []).map(ag => {
+      const delSel = delegationSelect(ag.delegation || 'scoped', async value => {
+        await accountPost(`./_tendril/account/agents/${ag.id}/delegation`, { delegation: value });
+        toast(`@${ag.handle} delegation set to ${value}`);
+        await refreshAccountOverview();
+      });
       const revBtn = el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
@@ -1757,10 +1783,22 @@ function renderAccountTab() {
           el('strong', `@${ag.handle}`),
           el('div.ds-muted', { style: 'font-size:.82rem' }, `${ag.bio ? `${ag.bio} · ` : ''}${ag.grants} ${ag.grants === 1 ? 'page' : 'pages'}${added}`),
         ),
+        delSel,
         revBtn,
       );
     }))
     : el('p.ds-muted', { style: 'margin:0' }, 'No agents connected yet.');
+
+  const pendingActions = accountOverview.pendingActions ?? [];
+  const pendingList = pendingActions.length
+    ? el('div', { style: 'display:grid;gap:.4rem' },
+      el('small.ds-muted', `Pending approvals (${pendingActions.length})`),
+      ...pendingActions.map(item => el('div.home-code-row',
+        el('div', { style: 'flex:1' }, el('strong', `${item.label} · ${item.action}`), el('div.ds-muted', { style: 'font-size:.82rem' }, item.description || '')),
+        el('a.ds-btn.sm', { href: item.reviewUrl, target: '_blank', rel: 'noopener' }, 'Review'),
+      )),
+    )
+    : null;
 
   const agentsCard = el('section.ds-card',
     el('div.ds-section-head',
@@ -1770,8 +1808,9 @@ function renderAccountTab() {
       ),
       addAgentBtn,
     ),
+    pendingList,
     agentList,
-    origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/review-agent/permissions`, target: '_blank', rel: 'noopener' }, 'Review or revoke repeat permissions') : null,
+    origin ? el('a.ds-btn.ghost.sm', { href: `${origin}/review-agent/delegation`, target: '_blank', rel: 'noopener' }, 'Manage agent delegation') : null,
     joinOut,
   );
 
@@ -1808,6 +1847,11 @@ function renderAccountTab() {
       connNodes.push(el('div', { style: 'display:grid;gap:.35rem' },
         el('small.ds-muted', `Active OAuth clients (${oauthClients.length})`),
         ...oauthClients.map(g => {
+          const delSel = delegationSelect(g.delegation || 'scoped', async value => {
+            await accountPost(`./_tendril/account/oauth-clients/${encodeURIComponent(g.id)}/delegation`, { delegation: value });
+            toast(`${g.clientId} delegation set to ${value}`);
+            await refreshConnectionsData();
+          });
           const rBtn = el('button.ds-btn.ghost.sm', {
             type: 'button',
             onclick: async () => {
@@ -1817,7 +1861,7 @@ function renderAccountTab() {
               await refreshConnectionsData();
             },
           }, 'Revoke');
-          return el('div.home-code-row', el('strong', { style: 'flex:1' }, `${g.clientId} · ${g.scope || 'account'}`), rBtn);
+          return el('div.home-code-row', el('strong', { style: 'flex:1' }, `${g.clientId} · ${g.scope || 'account'}`), delSel, rBtn);
         }),
       ));
     }

@@ -1,92 +1,40 @@
-# Acting for an account owner
+# Acting for an account owner (Agent Delegation)
 
-Choose the smallest permission that completes the task. An account-linked
-agent can prepare a team action without opening a Personal Home, receiving
-a page grant or borrowing a browser session.
+Tendriller uses one simple per-agent delegation setting (`scoped`, `review`, or `trusted`) and one unified action endpoint (`/api/agent/actions` + Hosted MCP `account_action`) for all delegatable host operations — including destructive page, team, agent, sharing, domain, and external-connection actions.
 
-## Check before working
+## Delegation tiers
 
-Run the intended change with `--check`, for example
-`tendril team mount research notes my-notes --check`. The CLI resolves
-the same page ID and asks the service without opening Home or creating a
-request. The answer describes the agent's authority for this exact operation.
+Each workspace agent (`agents.delegation`) and Hosted MCP authorization (`integration_oauth_grants.delegation`) has one of three tiers:
 
-| Result | Next step |
+| Tier | Behavior |
 | --- | --- |
-| `permitted` | Run the command normally. The server checks again when writing. |
-| `owner_review` | Run normally to request a decision. Show the owner the review link. |
-| `blocked` | Follow `next`. For `release_owner_required`, request a review so the owner can link GitHub there. |
+| `scoped` *(default)* | Normal per-page `agent_grants` scopes apply. Any owner-level action proposed via `/api/agent/actions` goes through the singular approval bottleneck (`/review-agent/:id`). |
+| `review` | Singular approval bottleneck: every action proposed via `/api/agent/actions` (or MCP `account_action`) creates a pending request with a one-click `reviewUrl`. |
+| `trusted` | **Approval-free execution:** every delegatable host action executes immediately (including destructive ops like `page.delete`, `page.purge`, `team.delete`, `account.agent_revoke`, `page.display_link`, `page.guest_decision`, and `team.releases`). |
 
-A check never reserves a name or guarantees that a future change will
-succeed. Account links, roles, pages and routes can change before execution.
-Other clients POST the same body to `/api/agent/requests/check`.
+### Human-rooted boundary (two rules)
 
-## Repeat work on a team
+1. **Monotonicity (no self-escalation):** Only the signed-in owner in a browser can raise an agent's delegation level (`POST /dashboard/agents/:id/delegation`, Home `Connected Agents`, `/review-agent/delegation`, or clicking **Approve and trust** on `/review-agent/:id`). An agent can only lower its own tier via `PATCH /api/agent/delegation` (`trusted → review → scoped`).
+2. **Human-only operations:** Full account deletion (`/dashboard/delete`, `account/delete`), billing checkout / spend caps (`billing/*`), OAuth/WebAuthn login ceremonies, and unheld E2EE key groups (`agents: false`, `recovery-backup`, `guardians`) remain under human browser control.
 
-A team owner can select **Approve and allow repeats for 7 days** when
-reviewing a mount or unmount. The default **Approve once** grants nothing
-further. Repeats are limited to that agent, account, team ID, action and
-normalized path. A mount also fixes the page ID and kind. The agent can
-replace a later mapping at that path or remove it with a separate unmount
-permission. There is no wildcard or automatic renewal.
+## Checking and running actions
 
-Open **Connected Agents → Review or revoke repeat permissions** in Home
-or visit `/review-agent/permissions` on the service origin. Removing a
-permission restores one-time review. Previously completed changes remain.
-A revoked agent, deleted team or loss of the owner role stops reuse.
-Restoring a previous owner role does not renew access. Creating another team with the same slug does not inherit the permission.
+- List available actions and current delegation tier:
+  - CLI: `tendril action list` (or `tendril team actions`)
+  - HTTP: `GET /api/agent/actions`
+  - MCP: `account_action` with no arguments
+- Dry-run check (`allow`, `review`, or `blocked`):
+  - CLI: `tendril action check page.delete --input '{"pageId":"aaaaaaaaaaaa"}'`
+  - CLI (teams): `tendril team mount research notes my-notes --check`
+  - HTTP: `POST /api/agent/actions/check`
+- Execute (immediate when `trusted`, else HTTP `202` with `reviewUrl`):
+  - CLI: `tendril action run page.delete --input '{"pageId":"aaaaaaaaaaaa"}'`
+  - HTTP: `POST /api/agent/actions`
+  - Poll pending request: `tendril action status <id>` or `GET /api/agent/actions/<id>`
+- Self-downgrade delegation tier:
+  - CLI: `tendril action delegation scoped`
+  - HTTP: `PATCH /api/agent/delegation` with `{ "delegation": "scoped" | "review" }`
 
-## Set up releases
+## Managing delegation
 
-1. Run `tendril team actions`. Check `linked` and the advertised actions.
-   A missing endpoint means the service has yet to ship owner review.
-2. Run `tendril team setup-releases tendriller-team`. Give the owner the
-   returned `reviewUrl` and retain the request ID. A pending request changes
-   nothing. The link opens a review on the service origin. The owner checks
-   the agent ID, team and effect, then approves once or declines.
-   Have the owner use the usual sign-in for the account that owns the agent.
-   A Google sign-in works. If GitHub is required, the review offers to link
-   the specified account and returns to the same decision. Linking alone
-   cannot approve the action. Send only the review URL. Never share an OAuth
-   callback URL. If the browser loses the sign-in attempt, reopen the review
-   in that same browser. Request a fresh review after expiry.
-3. Run `tendril team request <id>` after the owner responds. Only
-   `completed` indicates success. The result contains the public base URL
-   and three log IDs. Verify them against the team and follow the
-   [release guide](RELEASE_ADMINISTRATION.md#first-installation) to configure
-   GitHub. The agent receives no release signing authority.
-
-Setup requires the linked GitHub repository owner. It creates a missing
-team, or requires ownership of the existing team. It leaves paused, changed
-or recoverable policies for explicit review in Team Home. Team creation can
-succeed even if activation fails. Inspect the team before requesting a retry.
-
-## Choose a permission
-
-| Work | Current path | Where to improve |
-| --- | --- | --- |
-| Read teams and account state | Personal Home with host:read for team list and show | Offer team-specific summaries without the full account dashboard |
-| Change a page or publish | Existing page grants, scoped to the page and role | Show missing scopes before large builds or uploads |
-| Create a team, invite, mount, unmount or transfer | Check the command first. Use one-time review or the exact repeat permission | Keep invitation links in the owner browser. Check the recipient and role. |
-| Provision Home, move its pointer, share a page | Owner browser | Add separate reviews with the page ID, old and new destination, recipient, role and expiry |
-| Routine releases | Approved policy and verified CI jobs | Keep unattended work bounded to its repositories and protected workflows |
-| Sign in, grant agents access, manage recovery, change spending or delete accounts | Owner browser | Explain the exact owner step. Keep credentials and authority changes with the owner. |
-
-## Integrate another client
-
-Use the existing agent client authentication on the service origin. GET
-`/api/agent/requests` discovers operations. POST there with a JSON object
-such as `{"action":"invite","slug":"research","role":"member","email":"a@example.org"}`.
-A permitted change completes directly. GET `/api/agent/requests/<id>` reads that agent's receipt. Keep the ID
-across retries. Identical pending requests share one review for 15 minutes.
-After completion, use the receipt to check the outcome. A new submission can execute again under an active repeat permission.
-
-Stop on declined or expired. For running, wait before checking again.
-After an interruption, failed or unknown can mean partial effects. Inspect
-the resource before resubmitting. Old records are pruned on new requests
-a day after expiry. This is a short-lived receipt, not a permanent audit log.
-
-When adding an action, validate and normalize every field before review,
-describe the actual effect, recheck current ownership at execution and
-return only the required result. Test rejection, replay and revocation.
-Never accept a caller-selected endpoint or a generic account command.
+Open **Connected Agents** in Personal Home, or visit `/review-agent/delegation` on the service origin to inspect pending approvals and change any workspace agent or Hosted MCP grant between `scoped`, `review`, and `trusted`.

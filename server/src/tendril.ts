@@ -34,7 +34,7 @@ import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
-import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
+import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
 import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
@@ -52,7 +52,7 @@ import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { enforceOrgDepartureOnPage, matchingPageGroupRule } from './groups/org-groups';
 import { agentPageApi, barePageUrl, openPageUrl, pageUrl, publicBase } from './urls';
-import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession } from './access';
+import { AGENT_HEADER, AGENT_SCOPES, AGENT_SCOPES_HEADER, accountIsPageMember, agentScopes, authenticateAgent, authenticateLocalPage, currentPrincipal, pagePolicy, readPageSession, requireAgentScope } from './access';
 import { agentPageSummary } from './agent';
 import { claimCreatorAgents } from './agents';
 import { reserveActiveSlot, runQuotaCheck } from './page-lifecycle';
@@ -297,6 +297,12 @@ export class Tendril extends DurableObject<Env> {
         await this.destroy();
         return json({ ok: true });
       }
+      if (kind === "agent" && req.method === "DELETE" && decodeURIComponent(req.headers.get("x-tendril-rest") ?? "") === "") {
+        const agentPrincipal = authenticateAgent(this, req);
+        requireAgentScope(agentPrincipal, "host:manage");
+        await this.destroy();
+        return new Response(null, { status: 204 });
+      }
       await refreshNotaryProjection(this);
       if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
@@ -456,6 +462,101 @@ export class Tendril extends DurableObject<Env> {
           stored_files: this.db.all("SELECT hash, size FROM stored_files ORDER BY hash"),
         });
         // The page log as its owner's Home reaches it (home-account-api.ts `account/t/<page>/log/*`)
+        if (url.pathname === "/account/trust-version" && req.method === "POST") {
+          const body = await readJson(req, 1024);
+          const version = typeof body.version === "number" && Number.isSafeInteger(body.version) && body.version > 0 ? body.version : 0;
+          if (!version || !this.db.one("SELECT 1 FROM versions WHERE version = ?", version)) {
+            throw new HttpError(404, "not_found", "No such publication version");
+          }
+          const accountId = req.headers.get("x-account-id")!;
+          const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
+          this.transaction(() => {
+            this.db.run("INSERT OR IGNORE INTO trusted_versions (account_id, version) VALUES (?, ?)", accountId, version);
+            addActivity(this, { kind: "trust_version", summary: `Trusted publication version ${version}`, by });
+          });
+          return json({ ok: true, version });
+        }
+        if (url.pathname === "/account/display-link" && req.method === "POST") {
+          const body = await readJson(req, 4096);
+          const accountId = req.headers.get("x-account-id")!;
+          const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
+          if (body.op === "create") {
+            const label = typeof body.label === "string" ? body.label.trim().slice(0, 100) || null : null;
+            const link = await this.createLink("display", label, parseShareExpiry(body.expires_in), false, () => {
+              const total = this.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM links")?.n ?? 0;
+              if (total >= 50) throw new HttpError(429, "link_limit", "At most 50 links are allowed per page");
+            });
+            addActivity(this, { kind: "link_created", summary: `Created display link${label ? ` (${label})` : ""}`, by });
+            return json({
+              id: link.id,
+              role: link.role,
+              label: link.label,
+              expires_at: link.expires_at,
+              url: pageUrl(this.env, this.tid, link.key, this.activeSubdomain()),
+            }, 201);
+          }
+          if (body.op === "revoke") {
+            const linkId = typeof body.link_id === "string" ? body.link_id.trim() : "";
+            const existing = this.db.one<{ role: string }>("SELECT role FROM links WHERE id = ?", linkId);
+            if (!existing || existing.role !== "display") throw new HttpError(404, "not_found", "No such display link");
+            this.transaction(() => {
+              this.db.run("DELETE FROM links WHERE id = ?", linkId);
+              this.db.run("DELETE FROM guest_accounts WHERE link_id = ?", linkId);
+              addActivity(this, { kind: "link_revoked", summary: `Revoked display link ${linkId}`, by });
+            });
+            return json({ ok: true, revoked: linkId });
+          }
+          throw new HttpError(400, "bad_request", "op must be create or revoke");
+        }
+        if (url.pathname === "/account/guest-decision" && req.method === "POST") {
+          const body = await readJson(req, 2048);
+          const guestAccount = typeof body.account_id === "string" ? body.account_id.trim() : "";
+          const linkId = typeof body.link_id === "string" ? body.link_id.trim() : "";
+          const decision = body.decision;
+          if (!guestAccount || !linkId || (decision !== "approve" && decision !== "decline")) {
+            throw new HttpError(400, "bad_request", "Expected { account_id, link_id, decision: 'approve' | 'decline' }");
+          }
+          const exists = this.db.one("SELECT 1 AS x FROM guest_accounts WHERE account_id = ? AND link_id = ? AND approved = 0", guestAccount, linkId);
+          if (!exists) throw new HttpError(404, "not_found", "No pending guest request");
+          const accountId = req.headers.get("x-account-id")!;
+          const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
+          this.transaction(() => {
+            this.db.run("UPDATE guest_accounts SET approved = ? WHERE account_id = ? AND link_id = ?", decision === "approve" ? 1 : -1, guestAccount, linkId);
+            addActivity(this, { kind: "guest_decision", summary: `${decision === "approve" ? "Approved" : "Declined"} pending guest`, by });
+          });
+          return json({ ok: true, account_id: guestAccount, link_id: linkId, decision });
+        }
+        if (url.pathname === "/account/agent-policy" && req.method === "POST") {
+          const body = await readJson(req, 1024);
+          if (typeof body.allow_member_agents !== "boolean") {
+            throw new HttpError(400, "bad_request", "Expected { allow_member_agents: boolean }");
+          }
+          const allow = body.allow_member_agents;
+          const accountId = req.headers.get("x-account-id")!;
+          const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
+          this.transaction(() => {
+            this.db.set("allow_member_agents", allow);
+            addActivity(this, { kind: "agent_policy", summary: allow ? "Allowed members to invite their own agents" : "Disabled member-invited agents", by });
+          });
+          return json({ allow_member_agents: allow });
+        }
+        if (url.pathname === "/account/mcp-disconnect" && req.method === "POST") {
+          const body = await readJson(req, 1024);
+          const grantId = typeof body.grant_id === "string" ? body.grant_id.trim() : "";
+          if (!grantId) throw new HttpError(400, "bad_request", "Expected { grant_id }");
+          const existing = this.db.one<{ handle: string }>("SELECT handle FROM mcp_connections WHERE grant_id = ?", grantId);
+          if (!existing) throw new HttpError(404, "not_found", "No such MCP connection on this page");
+          const accountId = req.headers.get("x-account-id")!;
+          const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
+          this.transaction(() => {
+            this.db.run("DELETE FROM mcp_connections WHERE grant_id = ?", grantId);
+            reconcilePrimaryAgent(this);
+            addActivity(this, { kind: "mcp_disconnected", summary: `Disconnected hosted MCP @${existing.handle}`, by });
+            this.afterCommit(() => notifyRosterChanged(this));
+          });
+          await this.env.ACCOUNTS.prepare("DELETE FROM mcp_connections WHERE page_id = ? AND grant_id = ?").bind(this.tid, grantId).run();
+          return json({ ok: true, disconnected: grantId });
+        }
         if (url.pathname.startsWith("/account/log/")) {
           if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");
           return handleOwnerLogProxy(this, req, url.pathname.slice("/account/log/".length), req.headers.get("x-account-id") ?? "");

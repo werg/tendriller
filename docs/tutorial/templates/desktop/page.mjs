@@ -1,6 +1,8 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
-import { desktopIndex, desktopSnapshot, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
+import { desktopIndex, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
+import { createAdmissionCache, createDesktopSnapshotReader, slimProcessRecord } from './desktop-store.mjs';
+import { createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch } from '@tendriller/kit/helpers/local-sandbox';
@@ -304,7 +306,8 @@ const boot = async () => {
   const jobFor = win => (win?.isLocal ? localJob : os.job);
   async function refreshProc(win) {
     if (!win || win.isLocal) return;
-    const proc = await readDesktopProcess(session, win.pid, win.procTopic);
+    const raw = await readDesktopProcess(session, win.pid, win.procTopic, { history: 'refs' });
+    const proc = slimProcessRecord(raw);
     if (proc && typeof proc === 'object') {
       if (win.procTopic) {
         snapshot.trees = { ...snapshot.trees, [win.procTopic]: { ...snapshot.trees?.[win.procTopic], [win.pid]: proc } };
@@ -332,8 +335,14 @@ const boot = async () => {
       void live?.refresh().catch(reportError);
     }
   };
-  const derive = view => desktopSnapshot(view, OS_TOPIC, $('workspace-inspector').open,
-    needFileVersions ? draftCache : null, session);
+  let snapshotReader = null;
+  let admissionCache = null;
+  let shellWarmer = null;
+  let lastWelcomeVfsKey = null;
+  const derive = view => {
+    snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session });
+    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions });
+  };
 
   const reportError = error => void showFailure(error, { status: $('status') });
 
@@ -483,6 +492,7 @@ const boot = async () => {
 
   const scrubberFor = (win, body, render) => mountProcessScrubber(body, {
     render,
+    loadFullHistory: () => (win.isLocal ? procOf(win) : readDesktopProcess(session, win.pid, win.procTopic)),
     onSelect: step => {
       if (step) historicalSteps.set(win.id, step); else historicalSteps.delete(win.id);
       renderFork(win);
@@ -688,21 +698,8 @@ const boot = async () => {
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
   }
 
-  let shellWarmStarted = false;
   function scheduleShellWarm(branch = null) {
-    if (shellWarmStarted || document.hidden || savesData()) return;
-    shellWarmStarted = true;
-    // Queue low-priority preemptible CAS idle prefetch of chronolog-shell.wasm & os/desktop root nodes.
-    void session.extensions.call('os.prefetchShell', []).catch(() => {});
-    const run = () => {
-      if (document.hidden || savesData()) { shellWarmStarted = false; return; }
-      // Pre-spawn the WASI run-lane Worker and pre-compile chronolog-shell.wasm into the module cache.
-      void os.run(':', { mode: 'ephemeral', cwd: '/mnt/shared', ...(branch ? { branch } : {}) }).catch(() => {
-        shellWarmStarted = false;
-      });
-    };
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1_200 });
-    else setTimeout(run, 250);
+    shellWarmer?.(branch);
   }
 
   let demoAssetsPrefetched = false;
@@ -1127,23 +1124,6 @@ const boot = async () => {
         if (built) term.appendBlock({ text: built, meta: 'build' });
       }
     }
-    function findWarmPythonReplTemplate() {
-      const pyJob = snapshot.jobs?.find(j => j?.name === 'python3' || j?.name === 'python');
-      const expectedDesc = typeof pyJob?.descriptor === 'string' ? pyJob.descriptor : null;
-      for (const [treeTopic, tree] of Object.entries(snapshot.trees ?? {})) {
-        if (!treeTopic.startsWith('proc-tree/tpl-python-repl-')) continue;
-        for (const proc of Object.values(tree ?? {})) {
-          if (!proc || !proc.pid?.startsWith('tpl-python-repl-')) continue;
-          if (proc.status !== 'waiting' || proc.waitReason !== 'stdin') continue;
-          if (proc.lastInput != null || proc.inbox?.length) continue;
-          if (expectedDesc && proc.descriptorRef && proc.descriptorRef !== expectedDesc) continue;
-          if (typeof proc.stdout !== 'string' || !proc.stdout.endsWith('>>> ')) continue;
-          if (!member && proc.permissions?.fork !== 'anyone') continue;
-          return { topic: treeTopic, pid: proc.pid };
-        }
-      }
-      return null;
-    }
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
     async function startJob(argv, raw, promptLabel, { signal } = {}) {
@@ -1172,46 +1152,28 @@ const boot = async () => {
         if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: argv[0].slice(0, 64) });
         syncWindows();
       } else {
-        const permissions = roomProcessPermissions((await session.extensions.call('admission.state', [])).guests);
-        signal?.throwIfAborted();
-        const expectedPid = jobPidHere ?? null;
-        // Instant O(1) CoW fork when launching bare `python` / `python3` in `/mnt/shared` and a
-        // clean shared REPL template is already warmed (avoids ~20 s cold CPython boot).
-        const isBarePython = argv.length === 1 && (argv[0] === 'python' || argv[0] === 'python3') && cwd === '/mnt/shared';
-        const warmTpl = isBarePython && typeof pythonTemplateForkUpdates === 'function' ? findWarmPythonReplTemplate() : null;
-        let done = null;
-        if (warmTpl) {
-          const forkUpdates = pythonTemplateForkUpdates({
-            procTopic: warmTpl.topic, templatePid: warmTpl.pid, childPid: pid, permissions, win, expectedPid,
-          });
-          const forkOp = await session.submit({ domain: 'os', operationId: `job.tpl.${win.id}.${pid}`, attest: true, updates: forkUpdates, ...(signal ? { signal } : {}) });
-          done = await forkOp.materialized();
-          if (done.outcome === 'accepted') {
-            jobPidHere = pid;
-            procTopic = warmTpl.topic;
-          } else if (done.rejectionCode === 'wm:job_already_running') {
-            await live.refresh();
-            followJob();
-            return;
-          } else {
-            // Fall back cleanly to standard cold exec if the template became stale or denied.
-            done = null;
-          }
-        }
-        if (!done) {
-          const updates = terminalJobUpdates({...job,permissions,win,expectedPid});
-          const op = await session.submit({domain:'os',operationId:`job.${win.id}.${pid}`,attest:true,updates,...(signal ? { signal } : {})});
-          done = await op.materialized();
-          if (done.outcome !== 'accepted') {
-            if (done.rejectionCode === 'wm:job_already_running') {
-              await live.refresh();
-              followJob();
-              return;
-            }
-            throw jobFailure(done.rejectionCode ?? 'The program could not start.');
-          }
-          jobPidHere = pid;
-          procTopic = job.procTopic;
+        const result = await launchSharedTerminalJob({
+          session,
+          snapshot,
+          win,
+          osTopic: OS_TOPIC,
+          processTreeTopic,
+          pid,
+          argv,
+          cwd,
+          tty,
+          expectedPid: jobPidHere ?? null,
+          member,
+          getGuests: () => admissionCache.guests(),
+          roomProcessPermissions,
+          terminalJobUpdates,
+          pythonTemplateForkUpdates,
+          jobFailure,
+          signal,
+        });
+        if (result.status === 'started') {
+          jobPidHere = result.pid;
+          procTopic = result.procTopic;
         }
         await live.refresh();
       }
@@ -1982,7 +1944,7 @@ const boot = async () => {
     const id = `win-${pid}`;
     localFocusedId = id;
     try {
-      const admission = await session.extensions.call('admission.state', []);
+      const guests = await admissionCache.guests();
       await submitProcAndWindow(
         command(processTreeTopic(pid), 'spawn', {
           pid,
@@ -1991,7 +1953,7 @@ const boot = async () => {
           ...(tty ? { tty } : {}),
           ...(args.length ? { args } : {}),
           halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 12_000_000, quantumFuel: 6_000_000 },
-          permissions: roomProcessPermissions(admission.guests),
+          permissions: roomProcessPermissions(guests),
           entry: '_start',
           wasi: true,
         }),
@@ -2460,6 +2422,8 @@ const boot = async () => {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic, vfsTopic: 'vfs',
       writeTopics: ['mail', 'sudo'], domain: 'os',
     });
+    admissionCache = createAdmissionCache(session);
+    shellWarmer = createShellWarmer({ session, os, savesData });
     // Owner/admin inline Welcome copy editor backed by admin-only /system/welcome-copy.json (vfs:admin_only).
     if ($('welcome')) {
       void loadInlineCopy().then(({ mountInlineCopy, vfsCopyStorage }) => {
@@ -2489,7 +2453,7 @@ const boot = async () => {
       programs: () => snapshot.wm?.apps ?? {},
       simulate: simulateSubmission,
       submit: (mode, updates, options) => mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options),
-      permissions: async () => roomProcessPermissions((await session.extensions.call('admission.state', [])).guests),
+      permissions: async () => roomProcessPermissions(await admissionCache.guests()),
       // Plots: files on the shared drive named by their sha256, read when a cell shows them.
       writeFiles: (mode, files) => os.writeFiles(files.map(({path, bytes, mediaType}) => ({path, bytes, mediaType})), {settle:true}),
       readFile: async (mode, path) => mode === 'shared' ? os.file(path).readBytes() : null,
@@ -2510,7 +2474,7 @@ const boot = async () => {
       async read(mode, pid) {
         if (mode === 'private') return { proc: localTrees.get(localTopicFor(pid))?.[pid] ?? null };
         const topic = kernelTopic(mode, pid);
-        try { return { proc: await readDesktopProcess(session, pid, topic) }; }
+        try { return { proc: slimProcessRecord(await readDesktopProcess(session, pid, topic, { history: 'refs' })) }; }
         catch (error) {
           if (error.message === 'SESSION_TOPIC_NOT_QUERYABLE:' + topic || error.message === 'UNKNOWN_TOPIC:' + topic) return { proc:null };
           throw error;
@@ -2619,7 +2583,10 @@ const boot = async () => {
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();
-        void welcomeCopy?.refresh();
+        if (welcomeCopy && (lastWelcomeVfsKey === null || snapshot.vfsLastOpId === null || snapshot.vfsLastOpId !== lastWelcomeVfsKey)) {
+          lastWelcomeVfsKey = snapshot.vfsLastOpId ?? null;
+          void welcomeCopy.refresh();
+        }
         if (!workspaceReady) {
           workspaceReady = true;
           // Warm the OS shell reducer & Wasm module during browser idle time so the first shell command has 0 cold-compile latency.
@@ -2690,6 +2657,7 @@ const boot = async () => {
     let announcedLabel;
     async function refreshAccess() {
       const [pageName, admission] = await Promise.all(['name.state', 'admission.state'].map(method => session.extensions.call(method, []).catch(() => null)));
+      admissionCache?.set(admission);
       names = pageName;
       egress?.setOwner(names?.account || session.publicKeyHex);
       administrator = Boolean(admission?.administrator);

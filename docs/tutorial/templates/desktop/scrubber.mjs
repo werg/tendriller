@@ -1,5 +1,7 @@
+import { stepHasContent } from './desktop-store.mjs';
+
 /** Read the bounded history supplied by proc-tree, rather than counting updates seen by this tab. */
-export function mountProcessScrubber(container, { render, onSelect = () => {} }) {
+export function mountProcessScrubber(container, { render, onSelect = () => {}, loadFullHistory = null }) {
   const bar = document.createElement('div');
   bar.className = 'scrubber-bar';
   bar.hidden = true;
@@ -16,6 +18,29 @@ export function mountProcessScrubber(container, { render, onSelect = () => {} })
 
   const keyOf = entry => `${entry.step}:${entry.stepId ?? entry.checkpointRoot ?? ''}`;
   let proc, history = [], pinned = null, selected = null;
+  let hydratedStep = -1, hydratedHistory = null, hydrating = false;
+
+  const mergeHydrated = list => {
+    if (!hydratedHistory?.length || !Array.isArray(list)) return list;
+    const byKey = new Map(hydratedHistory.map(e => [keyOf(e), e]));
+    return list.map(entry => (stepHasContent(entry) ? entry : (byKey.get(keyOf(entry)) ?? entry)));
+  };
+
+  const hydrateIfNeeded = entry => {
+    if (!entry || stepHasContent(entry) || typeof loadFullHistory !== 'function' || hydrating) return;
+    if (hydratedStep === (proc?.step ?? -1)) return;
+    hydrating = true;
+    const targetStep = proc?.step ?? -1;
+    void Promise.resolve(loadFullHistory()).then(fullProc => {
+      if (Array.isArray(fullProc?.stepHistory)) {
+        hydratedStep = fullProc.step ?? targetStep;
+        hydratedHistory = fullProc.stepHistory;
+        history = mergeHydrated(history);
+        if (pinned !== null) show();
+      }
+    }).catch(() => {}).finally(() => { hydrating = false; });
+  };
+
   const show = () => {
     if (!proc) return;
     const idx = pinned === null ? -1 : history.findIndex(entry => keyOf(entry) === pinned);
@@ -28,7 +53,11 @@ export function mountProcessScrubber(container, { render, onSelect = () => {} })
     label.textContent = selected ? `Step ${selected.step} of ${proc.step}` : `Live · Step ${proc.step}`;
     bar.classList.toggle('historical', Boolean(selected));
     live.hidden = !selected;
-    render(selected ? { ...proc, ...selected } : proc);
+    if (selected && !stepHasContent(selected)) {
+      hydrateIfNeeded(selected);
+    } else {
+      render(selected ? { ...proc, ...selected } : proc);
+    }
     onSelect(selected);
   };
   range.oninput = () => {
@@ -42,7 +71,7 @@ export function mountProcessScrubber(container, { render, onSelect = () => {} })
     update(next) {
       if (!next) return;
       proc = next;
-      history = next.stepHistory ?? [];
+      history = mergeHydrated(next.stepHistory ?? []);
       show();
     },
   };

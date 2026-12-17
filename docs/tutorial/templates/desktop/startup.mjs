@@ -65,8 +65,9 @@ export async function desktopSnapshot(view, osTopic, inspect, draftCache = null,
 }
 
 // A single PID needs one worker query on the reader the caller selected.
-export function readDesktopProcess(reader, pid, topic = processTreeTopic(pid)) {
-  return reader.query(topic, { query: 'get', arguments: { pid } });
+export function readDesktopProcess(reader, pid, topic = processTreeTopic(pid), { history } = {}) {
+  const args = history ? { pid, history } : { pid };
+  return reader.query(topic, { query: 'get', arguments: args });
 }
 
 export function shouldFocusJob(initiatedPid, mountedPid, shellFocused) {
@@ -74,7 +75,7 @@ export function shouldFocusJob(initiatedPid, mountedPid, shellFocused) {
 }
 
 // Keep metadata only. The tree root is a cache key, never a draft guard.
-async function fileVersions(view, cache, session) {
+export async function fileVersions(view, cache, session) {
   const root = await view.query('vfs', {query:'treeRoot', arguments:{}});
   if (cache.reads && root === cache.root) return cache.reads;
   // A direct worker query can hydrate cold content without copying the

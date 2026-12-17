@@ -91,6 +91,26 @@ export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?
 }
 
 /**
+ * Select only the optional cross-topic `applyFrom` targets a shell command may actually write.
+ * Avoids waking unused QuickJS reducers (e.g. `mail`, `sudo`) on routine commands like `ls` or `cat`.
+ */
+export function selectWriteTopicsForCommand(cmd, writeTopics) {
+  if (!Array.isArray(writeTopics) || writeTopics.length === 0) return [];
+  const text = String(cmd ?? '');
+  if (!text) return [];
+  // Any explicit `chronolog` CLI call or shell script invocation may stage cross-topic writes.
+  if (/\bchronolog\b|(?:^|[;&|]\s*)(?:sh|bash|dash|source|\.)\s|\.\//u.test(text)) {
+    return [...writeTopics];
+  }
+  return writeTopics.filter(t => {
+    const base = String(t).split('/').pop();
+    if (!base) return false;
+    const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    return new RegExp(`\\b${escaped}\\b`, 'u').test(text);
+  });
+}
+
+/**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
  */
 export function createOsBridge(session, {
@@ -442,13 +462,17 @@ export function createOsBridge(session, {
       const filtered = activeWriteTopics.filter(t => !msg.includes(t));
       activeWriteTopics = filtered.length < activeWriteTopics.length ? filtered : [];
     };
-    const execute = async () => {
-      const updates = buildUpdates(consume ? [] : activeWriteTopics);
+    const execute = async ({ forceAllWriteTopics = false } = {}) => {
+      const selectedTopics = consume
+        ? []
+        : (forceAllWriteTopics ? activeWriteTopics : selectWriteTopicsForCommand(cmd, activeWriteTopics));
+      const updates = buildUpdates(selectedTopics);
       if (consume) updates.push({topic:consume.topic,command:consume.command,
         input:{command:consume.command,arguments:consume.args}});
       if (journal) updates.push({topic:journal.topic,command:'record',
         input:{command:'record', arguments:{stream:journal.stream}}});
-      const submission = { domain, operationId, authorTimeMs, updates };
+      const attemptOpId = forceAllWriteTopics ? `${operationId}.w` : operationId;
+      const submission = { domain, operationId: attemptOpId, authorTimeMs, updates };
       const formatResult = (ok, out, reason, ephemeral) => {
         if (ok && !Number.isInteger(out?.exitCode)) throw Error('OS result missing exit code');
         const stdout = out?.stdout ?? '';
@@ -509,7 +533,7 @@ export function createOsBridge(session, {
         const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
         try {
           const before = mode === 'auto'
-            ? await raceAbort(ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' }))
+            ? await raceAbort(ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : singleQuery(topic, { query: 'accountCount' }))
             : null;
           const res = simulate
             ? await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }))
@@ -519,6 +543,9 @@ export function createOsBridge(session, {
           const state = res.states?.[topic];
           const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
             ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
+          if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
+            return { _retryWithAllWriteTopics: true };
+          }
           if (mode === 'ephemeral' || !accepted || !isModifying(state, before)) {
             return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
           }
@@ -531,12 +558,16 @@ export function createOsBridge(session, {
       let done, matched;
       try {
         done = await raceAbort(op.materialized());
+        if (done.outcome !== 'accepted' && done.rejectionCode === 'os:undeclared_write' &&
+            !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
+          return { _retryWithAllWriteTopics: true };
+        }
         if (done.outcome === 'accepted') {
           // A single lookup by operation ID needs no pinned multi-topic snapshot.
           // Remote readView.open copies every topic's state from the worker into the tab.
           // Native owners scope writes by attachment. Only the receipt uses
           // this ID. Keep the caller's ID for submission and retries.
-          const receiptId = session.scopeOperationId?.(operationId) ?? operationId;
+          const receiptId = session.scopeOperationId?.(attemptOpId) ?? attemptOpId;
           const lookup = { query: 'result', operationId: receiptId };
           matched = await raceAbort(singleQuery(topic, lookup));
           if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== receiptId)
@@ -546,21 +577,27 @@ export function createOsBridge(session, {
         if (signal?.aborted) throw cause;
         const accepted = done?.outcome === 'accepted';
         throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
-          ' (' + operationId + '). Check history before retrying. ' + cause.message, {cause}), {operationId, accepted});
+          ' (' + attemptOpId + '). Check history before retrying. ' + cause.message, {cause}), {operationId: attemptOpId, accepted});
       }
       return { ...formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false),
-        operationId, usage: matched?.result?.usage };
+        operationId: attemptOpId, usage: matched?.result?.usage };
+    };
+
+    const runWithFallback = async () => {
+      const first = await execute({ forceAllWriteTopics: false });
+      if (first?._retryWithAllWriteTopics) return execute({ forceAllWriteTopics: true });
+      return first;
     };
 
     for (let attempt = 0; attempt <= writeTopics.length; attempt++) {
       try {
-        return await execute();
+        return await runWithFallback();
       } catch (err) {
         if (err.operationId || activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
         dropIncompatibleWriteTopics(err);
       }
     }
-    return execute();
+    return runWithFallback();
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */

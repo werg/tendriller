@@ -11,6 +11,7 @@ import { brandBase, brandMark } from "../brand";
 import { checkSubdomainAvailability, setPageSubdomain } from "../subdomains";
 import { allocateFork, forkLifetime } from "../owner-pages";
 import { createJoinCode, revokeAgent, setAgentGrant, setPagePrimaryAgent } from "../agents";
+import { setPrincipalDelegation, validDelegation } from "../agent-actions";
 import { dashboardPagesForm, removeOwnedPage } from "./pages-api";
 import { bulkLifecycle, listAccountPages } from "../page-lifecycle";
 import { clearHomeTendril, getAccountHomes, listVerifiedOrgs, setHomeTendril, type AccountHomes } from "../home-tendrils";
@@ -372,6 +373,27 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
       sameOrigin();
       await requireWritesOpen(env);
       if (!await revokeAgent(env, revokeMatch[1], session.accountId)) throw new HttpError(404, "not_found", "No such agent");
+      return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
+    } catch (error) { return toErrorResponse(error); }
+  }
+
+  const delegationMatch = /^\/dashboard\/(agents|oauth)\/([^/]+)\/delegation$/.exec(url.pathname);
+  if (delegationMatch && req.method === "POST") {
+    try {
+      sameOrigin();
+      await requireWritesOpen(env);
+      const kind = delegationMatch[1] === "agents" ? "agent" : "mcp";
+      const isJson = (req.headers.get("Content-Type") ?? "").startsWith("application/json");
+      const raw = isJson
+        ? (await jsonBody()).delegation
+        : new URLSearchParams(new TextDecoder().decode(await readBody(req, 1024))).get("delegation");
+      const delegation = validDelegation(raw);
+      if (!await setPrincipalDelegation(env, session.accountId, kind, delegationMatch[2], delegation)) {
+        throw new HttpError(404, "not_found", "No such authorization");
+      }
+      if (isJson || req.headers.get("Accept")?.includes("application/json")) {
+        return json({ kind, id: delegationMatch[2], delegation }, 200, { "Cache-Control": "no-store" });
+      }
       return new Response(null, { status: 303, headers: { Location: "/dashboard", "Cache-Control": "no-store" } });
     } catch (error) { return toErrorResponse(error); }
   }
