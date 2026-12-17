@@ -59,7 +59,7 @@ export function createProcessPrefetcher(session, { savesData, onError = warn } =
       const ref = proc[field];
       if (typeof ref !== 'string' || !ref) continue;
       const key = priority + '|' + ref;
-      if (seen.has(key)) continue;
+      if (seen.has(key) || (priority === 'idle' && seen.has('high|' + ref))) continue;
       request[field] = ref;
       keys.push(key);
       seen.set(key, request);
@@ -106,6 +106,19 @@ export async function launchSharedTerminalJob({
     ? findWarmPythonReplTemplate(snapshot, { member, program: argv[0] })
     : null;
 
+  const submitJob = async submission => {
+    let phase = 'submit';
+    try {
+      const op = await session.submit(submission);
+      phase = 'materialized';
+      return await op.materialized();
+    } catch (error) {
+      if (signal?.aborted && error === signal.reason) throw error;
+      const fields = { operationId: submission.operationId, phase: error?.phase ?? phase };
+      if (error instanceof Error && Object.isExtensible(error)) throw Object.assign(error, fields);
+      throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, { code: error?.code });
+    }
+  };
   const parent = warmTpl && snapshot.trees[warmTpl.topic]?.[warmTpl.pid];
   if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot)) {
     const forkUpdates = pythonTemplateForkUpdates({
@@ -119,14 +132,13 @@ export async function launchSharedTerminalJob({
       win,
       expectedPid,
     });
-    const forkOp = await session.submit({
+    const done = await submitJob({
       domain: 'os',
       operationId: `job.tpl.${win.id}.${pid}`,
       attest: true,
       updates: forkUpdates,
       ...(signal ? { signal } : {}),
     });
-    const done = await forkOp.materialized();
     if (done.outcome === 'accepted' && !done.conflictRecorded) {
       return { status: 'started', pid, procTopic: warmTpl.topic, forkedFromTemplate: true };
     }
@@ -142,14 +154,13 @@ export async function launchSharedTerminalJob({
   }
 
   const updates = terminalJobUpdates({ ...job, permissions, win, expectedPid });
-  const op = await session.submit({
+  const done = await submitJob({
     domain: 'os',
     operationId: `job.${win.id}.${pid}`,
     attest: true,
     updates,
     ...(signal ? { signal } : {}),
   });
-  const done = await op.materialized();
   if (done.outcome !== 'accepted' || done.conflictRecorded) {
     if (done.rejectionCode === 'wm:job_already_running') {
       return { status: 'already_running' };

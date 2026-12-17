@@ -123,7 +123,8 @@ export function createOsBridge(session, {
 } = {}) {
   const blobCache = new Map(); // key: `${path}:${size}:${hash}` -> objectUrl
   const activeUrls = new Set();
-  const knownDirs = new Set(['/']);
+  const knownDirs = new Set();
+  let directoryHead;
   let activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
     ? writeTopics.filter(t => session.session.domainOfTopic(t) === domain)
     : [...writeTopics];
@@ -142,8 +143,30 @@ export function createOsBridge(session, {
   const canQueryTopic = name => typeof session.query === 'function' && !Object.hasOwn(session.definition?.queries ?? {}, name);
   const singleQuery = (name, input) => canQueryTopic(name) ? session.query(name, input) : queryWithView(name, input);
 
+  // Preserve the caller's id, even when a native owner scopes it for storage.
+  const track = async (operationId, send, accept = result => result) => {
+    let phase = 'submit';
+    try {
+      const op = await send(operationId);
+      phase = 'materialized';
+      return accept(await op.materialized(), operationId);
+    } catch (error) {
+      const fields = { operationId, phase: error?.phase ?? phase };
+      if (error instanceof Error && Object.isExtensible(error) && (!error.operationId || error.operationId === operationId)) {
+        throw Object.assign(error, fields);
+      }
+      throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, {
+        code: error?.code, name: error?.name ?? 'Error', reason: error?.reason, outcome: error?.outcome,
+      });
+    }
+  };
+  const writeFileOperation = (command, input, id = 'vfs.' + crypto.randomUUID()) =>
+    track(id, operationId => session.write(vfsTopic, command, input, { operationId }), acceptedWrite);
   const acceptedWrite = done => {
-    if (done?.outcome !== 'accepted') throw Error('vfs_write_rejected:' + (done?.rejectionCode ?? done?.outcome ?? 'unknown'));
+    if (done?.outcome !== 'accepted') {
+      const code = done?.rejectionCode ?? done?.outcome ?? 'unknown';
+      throw Object.assign(Error('vfs_write_rejected:' + code), { code, reason: code, outcome: done?.outcome });
+    }
     return done;
   };
   const guard = ({expectedVersion, expectedPageRoot, expectedOpId}) => {
@@ -153,7 +176,41 @@ export function createOsBridge(session, {
   const revision = entry => guard(entry === null ? {expectedVersion:0} :
     {expectedVersion:entry.version, expectedPageRoot:entry.pageRoot, expectedOpId:entry.opId});
 
-  const ensureParentDirs = async vfsPaths => {
+  // Read one pinned revision. Drain sibling requests before releasing it even
+  // if one fails. Older attachments expose only individual queries.
+  const collect = async requests => {
+    const results = await Promise.allSettled(requests);
+    return results.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
+  };
+  const readStats = async (view, paths) => {
+    const stats = [];
+    for (let i = 0; i < paths.length; i += 16) {
+      const requests = paths.slice(i, i + 16).map(path => ({
+        topic: vfsTopic, input: { query: 'stat', arguments: { path } },
+      }));
+      if (typeof view.queryMany !== 'function') {
+        stats.push(...await collect(requests.map(async ({ topic, input }) => view.query(topic, input))));
+        continue;
+      }
+      const results = await view.queryMany(requests);
+      if (results.length !== requests.length) throw Error('READ_VIEW_QUERY_COUNT_MISMATCH');
+      for (const result of results) {
+        if (!result.ok) throw Object.assign(Error(result.message), { code: result.code, phase: 'read' });
+        stats.push(result.value);
+      }
+    }
+    return stats;
+  };
+
+  const ensureParentDirs = async (vfsPaths, operationId) => {
+    const head = session.revision?.stateRoot;
+    if (!head || head !== directoryHead) {
+      knownDirs.clear();
+      directoryHead = head;
+    }
     const list = Array.isArray(vfsPaths) ? vfsPaths : [vfsPaths];
     const candidates = [];
     const seen = new Set();
@@ -176,30 +233,26 @@ export function createOsBridge(session, {
     const missing = [];
     const view = await session.readView();
     try {
-      const stats = await Promise.all(
-        candidates.map(acc => view.query(vfsTopic, { query: 'stat', arguments: { path: acc } })),
-      );
+      const stats = await readStats(view, candidates);
       for (let i = 0; i < candidates.length; i++) {
-        if (stats[i]) knownDirs.add(candidates[i]);
-        else missing.push(candidates[i]);
+        if (!stats[i]) missing.push(candidates[i]);
+        else if (head && directoryHead === head && view.revision?.stateRoot === head) knownDirs.add(candidates[i]);
       }
     } finally {
       view.release?.();
     }
     if (missing.length === 0) return;
-    if (missing.length > 1 && typeof session.submit === 'function') {
-      const op = await session.submit({
-        domain,
-        operationId: `vfs.mkdir.${crypto.randomUUID()}`,
+    if ((missing.length > 1 || operationId) && typeof session.submit === 'function') {
+      await track(operationId ?? `vfs.mkdir.${crypto.randomUUID()}`, operationId => session.submit({
+        domain, operationId,
         updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
-      });
-      acceptedWrite(await op.materialized());
-      for (const acc of missing) knownDirs.add(acc);
+      }), acceptedWrite);
       return;
     }
     for (const acc of missing) {
-      acceptedWrite(await (await session.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path: acc } })).materialized());
-      knownDirs.add(acc);
+      // Use the original path position even if earlier parents now exist.
+      const id = operationId && (acc === missing.at(-1) ? operationId : operationId + '.' + acc.split('/').length);
+      await writeFileOperation('mkdir', { command: 'mkdir', arguments: { path: acc } }, id);
     }
   };
 
@@ -208,7 +261,7 @@ export function createOsBridge(session, {
    * operations using raw byte slices (UTF-8 safe) so every op stays strictly under 64 KiB wire limits. */
   // `push`: hand the batches to the page's host before resolving (others see them on arrival).
   // Nothing here waits for finality.
-  const writeFiles = async (entries, {push=false,signal}={}) => {
+  const writeFiles = async (entries, {push=false,signal,operationId}={}) => {
     signal?.throwIfAborted();
     if(push && !session.submit) throw Error('Pushed VFS writes require a signed session.');
     if (!Array.isArray(entries) || entries.length === 0) return null;
@@ -218,15 +271,8 @@ export function createOsBridge(session, {
     if (implicit.length) {
       const view = await session.readView();
       try {
-        for (let i=0;i<implicit.length;i+=16) {
-          const batch = implicit.slice(i,i+16);
-          const stats = await Promise.allSettled(batch.map(async ({path}) =>
-            view.query(vfsTopic,{query:'stat',arguments:{path}})));
-          for (const [index,stat] of stats.entries()) {
-            if (stat.status === 'rejected') throw stat.reason;
-            Object.assign(batch[index],revision(stat.value));
-          }
-        }
+        const stats = await readStats(view, implicit.map(entry => entry.path));
+        implicit.forEach((entry, index) => Object.assign(entry, revision(stats[index])));
       } finally { view.release?.(); }
     }
     const MAX_RAW_CHUNK = 30 * 1024;
@@ -278,39 +324,47 @@ export function createOsBridge(session, {
       versions.set(entry.path, (versions.get(entry.path) ?? entry.expectedVersion) + items.length);
       return items;
     });
-    if (typeof session.submit === 'function') {
-      let last = null;
-      let batch = [];
-      let batchBytes = 0;
-      const flush = async () => {
-        if (batch.length === 0) return;
-        signal?.throwIfAborted();
-        const op = await session.submit({
-          domain,
-          operationId: `vfs.batch.${crypto.randomUUID()}`,
-          updates: batch,
-        });
-        last = acceptedWrite(await op.materialized());
-        batch = [];
-        batchBytes = 0;
-      };
-      for (const item of updates) {
-        if (batch.length > 0 && (batchBytes + item.approxBytes > MAX_BATCH_BYTES || batch.length >= MAX_BATCH_FILES)) {
-          await flush();
+    const rootId = operationId ?? 'vfs.batch.' + crypto.randomUUID();
+    let index = 0;
+    const batchId = () => index <= 1 ? rootId : rootId + '.' + index;
+    try {
+      if (typeof session.submit === 'function') {
+        let last = null;
+        let batch = [];
+        let batchBytes = 0;
+        const flush = async () => {
+          if (batch.length === 0) return;
+          signal?.throwIfAborted();
+          index++;
+          last = await track(batchId(), id => session.submit({
+            domain, operationId: id, updates: batch, ...(signal && { signal }),
+          }), acceptedWrite);
+          batch = [];
+          batchBytes = 0;
+        };
+        for (const item of updates) {
+          if (batch.length > 0 && (batchBytes + item.approxBytes > MAX_BATCH_BYTES || batch.length >= MAX_BATCH_FILES)) {
+            await flush();
+          }
+          batch.push(item.update);
+          batchBytes += item.approxBytes;
         }
-        batch.push(item.update);
-        batchBytes += item.approxBytes;
+        await flush();
+        if (push) await session.sync?.();
+        return last;
       }
-      await flush();
-      if (push) await session.sync?.();
+      let last = null;
+      for (const {update} of updates) {
+        index++;
+        last = await writeFileOperation(update.command, update.input, batchId());
+      }
       return last;
+    } catch (error) {
+      if (signal?.aborted && error === signal.reason) throw error;
+      const fields = { batchOperationId: rootId, operationId: batchId(), phase: error?.phase ?? 'sync' };
+      if (error instanceof Error && Object.isExtensible(error)) throw Object.assign(error, fields);
+      throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, { code: error?.code });
     }
-    let last = null;
-    for (const {update} of updates) {
-      const op = await session.write(vfsTopic, update.command, update.input);
-      last = acceptedWrite(await op.materialized());
-    }
-    return last;
   };
 
   const file = rawPath => {
@@ -343,10 +397,9 @@ export function createOsBridge(session, {
     };
     const write = async (data, options) => {
       const check = options.expectedVersion === undefined ? revision(await stat()) : guard(options);
-      const op = await session.write(vfsTopic, 'writeFile', {
+      const done = await writeFileOperation('writeFile', {
         command:'writeFile', arguments:{path, ...data, ...check},
-      });
-      const done = acceptedWrite(await op.materialized());
+      }, options.operationId);
       return {...done, version:check.expectedVersion + 1};
     };
     return {
@@ -371,8 +424,7 @@ export function createOsBridge(session, {
         const check = options.expectedVersion === undefined ? revision(await stat()) : guard(options);
         const {expectedVersion:version, expectedPageRoot:pageRoot, expectedOpId:opId} = check;
         const expected = version === 0 ? null : {version, ...(pageRoot != null && {pageRoot}), ...(opId != null && {opId})};
-        const op = await session.write(vfsTopic, 'delete', {command:'delete', arguments:{path, basedOnReads:{[path]:expected}}});
-        return acceptedWrite(await op.materialized());
+        return writeFileOperation('delete', {command:'delete', arguments:{path, basedOnReads:{[path]:expected}}}, options.operationId);
       },
     };
   };
@@ -409,7 +461,7 @@ export function createOsBridge(session, {
             if (depth > maxDepth) return [];
             const entries = await listDirWithView(view, cur);
             if (depth === maxDepth) return entries;
-            const childLists = await Promise.all(
+            const childLists = await collect(
               entries.map(entry => (entry.kind === 'dir' ? visit(entry.path, depth + 1) : null)),
             );
             const out = [];
@@ -424,8 +476,8 @@ export function createOsBridge(session, {
           view.release?.();
         }
       },
-      async mkdir() {
-        await ensureParentDirs(`${dir}/_`);
+      async mkdir({ operationId } = {}) {
+        await ensureParentDirs(`${dir}/_`, operationId);
         return dir;
       },
     };
@@ -456,7 +508,7 @@ export function createOsBridge(session, {
       { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
       ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
     ];
-    const isCrossDomainOrUnknown = err => /CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC/u.test(String(err?.message ?? err));
+    const isCrossDomainOrUnknown = err => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(String(err?.message ?? err));
     const dropIncompatibleWriteTopics = err => {
       const msg = String(err?.message ?? err);
       const filtered = activeWriteTopics.filter(t => !msg.includes(t));
@@ -550,13 +602,16 @@ export function createOsBridge(session, {
             return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
           }
         } finally {
-          if (!branch) await ownedBranch?.close().catch(() => {});
+          if (!branch && ownedBranch) {
+            try { await ownedBranch.close(); }
+            catch (error) { console.warn('Closing OS preview branch failed', error); }
+          }
         }
       }
 
-      const op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
-      let done, matched;
+      let done, matched, op;
       try {
+        op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
         done = await raceAbort(op.materialized());
         if (done.outcome !== 'accepted' && done.rejectionCode === 'os:undeclared_write' &&
             !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
@@ -574,10 +629,13 @@ export function createOsBridge(session, {
             throw Error('Committed OS result no longer retained.');
         }
       } catch (cause) {
-        if (signal?.aborted) throw cause;
+        if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
         const accepted = done?.outcome === 'accepted';
         throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
-          ' (' + attemptOpId + '). Check history before retrying. ' + cause.message, {cause}), {operationId: attemptOpId, accepted});
+          ' (' + attemptOpId + '). Check history before retrying. ' + (cause?.message ?? String(cause)), {cause}), {
+            operationId: attemptOpId, accepted, code: cause?.code, reason: cause?.reason,
+            phase: accepted ? 'readback' : op ? 'materialized' : 'submit',
+          });
       }
       return { ...formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false),
         operationId: attemptOpId, usage: matched?.result?.usage };
@@ -593,7 +651,7 @@ export function createOsBridge(session, {
       try {
         return await runWithFallback();
       } catch (err) {
-        if (err.operationId || activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
+        if (signal?.aborted || activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
         dropIncompatibleWriteTopics(err);
       }
     }
@@ -615,7 +673,7 @@ export function createOsBridge(session, {
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   const procSubmit = async (updates, { attest = true, operationId = null, authorTimeMs = undefined, assumes = undefined, signal = undefined } = {}) => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
-    const op = await session.submit({
+    const done = await track(id, () => session.submit({
       ...(signal ? { signal } : {}),
       domain,
       operationId: id,
@@ -623,8 +681,7 @@ export function createOsBridge(session, {
       ...(assumes !== undefined && assumes.length > 0 ? { assumes } : {}),
       attest,
       updates,
-    });
-    const done = await op.materialized();
+    }));
     if (done.outcome !== 'accepted') {
       const placeholder = code => code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
       let code = done.rejectionCode;
@@ -805,7 +862,7 @@ export function createOsBridge(session, {
   const publishPreview = ({ request, built, branch }) => publishSandboxBuild({ request, session, built, branch });
 
   /** Reactive hash-diff watcher over VFS paths (triggers only on real changes, 0 log writes). */
-  const watch = (paths, callback) => {
+  const watch = (paths, callback, { onError = error => console.warn('VFS watch failed', error) } = {}) => {
     const targets = paths.map(normalizeVfsPath);
     const seen = new Map();
     let disposed = false;
@@ -814,9 +871,7 @@ export function createOsBridge(session, {
       const changed = [];
       const view = await session.readView();
       try {
-        const stats = await Promise.all(
-          targets.map(p => view.query(vfsTopic, { query: 'stat', arguments: { path: p } })),
-        );
+        const stats = await readStats(view, targets);
         for (let i = 0; i < targets.length; i++) {
           const p = targets[i];
           const st = stats[i];
@@ -829,33 +884,49 @@ export function createOsBridge(session, {
       }
       if (changed.length > 0 && !disposed) await callback(changed);
     };
-    void check();
-    const stop = session.onChange?.(() => void check());
+    let running = false, dirty = false;
+    const schedule = () => {
+      if (disposed) return;
+      if (running) { dirty = true; return; }
+      running = true;
+      void check().catch(error => {
+        if (!disposed) return onError(error);
+      }).catch(error => console.warn('VFS watch error handler failed', error)).finally(() => {
+        running = false;
+        if (dirty) { dirty = false; schedule(); }
+      });
+    };
+    const stop = session.onChange?.(schedule);
+    schedule();
     return () => {
       disposed = true;
       stop?.();
     };
   };
 
-  const installPackage = async (pkgName, { bytes = null, ref = null, description = '' } = {}) => {
+  const installPackage = async (pkgName, { bytes = null, ref = null, description = '', operationId = 'os.installPkg.' + globalThis.crypto.randomUUID() } = {}) => {
     if (bytes && typeof session.extensions?.call === 'function') {
       try {
-        return await session.extensions.call('os.installWasiTool', [{ name: pkgName, bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), description }]);
+        return await session.extensions.call('os.installWasiTool', [{ name: pkgName, operationId, bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), description }]);
       } catch (err) {
-        if (!/admin|not_found|unknown_method|forbidden|denied/iu.test(String(err?.message ?? err))) throw err;
+        if (err?.operationId || !/admin|not_found|unknown_method|forbidden|denied/iu.test(String(err?.message ?? err))) {
+          if (err instanceof Error && Object.isExtensible(err)) {
+            err.operationId ??= operationId;
+            err.phase ??= 'submit';
+          }
+          throw err;
+        }
       }
     }
     if (ref && typeof ref === 'string' && ref.startsWith('cas:sha256-')) {
-      const op = await session.submit({
-        domain,
-        operationId: `os.installPkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
+      const settled = await track(operationId, operationId => session.submit({
+        domain, operationId,
         updates: [{
           topic,
           command: 'installPackage',
           input: { name: pkgName, ref, ...(description ? { description } : {}) },
         }],
-      });
-      const settled = await op.materialized();
+      }));
       if (settled.outcome === 'accepted') return { name: pkgName, ref };
       if (settled.rejectionCode !== 'os:admin_only') throw new Error(settled.rejectionCode ?? 'os:install_rejected');
     }

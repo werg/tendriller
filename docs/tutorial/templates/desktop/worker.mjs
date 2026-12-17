@@ -84,7 +84,7 @@ servePageWorker({
         return { queued, workerWarmed, hasDriveRoot: Boolean(driveRoot) };
       },
       'os.prefetchProcess': request => queueProcessPrefetch(app, request),
-      'os.installWasiTool': async ({ name, bytes, description = '' }) => {
+      'os.installWasiTool': async ({ name, bytes, description = '', operationId = 'os.installPkg.' + globalThis.crypto.randomUUID() }) => {
         const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         const entryPath = `bin/${name}.wasm`;
         const { hash } = await putBlobDag(app.cas, raw, 'public');
@@ -102,7 +102,7 @@ servePageWorker({
         }, 'public');
         const op = await app.submit({
           domain: 'os',
-          operationId: `os.installPkg.${name}.${globalThis.crypto.randomUUID()}`,
+          operationId,
           updates: [{
             topic: 'os/desktop',
             command: 'installPackage',

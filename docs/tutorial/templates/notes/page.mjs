@@ -19,7 +19,7 @@ import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountSmartInput, createAgentSuggestions,
   emptyState, identityChip, setIdentityResolver, timeAgo, toast, confirmInPlace, whatsThis, badge, chip, el, icon,
 } from '@tendriller/kit/ui/design';
-import { deriveNotes } from './domain.mjs';
+import { createNotesReader } from './domain.mjs';
 import { preparePhotoSource } from './evidence.mjs';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
@@ -600,7 +600,8 @@ async function connect() {
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
     for (const fn of agentListeners) fn();
     // Every current snapshot is persisted for the next launch's first paint.
-    live = createLiveView(reads, view => deriveNotes(view, { limit: shown + 1 }), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    const readNotes = createNotesReader();
+    live = createLiveView(reads, view => readNotes(view, shown + 1), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
     live.subscribe(renderNotes);
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
       getContext: () => live.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },

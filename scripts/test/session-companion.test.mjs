@@ -177,3 +177,23 @@ test('burn-down follows created, done and removed tasks', () => {
   ]);
   assert.deepEqual(points, [{ at: 10, remaining: 3, scope: 3 }, { at: 20, remaining: 4, scope: 4 }, { at: 30, remaining: 2, scope: 4 }, { at: 40, remaining: 1, scope: 3 }]);
 });
+
+test('session dashboard budget is one batch per changed session and none for unrelated edits', async () => {
+  const { createSessionReader } = await import('../../docs/tutorial/shared/helpers/session-companion.mjs');
+  const derive = createSessionReader();
+  let batches = 0;
+  const view = (stateRoot, last) => ({
+    stateRoot, bindingsRoot: 'bindings', authorityRoot: 'authority', topics: ['session'],
+    topicLastOpId: () => last,
+    async queryMany(items) {
+      batches++;
+      assert.deepEqual(items.map(item => item.input.query), ['sessionView', 'agentFeed']);
+      return items.map(() => ({ ok: true, value: null }));
+    },
+  });
+  const first = await derive(view('a', 'one'));
+  assert.deepEqual(await derive(view('b', 'one')), first);
+  assert.equal(batches, 1);
+  await derive(view('c', 'two'));
+  assert.equal(batches, 2);
+});

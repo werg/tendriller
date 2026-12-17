@@ -258,6 +258,7 @@ test('createProcessPrefetcher deduplicates os.prefetchProcess calls per descript
   const proc = { descriptorRef: 'cas:sha256-aaa', checkpointRoot: 'cas:sha256-bbb', ramRoot: 'cas:sha256-ccc' };
   prefetch(proc);
   prefetch(proc);
+  prefetch(proc, { priority: 'idle' });
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], ['os.prefetchProcess', [{ ...proc, priority: 'high' }]]);
   prefetch({ ...proc, checkpointRoot: 'cas:sha256-ddd' });

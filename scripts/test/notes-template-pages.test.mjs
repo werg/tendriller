@@ -33,3 +33,23 @@ test('the notes template reads the newest notes page by page, in author-time ord
   assert.deepEqual(page.map(note => note.id), all.slice(-NOTES_PAGE).map(note => note.id), 'the default page is the newest notes');
   assert.deepEqual((await session.query('notes', { limit: 7 })).value.map(note => note.id), all.slice(-7).map(note => note.id));
 });
+
+test('notes list skips counts and reuses pages across unrelated writes', async () => {
+  const { createNotesReader } = await import('../../docs/tutorial/templates/notes/domain.mjs');
+  const read = createNotesReader();
+  let calls = 0;
+  const view = (stateRoot, last = 'op') => ({
+    stateRoot, bindingsRoot: 'b', authorityRoot: 'a', topics: ['notes'], topicLastOpId: () => last,
+    async query(topic, input) {
+      calls++;
+      assert.equal(input.arguments.count, undefined);
+      return [{ id: 'one' }];
+    },
+  });
+  await read(view('a'), 5);
+  await read(view('b'), 5);
+  assert.equal(calls, 1);
+  await read(view('b'), 6);
+  await read(view('c', 'next'), 6);
+  assert.equal(calls, 3);
+});
