@@ -275,29 +275,27 @@ export async function buildPublicArtifacts() {
       ),
     );
   }
-  const interaction = join(kit, 'helpers/interaction.mjs');
-  writeFileSync(interaction, readFileSync(interaction, 'utf8')
-    .replace("'@chronolog/wasm-os/interaction'", "'../wasm-os/src/interaction.mjs'")
-    .replace("'@chronolog/wasm-os/persistent-surface'", "'../wasm-os/src/persistent-surface.mjs'"));
-  // Operation planning data is Chronolog OS's (wasm-os/src/operation.mjs, no imports of its own)
-  const kitOperation = join(kit, 'helpers/operation.mjs');
-  writeFileSync(kitOperation, readFileSync(kitOperation, 'utf8').replace("'@chronolog/wasm-os/operation'", "'../wasm-os/src/operation.mjs'"));
-  // The desktop's internet access runs the one portable gateway shipped in wasm-os/src.
-  const kitHttpEgress = join(kit, 'helpers/http-egress.mjs');
-  writeFileSync(kitHttpEgress, readFileSync(kitHttpEgress, 'utf8').replace("'@chronolog/wasm-os/http'", "'../wasm-os/src/http.mjs'"));
-  const kitOsSettlement = join(kit, 'helpers/os-settlement.mjs');
-  if (existsSync(kitOsSettlement)) {
-    writeFileSync(
-      kitOsSettlement,
-      readFileSync(kitOsSettlement, 'utf8').replace("'@chronolog/wasm-os/browser'", "'../wasm-os/src/os-browser.mjs'"),
-    );
-  }
-  const kitNativeJets = join(kit, 'helpers/native-jets.mjs');
-  if (existsSync(kitNativeJets)) {
-    writeFileSync(
-      kitNativeJets,
-      readFileSync(kitNativeJets, 'utf8').replace("'@chronolog/wasm-os/jets'", "'../wasm-os/src/jets.mjs'"),
-    );
+  // Rewrite any `@chronolog/wasm-os/<subpath>` imports in bundled kit helpers to
+  // the kit's own `../wasm-os/<target>` copy so standalone starter kits work without
+  // `@chronolog/wasm-os` installed separately in the consumer workspace.
+  const wasmOsPkg = JSON.parse(readFileSync(join(kit, 'wasm-os/package.json'), 'utf8'));
+  const wasmOsExports = Object.entries(wasmOsPkg.exports ?? {})
+    .filter(([, target]) => typeof target === 'string')
+    .map(([subpath, target]) => [
+      subpath === '.' ? '@chronolog/wasm-os' : `@chronolog/wasm-os/${subpath.slice(2)}`,
+      `../wasm-os/${target.slice(2)}`,
+    ])
+    .sort((a, b) => b[0].length - a[0].length);
+  const kitHelpersDir = join(kit, 'helpers');
+  for (const file of readdirSync(kitHelpersDir)) {
+    if (!file.endsWith('.mjs')) continue;
+    const full = join(kitHelpersDir, file);
+    const before = readFileSync(full, 'utf8');
+    let after = before;
+    for (const [spec, rel] of wasmOsExports) {
+      after = after.replaceAll(`'${spec}'`, `'${rel}'`).replaceAll(`"${spec}"`, `"${rel}"`);
+    }
+    if (after !== before) writeFileSync(full, after);
   }
   writeJson(join(kit, "package.json"), {
     name: "@tendriller/kit",

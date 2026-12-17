@@ -2339,7 +2339,7 @@ async function refreshAccountOverview() {
     if (!feedbackChecked) {
       feedbackChecked = true;
       const origin = serviceOriginUrl();
-      if (origin) {
+      if (origin && origin === location.origin) {
         fetch(`${origin}/api/admin/feedback?limit=1`, { method: 'HEAD', credentials: 'include' })
           .then(r => { if (r.ok) tabButtons.feedback.hidden = false; })
           .catch(() => {});

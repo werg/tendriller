@@ -47,7 +47,8 @@
         "vm.verify": 53,
         "mldsa65.memo": 62,
         "reducer.metered.keyGroups.calls": 62,
-        "reducer.metered.keyGroups.fuel": 128
+        "reducer.metered.keyGroups.fuel": 128,
+        "cas.fault": 58
       }
     },
     "warm": {
@@ -112,7 +113,8 @@
         "vm.image.capture": 17,
         "vm.image.restore": 284,
         "vm.newContext": 17,
-        "vm.reduce": 285
+        "vm.reduce": 285,
+        "cas.fault": 58
       }
     },
     "cold-agent": {
@@ -160,7 +162,8 @@
         "vm.newContext": 62,
         "vm.query": 56,
         "vm.reduce": 119,
-        "vm.verify": 53
+        "vm.verify": 53,
+        "cas.fault": 58
       }
     },
     "large": {
@@ -198,7 +201,7 @@
         "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cas.fault": 49,
+        "cas.fault": 58,
         "cbor.decode": 128,
         "cbor.encode": 400,
         "finality.evaluations": 18,
@@ -267,7 +270,7 @@
         "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cas.fault": 49,
+        "cas.fault": 58,
         "cbor.decode": 83,
         "cbor.encode": 308,
         "finality.evaluations": 18,
@@ -330,7 +333,7 @@
         "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cas.fault": 49,
+        "cas.fault": 58,
         "cbor.decode": 134,
         "cbor.encode": 495,
         "decrypt.lockbox": 18,
@@ -404,7 +407,7 @@
         "hostArrayBuffersAfterGcMiB": 54
       },
       "counters": {
-        "cas.fault": 49,
+        "cas.fault": 58,
         "cbor.decode": 86,
         "cbor.encode": 321,
         "finality.evaluations": 18,
@@ -444,7 +447,7 @@
         "hostArrayBuffersAfterGcMiB": 53
       },
       "counters": {
-        "cas.fault": 49,
+        "cas.fault": 58,
         "cbor.decode": 192,
         "cbor.encode": 1137,
         "decrypt.fact": 29,

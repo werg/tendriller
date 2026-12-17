@@ -19,7 +19,7 @@ servePageWorker({
   // All desktop state reads use query or pinned readView.query. Keep only
   // names and heads on the UI thread, never mirror an entire process image.
   residentTopics: [],
-  prefetch: [],
+  prefetch: false,
   topicAffinity: {
     mode: 'focused',
     always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs'],
