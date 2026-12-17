@@ -17,6 +17,14 @@ import {
   validProcSubmission,
 } from '@chronolog/wasm-os/proc-interactions';
 
+/** Write-protected room template permissions (delegates to `@chronolog/wasm-os` rules). */
+export function roomTemplatePermissions(guests, rules = {
+  compute: 'writers', deliver: 'admins', signal: 'admins', fork: 'writers',
+}) {
+  const permissions = roomProcessPermissions(guests, rules);
+  return { ...permissions, deliver: 'admins', signal: 'admins' };
+}
+
 export {
   checkedInteraction,
   expectedProcess,
@@ -251,11 +259,32 @@ export async function submitProcessWindow(session, proc, window, operationId) {
 }
 
 /** Build foreground job updates (`os/<name> exec` + `<procTopic> applyFrom` + optional `wm openWindow`). */
-export function terminalJobUpdates({ topic, procTopic = 'procs', pid, argv, cwd, tty, permissions, win }) {
+export function terminalJobUpdates({ topic, procTopic = 'procs', pid, argv, cwd, tty, permissions, win, expectedPid }) {
   const extraUpdates = win
     ? [{ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
       id: win.id, title: win.title, kind: 'terminal', pid, appName: argv[0].slice(0, 64),
+      ...(expectedPid !== undefined && { expectedPid }),
     } } }]
     : [];
   return osTerminalJobUpdates({ topic, procTopic, pid, argv, cwd, tty, permissions, extraUpdates });
+}
+
+/**
+ * Atomic O(1) CoW fork from a shared warm interactive Python REPL template (`tpl-python-repl-*`)
+ * plus `setPermissions` and `wm.openWindow` (guarded by `expectedPid`) in one signed fact.
+ */
+export function pythonTemplateForkUpdates({ procTopic, templatePid, childPid, permissions, win, expectedPid }) {
+  const updates = [
+    { topic: procTopic, command: 'fork', input: { command: 'fork', arguments: { pid: templatePid, childPid } } },
+  ];
+  if (permissions) {
+    updates.push({ topic: procTopic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid: childPid, permissions } } });
+  }
+  if (win) {
+    updates.push({ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
+      id: win.id, title: win.title, kind: 'terminal', pid: childPid, appName: 'python',
+      ...(expectedPid !== undefined && { expectedPid }),
+    } } });
+  }
+  return updates;
 }

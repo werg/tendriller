@@ -6,7 +6,7 @@
  */
 
 import { interactionUpdates, procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
-export { terminalJobUpdates, roomProcessPermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
+export { terminalJobUpdates, pythonTemplateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
 
 export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
 
@@ -205,6 +205,7 @@ export function createProvisionalProcController({
   operationJournal = null,
   prepareOperation = null,
   orderedInput = false,
+  rebaseLineMode = false,
   allowOrdered = () => false,
   holdForBarrier = false,
   refreshCommitted = null,
@@ -681,7 +682,7 @@ export function createProvisionalProcController({
         const result = await prepareOperation({ operationId, updates, expected: basis,
           includePreview: true,
           ...(staged ? { conditional:true, expectedReads:batch.expectedReads } : {}),
-          effectFree:suffix==='.r1' && orderedInput,
+          effectFree:suffix==='.r1' && orderedInput && !batch.lineModeRebase,
           ordered,
           authorTimeMs: batch.authorTimeMs,
           dependsOn: operationJournal?.dependencies() ?? [] });
@@ -693,7 +694,7 @@ export function createProvisionalProcController({
       } catch (error) {
         throw error?.outcome === 'rejected' ? error : processNotSent(error);
       }
-      if (suffix==='.r1' && orderedInput && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
+      if (suffix==='.r1' && orderedInput && !batch.lineModeRebase && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
         throw Error('Input policy changed.');
       if (!operationJournal) {
         await commitUpdates(prepared.intent.submission);
@@ -814,15 +815,22 @@ export function createProvisionalProcController({
     }
 
     // Plain typing may move to the next cursor. Return, escape sequences,
-    // prompts, saves and signals must stay at the original boundary.
+    // prompts, saves and signals must stay at the original boundary—except for
+    // cooked line-mode REPLs (`rebaseLineMode`, e.g. Python) that stay cleanly
+    // waiting on stdin after a peer's resize or completed line.
     const needsReview=orderedInput && ops.some(op=>op.opKind==='stdin' || op.opKind==='interaction' || op.opKind==='signal');
+    const lineModeRebase=needsReview && rebaseLineMode && !holdForBarrier && !staged &&
+      committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
+      committed.status==='waiting' && committed.waitReason==='stdin' &&
+      committed.tty?.echo && !committed.tty.raw && !committed.httpRequest && !committed.frame?.request &&
+      ops.every(op=>op.opKind==='stdin' || op.opKind==='resize');
     const mayRetype=needsReview && allowOrdered() && prepareOperation && !holdForBarrier &&
       committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
       committed.step>batch.baseStep && committed.stepHistory?.some(p=>p.step===batch.baseStep &&
         p.checkpointRoot===batch.baseCheckpointRoot) &&
       ops.every(op=>op.opKind==='resize' || (op.opKind==='stdin' && !op.flushVfs && !op.barrier &&
         typeof op.data==='string' && !/[\x00-\x1f\x7f-\x9f]/u.test(op.data)));
-    if (needsReview && !mayRetype) {
+    if (needsReview && !mayRetype && !lineModeRebase) {
       if (!localDraft) localDraft = { ...batch, status: 'provisional' };
       staleDraft = true;
       setNotice('conflict', 'Input refused · review the terminal before continuing');
@@ -854,6 +862,7 @@ export function createProvisionalProcController({
 
     if (wholeRebaseAccepted) {
       try {
+        if (lineModeRebase) batch.lineModeRebase = true;
         const projection = await submitAttempt(batch, ops, '.r1', procBasis(committed));
         const nextCommitted = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
         const nextStep = nextCommitted?.step ?? ((committed?.step ?? 0) + 1);
@@ -878,7 +887,7 @@ export function createProvisionalProcController({
       }
     }
 
-    if(mayRetype){
+    if(mayRetype || lineModeRebase){
       if(!localDraft)localDraft={...batch,status:'provisional'};
       staleDraft=true;
       setNotice('conflict','Input held · review the terminal before continuing');

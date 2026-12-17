@@ -661,13 +661,8 @@ export function createXtermTerminal(container, {
         appendPlainDelta(delta, { speak: false });
       }
     } else {
-      if (replay && getLineTty) {
-        // Queue the reset after any still-pending echo writes.
-        term.write('\x1bc' + next, () => speakAfterWrite(''));
-      } else {
-        term.reset();
-        if (next) term.write(next, () => speakAfterWrite(''));
-      }
+      // Queue RIS (\x1bc) inside xterm's write buffer so full repaints never race with earlier writes.
+      term.write('\x1bc' + next, () => speakAfterWrite(''));
       setPlainFull(next);
     }
     lastTuiText = next;

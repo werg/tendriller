@@ -1353,3 +1353,37 @@ test('a process journal, guarded input and staged save all stay on the selected 
   await assert.rejects(createProcOutbox({...opts,key:'wrong',topic:'proc-tree/other'}).send(task),/scope mismatch/);
   assert.equal(seen.length,1);
 });
+
+test('cooked line-mode REPL rebases cleanly across peer resize or peer line instead of dropping into staleDraft', async t => {
+  const base = {
+    pid, incarnation: 1, step: 2, checkpointRoot: 'cp2', stateRoot: 'sr2',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op1',
+  };
+  let current = base;
+  const sends = [];
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-a', orderedInput: true, rebaseLineMode: true,
+    allowOrdered: () => false,
+    getCommittedProc: () => current,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async input => ({ intent: { submission: input, projection: { ...current, step: current.step + 1 } } }),
+    commitUpdates: async input => { sends.push(input); },
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+
+  // Peer A submits a Python expression while Peer B's resize or line advances step 2 -> 3
+  ctrl.enqueue({ opKind: 'stdin', data: 'x = 42\r' });
+  current = { ...base, step: 3, checkpointRoot: 'cp3', stateRoot: 'sr3', lastInput: 'op2' };
+  await ctrl.flush();
+  assert.equal(sends.length, 1, 'line-mode REPL rebases and commits instead of losing input');
+  assert.equal(ctrl.getState().staleDraft, false);
+
+  // Raw-mode TUI (raw: true) still holds staleDraft for prompt safety when step moves
+  ctrl.enqueue({ opKind: 'stdin', data: 'q\r' });
+  current = { ...current, step: 4, checkpointRoot: 'cp4', stateRoot: 'sr4', tty: { cols: 80, rows: 24, echo: false, raw: true } };
+  await ctrl.flush();
+  assert.equal(sends.length, 1, 'raw-mode TUI must not silently rebase Enter across moved state');
+  assert.equal(ctrl.getState().staleDraft, true);
+});

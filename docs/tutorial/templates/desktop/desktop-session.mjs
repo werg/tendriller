@@ -10,5 +10,5 @@ export { desktopProcessViews } from './process-views.mjs';
 export { packageShelf, enablePackage } from './portable-apps.mjs';
 export { sharedGui } from './shared-gui.mjs';
 export { notebookKernels } from './notebook-host.mjs';
-export { terminalJobUpdates, roomProcessPermissions, submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';
+export { terminalJobUpdates, pythonTemplateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow } from '@tendriller/kit/helpers/provisional-proc';
 export { startHttpEgress, httpPrompter, rememberedOrigins } from '@tendriller/kit/helpers/http-egress';

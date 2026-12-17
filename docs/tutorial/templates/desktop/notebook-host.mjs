@@ -727,11 +727,28 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       }
       let result;
       try {
-        result = await kernelSession.execute({
-          named, cell, source, intent, signal, onProgress: progress,
-          ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
-          ...(stream === true && { stream: true }),
-        });
+        try {
+          result = await kernelSession.execute({
+            named, cell, source, intent, signal, onProgress: progress,
+            ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
+            ...(stream === true && { stream: true }),
+          });
+        } catch (error) {
+          // If forking a pre-warmed shared template is denied (e.g. an older template created
+          // with narrower permissions before room access opened), fall back cleanly to a cold
+          // spawn instead of failing with proc:fork_denied.
+          const reason = String(error?.reason ?? error?.code ?? error?.message ?? '');
+          if (!template || !/proc:fork_denied|proc:compute_denied|proc:not_found/u.test(reason)) throw error;
+          const coldSession = createKernelSession({
+            transport: transport(mode, runs, progress, null), window: win.id, descriptorRef: program.descriptorRef, topic,
+            ...(mode === 'shared' && { permissions: granted }),
+          });
+          result = await coldSession.execute({
+            named, cell, source, intent, signal, onProgress: progress,
+            ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
+            ...(stream === true && { stream: true }),
+          });
+        }
       } finally {
         if (pidKey) {
           activeRuns.delete(`${mode}:${pidKey}`);

@@ -33,6 +33,7 @@ const EXTRA_CODES = Object.freeze({
   LOG_OWNER_CLOSED: { title: 'The workspace connection closed.', next: 'Reload the page to reconnect.', kind: 'unavailable' },
   host_unavailable: { title: 'The workspace host could not be reached.', next: 'Check your connection and try again.', kind: 'network' },
   do_daily_quota_exceeded: { title: 'Daily page service quota reached.', next: 'Wait until UTC midnight or ask the page owner to check plan limits.', kind: 'unavailable' },
+  'wm:job_already_running': { title: 'Another program is already running in this terminal.', next: 'Attaching to the running program, or open a new terminal to run a second one.', kind: 'conflict' },
 });
 
 // Semantic UNIX-to-sandbox command hints (mirrors upstream `@chronolog/wasm-os/friendly-errors`

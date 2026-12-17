@@ -708,11 +708,11 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     simWindows.life = await lifeWinA.getAttribute('data-win-id');
     const life = simSelector('life');
     const lifeView = tab => tab.locator(life);
-    // Bob did not open this window: it shows him a summary until he chooses Open (observed-window.mjs, 905dc494)
-    await tabB.locator(`.wm-window[data-win-id="${simWindows.life}"] [data-action="open-observed"]`).click({ timeout: 60_000 });
+    // Game of Life is an inline open-canvas simulation: Bob sees it live right away without an
+    // Open gate, and Ada auto-claims a seat on open with no P1..P4 seat lobby shown.
     await lifeView(tabB).waitFor({ timeout: 60_000 });
-    await lifeView(tabA).locator('[data-seat="0"]').click();
-    await lifeView(tabA).locator('[data-seat="0"]').filter({ hasText: 'Leave' }).waitFor({ timeout: 30_000 });
+    await tabA.waitForFunction(at => Number(document.querySelector(at)?.dataset.seat) >= 0, life, { timeout: 30_000 });
+    await expect(lifeView(tabA).locator('.sim-lobby')).toBeHidden();
     await lifeView(tabA).locator('[data-sim="pause"]').click();
     for (const tab of [tabA, tabB]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 30_000 });
     const before = (await lifeState(tabA, life)).generation;
@@ -806,8 +806,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeEnabled({ timeout: 30_000 });
     await lifeView(tabB).locator('[data-sim="takeover"]').click();
     const lifeCopy = `.wm-window.shared[data-app-name="life"]:not([data-win-id="${simWindows.life}"]) .sim-view`;
-    // Ada did not open Bob's copy: it shows her a summary until she chooses Open (observed-window.mjs, 905dc494)
-    await tabA.locator(`.wm-window.shared[data-app-name="life"]:not([data-win-id="${simWindows.life}"]) [data-action="open-observed"]`).click({ timeout: 60_000 });
+    // Inline Game of Life mounts live in Ada's tab without an observed-window Open gate.
     for (const tab of [tabA, tabB]) await lifeGeneration(tab, lifeCopy, before + 1);
     await lifeView(tabB).locator('[data-sim="live"]').click();
     // Opening the copy put it on Ada's stage (two windows at most): her taskbar brings the original back

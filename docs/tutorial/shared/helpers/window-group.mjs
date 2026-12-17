@@ -54,7 +54,7 @@ function wrapTopicGroup(session, options) {
       send(lane, payload, sendOptions) {
         if (!group.isOpen) return Promise.resolve(0);
         // Never send disposable signals onto the relay when presence confirms nobody else has this group open.
-        if (gateWhenAlone && !sendOptions?.force && session.presence?.available === true && viewers().length === 0) {
+        if (gateWhenAlone && !sendOptions?.force && !sendOptions?.bypassAloneGate && session.presence?.available === true && viewers().length === 0) {
           return Promise.resolve(0);
         }
         // Cap high-frequency frames per lane when falling back over the WebSocket relay; direct WebRTC stays uncapped.
