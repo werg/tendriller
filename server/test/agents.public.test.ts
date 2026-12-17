@@ -169,27 +169,57 @@ it('lets the page owner grant and remove account agents, pick primary, and propa
   const stranger = await req(h.page_url + '_tendril/agents', { method: 'POST', headers: json, body: JSON.stringify({ agent: 'ag_' + 'a'.repeat(26), granted: true }) });
   expect(stranger.status).toBe(404);
 
-  // Owner can create a one-time join code directly from the page and join a new agent with it.
-  const joinRes = await req(h.page_url + '_tendril/agents/join', { method: 'POST', headers: json, body: '{}' });
+  // Owner can create a page-scoped one-time invite directly from the page; redeeming it auto-grants this page.
+  const joinRes = await req(h.page_url + '_tendril/agents/join', { method: 'POST', headers: json, body: JSON.stringify({ role: 'collaborator' }) });
   expect(joinRes.status).toBe(201);
-  const joinData = await joinRes.json() as { code: string; expires_at: number; blurb: string; command: string; page_id: string };
+  const joinData = await joinRes.json() as { code: string; expires_at: number; blurb: string; command: string; existing_command: string; page_id: string; page_url: string; role: string };
   expect(joinData.code).toMatch(/^tj_[a-z2-7]{26}$/);
   expect(joinData.blurb).toContain(joinData.code);
+  expect(joinData.blurb).toContain(h.id);
+  expect(joinData.blurb).toContain(joinData.page_url);
+  expect(joinData.blurb).toContain('/agent.md');
+  expect(joinData.blurb).toContain('/.well-known/tendriller.json');
+  expect(joinData.blurb).toContain('Hosted MCP');
+  expect(joinData.blurb).toContain('CONVERSATION_DELIVERY.md');
+  expect(joinData.blurb).not.toContain('/s/');
   expect(joinData.command).toContain(joinData.code);
+  expect(joinData.existing_command).toContain(`tendril page join --code ${joinData.code} ${h.id}`);
   expect(joinData.page_id).toBe(h.id);
+  expect(joinData.role).toBe('collaborator');
   const joined = await req('/api/agents/join', { method: 'POST', anonymous: true, headers: json, body: JSON.stringify({
     code: joinData.code, handle: 'pagejoined', bio: 'Joined from page UI', publicKey: testPublicKey(), wrapKey: testWrapKey(),
   }) });
   expect(joined.status).toBe(201);
+  const joinedBody = await joined.json() as { token: string; page?: { id: string; granted: boolean; role: string; scopes: string[] } };
+  expect(joinedBody.page).toMatchObject({ id: h.id, granted: true, role: 'collaborator', scopes: ['host:read', 'participants:connect'] });
+  // Auto-granted collaborator can read page info immediately, but cannot manage/patch metadata.
+  expect((await agentReq(joinedBody.token, 'GET', `/api/agent/pages/${h.id}`)).status).toBe(200);
+  expect((await agentReq(joinedBody.token, 'PATCH', `/api/agent/pages/${h.id}`, { name: 'forged' })).status).toBe(403);
   const afterJoin = await (await req(h.page_url + '_tendril/agents')).json() as {
+    can_invite_agent: boolean;
     viewer: { role: string; handle: string };
     people: { handle: string; role: string; is_self: boolean }[];
-    account_agents: { handle: string; granted: boolean }[];
+    account_agents: { handle: string; granted: boolean; role: string | null }[];
   };
+  expect(afterJoin.can_invite_agent).toBe(true);
   expect(afterJoin.viewer.role).toBe('owner');
   expect(afterJoin.viewer.handle).toMatch(/^[a-z][a-z0-9_-]{1,31}$/);
   expect(afterJoin.people.some(p => p.is_self && p.role === 'owner')).toBe(true);
-  expect(afterJoin.account_agents.some(a => a.handle === 'pagejoined' && !a.granted)).toBe(true);
+  expect(afterJoin.account_agents.some(a => a.handle === 'pagejoined' && a.granted && a.role === 'collaborator')).toBe(true);
+
+  // An already-enrolled agent on the same account can redeem a page-scoped join code directly without creating a duplicate agent.
+  const secondJoinRes = await req(h.page_url + '_tendril/agents/join', { method: 'POST', headers: json, body: JSON.stringify({ role: 'operator' }) });
+  expect(secondJoinRes.status).toBe(201);
+  const secondCode = (await secondJoinRes.json() as { code: string }).code;
+  const redeemed = await agentReq(helper.token, 'POST', '/api/agent/pages/redeem', { code: secondCode });
+  expect(redeemed.status).toBe(200);
+  expect(await redeemed.json()).toMatchObject({ page: { id: h.id, granted: true, role: 'operator' } });
+  // Code is single-use.
+  expect((await agentReq(helper.token, 'POST', '/api/agent/pages/redeem', { code: secondCode })).status).toBe(404);
+  // Another account's agent cannot redeem this account's join code.
+  const otherOwner = await create();
+  const thirdCode = ((await (await req(h.page_url + '_tendril/agents/join', { method: 'POST', headers: json, body: '{}' })).json()) as { code: string }).code;
+  expect((await agentReq(otherOwner.token, 'POST', '/api/agent/pages/redeem', { code: thirdCode })).status).toBe(404);
 
   // Visitors without a session get the page's sign-in screen, never the agent list.
   const visitor = await req(h.page_url + '_tendril/agents', { anonymous: true });
@@ -492,6 +522,92 @@ it('lets a member bring their own agent as a writer under their name, and only t
   expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: third.agent.id, granted: false }) })).status).toBe(200);
   const after = await (await req(page.page_url + '_tendril/agents')).json() as { agents: { id: string }[] };
   expect(after.agents.map(a => a.id)).toEqual([page.agent.id]);
+});
+
+it('lets a signed-in non-owner member generate a one-click page-scoped invite locked to sponsored writer access', async () => {
+  const page = await create({ name: 'Team Scratchpad' });
+  const other = await create();
+  const member = other.account!;
+  const headers = await guestOf(page, member);
+
+  // Even if the member tries to request full participant/admin access, the join code is locked to sponsored writer.
+  const issued = await req(page.page_url + '_tendril/agents/join', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ role: 'participant' }),
+  });
+  expect(issued.status).toBe(201);
+  const invite = await issued.json() as {
+    code: string; blurb: string; role: string; sponsored: boolean; page_id: string; page_url: string;
+  };
+  expect(invite.code).toMatch(/^tj_[a-z2-7]{26}$/);
+  expect(invite.role).toBe('sponsored');
+  expect(invite.sponsored).toBe(true);
+  expect(invite.page_id).toBe(page.id);
+  expect(invite.blurb).toContain(invite.code);
+  expect(invite.blurb).toContain(page.id);
+  expect(invite.blurb).toContain("member's agent");
+  expect(invite.blurb).not.toContain('/s/');
+
+  // Redeeming creates the member's new agent AND auto-grants it as a sponsored writer on the page.
+  const joined = await req('/api/agents/join', {
+    method: 'POST',
+    anonymous: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      code: invite.code, handle: 'memberbot', bio: 'Member helper', publicKey: testPublicKey(), wrapKey: testWrapKey(),
+    }),
+  });
+  expect(joined.status).toBe(201);
+  const body = await joined.json() as {
+    token: string;
+    agent: { id: string };
+    page: { id: string; granted: boolean; role: string; scopes: string[]; page_url: string; bare_url: string };
+  };
+  expect(body.page).toMatchObject({
+    id: page.id,
+    granted: true,
+    role: 'sponsored',
+    scopes: ['host:read', 'participants:connect'],
+  });
+  // Sponsored agents never receive the owner's keyed /s/<key>/ URL.
+  expect(body.page.page_url).not.toContain('/s/');
+  expect(body.page.page_url).toBe(body.page.bare_url);
+  expect((await agentReq(body.token, 'GET', `/api/agent/pages/${page.id}`)).status).toBe(200);
+  expect((await agentReq(body.token, 'PATCH', `/api/agent/pages/${page.id}`, { name: 'Hijacked' })).status).toBe(403);
+  await inDO(page.id, async t => {
+    const { agentLogAccounts } = await import('../src/agent-grants');
+    expect(agentLogAccounts(t, 'agent:').find(a => a.accountId === `agent:${body.agent.id}`)?.role).toBe('writer');
+  });
+
+  // Owner can disable member agent invites (default is true); non-owner cannot toggle policy.
+  expect((await req(page.page_url + '_tendril/agents/policy', {
+    method: 'PUT', headers, body: JSON.stringify({ allow_member_agents: false }),
+  })).status).toBe(403);
+  const preIssued = (await (await req(page.page_url + '_tendril/agents/join', { method: 'POST', headers, body: '{}' })).json()) as { code: string };
+  const disabled = await req(page.page_url + '_tendril/agents/policy', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow_member_agents: false }),
+  });
+  expect(disabled.status).toBe(200);
+  expect(await disabled.json()).toEqual({ allow_member_agents: false });
+
+  // Disabled policy blocks new member join codes, existing-agent grants, AND redeeming an already-issued sponsored code.
+  expect((await req(page.page_url + '_tendril/agents/join', { method: 'POST', headers, body: '{}' })).status).toBe(403);
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers, body: JSON.stringify({ agent: other.agent.id, granted: true }) })).status).toBe(403);
+  const lateRedeem = await req('/api/agents/join', {
+    method: 'POST', anonymous: true, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: preIssued.code, handle: 'latebot', publicKey: testPublicKey(), wrapKey: testWrapKey() }),
+  });
+  expect(lateRedeem.status).toBe(201);
+  expect(await lateRedeem.json()).toMatchObject({ page: { id: page.id, granted: false, code: 'member_agents_disabled' } });
+  // Member can still remove an agent they previously added even while invites are disabled.
+  expect((await req(page.page_url + '_tendril/agents', { method: 'POST', headers, body: JSON.stringify({ agent: body.agent.id, granted: false }) })).status).toBe(200);
+  // Owner can re-enable member invites.
+  const reenabled = await req(page.page_url + '_tendril/agents/policy', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow_member_agents: true }),
+  });
+  expect(reenabled.status).toBe(200);
+  expect((await req(page.page_url + '_tendril/agents/join', { method: 'POST', headers, body: '{}' })).status).toBe(201);
 });
 
 it('tells only the addressed people that something needs them, content-free, and lists it on their Home until seen', async () => {

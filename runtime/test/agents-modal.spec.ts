@@ -38,15 +38,24 @@ test.beforeAll(async () => {
         let mcpConnected = false;
         // ?member: a signed-in member who does not manage the page, bringing their own agent
         const member = new URL(location.href).searchParams.has('member');
+        let allowMemberAgents = !new URL(location.href).searchParams.has('noMemberAgents');
         let scoutGranted = false;
         window.grantPosts = [];
-
-        const baseAgents = () => [
+        window.joinPosts = [];
+        window.policyPuts = [];
+        window.copiedTexts = [];
+        const baseAgentsList = () => [
           { id: 'ag_atlas', handle: 'atlas', bio: 'Primary workspace planner', public_key: 'a'.repeat(64), kind: 'workspace', is_primary: primaryId === 'ag_atlas', granted_at: 1 },
           { id: 'ag_reviewer', handle: 'reviewer', bio: 'Code & data auditor', public_key: 'b'.repeat(64), kind: 'workspace', is_primary: primaryId === 'ag_reviewer', granted_at: 2 },
           ...(mcpConnected ? [{ id: 'mcp:og_1', handle: 'chatgpt', bio: 'Hosted MCP (ChatGPT)', public_key: 'c'.repeat(64), kind: 'hosted-mcp', is_primary: primaryId === 'mcp:og_1', granted_at: 3 }] : []),
           ...(scoutGranted ? [{ id: 'ag_scout', handle: 'scout', bio: 'My research agent', public_key: 'f'.repeat(64), kind: 'workspace', is_primary: false, granted_at: 4, granted_by: 'member:acct_bob', sponsor: 'acct_bob' }] : []),
+          ...(window.extraJoinedAgent ? [window.extraJoinedAgent] : []),
         ];
+        const baseAgents = baseAgentsList;
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async text => { window.copiedTexts.push(text); } },
+        });
 
         const origFetch = window.fetch.bind(window);
         window.fetch = async (input, init = {}) => {
@@ -59,15 +68,45 @@ test.beforeAll(async () => {
               primary_agent_id: primaryId,
               agents: baseAgents(),
               can_manage: !member,
+              can_invite_agent: !member || allowMemberAgents,
+              allow_member_agents: allowMemberAgents,
+              page_id: 'pg_multi_test',
+              page_name: 'Notes',
+              page_url: 'https://notes.pages.test/',
+              origin: 'https://service.test',
               dashboard: '/dashboard#agents',
               connections: '/connections',
               account_agents: member
                 ? [{ id: 'ag_scout', handle: 'scout', bio: 'My research agent', public_key: 'f'.repeat(64), granted: scoutGranted, role: scoutGranted ? 'sponsored' : null }]
                 : [
-                    { id: 'ag_atlas', handle: 'atlas', bio: 'Primary workspace planner', public_key: 'a'.repeat(64), granted: true },
-                    { id: 'ag_reviewer', handle: 'reviewer', bio: 'Code & data auditor', public_key: 'b'.repeat(64), granted: true },
+                    { id: 'ag_atlas', handle: 'atlas', bio: 'Primary workspace planner', public_key: 'a'.repeat(64), granted: true, role: 'participant' },
+                    { id: 'ag_reviewer', handle: 'reviewer', bio: 'Code & data auditor', public_key: 'b'.repeat(64), granted: true, role: 'collaborator' },
                   ],
             });
+          }
+          if (href.endsWith('_tendril/agents/policy') && init.method === 'PUT') {
+            const body = JSON.parse(init.body || '{}');
+            allowMemberAgents = Boolean(body.allow_member_agents);
+            window.policyPuts.push(allowMemberAgents);
+            return Response.json({ allow_member_agents: allowMemberAgents });
+          }
+          if (href.endsWith('_tendril/agents/join') && init.method === 'POST') {
+            const body = JSON.parse(init.body || '{}');
+            window.joinPosts.push(body);
+            const role = member ? 'sponsored' : (body.role || 'participant');
+            const code = 'tj_' + 'a'.repeat(26);
+            return Response.json({
+              code,
+              expires_at: Date.now() + 600_000,
+              role,
+              page_id: 'pg_multi_test',
+              page_name: 'Notes',
+              page_url: 'https://notes.pages.test/',
+              origin: 'https://service.test',
+              command: 'tendril workspace join --service https://service.test --code ' + code + ' --handle <distinct-handle>',
+              existing_command: 'tendril page join --code ' + code + ' pg_multi_test',
+              blurb: 'Please join my running Tendriller page: "Notes"\\n- Role: ' + role + '\\n- Code: ' + code,
+            }, { status: 201 });
           }
           if (href.endsWith('_tendril/agents') && init.method === 'POST') {
             const body = JSON.parse(init.body);
@@ -173,6 +212,74 @@ test('a member who does not manage the page brings their own agent into the conv
   await page.getByLabel('@scout', { exact: true }).uncheck();
   await expect(page.getByText('@scout left this page.')).toBeVisible();
   expect(await page.evaluate(() => (window as any).grantPosts.at(-1))).toEqual({ agent: 'ag_scout', granted: false });
+
+  // Non-owner signed-in member ALSO gets one-click pasteable agent invite (locked to sponsored writer, no role picker).
+  await expect(page.getByText('Invite your agent to this page', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Invite access level')).toBeHidden();
+  await page.getByRole('button', { name: 'Generate & copy agent invite' }).click();
+  await expect(page.locator('.code-box')).toContainText('Please join my running Tendriller page: "Notes"');
+  await expect(page.locator('.code-box')).toContainText('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+  expect(pageErrors).toEqual([]);
+});
+
+test('owner chooses access tier, generates and auto-copies pasteable agent invite, sees live arrival, and can jump from Share & invite', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  await page.goto(origin);
+  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 });
+
+  // Share & invite -> Invite person offers a direct jump to Agents & MCP
+  await page.getByRole('button', { name: 'Page options' }).click();
+  await page.getByRole('button', { name: /Share & invite/ }).click();
+  await page.getByRole('tab', { name: 'Invite person' }).click();
+  await page.getByRole('button', { name: 'Open Agents & MCP' }).click();
+
+  // Lands straight on Add agent tab with 3-tier access selector
+  const roleSelect = page.getByLabel('Invite access level');
+  await expect(roleSelect).toBeVisible();
+  await roleSelect.selectOption('collaborator');
+  await page.getByRole('button', { name: 'Generate & copy agent invite' }).click();
+
+  expect(await page.evaluate(() => (window as any).joinPosts.at(-1))).toEqual({ role: 'collaborator' });
+  await expect(page.locator('.code-box')).toContainText('Role: collaborator');
+  await expect(page.locator('.code-box')).toContainText('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+
+  // Existing granted agent has one-click Copy prompt handoff button
+  await page.getByRole('button', { name: 'Copy setup prompt for @reviewer' }).click();
+  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tendril page join pg_multi_test');
+
+  // When the invited agent joins, live roster update automatically confirms arrival in the modal
+  await page.evaluate(async () => {
+    (window as any).extraJoinedAgent = {
+      id: 'ag_newbot', handle: 'newbot', bio: 'Freshly invited', public_key: '9'.repeat(64),
+      kind: 'workspace', is_primary: false, granted_at: 99,
+    };
+    await (window as any).agentsStore.api.refresh();
+  });
+  await expect(page.getByText(/@newbot joined this page automatically!/)).toBeVisible();
+
+  // Owner controls whether non-owner members can invite their own agents (checked by default)
+  const memberPolicyToggle = page.getByLabel('Allow members to invite their own agents');
+  await expect(memberPolicyToggle).toBeChecked();
+  await memberPolicyToggle.uncheck();
+  await expect(page.getByText('Only the page owner can invite or add new agents.')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).policyPuts)).toEqual([false]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('non-owner member sees invite generator hidden when owner disables member agent invites', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', err => pageErrors.push(String(err)));
+  await page.goto(`${origin}/?member&noMemberAgents`);
+  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 });
+
+  await page.getByRole('button', { name: 'Page options' }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Add agent' }).click();
+  await expect(page.getByRole('button', { name: 'Generate & copy agent invite' })).toBeHidden();
+  await expect(page.getByText('Connect your own agent', { exact: true })).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
 

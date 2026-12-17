@@ -285,6 +285,7 @@ async function enroll(root, { service, handle, bio = '', kit, allowExistingPages
   const signer = await openSharedSigner(paths.signingKey, { create: !existsSync(paths.signingKey) });
   const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
   let credential = retained;
+  let joinedPage = null;
   if (!credential) {
     const cleanHandle = agentHandle(handle);
     const cleanBio = agentBio(bio);
@@ -294,6 +295,7 @@ async function enroll(root, { service, handle, bio = '', kit, allowExistingPages
       publicKey: publicKeyBase64url(signer.publicKey),
       wrapKey: wrap.publicKey,
     }, { signal });
+    if (result?.page && typeof result.page === 'object') joinedPage = result.page;
     credential = await savePrivateJson(paths.credential, {
       schemaVersion: 1, service: origin,
       agent: { id: result.id, handle: result.handle, bio: result.bio ?? cleanBio },
@@ -313,7 +315,10 @@ async function enroll(root, { service, handle, bio = '', kit, allowExistingPages
   await ensureGitignore(root);
   return { workspace: root, service: origin, agent: credential.agent, accountState: credential.accountState,
     publicKey: signer.publicKey,
-    next: 'Create a page with tendril page new <slug>; the owner claims this agent by signing in to the first page it creates. Then run tendril agent run.' };
+    ...(joinedPage ? { page: joinedPage } : {}),
+    next: joinedPage?.granted
+      ? `Page ${joinedPage.id} is granted to this agent. Run tendril agent run and qualify your harness receive route.`
+      : 'Create a page with tendril page new <slug>; the owner claims this agent by signing in to the first page it creates. Then run tendril agent run.' };
 }
 
 async function ensureGitignore(root) {
@@ -338,12 +343,163 @@ export async function initWorkspace(root, { service, owner, handle, bio = '', ki
   }
   return enroll(root, { service: origin, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, baselineSeq, signal }, (origin, body, options) => registerAgent(origin, { owner, ...body }, options));
 }
-/** Join the inviting account with a one-time code from Dashboard -> Your agents -> Add agent. */
-export async function joinWorkspace(root, { service, code, handle, bio = '', kit, allowExistingPages = false, signal } = {}) {
-  if (typeof code !== 'string' || !code.trim()) throw failure('invalid_join_code', 'workspace join requires --code from the owner dashboard', 64);
+function slugifyPageName(value, fallback) {
+  const cleaned = String(value ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+    .slice(0, 48);
+  return SLUG.test(cleaned) ? cleaned : fallback;
+}
+
+async function pickAvailableSlug(workspace, { preferred, page }) {
+  const existing = await workspace.pages();
+  const used = new Set(existing.map(item => item.slug));
+  const base = preferred
+    ? String(preferred).trim()
+    : slugifyPageName(page.subdomain || page.slug || page.name, page.id);
+  if (preferred) {
+    if (!SLUG.test(base)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
+    if (used.has(base)) throw failure('slug_taken', `Slug ${base} is already registered in this workspace. Choose another --slug.`, 64);
+    return base;
+  }
+  if (!used.has(base)) return base;
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${base.slice(0, 44)}-${i}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return page.id;
+}
+
+/**
+ * Join an existing running page into this workspace (optionally redeeming a one-time page-scoped
+ * join code first). Registers the page, opens its existing Chronolog log without requiring local
+ * domain.mjs/setup.mjs, and records initialized.json so `tendril agent run` manages it cleanly.
+ */
+export async function joinExistingPage(workspace, { pageRef, code, slug, handle, bio, pageInfo, openLog = true, signal } = {}) {
+  const client = await workspace.client();
+  let granted = pageInfo ?? null;
+  const cleanHandle = handle !== undefined ? agentHandle(handle) : undefined;
+  const cleanBio = bio !== undefined ? agentBio(bio) : undefined;
+  if (code && !granted) {
+    const redeemed = await client.pages.redeem(String(code).trim(), {
+      ...(cleanHandle !== undefined ? { handle: cleanHandle } : {}),
+      ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+      signal,
+    });
+    granted = redeemed?.page ?? null;
+    if (!granted?.id) throw failure('page_join_failed', 'Join code did not grant a page.');
+    if (pageRef && pageRef !== granted.id) {
+      throw failure('page_mismatch', `Join code targets page ${granted.id}, not ${pageRef}.`, 64);
+    }
+  }
+  const targetRef = pageRef ?? granted?.id;
+  if (!targetRef) throw failure('page_required', 'Supply <page-id|slug> or --code <join-code>.', 64);
+
+  let page = null;
+  try {
+    page = await workspace.page(targetRef);
+  } catch (error) {
+    if (error.code !== 'page_unknown') throw error;
+    if (!granted) {
+      for await (const item of client.pages.all({ signal })) {
+        if (item.id === targetRef || item.slug === targetRef) { granted = item; break; }
+      }
+      if (!granted) {
+        throw failure('page_not_granted', `Page ${targetRef} is not granted to this agent. Ask the owner or member to grant it (or pass --code with a page invite code).`);
+      }
+    }
+    const chosenSlug = await pickAvailableSlug(workspace, { preferred: slug, page: granted });
+    page = await workspace.registerPage(chosenSlug, {
+      ...granted,
+      ...(cleanHandle !== undefined ? { agent_handle: cleanHandle } : {}),
+      ...(cleanBio !== undefined ? { agent_bio: cleanBio } : {}),
+    });
+  }
+
+  if ((cleanHandle !== undefined || cleanBio !== undefined) && !code) {
+    await workspace.setPageHandle(page.slug, {
+      handle: cleanHandle ?? page.handle ?? workspace.config.agent.handle,
+      ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+    }, { signal });
+    page = await workspace.page(page.slug);
+  }
+
+  const context = await workspace.pageContext(page.slug, { signal });
+  const existingInit = await context.readPrivate('initialized.json', true);
+  let admissionPhase = existingInit ? 'initialized' : 'pending';
+  let logExists = false;
+  if (!existingInit) {
+    const markerBase = {
+      applicationId: context.page.applicationId,
+      publicKey: context.signer.publicKey,
+      joined: true,
+    };
+    if (openLog) {
+      const probed = await context.host.request('/log/page', { signal });
+      logExists = typeof probed?.logId === 'string';
+      if (logExists) {
+        const localNative = join(workspace.root, 'shared', 'native-page.mjs');
+        const nativeMod = existsSync(localNative)
+          ? await import(pathToFileURL(localNative).href)
+          : await import('@tendriller/kit/native-page');
+        const owner = await nativeMod.openNativePage(context, { deferHandover: true });
+        try {
+          admissionPhase = owner.app.isMember() ? 'admitted' : 'waiting-admission';
+        } finally {
+          await owner.close();
+        }
+        await context.savePrivate('initialized.json', { ...markerBase, creator: 'existing' });
+      } else {
+        admissionPhase = 'awaiting-browser-log';
+        await context.savePrivate('initialized.json', { ...markerBase, creator: 'browser' });
+      }
+    } else {
+      admissionPhase = 'registered';
+      await context.savePrivate('initialized.json', { ...markerBase, creator: 'existing' });
+    }
+  } else if (existingInit.applicationId !== context.page.applicationId || existingInit.publicKey !== context.signer.publicKey) {
+    throw failure('page_marker_mismatch', 'Retained initialized.json belongs to another page or signer; inspect it, nothing was replaced.');
+  }
+
+  return {
+    slug: page.slug,
+    id: page.id,
+    name: page.name,
+    page_url: page.bare_url ?? page.page_url,
+    bare_url: page.bare_url ?? null,
+    handle: page.handle ?? workspace.config.agent.handle,
+    ...(granted?.role ? { role: granted.role } : {}),
+    ...(granted?.scopes ? { scopes: granted.scopes } : {}),
+    initialized: true,
+    logExists,
+    admissionPhase,
+    next: admissionPhase === 'waiting-admission'
+      ? `Start \`tendril agent run\` and ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). Then qualify your harness receive route via ${workspace.config.service}/docs/CONVERSATION_DELIVERY.md.`
+      : `Start \`tendril agent run\` and qualify your harness receive route via ${workspace.config.service}/docs/CONVERSATION_DELIVERY.md. To inspect or edit app source, run \`tendril source checkout ${page.slug}\`.`,
+  };
+}
+
+/** Join the inviting account (and auto-attach the target page for page-scoped codes). */
+export async function joinWorkspace(root, { service, code, handle, bio = '', slug, kit, allowExistingPages = false, openLog = true, signal } = {}) {
+  if (typeof code !== 'string' || !code.trim()) throw failure('invalid_join_code', 'workspace join requires --code from the page invite or owner dashboard', 64);
   const cleanHandle = agentHandle(handle);
   const cleanBio = agentBio(bio);
-  return enroll(root, { service, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, signal }, (origin, body, options) => joinAgent(origin, { code: code.trim(), ...body }, options));
+  const enrolled = await enroll(root, { service, handle: cleanHandle, bio: cleanBio, kit, allowExistingPages, signal }, (origin, body, options) => joinAgent(origin, { code: code.trim(), ...body }, options));
+  if (enrolled.page?.granted) {
+    const workspace = await openWorkspace(root);
+    try {
+      const joined = await joinExistingPage(workspace, { pageInfo: enrolled.page, slug, openLog, signal });
+      return { ...enrolled, page: joined, next: joined.next };
+    } catch (error) {
+      return {
+        ...enrolled,
+        page: { ...enrolled.page, attached: false, attachError: error.message },
+        next: `Workspace joined and page ${enrolled.page.id} is granted, but automatic log attach failed (${error.message}). Retry with \`tendril page join ${enrolled.page.id}\`.`,
+      };
+    }
+  }
+  return enrolled;
 }
 
 /**
@@ -581,11 +737,12 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       return Promise.all(Object.entries(config.pages ?? {}).map(async ([slug, meta]) => {
         const { id } = meta;
         const saved = await record(id);
+        const initRecord = await readJson(join(pageDirectory(id), 'initialized.json'), true);
         return { slug, id, ...(saved ? { name: saved.name, application: saved.application } : { missing: true }),
           ...(meta.handle ? { handle: meta.handle } : {}),
           ...(meta.bio !== undefined ? { bio: meta.bio } : {}),
-          initialized: existsSync(join(pageDirectory(id), 'initialized.json')),
-          module: hasPageModule(root, slug) };
+          initialized: Boolean(initRecord),
+          module: hasPageModule(root, slug) || Boolean(initRecord?.joined) };
       }));
     },
     /** Resolve the effective per-page handle and validate distinctiveness / non-generic naming. */
@@ -822,21 +979,30 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       });
     },
     // A template instance runs its template's agent.mjs; a declarative tendril.json page uses
-    // @tendriller/kit's default openNativePage(context, { definition, observations }) without boilerplate agent.mjs.
+    // @tendriller/kit's default openNativePage(context, { definition, observations }) without boilerplate agent.mjs;
+    // a joined existing page (initialized.json with joined: true) opens directly via openNativePage(context).
     pageModule: async page => {
       const source = await pageSource(root, page.slug);
       const agentPath = join(source.directory, 'agent.mjs');
       if (existsSync(agentPath)) return import(pathToFileURL(agentPath).href);
+      const loadNative = async () => {
+        const localNative = join(root, 'shared', 'native-page.mjs');
+        return existsSync(localNative)
+          ? import(pathToFileURL(localNative).href)
+          : import('@tendriller/kit/native-page');
+      };
       if (source.manifest) {
         const domainPath = join(source.directory, 'domain.mjs');
         const domain = existsSync(domainPath) ? await import(pathToFileURL(domainPath).href) : {};
-        const localNative = join(root, 'shared', 'native-page.mjs');
-        const nativeMod = existsSync(localNative)
-          ? await import(pathToFileURL(localNative).href)
-          : await import('@tendriller/kit/native-page');
+        const nativeMod = await loadNative();
         // Verified observations the page declares (domain.mjs `observations`, else tendril.json "observations")
         const observations = domain.observations ?? source.manifest.observations ?? null;
         return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}), ...(observations ? { observations } : {}) }) };
+      }
+      const initRecord = await readJson(join(pageDirectory(page.id), 'initialized.json'), true);
+      if (initRecord?.joined) {
+        const nativeMod = await loadNative();
+        return { openPage: context => nativeMod.openNativePage(context) };
       }
       return import(pathToFileURL(agentPath).href);
     },

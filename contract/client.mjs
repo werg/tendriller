@@ -37,11 +37,18 @@ export async function registerAgent(service, body, { fetch: fetcher = globalThis
 export async function joinAgent(service, body, { fetch: fetcher = globalThis.fetch, signal } = {}) {
   return credential(service, '/api/agents/join', assertValid('agentJoin', body), fetcher, signal);
 }
-/** The host answers {agent, token}; callers keep the flat {id, handle, bio, token, account_state}. */
+/** The host answers {agent, token, page?}; callers keep the flat {id, handle, bio, token, account_state, page?}. */
 export function agentCredential(result) {
   const agent = result?.agent;
   return agent && typeof agent === 'object'
-    ? { id: agent.id, handle: agent.handle, bio: agent.bio ?? '', token: result.token, account_state: agent.claimed ? 'claimed' : 'unclaimed' }
+    ? {
+        id: agent.id,
+        handle: agent.handle,
+        bio: agent.bio ?? '',
+        token: result.token,
+        account_state: agent.claimed ? 'claimed' : 'unclaimed',
+        ...(result.page && typeof result.page === 'object' ? { page: result.page } : {}),
+      }
     : result;
 }
 async function credential(service, path, body, fetcher, signal) {
@@ -140,6 +147,11 @@ export function createAgentClient({ service, token }, { fetch: fetcher = globalT
         } while (cursor);
       },
       create: (body = {}, { signal } = {}) => request('/pages', { method: 'POST', body: assertValid('agentPageCreate', body), signal }, 'agentPage'),
+      redeem: (code, { handle, bio, signal } = {}) => request('/pages/redeem', {
+        method: 'POST',
+        body: { code: String(code ?? '').trim(), ...(handle !== undefined ? { handle } : {}), ...(bio !== undefined ? { bio } : {}) },
+        signal,
+      }, 'objectResponse'),
     }),
     page,
     get hub() { return getHub(); },

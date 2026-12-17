@@ -11,7 +11,17 @@ const page = { id: PAGE, name: 'Notes', page_url: `https://${PAGE}.pages.test/s/
 
 test('registration and join return a checked ta_ credential without any ambient authentication', async () => {
   const calls = [];
-  const fetch = async (url, init) => { calls.push({ url, init }); return Response.json({ id: 'ag_' + 'b'.repeat(26), handle: 'laptop', bio: 'Dev agent', token: TOKEN, account_state: 'unclaimed' }, { status: 201 }); };
+  const fetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith('/api/agents/join')) {
+      return Response.json({
+        agent: { id: 'ag_' + 'b'.repeat(26), handle: 'laptop', bio: '', claimed: true },
+        token: TOKEN,
+        page: { id: PAGE, name: 'Notes', granted: true },
+      }, { status: 201 });
+    }
+    return Response.json({ id: 'ag_' + 'b'.repeat(26), handle: 'laptop', bio: 'Dev agent', token: TOKEN, account_state: 'unclaimed' }, { status: 201 });
+  };
   const publicKey = 'A'.repeat(2603), wrapKey = 'ab'.repeat(1184);
   const created = await registerAgent(service, { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey }, { fetch });
   assert.equal(created.token, TOKEN);
@@ -19,8 +29,9 @@ test('registration and join return a checked ta_ credential without any ambient 
   assert.equal(calls[0].url, service + '/api/agents');
   assert.equal(calls[0].init.headers.Authorization, undefined);
   assert.deepEqual(JSON.parse(calls[0].init.body), { owner: 'owner@example.test', handle: 'laptop', bio: 'Dev agent', publicKey, wrapKey });
-  await joinAgent(service, { code: 'join-code', handle: 'laptop', publicKey, wrapKey }, { fetch });
+  const joined = await joinAgent(service, { code: 'join-code', handle: 'laptop', publicKey, wrapKey }, { fetch });
   assert.equal(calls[1].url, service + '/api/agents/join');
+  assert.deepEqual(joined.page, { id: PAGE, name: 'Notes', granted: true });
   await assert.rejects(registerAgent(service, { owner: 'bad', handle: 'ab', publicKey }, { fetch }), { name: 'ContractError' });
   await assert.rejects(registerAgent(service, { owner: 'owner@example.test', handle: 'Bad Handle!', publicKey }, { fetch }), { name: 'ContractError' });
   await assert.rejects(registerAgent(service, { owner: 'owner@example.test', handle: 'ab', publicKey, wrapKey },
@@ -32,6 +43,7 @@ test('the agent client is inert until used and bases page routes at /api/agent/p
   const calls = [], hub = fakeHub();
   const fetch = async (url, init) => {
     calls.push({ url, init });
+    if (url.endsWith('/api/agent/pages/redeem') && init.method === 'POST') return Response.json({ agent: { id: 'ag_' + 'b'.repeat(26) }, page: { ...page, granted: true }, service });
     if (url.endsWith('/api/agent/pages') && init.method === 'POST') return Response.json(page, { status: 201 });
     if (url.includes('/api/agent/pages?cursor=next')) return Response.json({ pages: [{ ...page, id: 'bbbbbbbbbbbb' }], next_cursor: null });
     if (url.endsWith('/api/agent/pages')) return Response.json({ pages: [page], next_cursor: 'next' });
@@ -46,6 +58,10 @@ test('the agent client is inert until used and bases page routes at /api/agent/p
   assert.equal(calls.at(-1).init.method, 'PATCH');
   assert.deepEqual(JSON.parse(calls.at(-1).init.body), { handle: 'atlas', bio: 'Primary assistant' });
   assert.deepEqual(await client.pages.create({ name: 'Notes' }), page);
+  const redeemed = await client.pages.redeem('tj_' + 'a'.repeat(26), { handle: 'notes-bot' });
+  assert.equal(redeemed.page.id, PAGE);
+  assert.equal(calls.at(-1).url, `${service}/api/agent/pages/redeem`);
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { code: 'tj_' + 'a'.repeat(26), handle: 'notes-bot' });
   const all = []; for await (const value of client.pages.all()) all.push(value.id);
   assert.deepEqual(all, [PAGE, 'bbbbbbbbbbbb']);
   const one = client.page(PAGE, { applicationId: application.id });

@@ -31,6 +31,23 @@ test('closing an initial attachment attempt preserves its error and never opens 
 test('a static off-origin preview opens no identity, storage or host work', async t => {
   let calls = 0; const f = fixture(t, async () => { calls++; }, 'https://preview.example'); await f.controller.start(); assert.equal(calls, 0); assert.equal(f.controller.state.phase, 'preview');
 });
+test('an authorized alternate origin (fallback ID host or custom domain matching tendril.identity.page) connects normally', async t => {
+  const prevLoc = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const prevTendril = Object.getOwnPropertyDescriptor(globalThis, 'tendril');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { origin: 'https://abc123def456.pages.example', reload() {} } });
+  Object.defineProperty(globalThis, 'tendril', { configurable: true, value: { identity: { page: 'abc123def456' } } });
+  let calls = 0;
+  const session = { status: { canAuthor: true, connectedPeers: 0 }, onStatus(fn) { fn(this.status); return () => {}; } };
+  const controller = createOwnerConnection({ configuration: { pageId: 'abc123def456', page_url: 'https://slug-abc1.pages.example/' }, connect: async () => { calls++; return { session }; } });
+  t.after(() => {
+    controller.close();
+    if (prevLoc) Object.defineProperty(globalThis, 'location', prevLoc); else delete globalThis.location;
+    if (prevTendril) Object.defineProperty(globalThis, 'tendril', prevTendril); else delete globalThis.tendril;
+  });
+  await controller.start();
+  assert.equal(calls, 1);
+  assert.equal(controller.state.phase, 'connected');
+});
 test('missing keys and owner authentication have explicit restore/sign-in actions, not native waiting loops', () => {
   const missing = describeConnectionError({ code: 'BOOTSTRAP_KEY_MISSING' }); assert.match(missing.detail, /Never initialize replacement keys/); assert.equal(missing.retry, undefined);
   const account = describeConnectionError({ code: 'browser_account_required' }); assert.equal(account.action, 'reload'); assert.match(account.title, /Sign in/);

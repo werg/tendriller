@@ -850,3 +850,27 @@ test('Desktop readers follow shared writes without publishing and can subsequent
     else if (['submitEntries','submitEntry','pullAfter','page'].includes(method)) assert.equal(cache,'no-store',method);
   }
 });
+
+test('fresh private log creation re-reads log/page and admits central access when offered post-create', async t => {
+  const host = pageHost();
+  host.agents.add('agent:maker');
+  const routes = host.agentRoutes('maker');
+  const central = createLogIdentity();
+  const centralOffer = { keyring: central.publicKeyHex, wrapKey: Buffer.from(central.wrapPublicKey).toString('hex') };
+  let pageInfoCalls = 0;
+  const { app, background } = await openLogPage({
+    base: BASE, store: new MemoryBytesStore(), imports, topics, privateLog: true, syncIntervalMs: 0,
+    builtins: createBuiltinRuntime(), fetch: host.fetchAs(null), identity: createLogIdentity(), ...routes,
+    // Mirror the real server: centralAccessOffer returns null before openLog creates the log,
+    // then returns the central keyring offer once the log exists.
+    pageInfo: async () => {
+      pageInfoCalls++;
+      const info = await routes.pageInfo();
+      return { ...info, centralAccess: info.logId ? centralOffer : null };
+    },
+  });
+  t.after(() => app.close());
+  await background;
+  assert.equal(pageInfoCalls, 2);
+  assert.ok(app.keyrings({ scope: 'central' }).some(m => m.principalHex === central.publicKeyHex), 'central keyring should be admitted on creation');
+});
