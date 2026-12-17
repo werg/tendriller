@@ -383,9 +383,14 @@ export function simulationLedger(profiles, sha256) {
     }
     return count === p.segment;
   }
+  function validContent(c) {
+    if (c === undefined) return true;
+    if (typeof c === 'string') return SHA_RE.test(c);
+    return Boolean(c && typeof c === 'object' && !Array.isArray(c) && JSON.stringify(c).length <= 1024);
+  }
   function validPoint(point) {
     return point && typeof point === 'object' && FILE_RE.test(point.file) && SHA_RE.test(point.digest) &&
-      int(point.size) && point.size >= 1 && point.size <= 4194304;
+      int(point.size) && point.size >= 1 && point.size <= 4194304 && validContent(point.content);
   }
   function open(app, origin = null) {
     if (!profiles[app]) return null;
@@ -444,7 +449,8 @@ export function simulationLedger(profiles, sha256) {
     if (sim.tape.length >= TAPE_MAX) return fail('wm:sim_full');
     const text = tapeText(from, sim.tail.slice(0, to - from));
     if (point.size !== text.length || point.digest !== sha256(text)) return fail('wm:sim_tape_mismatch');
-    const record = { from, to, file: point.file, size: point.size, digest: point.digest };
+    const record = { from, to, file: point.file, size: point.size, digest: point.digest,
+      ...(point.content !== undefined && { content: point.content }) };
     return { ok: true, w: { ...w, sim: { ...sim, base: to, tail: sim.tail.slice(to - from), tape: [...sim.tape, record] } } };
   }
 
@@ -460,7 +466,9 @@ export function simulationLedger(profiles, sha256) {
     if (tick <= (sim.snaps.at(-1)?.tick ?? -1)) return fail('wm:sim_stale');
     if (sim.marks.some(m => m[0] === tick && m[1] !== state)) return fail('wm:sim_mismatch');
     const snaps = [...sim.snaps, { tick, state, file: point.file, size: point.size, length: point.length,
-      digest: point.digest, gzip: point.gzip, time: at, ...(typeof write === 'string' && write && { write }) }];
+      digest: point.digest, gzip: point.gzip, time: at,
+      ...(point.content !== undefined && { content: point.content }),
+      ...(typeof write === 'string' && write && { write }) }];
     while (snaps.length > SNAPS_MAX) {
       // Thin evenly: drop the snapshot whose neighbours are closest, never the first or the last
       let drop = 1;
@@ -520,8 +528,9 @@ export function simulationLedger(profiles, sha256) {
     if (snap === null ? from !== 0 : (!validPoint(snap) || snap.tick !== from * p.segment || !HEX_RE.test(snap.state ?? '') ||
         !int(snap.length) || snap.length < 1 || snap.length > 33554432 || typeof snap.gzip !== 'boolean')) return fail('wm:sim_invalid');
     return { ok: true, origin: {
-      snap: snap && { tick: snap.tick, state: snap.state, file: snap.file, size: snap.size, length: snap.length, digest: snap.digest, gzip: snap.gzip },
-      parts: parts.map(({ from: f, to: t, file, size, digest }) => ({ from: f, to: t, file, size, digest })),
+      snap: snap && { tick: snap.tick, state: snap.state, file: snap.file, size: snap.size, length: snap.length, digest: snap.digest, gzip: snap.gzip,
+        ...(snap.content !== undefined && { content: snap.content }) },
+      parts: parts.map(({ from: f, to: t, file, size, digest, content }) => ({ from: f, to: t, file, size, digest, ...(content !== undefined && { content }) })),
       from, to, recorded: true,
     } };
   }

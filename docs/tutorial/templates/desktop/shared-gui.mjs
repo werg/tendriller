@@ -114,7 +114,7 @@ export function sharedGui({
     }
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
-      load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point),
+      load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point, session),
       async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null, stage = false, done = false, beforeRecovery } = {}) {
         writing = true;
         hold = false;

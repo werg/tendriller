@@ -31,12 +31,21 @@ const DIGEST = /^[0-9a-f]{1,64}$/u, SHA = /^[0-9a-f]{64}$/u, FILE = /^[A-Za-z0-9
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‪-‮⁦-⁩]/gu;
 const fail = message => { throw Object.assign(new TypeError(message), { code: 'recording:invalid' }); };
 
+function validContent(c) {
+  if (c === undefined) return true;
+  if (typeof c === 'string') return SHA.test(c);
+  return Boolean(c && typeof c === 'object' && !Array.isArray(c) && JSON.stringify(c).length <= 1024);
+}
+
 function readPoint(point) {
   if (point === null) return null;
   if (!point || typeof point !== 'object' || !FILE.test(point.file) || !SHA.test(point.digest) || !int(point.size) ||
       point.size < 1 || point.size > 4194304 || !int(point.length) || point.length < 1 || point.length > 33554432 ||
-      typeof point.gzip !== 'boolean') fail('A recording with an invalid start snapshot');
-  return Object.freeze({ file: point.file, size: point.size, length: point.length, digest: point.digest, gzip: point.gzip });
+      typeof point.gzip !== 'boolean' || !validContent(point.content)) fail('A recording with an invalid start snapshot');
+  return Object.freeze({
+    file: point.file, size: point.size, length: point.length, digest: point.digest, gzip: point.gzip,
+    ...(point.content !== undefined && { content: structuredClone(point.content) }),
+  });
 }
 
 /**

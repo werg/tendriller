@@ -261,3 +261,42 @@ test('a descendant follows its root and a bound address survives parent exit', a
   table.root.parentPid = 'child';
   assert.throws(() => processGroupRoot('child', table), /Cyclic/);
 });
+
+test('wrapTopicGroup drops disposable sends when solo and rate-caps relay-only lanes while keeping direct WebRTC uncapped', async () => {
+  const bus = groupBus();
+  const ada = bus.device('ada'), bob = bus.device('bob');
+  let rawSends = 0;
+  const origSend = ada.session.signals.send;
+  ada.session.signals.send = async (...args) => { rawSends += 1; return origSend(...args); };
+  let directLinks = [];
+  ada.session.peers = { list: () => directLinks };
+
+  const mine = joinWindowGroup(ada.session, { id: 'w-rate' });
+  const theirs = joinWindowGroup(bob.session, { id: 'w-rate' });
+  mine.open();
+  await tick();
+
+  // Solo: presence confirms zero viewers -> never hits raw transport.
+  assert.equal(mine.viewers().length, 0);
+  assert.equal(await mine.signals.send('sim', { t: 1 }), 0);
+  assert.equal(await mine.signals.send('cursor', { x: 1 }), 0);
+  assert.equal(rawSends, 0, 'solo disposable signals must not touch the relay');
+
+  // Bob opens -> relay-only mode caps each lane at <= 10 Hz (100 ms), while distinct lanes pass.
+  theirs.open();
+  await tick();
+  assert.equal(mine.viewers().length, 1);
+  assert.equal(await mine.signals.send('sim', { t: 2 }), 1);
+  assert.equal(await mine.signals.send('sim', { t: 3 }), 0, 'second rapid relay frame on same lane is dropped');
+  assert.equal(await mine.signals.send('cursor', { x: 2 }), 1, 'independent lane passes immediately');
+  assert.equal(rawSends, 2);
+
+  // Direct WebRTC link -> uncapped.
+  directLinks = [{ peer: 'bob' }];
+  assert.equal(await mine.signals.send('sim', { t: 4 }), 1);
+  assert.equal(await mine.signals.send('sim', { t: 5 }), 1);
+  assert.equal(rawSends, 4);
+
+  mine.close();
+  theirs.close();
+});

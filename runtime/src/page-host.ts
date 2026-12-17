@@ -1,4 +1,5 @@
 import type { HostServices } from "../../contract/index.mjs";
+import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from "../../contract/limits.mjs";
 import type { TendrilConfig } from "./types";
 
 /** Explicit page-host operations. Constructing this object performs no I/O. */
@@ -14,14 +15,25 @@ export function createPageHost(cfg: TendrilConfig): HostServices {
       headers: { ...(options.body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     });
+    const warnRaw = response.headers?.get?.(QUOTA_WARNING_HEADER);
+    if (warnRaw) {
+      const warning = parseQuotaWarning(warnRaw);
+      if (warning) reportQuotaWarning(warning);
+    }
     if (response.type === "opaqueredirect") throw Object.assign(new Error("Your sign-in expired. Sign in to sync this page."), { code: "session_expired", status: 401 });
     // Error bodies may be proxy HTML or plain text; never let them surface as a JSON SyntaxError.
     const text = await response.text().catch(() => "");
     let result: any = null;
     try { result = text ? JSON.parse(text) : null; } catch { /* Not JSON. */ }
-    if (!response.ok) throw Object.assign(new Error(result?.error?.message || `Service operation failed (${response.status})`), {
-      code: result?.error?.code || "service_error", status: response.status,
-    });
+    if (!response.ok) {
+      const classified = classifyLimitError(result, { status: response.status, headers: response.headers });
+      if (classified?.kind === "hard-quota") reportPlatformLimit(classified);
+      throw Object.assign(new Error(classified?.message || result?.error?.message || `Service operation failed (${response.status})`), {
+        code: classified?.code || result?.error?.code || "service_error",
+        status: response.status,
+        ...(classified ? { limit: classified, transient: classified.transient, ...(classified.retryAfterMs ? { retryAfterMs: classified.retryAfterMs } : {}) } : {}),
+      });
+    }
     if (result === null && text) throw Object.assign(new Error("The host answered with a non-JSON body"), { code: "invalid_host_response", status: response.status });
     return result;
   };

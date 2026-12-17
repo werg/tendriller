@@ -15,13 +15,22 @@ const traceSpan = (name, run) => {
   return tracer ? tracer.span(name, run) : run();
 };
 
-const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:12px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
+const STARTER_INDEX = '<!doctype html><html><body style="margin:0;padding:16px;color-scheme:light dark;background:light-dark(#fffdf7,#111c17);color:CanvasText;font-family:system-ui,sans-serif"><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
 const STARTER_PAGE = [
-  ['import { createLiveView }', 'from', "'@chronolog/peer-session/browser';"].join(' '),
-  'const label: string = "Hello from Desktop Oxc Wasm!";',
+  'const title: string = "Hello from Chronolog OS Live Preview!";',
   'const el = document.getElementById("app") ?? document.body;',
-  'el.innerHTML = `<h2 style="margin:0;font-family:sans-serif;color-scheme:light dark;color:CanvasText">${label} (liveView=${typeof createLiveView})</h2><p style="margin:6px 0 0;color:light-dark(#466454,#b8cfc4);font-size:13px">Version 1 · editable live by humans and agents.</p>`;',
+  'let clicks: number = 0;',
+  'const render = () => {',
+  '  el.innerHTML = `<h2 style="margin:0 0 6px;font-size:18px">${title}</h2>`',
+  '    + `<p style="margin:0 0 12px;color:light-dark(#466454,#b8cfc4);font-size:13px">Edit <code>/shared/app/page.tsx</code> in Files or Terminal, then click <strong>Build &amp; Reload</strong>. Add <code>/shared/app/api.mjs</code> or <code>api.py</code> to handle <code>/api/*</code> routes.</p>`',
+  '    + `<button id="inc" style="padding:6px 12px;border-radius:8px;border:1px solid #3c5c4b;background:#1c3327;color:#e8f5ee;cursor:pointer;font:13px system-ui">Clicks: ${clicks}</button>`;',
+  '  el.querySelector("#inc")?.addEventListener("click", () => { clicks += 1; render(); });',
+  '};',
+  'render();',
 ].join('\n');
+const STARTER_PAGE_JS = STARTER_PAGE
+  .replace('const title: string =', 'const title =')
+  .replace('let clicks: number =', 'let clicks =');
 const STARTER_MANIFEST = JSON.stringify({ entry: 'page.tsx', html: 'index.html' }, null, 2);
 const STARTER_CSV = [
   'region,product,revenue,units',
@@ -68,6 +77,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   seed: [
     { path: '/shared/app/index.html', text: STARTER_INDEX, mediaType: 'text/html' },
     { path: '/shared/app/page.tsx', text: STARTER_PAGE, mediaType: 'text/plain' },
+    { path: '/shared/app/page.mjs', text: STARTER_PAGE_JS, mediaType: 'text/javascript' },
     { path: '/shared/app/tendril.json', text: STARTER_MANIFEST, mediaType: 'application/json' },
     { path: '/shared/sales.csv', text: STARTER_CSV, mediaType: 'text/csv' },
     { path: '/shared/notes.txt', text: STARTER_NOTES, mediaType: 'text/markdown' },

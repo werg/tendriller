@@ -115,3 +115,19 @@ test('two tabs see each other\'s pointer and typing, throttled, and nothing is s
   assert.ok(seenByB.length >= 2);
   b.close();
 });
+
+test('a cursor set while alone re-announces automatically on heartbeat once a viewer arrives without extra motion', async () => {
+  const group = fakeGroup();
+  let alone = true;
+  const a = attachLivePresence(group.member(A), { tab: 'ta', label: 'Ada', viewers: () => !alone, throttleMs: 10, heartbeatMs: 25 });
+  const b = attachLivePresence(group.member(B), { tab: 'tb', label: 'Bob', viewers: () => true, throttleMs: 10, heartbeatMs: 60_000 });
+  a.set({ at: [0.25, 0.75] });
+  await settle();
+  assert.equal(group.sent.length, 0);
+  // Bob joins while Ada's cursor stays completely still.
+  alone = false;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(b.list().map(v => [v.label, v.at]), [['Ada', [0.25, 0.75]]]);
+  a.close();
+  b.close();
+});

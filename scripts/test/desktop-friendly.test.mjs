@@ -230,3 +230,49 @@ test('429 do_daily_quota_exceeded is non-transient on boot and translates into p
   await assert.rejects(fetchBootResponse('https://example.test/config', {}, { fetch: async () => res429 }),
     err => err.code === 'do_daily_quota_exceeded' && err.transient === false && err.status === 429);
 });
+
+test('shared @tendriller/core/limits classifies hard quotas vs burst limits and parses 80%/95% warning headers', async () => {
+  const {
+    classifyLimitError,
+    formatQuotaWarning,
+    parseQuotaWarning,
+    formatLimitNotice,
+  } = await import('../../contract/limits.mjs');
+
+  const hard = classifyLimitError({
+    error: {
+      code: 'do_daily_quota_exceeded',
+      message: 'Daily page service quota reached.',
+      scope: 'account',
+      metric: 'do_daily_requests',
+      used: 15000,
+      limit: 15000,
+      resetsAt: '2026-12-18T00:00:00.000Z',
+      actionUrl: '/_tendril/manage',
+    },
+  }, { status: 429, headers: { 'Retry-After': '3600' } });
+  assert.equal(hard?.kind, 'hard-quota');
+  assert.equal(hard?.transient, false);
+  assert.equal(hard?.metric, 'do_daily_requests');
+  assert.equal(hard?.used, 15000);
+  assert.equal(hard?.limit, 15000);
+  assert.equal(hard?.retryAfterMs, 3_600_000);
+
+  const burst = classifyLimitError({ error: { code: 'page_rate_limited', message: 'Slow down' } }, { status: 429, headers: { 'Retry-After': '5' } });
+  assert.equal(burst?.kind, 'rate-limit');
+  assert.equal(burst?.transient, true);
+  assert.equal(burst?.retryAfterMs, 5000);
+
+  const hdr = formatQuotaWarning({ level: 80, metric: 'do_daily_requests', used: 12000, limit: 15000, pct: 80, resetsAt: '2026-12-18T00:00:00.000Z' });
+  const parsed = parseQuotaWarning(hdr);
+  assert.equal(parsed?.level, 80);
+  assert.equal(parsed?.pct, 80);
+  assert.equal(parsed?.used, 12000);
+  assert.equal(parsed?.limit, 15000);
+
+  const ownerCopy = formatLimitNotice(hard, { isOwner: true });
+  assert.equal(ownerCopy.actionLabel, 'Manage plan');
+  assert.equal(ownerCopy.actionUrl, '/_tendril/manage');
+  const guestCopy = formatLimitNotice(hard, { isOwner: false });
+  assert.equal(guestCopy.actionLabel, null);
+});

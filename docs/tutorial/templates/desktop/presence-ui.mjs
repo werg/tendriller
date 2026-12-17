@@ -131,7 +131,11 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
     last = { at: [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000], on: canvas ? 'canvas' : 'body' };
     frame ||= requestAnimationFrame(() => { frame = 0; live.set(last); });
   };
-  const onLeave = () => live.set({ at: null });
+  const onLeave = () => {
+    if (frame) { cancelAnimationFrame(frame); frame = 0; }
+    last = null;
+    live.set({ at: null });
+  };
   // An app's own presence (app-frame.mjs relays a frame's; an app in the page dispatches it):
   // `{ cell, at }`, `at` in 0..1 of the app's surface. A bad value is dropped here, as every
   // other device would drop it.
@@ -140,6 +144,7 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
     const fields = { ...(cell !== undefined ? { cell: cell ?? null } : {}), ...(at !== undefined ? { at: at ?? null, on: at ? 'app' : null } : {}) };
     if (Object.keys(fields).length && readPresencePayload({ v: 1, tab: 'app', n: 0, ...fields })) live.set(fields);
   }, { signal: stop.signal });
+  body.addEventListener('pointerenter', onMove, { signal: stop.signal, passive: true });
   body.addEventListener('pointermove', onMove, { signal: stop.signal, passive: true });
   body.addEventListener('pointerdown', onMove, { signal: stop.signal, passive: true });
   body.addEventListener('pointerleave', onLeave, { signal: stop.signal });

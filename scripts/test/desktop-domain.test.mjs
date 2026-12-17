@@ -1312,3 +1312,59 @@ test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts 
   await assert.rejects(pending, error => error.name === 'AbortError');
   assert.equal(receivedSignal?.aborted, true, 'worker branch signal is aborted via sandbox.abort');
 });
+
+test('writeChunked stores large simulation snapshots in CAS (zero VFS chunk facts) and readChunks reads both CAS and legacy VFS chunks', async () => {
+  const { writeChunked, readChunks } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
+  const casStore = new Map();
+  let vfsWrites = 0;
+  const submitted = [];
+  const os = {
+    async writeFiles() { vfsWrites += 1; },
+    file(p) {
+      return {
+        async readBytes() {
+          if (p === '/shared/.gui-legacy-0') return new Uint8Array([1, 2, 3, 4]);
+          return null;
+        },
+      };
+    },
+  };
+  const session = {
+    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    content: {
+      unpublished: 0,
+      async put(bytes, opts) {
+        assert.equal(opts.visibility, 'public');
+        assert.equal(opts.deduplicate, true);
+        const hash = 'a'.repeat(64);
+        casStore.set(hash, new Uint8Array(bytes));
+        return { visibility: 'public', hash };
+      },
+      async get(ref) {
+        return casStore.get(ref.hash) ?? null;
+      },
+    },
+    async submit(req) {
+      submitted.push(req);
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+  // 100 KiB payload would previously have created 4 chunked vfs.writeFile facts.
+  const payload = new Uint8Array(100 * 1024);
+  for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+  await writeChunked({
+    os, session, operationId: 'sim.snap.test', file: 'sim-test', blob: new Blob([payload]),
+    wm: { command: 'simSnapshot', arguments: { id: 'w1', tick: 60, state: 'b'.repeat(64), point: { file: 'sim-test', size: payload.length, length: payload.length, digest: 'c'.repeat(64), gzip: false } } },
+  });
+  assert.equal(vfsWrites, 0, 'CAS-backed snapshots must never write chunked VFS log facts');
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].updates.length, 1);
+  assert.equal(submitted[0].updates[0].topic, 'wm');
+  const storedPoint = submitted[0].updates[0].input.arguments.point;
+  assert.deepEqual(storedPoint.content, { visibility: 'public', hash: 'a'.repeat(64) });
+  const roundTripped = new Uint8Array(await (await readChunks(os, storedPoint, storedPoint.size, session)).arrayBuffer());
+  assert.deepEqual(roundTripped, payload);
+  // Legacy points without .content still fall back to VFS chunks cleanly.
+  const legacy = new Uint8Array(await (await readChunks(os, 'legacy', 4, session)).arrayBuffer());
+  assert.deepEqual(legacy, new Uint8Array([1, 2, 3, 4]));
+});

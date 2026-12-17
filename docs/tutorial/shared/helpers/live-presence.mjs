@@ -86,7 +86,7 @@ export function readPresencePayload(payload) {
  * arrives late is dropped. A viewer silent for `ttlMs` leaves at the next `prune()`. At most `max`
  * viewers are kept (the most recently heard).
  */
-export function createPresenceRoom({ selfTab = null, ttlMs = 10_000, max = 32, now = () => Date.now() } = {}) {
+export function createPresenceRoom({ selfTab = null, ttlMs = 15_000, max = 32, now = () => Date.now() } = {}) {
   const viewers = new Map(); // `${author}/${tab}` -> entry
   let cache = null;
   const changed = () => { cache = null; return true; };
@@ -146,7 +146,7 @@ export function createPresenceRoom({ selfTab = null, ttlMs = 10_000, max = 32, n
  */
 export function attachLivePresence(signals, {
   tab, label = () => 'Visitor', lane = PRESENCE_LANE, viewers = () => 1, onChange = () => {}, signal,
-  throttleMs = 50, heartbeatMs = 3_000, ttlMs = 10_000, now = () => Date.now(),
+  throttleMs = 50, heartbeatMs = 3_000, ttlMs = 15_000, now = () => Date.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id),
 } = {}) {
   if (typeof signals?.send !== 'function' || typeof signals.subscribe !== 'function') throw new TypeError('Live presence needs window group signals');
@@ -162,7 +162,12 @@ export function attachLivePresence(signals, {
   function sendNow() {
     sendTimer = null;
     if (lifetime.aborted || !dirty) return;
-    if (!viewers()) return; // Nobody else here: keep the state for when someone comes
+    if (!viewers()) {
+      // Nobody else here right now: keep state dirty and heartbeat armed so when a viewer
+      // arrives or reconnects the cursor re-announces automatically without requiring motion.
+      scheduleBeat();
+      return;
+    }
     dirty = false;
     lastSent = now();
     void Promise.resolve(signals.send(lane, { v: 1, tab, n: ++n, label: labelOf(), ...state })).catch(() => {});

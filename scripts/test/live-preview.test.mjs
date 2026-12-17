@@ -85,3 +85,12 @@ test('dispatchPreviewRequest routes /api/* to dynamic WASI handlers, serves stat
   const traversal = await dispatchPreviewRequest(fakeOs, { method: 'GET', url: '/../etc/passwd' }, { appDir: '/shared/app' });
   assert.equal(traversal.status, 400);
 });
+
+test('buildPreviewDocument surfaces missing relative VFS scripts and installs runtime error trap instead of hanging on Loading…', () => {
+  const html = '<!doctype html><html><body><div id="app">Loading…</div><script type="module" src="./page.mjs"></script></body></html>';
+  const doc = buildPreviewDocument(html, { assets: {}, bridgeId: 'missing-test' });
+  assert.match(doc, /data-vfs-missing="\.\/page\.mjs"/u);
+  assert.match(doc, /Preview script not found in VFS: \.\/page\.mjs/u);
+  assert.match(doc, /__tendrilPreviewError/u);
+  assert.doesNotMatch(doc, /<script type="module" src="\.\/page\.mjs"><\/script>/u);
+});
