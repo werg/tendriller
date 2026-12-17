@@ -57,6 +57,7 @@ export const EXACT = Object.freeze({
   FAMILY_IMPORT_TARGET: "The command was not written for this page's family (it belongs to an unrelated page, or to one page only), so it cannot be imported here. Write it again on this page if it belongs here.",
   SUBMIT_ACK_LOCKED: 'The service stored the write, but this device could not apply the acknowledgement because its local copy was busy with another update. Nothing is lost: sync again and the write appears.',
   // Page-log topic assumptions and SQL branches (log-sql-branch.d.ts)
+  UNKNOWN_TOPIC: 'The requested topic is not bound in this page log, so it cannot be queried or written. Sync the page to pick up new bindings, or check that the topic name matches a bound topic.',
   ASSUMPTION_CROSS_DOMAIN: 'A write can assume only the current state of topics in its own domain, and the topic it assumed belongs to another. Drop that assumption, or assume a topic bound in the same domain as the one you write.',
   SQL_BRANCH_REFUSED: 'The page\'s reducer refused that statement, so the branch did not take it. Read the reason in the error (a constraint, a permission or a limit), change the statement and run it again; the statements the branch already accepted are kept.',
   // Exported page-log history (exportHistory) and its independent check (verifyLogHistory)
