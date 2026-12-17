@@ -89,19 +89,26 @@ function mediaTypeFor(path) {
 
 /** Read the visible workspace tree at one cut, including content versions for same-size edits. */
 export async function readWorkspaceTree(session, topic = 'vfs') {
-  const view = await session.readView();
-  try {
-    const tree = await view.query(topic, { query: 'tree', arguments: {} });
-    if (!Array.isArray(tree?.entries) || (tree.entries.length && !tree.treeRoot) ||
-      tree.entries.some(entry => typeof entry?.path !== 'string')) throw new Error('File tree unavailable.');
-    const records = tree.entries.filter(entry => entry.path.split('/').filter(Boolean).length <= 6);
-    const observed = observePaths({ scope: session.applicationId, resource: `${topic}:/`, revision: tree.treeRoot ?? null, entries: records });
-    const entries = records.filter(entry => entry.path !== '/').map(entry => ({
-      name: entry.path.slice(entry.path.lastIndexOf('/') + 1), path: entry.path, kind: entry.kind,
-      size: entry.size ?? 0, hash: entry.pageRoot ?? entry.ref ?? null,
-    })).sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1);
-    return { entries, observed };
-  } finally { view.release?.(); }
+  let tree;
+  if (typeof session.query === 'function') {
+    // Direct worker query hydrates cold prolly pages into the live engine cache without
+    // copying a captured domain snapshot across readView.open / readView.release.
+    tree = await session.query(topic, { query: 'tree', arguments: {} });
+  } else {
+    const view = await session.readView();
+    try {
+      tree = await view.query(topic, { query: 'tree', arguments: {} });
+    } finally { view.release?.(); }
+  }
+  if (!Array.isArray(tree?.entries) || (tree.entries.length && !tree.treeRoot) ||
+    tree.entries.some(entry => typeof entry?.path !== 'string')) throw new Error('File tree unavailable.');
+  const records = tree.entries.filter(entry => entry.path.split('/').filter(Boolean).length <= 6);
+  const observed = observePaths({ scope: session.applicationId, resource: `${topic}:/`, revision: tree.treeRoot ?? null, entries: records });
+  const entries = records.filter(entry => entry.path !== '/').map(entry => ({
+    name: entry.path.slice(entry.path.lastIndexOf('/') + 1), path: entry.path, kind: entry.kind,
+    size: entry.size ?? 0, hash: entry.pageRoot ?? entry.ref ?? null,
+  })).sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1);
+  return { entries, observed };
 }
 
 // Shared snapshots and replay tapes are split into immutable chunks. Only

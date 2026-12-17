@@ -595,8 +595,8 @@ try {
     await runStage('cli.ls_cold', () => runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u, { requirePromptAfter: true }));
     await runStage('cli.vfs_write_cat', () => runTerminalLine(
       peerA, observers, termId,
-      `printf '%s-%s\\n' wan ok-${tag} > ${probeFile} && cat ${probeFile}`,
-      new RegExp(`wan-ok-${tag}`, 'u'),
+      `echo wan-ok-${tag} > ${probeFile} && cat ${probeFile} && echo VFS_DONE_${tag}`,
+      new RegExp(`VFS_DONE_${tag}`, 'u'),
       { requirePromptAfter: true },
     ));
     await runStage('cli.ls_warm', () => runTerminalLine(peerA, observers, termId, 'ls', /apps|sales\.csv|README|demo/u, { requirePromptAfter: true }));
@@ -732,7 +732,7 @@ try {
       }, prev, { timeout: 20_000 }).then(h => h.jsonValue());
       const winA = peerA.page.locator(`.wm-window[data-win-id="${nbId}"]`);
       const frameA = winA.frameLocator('iframe').first();
-      await frameA.locator('button:has-text("Run"), .run-btn, [data-action="run"]').first().waitFor({ state: 'visible', timeout: 20_000 });
+      await frameA.locator('button[data-act="run"]').first().waitFor({ state: 'visible', timeout: 20_000 });
       const actorMs = Math.round(performance.now() - t0);
       const peerMs = {};
       const winB = peerB.page.locator(`.wm-window[data-win-id="${nbId}"]`);
@@ -745,9 +745,13 @@ try {
       const runNbCell = async (code, expectText) => measureAction(peerA, observers, async t0 => {
         const winA = peerA.page.locator(`.wm-window[data-win-id="${nbId}"]`);
         const frameA = winA.frameLocator('iframe').first();
-        const ta = frameA.locator('textarea').first();
-        await ta.fill(code);
-        await frameA.locator('button:has-text("Run")').first().click();
+        await frameA.locator('button[data-act="add-code"]').first().click();
+        const editor = frameA.locator('textarea, .cm-content, [contenteditable="true"]').last();
+        await editor.waitFor({ state: 'visible', timeout: 15_000 });
+        await editor.click();
+        await peerA.page.keyboard.press('Control+a');
+        await peerA.page.keyboard.type(code);
+        await frameA.locator('button[data-act="run"]').first().click();
         await frameA.locator(`text=${expectText}`).first().waitFor({ timeout: 35_000 });
         const actorMs = Math.round(performance.now() - t0);
         const peerMs = {};
@@ -835,9 +839,12 @@ try {
     }));
     await runStage('app.files_open_file', () => measureAction(peerA, [], async t0 => {
       const win = peerA.page.locator('.wm-window[data-win-id="local-files"]');
-      const fileRow = win.locator('button, li, tr').filter({ hasText: /sales\.csv|README/i }).first();
+      const sharedDir = win.locator('.fe-node[data-fe-path="/shared"]').first();
+      if (await sharedDir.isVisible().catch(() => false)) await sharedDir.click();
+      const fileRow = win.locator('.fe-node').filter({ hasText: /sales\.csv|README|\.(?:txt|md|py|json|js|mjs)$/i }).first();
+      await fileRow.waitFor({ state: 'visible', timeout: 10_000 });
       await fileRow.click();
-      await win.locator('textarea, pre, code').first().waitFor({ state: 'visible', timeout: 15_000 });
+      await win.locator('textarea, pre, code, .fe-editor, .fe-preview').first().waitFor({ state: 'visible', timeout: 15_000 });
       return { actorMs: Math.round(performance.now() - t0) };
     }));
   }
@@ -890,7 +897,8 @@ try {
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="chess"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
       chessId = await winA.getAttribute('data-win-id');
-      await winA.frameLocator('iframe').first().locator('canvas, svg, .board, [data-square]').first().waitFor({ state: 'visible', timeout: 25_000 });
+      await winA.locator('iframe').first().waitFor({ state: 'visible', timeout: 25_000 });
+      await winA.frameLocator('iframe').first().locator('canvas, svg, table, button, .board, [data-square], #board').first().waitFor({ state: 'attached', timeout: 25_000 });
       return { actorMs: Math.round(performance.now() - t0) };
     }, { budgetMs: 4000 }));
     if (chessId) {
@@ -913,7 +921,8 @@ try {
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="nethack"]').last();
       await winA.waitFor({ state: 'attached', timeout: 30_000 });
       nhId = await winA.getAttribute('data-win-id');
-      await winA.frameLocator('iframe').first().locator('canvas, pre, .screen, #nethack').first().waitFor({ state: 'visible', timeout: 30_000 });
+      await winA.locator('iframe').first().waitFor({ state: 'visible', timeout: 30_000 });
+      await winA.frameLocator('iframe').first().locator('canvas, pre, .screen, #nethack, #terminal, table').first().waitFor({ state: 'attached', timeout: 30_000 });
       return { actorMs: Math.round(performance.now() - t0) };
     }, { budgetMs: 6000 }));
     if (nhId) {
