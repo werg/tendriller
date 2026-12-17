@@ -483,14 +483,37 @@ export function createOsBridge(session, {
         return false;
       };
 
+      const abortError = () => signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      const raceAbort = promise => {
+        if (!signal) return promise;
+        if (signal.aborted) {
+          Promise.resolve(promise).catch(() => {});
+          return Promise.reject(abortError());
+        }
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            Promise.resolve(promise).catch(() => {});
+            reject(abortError());
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          Promise.resolve(promise).then(
+            value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+            err => { signal.removeEventListener('abort', onAbort); reject(err); },
+          );
+        });
+      };
+
+      if (signal?.aborted) throw abortError();
       if (mode !== 'commit') {
         const simulate = !branch && typeof session.simulate === 'function';
         const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
         try {
           const before = mode === 'auto'
-            ? await (ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' }))
+            ? await raceAbort(ownedBranch ? ownedBranch.query(topic, { query: 'accountCount' }) : queryWithView(topic, { query: 'accountCount' }))
             : null;
-          const res = simulate ? await session.simulate({ ...submission, ...(signal ? { signal } : {}) }) : await ownedBranch.submit({ updates, authorTimeMs });
+          const res = simulate
+            ? await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }))
+            : await raceAbort(ownedBranch.submit({ updates, authorTimeMs, ...(signal ? { signal } : {}) }));
           const outcomes = res.outcomes ?? [];
           const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every(o => o.outcome === 'accepted'));
           const state = res.states?.[topic];
@@ -504,10 +527,10 @@ export function createOsBridge(session, {
         }
       }
 
-      const op = await session.submit({ ...submission, attest, ...(signal ? { signal } : {}) });
+      const op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
       let done, matched;
       try {
-        done = await op.materialized();
+        done = await raceAbort(op.materialized());
         if (done.outcome === 'accepted') {
           // A single lookup by operation ID needs no pinned multi-topic snapshot.
           // Remote readView.open copies every topic's state from the worker into the tab.
@@ -515,11 +538,12 @@ export function createOsBridge(session, {
           // this ID. Keep the caller's ID for submission and retries.
           const receiptId = session.scopeOperationId?.(operationId) ?? operationId;
           const lookup = { query: 'result', operationId: receiptId };
-          matched = await singleQuery(topic, lookup);
+          matched = await raceAbort(singleQuery(topic, lookup));
           if (!Number.isInteger(matched?.result?.exitCode) || matched.operationId !== receiptId)
             throw Error('Committed OS result no longer retained.');
         }
       } catch (cause) {
+        if (signal?.aborted) throw cause;
         const accepted = done?.outcome === 'accepted';
         throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
           ' (' + operationId + '). Check history before retrying. ' + cause.message, {cause}), {operationId, accepted});

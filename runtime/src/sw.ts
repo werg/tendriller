@@ -33,6 +33,10 @@ let selectionRequest = 0, savedSelectionRequest = 0;
 /** How long a refresh navigation waits for the network before opening the saved release. */
 const REFRESH_NAVIGATION_DEADLINE_MS = 3_000;
 const pendingRefreshClients = new Set<string>();
+// Browsers without FetchEvent.replacesClientId (e.g. Firefox/Safari top-level reloads) arrive
+// with empty clientId/replacesClientId on the reload navigation right after posting
+// `publication_refresh`. A short window ensures that reload still bypasses stale-while-revalidate.
+let pendingRefreshUntil = 0;
 const staleClients = new Set<string>();
 // Clients whose saved document opened while the host's sign-in session had expired. A
 // client that has not yet listened is told again when it announces its publication.
@@ -393,10 +397,12 @@ async function navigate(event: FetchEvent): Promise<Response> {
     }).catch(() => {}));
     return response;
   };
-  const refreshRequested =
-    event.request.cache === "reload" ||
+  const hasPendingRefresh =
     (replaced ? pendingRefreshClients.delete(replaced) : false) ||
-    (event.clientId ? pendingRefreshClients.delete(event.clientId) : false);
+    (event.clientId ? pendingRefreshClients.delete(event.clientId) : false) ||
+    (!replaced && !event.clientId && Date.now() <= pendingRefreshUntil);
+  if (hasPendingRefresh) pendingRefreshUntil = 0;
+  const refreshRequested = event.request.cache === "reload" || hasPendingRefresh;
   // An explicit sign-in navigation always reaches the host, which redirects to sign-in
   // (or serves the page when the session is already valid again).
   const signIn = requested.searchParams.has(SIGN_IN_PARAM);
@@ -484,7 +490,7 @@ async function forgetScope(): Promise<void> {
   for (const key of await caches.keys()) if (key.startsWith(PREFIX) || key === SHARE_INBOX_CACHE) await caches.delete(key);
   await (await caches.open(META_CACHE)).delete(META_KEY);
   registry = null;
-  staleClients.clear(); expiredClients.clear(); pendingRefreshClients.clear();
+  staleClients.clear(); expiredClients.clear(); pendingRefreshClients.clear(); pendingRefreshUntil = 0;
 }
 
 function safeDecode(value: string): string | undefined {
@@ -624,7 +630,22 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
       return recovered;
     }
   }
-  if (networkResponse) return networkResponse;
+  if (networkResponse) {
+    // A declared asset of a retained publication is missing locally and 404/410 on the host
+    // (pruned release) and unrecovered from peers: stop serving that release's cached HTML so
+    // the next navigation fetches the current publication instead of looping on broken scripts.
+    if (matchedPubAsset && (networkResponse.status === 404 || networkResponse.status === 410)) {
+      const brokenId = matchedPubAsset.publicationId;
+      event.waitUntil(queued(async () => {
+        const next = await readRegistry();
+        if (next.complete.includes(brokenId)) {
+          next.complete = next.complete.filter(id => id !== brokenId);
+          await writeRegistry(next);
+        }
+      }).catch(() => {}));
+    }
+    return networkResponse;
+  }
   throw networkError;
 }
 
@@ -689,6 +710,8 @@ sw.addEventListener("message", event => {
   const data = event.data, client = event.source as Client | null;
   if (data?.t === "publication_refresh") {
     if (client?.id) pendingRefreshClients.add(client.id);
+    pendingRefreshUntil = Date.now() + 10_000;
+    event.ports[0]?.postMessage({ t: "publication_refresh", status: "ok" });
     return;
   }
   // A page about to switch to a newer release: save it (its eagerly cached assets) first, so the

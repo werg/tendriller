@@ -250,6 +250,7 @@ export function createXtermTerminal(container, {
   const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
   let runningTimer = null;
   let runningVisible = false;
+  let runningInterrupting = false;
   let runningFrame = 0;
   let runningLabel = '';
 
@@ -258,10 +259,20 @@ export function createXtermTerminal(container, {
       clearInterval(runningTimer);
       runningTimer = null;
     }
+    runningInterrupting = false;
     if (runningVisible) {
       runningVisible = false;
       term.write('\r\x1b[2K');
     }
+  };
+
+  const paintRunningLine = () => {
+    const frame = SPINNER_FRAMES[runningFrame % SPINNER_FRAMES.length];
+    runningFrame += 1;
+    runningVisible = true;
+    term.write(runningInterrupting
+      ? `\r\x1b[2K\x1b[33m^C stopping ${runningLabel}…\x1b[0m`
+      : `\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m`);
   };
 
   const startRunningLine = cmd => {
@@ -270,14 +281,17 @@ export function createXtermTerminal(container, {
     const prog = String(cmd ?? '').trim().split(/\s+/u)[0] || 'command';
     runningLabel = prog.length > 32 ? `${prog.slice(0, 31)}…` : prog;
     runningFrame = 0;
-    const paint = () => {
-      const frame = SPINNER_FRAMES[runningFrame % SPINNER_FRAMES.length];
-      runningFrame += 1;
-      runningVisible = true;
-      term.write(`\r\x1b[2K\x1b[2m${frame} running ${runningLabel}… (Ctrl+C to stop)\x1b[0m`);
-    };
-    paint();
-    runningTimer = setInterval(paint, 120);
+    runningInterrupting = false;
+    paintRunningLine();
+    runningTimer = setInterval(paintRunningLine, 120);
+  };
+
+  const triggerInterrupt = () => {
+    if (isInlineShell && busy && !runningInterrupting) {
+      runningInterrupting = true;
+      paintRunningLine();
+    }
+    if (onInterrupt) void onInterrupt();
   };
 
   // Clickable file paths (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
@@ -334,6 +348,17 @@ export function createXtermTerminal(container, {
     if (isPaste) return false;
     return true;
   });
+  // Capture Ctrl+C while a shell command is running even if focus is on a child element
+  // inside the terminal wrapper or before xterm translates the key to `\x03`.
+  const onKeyDown = ev => {
+    if (!busy || rawKeys || !onInterrupt) return;
+    if (!ev.ctrlKey || ev.shiftKey || ev.metaKey || ev.altKey || ev.key.toLowerCase() !== 'c') return;
+    if (term.hasSelection() || String(doc.defaultView?.getSelection?.() ?? '')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    triggerInterrupt();
+  };
+  wrap.addEventListener('keydown', onKeyDown, true);
   // Any paste (keys, the context menu, a phone's Paste) arrives as one event with its text.
   const onPaste = ev => {
     const text = ev.clipboardData?.getData('text/plain') ?? '';
@@ -696,6 +721,7 @@ export function createXtermTerminal(container, {
     }
 
     busy = true;
+    term.focus();
     if (isInlineShell) startRunningLine(line);
     try {
       await onSubmit?.(line);
@@ -738,7 +764,7 @@ export function createXtermTerminal(container, {
       return;
     }
     if (!isInlineShell || busy) {
-      if (data === '\x03' && onInterrupt) void onInterrupt();
+      if (data === '\x03' && onInterrupt) triggerInterrupt();
       return;
     }
     if (data === '\x03') {
@@ -867,6 +893,7 @@ export function createXtermTerminal(container, {
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
+      wrap.removeEventListener('keydown', onKeyDown, true);
       wrap.removeEventListener('paste', onPaste, true);
       term.dispose();
     },

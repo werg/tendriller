@@ -14,7 +14,7 @@
 import { explainFailure, explainLimit, explainMissingCommand, explainMissingModule, wheelhouseNames } from '@chronolog/wasm-os/friendly-errors';
 
 /** The shell's own commands (chronolog-shell: shell.rs, coreutils.rs, and chronolog-tools), for "Did you mean". */
-export const SHELL_BUILTINS = Object.freeze(['echo', 'printf', 'pwd', 'true', 'false', 'cat', 'ls', 'mkdir', 'rm', 'rmdir',
+export const SHELL_BUILTINS = Object.freeze(['echo', 'printf', 'pwd', 'true', 'false', 'cat', 'ls', 'll', 'la', 'mkdir', 'rm', 'rmdir',
   'touch', 'cp', 'mv', 'head', 'tail', 'wc', 'grep', 'awk', 'sort', 'uniq', 'tr', 'cut', 'tee', 'find', 'stat', 'uname',
   'whoami', 'id', 'groups', 'who', 'mktemp', 'readlink', 'env', 'tar', 'gzip', 'gunzip', 'zcat', 'cmp', 'comm', 'realpath',
   'diff', 'patch', 'sha256sum', 'sha1sum', 'base64', 'sleep', 'basename', 'dirname', 'seq', 'rev', 'sed', 'date', 'which',

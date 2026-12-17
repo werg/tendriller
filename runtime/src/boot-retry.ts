@@ -80,6 +80,23 @@ export function installBootRetry(): () => void {
     catch { return false; }
   };
 
+  const requestPublicationRefresh = (): Promise<void> => new Promise(resolve => {
+    try {
+      const controller = navigator.serviceWorker?.controller;
+      if (!controller) { resolve(); return; }
+      if (typeof MessageChannel === "function") {
+        const channel = new MessageChannel();
+        const done = () => { clearTimeout(timer); channel.port1.onmessage = null; resolve(); };
+        const timer = setTimeout(done, 250);
+        channel.port1.onmessage = done;
+        controller.postMessage({ t: "publication_refresh" }, [channel.port2]);
+        return;
+      }
+      controller.postMessage({ t: "publication_refresh" });
+    } catch { /* Best effort. */ }
+    resolve();
+  });
+
   const retry = async () => {
     const script = failed;
     if (!script) return;
@@ -95,7 +112,11 @@ export function installBootRetry(): () => void {
       script.after(next);
       return;
     }
-    if (await reachable()) { writeAttempt(attempt); location.reload(); }
+    if (await reachable()) {
+      writeAttempt(attempt);
+      await requestPublicationRefresh();
+      location.reload();
+    }
     else schedule();
   };
 
