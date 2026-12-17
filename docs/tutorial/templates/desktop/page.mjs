@@ -9,7 +9,7 @@ import { mountAppearance } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
 import { windowClosePlan } from './window-close.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
-import { warmLinkedApp } from './app-assets.mjs';
+import { builtin, warmLinkedApp } from './app-assets.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -689,14 +689,29 @@ const boot = async () => {
   function scheduleShellWarm(branch = null) {
     if (shellWarmStarted || document.hidden || savesData()) return;
     shellWarmStarted = true;
+    // Queue low-priority preemptible CAS idle prefetch of chronolog-shell.wasm & os/desktop root nodes.
+    void session.extensions.call('os.prefetchShell', []).catch(() => {});
     const run = () => {
       if (document.hidden || savesData()) { shellWarmStarted = false; return; }
+      // Pre-spawn the WASI run-lane Worker and pre-compile chronolog-shell.wasm into the module cache.
       void os.run(':', { mode: 'ephemeral', cwd: '/mnt/shared', ...(branch ? { branch } : {}) }).catch(() => {
         shellWarmStarted = false;
       });
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 1_200 });
     else setTimeout(run, 250);
+  }
+
+  let demoAssetsPrefetched = false;
+  function scheduleDemoAssetPrefetch() {
+    if (demoAssetsPrefetched || document.hidden || savesData()) return;
+    demoAssetsPrefetched = true;
+    const run = () => {
+      if (document.hidden || savesData()) { demoAssetsPrefetched = false; return; }
+      for (const id of ['life', 'fifteen']) void builtin(id).catch(() => {});
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2_500 });
+    else setTimeout(run, 800);
   }
 
   function mountShellBody(win, body, onSyncStatus) {
@@ -2549,9 +2564,10 @@ const boot = async () => {
         syncRoomChat();
         renderStatus();
         // The template's demoMode starts the primary scene for whoever arrives at an empty desktop
-        // and opportunistically warms the WASI shell while idle so the first terminal command is fast.
+        // and opportunistically warms the WASI shell & demo scene assets while idle.
         if (configuration.params?.demoMode) {
           scheduleShellWarm();
+          scheduleDemoAssetPrefetch();
           if (!autoDemoStarted && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
             autoDemoStarted = true;
             startPrimaryScene();

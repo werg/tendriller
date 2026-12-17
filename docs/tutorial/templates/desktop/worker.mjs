@@ -19,7 +19,7 @@ servePageWorker({
   // All desktop state reads use query or pinned readView.query. Keep only
   // names and heads on the UI thread, never mirror an entire process image.
   residentTopics: [],
-  prefetch: false,
+  prefetch: [],
   topicAffinity: {
     mode: 'focused',
     always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs'],
@@ -41,6 +41,27 @@ servePageWorker({
           app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
           build
         ),
+      'os.prefetchShell': () => {
+        const binding = app.session.authority?.latest()?.registers?.bindings?.get('os/desktop');
+        if (!binding) return { queued: 0 };
+        const refs = new Set();
+        const addRef = value => {
+          if (typeof value === 'string' && /^(?:cas:sha256-)?[0-9a-f]{64}$/u.test(value)) refs.add(value);
+        };
+        addRef(binding.module);
+        addRef(binding.config?.osImage);
+        for (const desc of Array.isArray(binding.config?.derive?.descriptors) ? binding.config.derive.descriptors : []) {
+          if (typeof desc === 'string') addRef(desc);
+          else if (desc && typeof desc === 'object') {
+            addRef(desc.ref);
+            addRef(desc.program);
+            addRef(desc.module);
+          }
+        }
+        const list = [...refs];
+        if (list.length) app.prefetch(list, { priority: 'idle' });
+        return { queued: list.length };
+      },
       'os.installWasiTool': async ({ name, bytes, description = '' }) => {
         const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         const entryPath = `bin/${name}.wasm`;
@@ -76,6 +97,7 @@ servePageWorker({
       'compute.audit': 'read',
       'compute.grant': 'admin',
       'compute.enabled': 'read',
+      'os.prefetchShell': 'read',
       'os.installWasiTool': 'admin',
     },
    };

@@ -239,7 +239,7 @@ async function world(directory) {
           return { windows, writes, error: page.error ?? null, winLog: window.fixtureWinLog.slice(-30) };
         };
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
-        window.fixtureProcRoots = () => Object.values(snapshot.procs ?? {}).map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
+        window.fixtureProcRoots = () => sharedProcesses().map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
         window.fixtureLocalProcs = () => Object.values(localProcs).map(p => ({pid:p.pid,status:p.status}));
       `);
       if (dungeon) {

@@ -49,7 +49,7 @@ export function lazyFindings(sources) {
       found.push(`${path}: compiles Wasm outside the files that run on open`);
     if (/WebAssembly\.Instance\s*=/u.test(text))
       found.push(`${path}: counts guests with its own WebAssembly proxy`);
-    if (/servePageWorker\(\{[^)]*derive:\s*'submitters'/su.test(text) && !/prefetch:\s*false/u.test(text))
+    if (/servePageWorker\(\{[^)]*derive:\s*'submitters'/su.test(text) && !/prefetch:\s*(?:false|\[\])/u.test(text))
       found.push(`${path}: a trusting page Worker leaves builtin prefetch on`);
     if (path.endsWith('.html')) {
       for (const tag of text.match(/<img\b[^>]*>/gu) ?? []) {
