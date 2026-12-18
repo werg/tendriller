@@ -364,7 +364,9 @@ export async function handleStatelessLogRoute(
     cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent');
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
-    const suspendedAccount = await grantedNotaryAccounts(env, tid);
+    const suspendedAccount = method === 'getContent' || method === 'holdsContent'
+      ? () => false
+      : await grantedNotaryAccounts(env, tid);
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
     const host = openStatelessLogHost(env, tid, {
       suspendedAccount,

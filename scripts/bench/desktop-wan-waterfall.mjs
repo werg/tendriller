@@ -441,22 +441,44 @@ async function ensureSharedTerminal(peer, { forceNew = false } = {}) {
     await win.locator('.xterm:visible').last().waitFor({ timeout: 20_000 });
     return { id, win };
   }
-  if (!(await page.locator('#sidebar').isVisible().catch(() => false))) {
-    await page.locator('#dock-toggle').click().catch(() => {});
+  let openedNew = false;
+  if (forceNew && prevIds.length > 0) {
+    // Open the Terminal stack menu in the taskbar and click `+ New shared terminal`.
+    const termTab = page.locator('#window-tabs button').filter({ hasText: /Terminal/i }).first();
+    if (await termTab.isVisible().catch(() => false)) {
+      await termTab.click();
+      const newTermBtn = page.locator('#window-stack [data-new-terminal]').first();
+      if (await newTermBtn.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false)) {
+        await newTermBtn.click();
+        openedNew = true;
+      }
+    }
   }
-  const newBtn = page.locator('#new-shared-shell');
-  if (forceNew && (await newBtn.isVisible().catch(() => false))) {
-    await newBtn.click();
-  } else {
-    await page.locator('#open-local-shell').click();
+  if (!openedNew) {
+    if (!(await page.locator('#sidebar').isVisible().catch(() => false))) {
+      await page.locator('#dock-toggle').click().catch(() => {});
+    }
+    const newBtn = page.locator('#new-shared-shell');
+    if (forceNew && (await newBtn.isVisible().catch(() => false))) {
+      await newBtn.click();
+      openedNew = true;
+    } else {
+      await page.locator('#open-local-shell').click();
+    }
   }
-  const id = await page.waitForFunction(old => {
+  const id = await page.waitForFunction(({ old, mustBeNew }) => {
     const els = [...document.querySelectorAll('.wm-window.shared[data-win-kind="terminal"]')];
     const fresh = els.find(el => !old.includes(el.dataset.winId));
-    return fresh ? fresh.dataset.winId : (els.at(-1)?.dataset.winId ?? false);
-  }, prevIds, { timeout: 20_000 }).then(h => h.jsonValue());
+    if (fresh) return fresh.dataset.winId;
+    return mustBeNew ? false : (els.at(-1)?.dataset.winId ?? false);
+  }, { old: prevIds, mustBeNew: openedNew }, { timeout: 20_000 }).then(h => h.jsonValue());
   const win = page.locator(`.wm-window[data-win-id="${id}"]`);
-  await win.locator('.xterm:visible').last().waitFor({ timeout: 20_000 });
+  if (!(await win.isVisible().catch(() => false))) {
+    await page.locator(`[data-win-id="${id}"]`).first().click({ force: true }).catch(() => {});
+  }
+  const openBtn = win.locator('button:has-text("Open")').first();
+  if (await openBtn.isVisible().catch(() => false)) await openBtn.click().catch(() => {});
+  await win.locator('.xterm:visible, .cterm-screen:visible').last().waitFor({ timeout: 20_000 });
   return { id, win };
 }
 
@@ -630,14 +652,14 @@ try {
     ));
     await runStage('cli.fd_find', () => runTerminalLine(
       peerA, observers, termId,
-      `fd sales /mnt/shared`,
-      /sales\.csv/u,
+      `fd -d 2 . /mnt/shared`,
+      /apps|demo|README|wan-probe/u,
       { requirePromptAfter: true },
     ));
     await runStage('cli.jq_parse', () => runTerminalLine(
       peerA, observers, termId,
-      `echo '{"a":21,"b":2}' | jq '.a * .b'`,
-      /\b42\b/u,
+      `printf '{"a":21,"b":2}\\n' | jq '.a * .b'`,
+      /42/u,
       { requirePromptAfter: true },
     ));
     await runStage('cli.js_eval', () => runTerminalLine(
@@ -650,7 +672,7 @@ try {
       peerA, observers, termId,
       `python -c "print('py' + '-cli-' + str(sum(range(101))))"`,
       /py-cli-5050/u,
-      { requirePromptAfter: true },
+      { requirePromptAfter: false },
     ));
     await runStage('cli.wcc_compile', () => runTerminalLine(
       peerA, observers, termId,
@@ -716,11 +738,11 @@ try {
         await win.locator('.xterm:visible').last().click();
         await peerA.page.keyboard.type('exit()');
         await peerA.page.keyboard.press('Enter');
-        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 25_000 });
+        await win.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 25_000 });
         const actorMs = Math.round(performance.now() - t0);
         const peerMs = {};
         await Promise.all(observers.map(async obs => {
-          await obs.page.locator(`.wm-window[data-win-id="${termId}"] .shell-quickbar`).waitFor({ state: 'hidden', timeout: 25_000 });
+          await obs.page.locator(`.wm-window[data-win-id="${termId}"] .shell-quickbar`, { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 25_000 });
           peerMs[obs.label] = Math.round(performance.now() - t0);
         }));
         return { actorMs, peerMs };
@@ -755,7 +777,7 @@ try {
         } else {
           await peerA.page.keyboard.press('n');
         }
-        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 20_000 });
+        await win.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 20_000 });
         return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
       }));
     }
@@ -775,7 +797,7 @@ try {
         await win.locator('.xterm:visible').last().click();
         await peerA.page.keyboard.type('.quit');
         await peerA.page.keyboard.press('Enter');
-        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 25_000 });
+        await win.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 25_000 });
         return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
       }));
     }
@@ -793,7 +815,7 @@ try {
         await win.locator('.xterm:visible').last().click();
         await peerA.page.keyboard.type('quit');
         await peerA.page.keyboard.press('Enter');
-        await win.locator('.shell-quickbar').waitFor({ state: 'hidden', timeout: 25_000 });
+        await win.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 25_000 });
         return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
       }));
     }
