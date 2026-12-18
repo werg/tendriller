@@ -741,8 +741,12 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
+  const kept = await retained();
+  const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
+    && identity.publicKeyHex !== genesis.creatorPublicKeyHex && kept?.genesis?.logId !== genesis.logId;
   const app = await LogApplicationSession.open({
     genesis, identity, host, store,
+    ...(anonymousColdBoot ? { bootAuthenticated: false } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
     // The peer mesh: facts and signed signals between members over direct links, the log service
@@ -806,7 +810,6 @@ export async function openLogPage({
     // A device that kept this very log and is a member opens from its own store, with no round trip
     // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
     // background. A new device syncs first, since it joins on what the log holds.
-    const kept = await retained();
     const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId && app.isMember();
     const catchUp = async () => {
       await app.sync();

@@ -16,7 +16,6 @@
  */
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
-import { buildPageOnSandbox, publishSandboxBuild } from './sandbox-build.mjs';
 export { shellQuote };
 import { shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
@@ -827,6 +826,7 @@ export function createOsBridge(session, {
 
   /** Compile a Tendriller page directory inside `os/<name>` using `/pkg/tendril-build` (Oxc Wasm). */
   const buildPreview = async ({ pageDir, outDir = null, minify = true, lint = true } = {}) => {
+    const { buildPageOnSandbox } = await import('./sandbox-build.mjs');
     const clean = String(pageDir || '/mnt/shared/app');
     const built = await buildPageOnSandbox(session, {
       topic,
@@ -859,7 +859,10 @@ export function createOsBridge(session, {
     return true;
   };
 
-  const publishPreview = ({ request, built, branch }) => publishSandboxBuild({ request, session, built, branch });
+  const publishPreview = async ({ request, built, branch }) => {
+    const { publishSandboxBuild } = await import('./sandbox-build.mjs');
+    return publishSandboxBuild({ request, session, built, branch });
+  };
 
   /** Reactive hash-diff watcher over VFS paths (triggers only on real changes, 0 log writes). */
   const watch = (paths, callback, { onError = error => console.warn('VFS watch failed', error) } = {}) => {
