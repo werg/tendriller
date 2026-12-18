@@ -279,6 +279,8 @@ export function createFileExplorer(container, {
   let disposed = false;
   let observedTree, treeComparison;
   let refreshSequence = 0;
+  let lastVfsOpId = null;
+  let selectedHash = null;
 
   const disposeEditor = () => {
     if (editor) { editor.destroy(); editor = null; }
@@ -495,6 +497,7 @@ export function createFileExplorer(container, {
     if (disposed || seq !== opening || before !== editor?.getValue()) return;
     fileRevision = snap ?? (stat && {expectedVersion:stat.version, expectedPageRoot:stat.pageRoot, expectedOpId:stat.opId});
     selectedPath = path;
+    selectedHash = entries.find(e => e.path === path)?.hash ?? snap?.expectedPageRoot ?? null;
     currentDir = parentDirOf(path);
     dirty = false;
     pendingDelete = false;
@@ -604,10 +607,20 @@ export function createFileExplorer(container, {
         if (preferred) await openFile(preferred);
         else {
           selectedPath = null;
+          selectedHash = null;
           disposeEditor();
           filePathEl.textContent = 'No file selected';
           fileSubEl.textContent = '';
           viewerBody.replaceChildren();
+        }
+      } else if (selectedPath) {
+        const currentEntry = entries.find(e => e.path === selectedPath);
+        if (currentEntry && currentEntry.hash && selectedHash && currentEntry.hash !== selectedHash) {
+          if (!dirty && !savingFile) {
+            await openFile(selectedPath);
+          } else if (dirty) {
+            fileSubEl.textContent = 'Remote changes arrived · copy edits or click ↻ to check latest';
+          }
         }
       }
     } catch (error) {
@@ -746,7 +759,15 @@ export function createFileExplorer(container, {
   return {
     refresh: () => refreshTree({ keepSelection: true }),
     openPath: openFile,
-    update: syncWriteButtons,
+    update(_win, meta) {
+      syncWriteButtons();
+      const nextOpId = meta?.vfsLastOpId ?? null;
+      if (nextOpId && nextOpId !== lastVfsOpId) {
+        const hadPrev = lastVfsOpId !== null;
+        lastVfsOpId = nextOpId;
+        if (hadPrev) void refreshTree({ keepSelection: true });
+      }
+    },
     destroy() {
       disposed = true;
       disposeEditor();
