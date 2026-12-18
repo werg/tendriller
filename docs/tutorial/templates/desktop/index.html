@@ -721,13 +721,58 @@
     .sim-view .sim-readout {color:var(--mint);justify-content:space-between}
     .sim-view .sim-help {font-size:11px;color:var(--deck-muted);border-top:1px solid var(--deck-line-strong);}
     .sim-view [hidden] {display:none!important}
+    .sim-compact .sim-bar { padding: 6px 10px; gap: 6px; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface); }
     .sim-compact .sim-bar, .sim-compact .sim-help, .sim-compact .sim-lobby { font-family: var(--sans); }
-    .sim-compact .sim-role { margin-right: auto; }
-    .sim-compact .sim-scene { background: #101515; color: #fff; }
+    .sim-compact .sim-role { flex: none; }
+    .sim-compact .sim-hud { margin-right: auto; font: 600 12px/1 var(--mono); color: var(--mint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sim-compact .sim-scene { background: #0c1211; color: #fff; }
     .sim-compact .sim-intro b { color: #94edbb; }
     .sim-compact .sim-scene .sim-watching { display: none; }
-    .sim-compact .sim-extra { padding-top: 0; }
+    .sim-compact .sim-extra { padding: 6px 10px; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface-2); }
     .sim-compact .sim-bar button[aria-expanded=true] { border-color: var(--mint); }
+    /* Seamless Start Overlay for Freedoom & simulations */
+    .sim-overlay {
+      position: relative; z-index: 4; display: grid; place-items: center; width: 100%; height: 100%; padding: 16px;
+      background: radial-gradient(circle at 50% 40%, rgba(8, 16, 14, .48), rgba(4, 9, 8, .78));
+      backdrop-filter: blur(8px) saturate(1.2); -webkit-backdrop-filter: blur(8px) saturate(1.2);
+      outline: none;
+    }
+    .sim-overlay-card {
+      width: min(26rem, 100%); display: grid; gap: 12px; justify-items: center; text-align: center;
+      padding: 24px 22px 20px; border-radius: 18px;
+      background: color-mix(in srgb, var(--os-surface) 90%, rgba(10, 18, 15, .85));
+      border: 1px solid color-mix(in srgb, var(--os-accent) 35%, var(--os-line-strong));
+      box-shadow: 0 24px 60px rgba(0, 0, 0, .55); color: var(--os-ink); font-family: var(--sans);
+    }
+    .sim-overlay-kicker {
+      font: 700 10.5px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase;
+      color: var(--os-accent); background: var(--os-accent-soft); padding: 4px 10px; border-radius: 999px;
+    }
+    .sim-overlay-title { margin: 0; font-size: 24px; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; color: var(--os-ink); }
+    .sim-overlay-sub { margin: 0; font-size: 13px; line-height: 1.45; color: var(--os-muted); max-width: 34ch; }
+    .sim-overlay-seats { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+    .sim-overlay-seats:empty { display: none; }
+    .sim-seat-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+      font: 600 11.5px/1.2 var(--sans); background: var(--os-surface-2); border: 1px solid var(--os-line);
+      color: var(--os-ink);
+    }
+    .sim-seat-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--seat); }
+    .sim-seat-chip[data-state=free] { color: var(--os-muted); opacity: .75; }
+    .sim-seat-chip[data-state=free]::before { background: transparent; border: 1.5px solid var(--seat); }
+    .sim-seat-chip[data-state=mine] { border-color: var(--seat); background: color-mix(in srgb, var(--seat) 16%, var(--os-surface-2)); }
+    .sim-overlay-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; width: 100%; }
+    .sim-overlay-play { min-width: 150px; min-height: 40px; font-size: 14.5px; padding: 0 22px; border-radius: 10px; }
+    .sim-overlay-keys { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; font: 500 11.5px/1.5 var(--sans); color: var(--os-muted); padding-top: 4px; border-top: 1px solid var(--os-line); width: 100%; }
+    .sim-overlay-keys kbd { display: inline-block; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--os-line-strong); border-bottom-width: 2px; background: var(--os-surface-2); color: var(--os-ink); font: 650 11px/1.4 var(--mono); }
+    /* Observed shared app window card */
+    .observed-window { display: grid; place-items: center; height: 100%; padding: 20px; background: radial-gradient(circle at 50% 25%, var(--mint-soft), var(--deck-bg)); }
+    .observed-card { display: grid; gap: 10px; justify-items: center; text-align: center; width: min(24rem, 100%); padding: 22px 20px; border-radius: 16px; background: var(--os-surface); border: 1px solid var(--os-line); box-shadow: var(--os-shadow-md); }
+    .observed-card strong { font-size: 16px; font-weight: 750; color: var(--os-ink); }
+    .observed-facts { display: grid; gap: 3px; font-size: 12.5px; color: var(--os-muted); }
+    .observed-preview { margin: 4px 0; max-width: 100%; }
+    .observed-preview img { max-width: 100%; max-height: 180px; border-radius: 8px; border: 1px solid var(--os-line); }
+    .observed-preview figcaption { font-size: 11px; color: var(--os-muted); margin-top: 4px; }
     .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;}
     .sim-view .sim-tool-list {display:flex;gap:4px;margin-right:auto;}
     .sim-view [data-tool][aria-pressed=true] {background:var(--mint);color:var(--on-mint);}
@@ -1863,7 +1908,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <div class="dock-grid">
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New terminal</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
-                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom: 4-player co-op</span></button>
+                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
                 <button type="button" id="open-notebook" data-app="notebook" hidden><span class="app-icon" data-icon="chart"></span><span class="app-name">Notebook</span></button>
                 <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>

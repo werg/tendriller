@@ -208,6 +208,13 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   };
 }
 
+function controlsHintHtml(app) {
+  if (app.pointer === 'life') {
+    return '<kbd>Drag</kbd> Draw · <kbd>Right-drag</kbd> Erase · <kbd>R</kbd> Rotate stamp';
+  }
+  return '<kbd>W A S D</kbd> Move · <kbd>← →</kbd> Turn · <kbd>Space</kbd> Use · <kbd>F</kbd> Fire';
+}
+
 export function mountSimulation(body, { app, win, os, session, tabId, canWrite, setSeat, fork, adopt = null, visible = true, visibility = null }) {
   const profile = simulationProfile(app);
   const S = profile.segment;
@@ -215,12 +222,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   root.className = 'sim-view';
   root.innerHTML = `
     <div class="sim-bar"><strong></strong><span class="sim-role" aria-live="polite"></span>
-      <button data-sim="touch" hidden aria-pressed="false" title="Show on-screen controls for a touch screen">Touch controls</button>
+      <output class="sim-hud"></output>
+      <button data-sim="touch" hidden aria-pressed="false" title="Show on-screen controls for a touch screen">Touch</button>
       <button data-sim="sound" hidden aria-pressed="false"></button>
       <button data-sim="rewind" title="Scrub through the match">Rewind</button>
       <button data-sim="verify" title="Replay the latest sealed stretch in a separate engine and compare digests">Verify</button>
     </div>
-    <div class="sim-lobby"><p class="sim-invite" hidden><span></span></p><ul class="sim-seats" aria-label="Seats"></ul>
+    <div class="sim-lobby" hidden><p class="sim-invite" hidden><span></span></p><ul class="sim-seats" aria-label="Seats"></ul>
       <span class="sim-offer" hidden></span>
       <button data-sim="ready" hidden>I'm ready</button>
       <button data-sim="start" hidden title="Start the match without waiting for the others; they join as they come">Start now</button>
@@ -233,6 +241,19 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     <div class="sim-scene"><div class="sim-intro"><b></b><p></p></div>
       <canvas class="sim-live" tabindex="0" hidden></canvas><canvas class="sim-ghost" aria-hidden="true" hidden></canvas>
       <canvas class="sim-preview" hidden></canvas>
+      <div class="sim-overlay" hidden tabindex="-1">
+        <div class="sim-overlay-card">
+          <span class="sim-overlay-kicker"></span>
+          <h3 class="sim-overlay-title"></h3>
+          <p class="sim-overlay-sub"></p>
+          <div class="sim-overlay-seats"></div>
+          <div class="sim-overlay-actions">
+            <button type="button" class="os-btn primary sim-overlay-play" data-sim="play">▶ Play</button>
+            <button type="button" class="os-btn sim-overlay-invite" data-sim="overlay-invite">Invite friends</button>
+          </div>
+          <div class="sim-overlay-keys"></div>
+        </div>
+      </div>
       <span class="sim-watching" hidden>Watching</span>
       <div class="sim-touch" hidden><div class="sim-stick" aria-label="Move" role="application"><span></span></div>
         <div class="sim-touch-buttons"></div></div></div>
@@ -242,18 +263,22 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       <span class="sim-at"></span>
       <button data-sim="takeover">Take over from here</button><button data-sim="live">Back to live</button>
     </div>
-    <div class="sim-readout"><span role="status"></span><output></output></div>
+    <div class="sim-readout" hidden><span role="status"></span></div>
     <div class="sim-net" hidden><span class="sim-net-dot" aria-hidden="true"></span><span class="sim-net-text"></span></div>
     <ol class="sim-feed" aria-label="Who did what" aria-live="polite" hidden></ol>
-    <div class="sim-help"><span></span><a target="_blank" rel="noopener" hidden>Credits</a><button data-sim="source" hidden>Engine source</button></div>`;
+    <div class="sim-help" hidden><span></span><a target="_blank" rel="noopener" hidden>Credits</a><button data-sim="source" hidden>Engine source</button></div>`;
   body.replaceChildren(root);
   const el = s => root.querySelector(s), btn = name => el('[data-sim="' + name + '"]');
-  const status = el('.sim-readout [role=status]'), canvas = el('.sim-live'), preview = el('.sim-preview'), intro = el('.sim-intro');
+  const status = el('.sim-readout [role=status]'), readoutRow = el('.sim-readout'), canvas = el('.sim-live'), preview = el('.sim-preview'), intro = el('.sim-intro');
+  const overlay = el('.sim-overlay');
   const timeline = el('.sim-timeline'), range = timeline.querySelector('input');
   el('.sim-bar strong').textContent = app.title;
-  el('.sim-intro b').textContent = app.seats + ' seats · ' + app.hz + ' ticks a second';
-  el('.sim-intro p').textContent = (app.intro ? app.intro + ' ' : '') +
-    'Everyone watching runs the match. Take a free seat to play; it has no host and no one to wait for.';
+  el('.sim-intro b').textContent = app.title;
+  el('.sim-intro p').textContent = 'Loading Wasm engine…';
+  el('.sim-overlay-kicker').textContent = `${app.seats}-PLAYER P2P CO-OP · ZERO SERVER`;
+  el('.sim-overlay-title').textContent = app.id === 'freedoom' ? 'Freedoom' : app.title;
+  el('.sim-overlay-sub').textContent = app.intro || 'Peer-to-peer real-time multiplayer running directly in your browser.';
+  el('.sim-overlay-keys').innerHTML = controlsHintHtml(app);
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
   el('.sim-help span').textContent = (app.pointer ? '' : 'Click the view for controls · ') + app.help;
   if (app.licenses) {
@@ -281,7 +306,10 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   const finals = new Map();
   root.simFinals = finals;
   const mine = s => s && s.author === session.identity.publicKey && s.client === tabId;
-  const report = e => { status.textContent = e?.message || String(e); };
+  const report = e => {
+    status.textContent = e?.message || String(e);
+    readoutRow.hidden = false;
+  };
 
   // The lobby: seats with names and colours, ready flags (catalog `lobby`), seat invites, who plays
   // and who watches. Names come from the window group's presence, else from the device key.
@@ -512,62 +540,82 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     url.hash = formatRouteHash(desktopLinkPath({ kind: 'window', id: current.id, ...(slot != null && { seat: slot }) }), { branch, defaultPath: '/' });
     return url.href;
   }
-  // Joining a specific seat from Players keeps the coordinated ready-up flow.
-  // Play now combines a free seat with the existing local Start now choice.
-  const quick = button('Play now', { variant: 'primary' });
-  let joining = false, focusOnBoot = false;
-  async function ensureOpenCanvasSeat() {
-    if (!openCanvas || !canWrite() || seat >= 0 || joining || closed) return;
+  // Automatic seat claim + sleek Start Overlay for real-time games (Freedoom), and
+  // zero-ceremony instant play for open-canvas simulations (Game of Life).
+  let joining = false, focusOnBoot = false, userLeftSeat = false, overlayDismissed = !gated;
+  async function claimSeatAutomatically({ start = false } = {}) {
+    if (!canWrite() || seat >= 0 || joining || closed || userLeftSeat) return false;
     const slot = quickPlaySeat(lobby(), offered);
-    if (slot < 0) return;
+    if (slot < 0) return false;
     joining = joined = true;
+    if (start) startOverride = focusOnBoot = true;
     renderLobby();
     try {
       await setSeat({ id: current.id, slot, client: tabId, join: true, epoch: current.epoch });
+      return true;
     } catch (e) {
       joined = false;
+      if (start) startOverride = focusOnBoot = false;
       report(e);
+      return false;
     } finally {
       joining = false;
       renderLobby();
     }
   }
-  const players = button('Players', { size: 'sm' });
-  const options = button('More', { size: 'sm' });
+  async function ensureOpenCanvasSeat() {
+    if (!openCanvas) return;
+    await claimSeatAutomatically({ start: true });
+  }
+  const options = button('⋯', { size: 'sm', title: 'Players, verification, recordings and details', label: 'More options' });
   const extra = document.createElement('div');
   extra.className = 'sim-bar sim-extra';
-  function panel(toggle, area, open) {
-    area.hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
+  extra.hidden = true;
+  let moreOpen = false;
+  function setMore(open) {
+    moreOpen = open;
+    extra.hidden = !open;
+    if (gated) el('.sim-lobby').hidden = !open;
+    el('.sim-help').hidden = !open;
+    readoutRow.hidden = !open && !status.textContent;
+    options.setAttribute('aria-expanded', String(open));
   }
-  if (gated) {
-    root.classList.add('sim-compact');
-    const bar = el('.sim-bar'), seats = el('.sim-lobby');
-    bar.append(btn('start'));
+  root.classList.add('sim-compact');
+  {
+    const bar = el('.sim-bar');
     bar.querySelector('strong').hidden = true;
-    bar.prepend(quick);
     extra.append(btn('verify'), el('.sim-net'));
     bar.after(extra);
-    bar.append(players, options);
-    panel(players, seats, offered !== null);
-    panel(options, extra, false);
-    players.onclick = () => panel(players, seats, seats.hidden);
-    options.onclick = () => panel(options, extra, extra.hidden);
-    quick.onclick = async () => {
-      const slot = quickPlaySeat(lobby(), offered);
-      if (joining || slot < 0) return;
-      joining = joined = startOverride = focusOnBoot = true;
-      renderLobby();
-      try {
-        await setSeat({ id: current.id, slot, client: tabId, join: true, epoch: current.epoch });
-      } catch (e) {
-        joined = startOverride = focusOnBoot = false;
-        report(e);
-      } finally {
-        joining = false;
-        renderLobby();
+    bar.append(options);
+    options.setAttribute('aria-expanded', 'false');
+    options.onclick = () => setMore(!moreOpen);
+  }
+  if (gated) {
+    const startFromOverlay = async () => {
+      if (joining) return;
+      userLeftSeat = false;
+      overlayDismissed = true;
+      startOverride = true;
+      focusOnBoot = true;
+      unlockSound();
+      if (seat < 0 && canWrite()) {
+        await claimSeatAutomatically({ start: true });
       }
+      renderLobby();
+      if (!canvas.hidden) canvas.focus({ preventScroll: true });
     };
+    btn('play').onclick = () => void startFromOverlay();
+    btn('overlay-invite').onclick = () => showInvite({
+      url: seatLinkUrl(null),
+      title: app.title,
+      note: 'Share this link to play co-op together in real time — each friend automatically gets a free seat.',
+    });
+    overlay.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        void startFromOverlay();
+      }
+    });
   }
   function renderLobby() {
     refreshLabels();
@@ -575,28 +623,53 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (gated) {
       const slot = quickPlaySeat(view, offered);
       const watching = view.role === 'spectator';
-      const waiting = !watching && !view.started && !view.allReady && !startOverride;
-      quick.hidden = !joining && slot < 0;
-      quick.disabled = joining;
-      const previous = view.cards[slot]?.action === 'reclaim';
-      quick.textContent = joining ? 'Joining…' : previous ? 'Resume P' + (slot + 1) : 'Play now';
-      if (offered !== null && !offerFocused) panel(players, el('.sim-lobby'), true);
+      const showOverlay = !overlayDismissed && !canvas.hidden && !scrubbing;
+      overlay.hidden = !showOverlay;
+      if (showOverlay) {
+        const playBtn = btn('play');
+        playBtn.disabled = joining;
+        const previous = view.cards[slot]?.action === 'reclaim';
+        playBtn.textContent = joining
+          ? 'Joining…'
+          : !watching
+            ? (view.started ? '▶ Enter Co-op' : '▶ Play')
+            : previous
+              ? '▶ Resume Game'
+              : slot >= 0
+                ? (view.started ? '▶ Join Co-op' : '▶ Play')
+                : '▶ Watch Live';
+        btn('overlay-invite').hidden = !canWrite() && view.free === 0;
+        const seatsStrip = el('.sim-overlay-seats');
+        seatsStrip.replaceChildren(...view.cards.map(card => {
+          const chip = document.createElement('span');
+          chip.className = 'sim-seat-chip';
+          chip.dataset.state = card.state;
+          chip.style.setProperty('--seat', card.colour);
+          chip.textContent = card.state === 'mine'
+            ? `${card.label} · You`
+            : card.name
+              ? `${card.label} · ${card.name}`
+              : `${card.label} · Open`;
+          return chip;
+        }));
+      }
       btn('touch').hidden = !app.touch || watching;
-      el('.sim-help span').textContent = watching
-        ? previous ? 'Resume here to move control from your other tab.' : slot >= 0 ? 'Choose Play now to join immediately, or Players to pick a seat.' : view.headline
-        : waiting ? 'Start now to play immediately, or mark yourself ready to wait for friends.'
-        : 'Click the view for controls · ' + app.help;
+      el('.sim-help span').textContent = 'Click the view for controls · ' + app.help;
     }
     root.dataset.role = view.role;
     root.dataset.started = String(view.started);
     if (openCanvas) {
       el('.sim-lobby').hidden = true;
-      const liveText = view.role === 'player' ? 'Live · draw to edit' : canWrite() ? 'Live · click to draw' : 'Watching';
+      const liveText = view.role === 'player' ? 'Live' : canWrite() ? 'Click to draw' : 'Watching';
       el('.sim-role').replaceChildren(badge(liveText, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
       el('.sim-watching').hidden = true;
     } else {
-      el('.sim-role').replaceChildren(badge(startOverride && view.seat >= 0 ? 'Playing as P' + (view.seat + 1) : view.headline, view.role === 'player' ? 'accent' : 'info', { dot: view.role === 'player' }));
-      el('.sim-watching').hidden = view.role !== 'spectator' || canvas.hidden;
+      const seatColor = view.seat >= 0 ? seatColour(view.seat) : null;
+      const roleText = view.seat >= 0 ? `P${view.seat + 1}` : view.free > 0 && canWrite() ? 'Joining…' : 'Watching';
+      const roleBadge = badge(roleText, view.seat >= 0 ? 'accent' : 'info', { dot: view.seat >= 0, title: view.headline });
+      if (seatColor) roleBadge.style.setProperty('--os-accent', seatColor.hex);
+      el('.sim-role').replaceChildren(roleBadge);
+      el('.sim-watching').hidden = view.role !== 'spectator' || canvas.hidden || !overlayDismissed;
     }
     el('.sim-seats').replaceChildren(...view.cards.map(card => {
       const li = document.createElement('li');
@@ -610,8 +683,6 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       who.textContent = card.state === 'mine' ? 'You' : card.name ?? 'Free';
       who.title = card.label + ' · ' + card.colourName;
       li.append(who);
-      if (gated && card.name && !view.started)
-        li.append(badge(card.ready ? 'Ready' : 'Not ready', card.ready ? 'ok' : 'neutral', { dot: false }));
       if (card.live && card.state !== 'mine') li.append(badge('live', 'ok', { title: 'Heard live just now' }));
       const b = button(card.button, { size: 'sm', variant: card.action === 'leave' ? 'secondary' : 'primary',
         disabled: card.disabled, title: card.title || undefined });
@@ -621,7 +692,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         b.disabled = true;
         try {
           joined = card.action !== 'leave';
-          startOverride = false;
+          userLeftSeat = !joined;
+          startOverride = joined && overlayDismissed;
           await setSeat({ id: current.id, slot: card.slot, client: tabId, join: joined, epoch: current.epoch });
         } catch (e) { report(e); renderLobby(); }
       };
@@ -635,7 +707,6 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       }
       return li;
     }));
-    // An empty lobby asks for friends, with one prominent Invite: the window's link, any free seat
     const inviting = el('.sim-invite');
     inviting.hidden = !view.invite;
     if (view.invite) {
@@ -648,27 +719,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         inviting.append(all);
       }
     }
-    // A followed seat invite: highlight the seat and focus its button once
     const offer = el('.sim-offer'), card = offered === null ? null : view.cards[offered];
     offer.hidden = !card;
     if (card?.state === 'mine') { offered = null; offer.hidden = true; }
     else if (card) {
       offer.textContent = card.action === 'join' || card.action === 'take' ? `You were invited to ${card.label}.`
         : `${card.label} is taken now` + (view.free ? '; pick another free seat.' : '.');
-      if (!offerFocused && !card.disabled) { offerFocused = true; el(`[data-seat="${card.slot}"]`)?.focus(); }
     }
-    // Ready and Start now, before a gated match has begun
-    const ready = btn('ready'), start = btn('start');
-    const mineReady = view.seat >= 0 && view.cards[view.seat].ready;
-    ready.hidden = !gated || view.seat < 0 || view.started || startOverride;
-    ready.textContent = mineReady ? 'Not ready' : "I'm ready";
-    ready.setAttribute('aria-pressed', String(mineReady));
-    ready.onclick = async () => {
-      ready.disabled = true;
-      try { await setSeat({ id: current.id, slot: view.seat, ready: !mineReady }); } catch (e) { report(e); } finally { ready.disabled = false; }
-    };
-    start.hidden = ready.hidden || view.allReady || startOverride;
-    start.onclick = () => { startOverride = true; renderLobby(); canvas.focus({ preventScroll: true }); };
+    btn('ready').hidden = true;
+    btn('start').hidden = true;
     showTouch();
   }
 
@@ -692,8 +751,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const worker = engineWorker();
     const lifetime = new AbortController();
     live = { close() { lifetime.abort(); worker.close(); } };
-    status.textContent = 'Loading the match…';
-    loadingReport = text => { if (valid()) status.textContent = 'Loading the match · ' + text; };
+    status.textContent = 'Loading…';
+    el('.sim-intro p').textContent = 'Loading Wasm engine…';
+    loadingReport = text => { if (valid()) { status.textContent = 'Loading · ' + text; el('.sim-intro p').textContent = text; } };
     try {
       const bytes = await data().finally(() => { loadingReport = null; });
       if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
@@ -722,6 +782,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       renderSound();
       canvas.hidden = false;
       intro.hidden = true;
+      status.textContent = '';
+      readoutRow.hidden = !moreOpen;
       addDurable(segments);
       renderLobby();
       run({ worker, lifetime: lifetime.signal, valid, durable: { sealed: sim.sealed * S, segments } });
@@ -777,8 +839,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const own = new Map();
     let committed = seat >= 0 ? Math.floor((committedEnd + profile.delay) / S) : Infinity, lastMark = 0;
     let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false;
-    canvas.dataset.input = seat >= 0 ? 'on' : 'off';
-    if (focusOnBoot && seat >= 0) {
+    canvas.dataset.input = (seat >= 0 && overlayDismissed) ? 'on' : 'off';
+    if (focusOnBoot && seat >= 0 && overlayDismissed) {
       focusOnBoot = false;
       if (root.contains(document.activeElement) || document.activeElement === document.body)
         canvas.focus({ preventScroll: true });
@@ -863,13 +925,14 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       try {
         let target = Math.floor((performance.now() - base) * profile.hz / 1000);
         const peers = link.peers().filter(p => p.seat !== seat);
-        // A gated match that has no input yet waits for its seated players to be ready
+        // A gated match holds at tick 0 until the player clicks Play (or a peer starts ahead)
         let held = false;
         if (gated && seat >= 0 && !startOverride && !matchStarted(current.sim)) {
           const view = lobby(), startTick = current.sim.start * S;
-          held = clockHeld({ seat, started: view.started, allReady: view.allReady, override: startOverride,
+          held = !overlayDismissed || clockHeld({ seat, started: view.started, allReady: view.allReady, override: startOverride,
             peerAhead: peers.some(p => p.now > startTick) });
         }
+        canvas.dataset.input = (seat >= 0 && overlayDismissed) ? 'on' : 'off';
         if (held !== heldNow) { heldNow = held; renderLobby(); }
         if (held) {
           base = performance.now() - lastTarget * 1000 / profile.hz;
@@ -977,7 +1040,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   function showPlayers(players) {
     if (!players) return;
     const values = players[Math.max(seat, 0)];
-    el('.sim-readout output').textContent = (app.hud || []).map(([field, label]) => label + ' ' + values[field]).join(' · ');
+    el('.sim-hud').textContent = (app.hud || []).map(([field, label]) => label + ' ' + values[field]).join(' · ');
     root.dataset.players = JSON.stringify(players);
     if (values.paused !== undefined) {
       const changed = root.dataset.paused !== String(values.paused);
@@ -991,11 +1054,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
   function renderStatus(step, peers, held = false) {
     if (held) {
-      status.textContent = 'Waiting until every seated player is ready · Start now begins without them';
+      status.textContent = 'Ready · click Play to start';
       return;
     }
     status.textContent = (seat >= 0 ? 'P' + (seat + 1) : 'Watching') + ' · Tick ' + step.tick +
-      ' · sealed ' + step.sealed + ' · ' + (peers ? peers + (peers === 1 ? ' player' : ' players') + ' live' : 'no live peers') +
+      ' · sealed ' + step.sealed + ' · ' + (peers ? peers + (peers === 1 ? ' player' : ' players') + ' live' : 'solo') +
       (current.sim.split !== null ? ' · replicas disagree at tick ' + current.sim.split : '');
   }
 
@@ -1049,6 +1112,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     timeline.hidden = true;
     preview.hidden = true;
     canvas.hidden = !live;
+    renderLobby();
   };
   btn('takeover').onclick = async () => {
     btn('takeover').disabled = true;
@@ -1059,7 +1123,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     fork: tick => fork(Math.max(tick, current.sim.start * S)), adopt,
     people: () => (refreshLabels(), current.seats.filter(Boolean).map(s => (s.author === me.author ? myLabel() : labels.get(s.author)) ?? 'A player')),
     savedBy: () => myLabel() ?? 'Someone' });
-  (gated ? extra : el('.sim-bar')).append(recordings.list);
+  extra.append(recordings.list);
   btn('takeover').after(recordings.save);
 
   // Verify: rebuild from the snapshot before the newest one (or the match's base) to the sealed
@@ -1104,7 +1168,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (b.hidden) return;
     const on = soundOn(), waiting = on && sound && !sound.running;
     b.setAttribute('aria-pressed', String(on));
-    b.textContent = on ? 'Sound on' : 'Sound off';
+    b.textContent = on ? '🔊' : '🔇';
+    b.setAttribute('aria-label', on ? 'Mute sound' : 'Unmute sound');
     b.title = on ? (waiting ? 'Sound starts after you click or press a key in the game' : 'Mute this game')
       : seat < 0 ? 'Hear the match while you watch' : 'Turn the game sound on';
   }
@@ -1162,8 +1227,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   });
   renderLobby();
   root.dataset.seat = '-1';
-  if (openCanvas && canWrite() && (current.owner === me.author || current.seats.every(s => !s))) {
-    void ensureOpenCanvasSeat();
+  if (canWrite()) {
+    if (openCanvas && (current.owner === me.author || current.seats.every(s => !s))) {
+      void ensureOpenCanvasSeat();
+    } else if (gated) {
+      // Automatically claim the first free seat (or offered invite seat) in the background!
+      void claimSeatAutomatically({ start: false });
+    }
   }
   if (parked) status.textContent = 'Paused while the window is hidden';
   else void play();
@@ -1201,6 +1271,270 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       stop();
       sound?.close();
       replayer?.close();
+    },
+  };
+}
+
+/**
+ * Private/solo simulation runner for `runtime: 'fixed'` engines (Freedoom, Game of Life)
+ * when launched in Private Persisted OS mode — zero network, zero seats friction, instant play.
+ */
+export function mountLocalSimulation(body, { app, visible = true, onReady = null }) {
+  const profile = simulationProfile(app);
+  const isLife = app.pointer === 'life';
+  const showStartOverlay = Boolean(app.lobby);
+  const root = document.createElement('section');
+  root.className = 'sim-view sim-compact';
+  root.innerHTML = `
+    <div class="sim-bar">
+      <span class="sim-role" aria-live="polite"></span>
+      <output class="sim-hud"></output>
+      <button data-sim="touch" hidden aria-pressed="false" title="Show on-screen controls for a touch screen">Touch</button>
+      <button data-sim="sound" hidden aria-pressed="false"></button>
+      <button data-sim="restart" title="Restart from the beginning">↺ Restart</button>
+    </div>
+    <div class="sim-tools" hidden><span class="sim-tool-list"></span>
+      <button data-sim="pause">Pause</button><button data-sim="step">Step</button><button data-sim="clear">Clear</button>
+      <select data-sim="speed" aria-label="Speed"><option value="1">Fast</option><option value="2" selected>Normal</option>
+        <option value="4">Slow</option><option value="8">Very slow</option></select>
+    </div>
+    <div class="sim-scene">
+      <div class="sim-intro"><b></b><p></p></div>
+      <canvas class="sim-live" tabindex="0" hidden></canvas>
+      <canvas class="sim-ghost" aria-hidden="true" hidden></canvas>
+      <div class="sim-overlay" hidden tabindex="-1">
+        <div class="sim-overlay-card">
+          <span class="sim-overlay-kicker">PRIVATE · LOCAL WASM ENGINE</span>
+          <h3 class="sim-overlay-title"></h3>
+          <p class="sim-overlay-sub"></p>
+          <div class="sim-overlay-actions">
+            <button type="button" class="os-btn primary sim-overlay-play" data-sim="play">▶ Play</button>
+          </div>
+          <div class="sim-overlay-keys"></div>
+        </div>
+      </div>
+      <div class="sim-touch" hidden><div class="sim-stick" aria-label="Move" role="application"><span></span></div>
+        <div class="sim-touch-buttons"></div></div>
+    </div>
+    <div class="sim-readout" hidden><span role="status"></span></div>`;
+  body.replaceChildren(root);
+  const el = s => root.querySelector(s), btn = name => el('[data-sim="' + name + '"]');
+  const canvas = el('.sim-live'), ghost = el('.sim-ghost'), intro = el('.sim-intro'), overlay = el('.sim-overlay');
+  const status = el('.sim-readout [role=status]'), readoutRow = el('.sim-readout');
+  el('.sim-intro b').textContent = app.id === 'freedoom' ? 'Freedoom' : app.title;
+  el('.sim-intro p').textContent = 'Loading Wasm engine…';
+  el('.sim-overlay-title').textContent = app.id === 'freedoom' ? 'Freedoom' : app.title;
+  el('.sim-overlay-sub').textContent = app.intro || 'Running locally in WebAssembly in your browser.';
+  el('.sim-overlay-keys').innerHTML = controlsHintHtml(app);
+  el('.sim-role').replaceChildren(badge(isLife ? 'Private · Live' : 'Private · Solo', 'accent', { dot: true }));
+  canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
+
+  let closed = false, onStage = visible, started = !showStartOverlay;
+  let worker = null, timer = null, sound = null, soundable = false, soundChoice = true;
+  let assetPromise = null, lastPlayers = null, paused = false;
+  const shownHere = () => onStage && !document.hidden;
+  const report = e => { status.textContent = e?.message || String(e); readoutRow.hidden = false; };
+
+  const unregister = [];
+  const register = def => {
+    try {
+      unregister.push(desktopShortcuts().register({ ...def, id: 'sim-local.' + app.id + '.' + def.id, group: app.title,
+        within: canvas, when: () => canvas.dataset.input === 'on' }));
+    } catch {}
+  };
+  const [boardW, boardH] = isLife ? [app.fields[1][2] + 1, app.fields[2][2] + 1] : [0, 0];
+  let controls, resetTouch = () => {};
+  const drawGhost = at => {
+    if (!isLife) return;
+    const stamp = controls && LIFE_STAMPS[controls.tool];
+    ghost.hidden = !at || !controls || canvas.dataset.input !== 'on' || canvas.hidden;
+    if (ghost.hidden) return;
+    if (ghost.width !== boardW || ghost.height !== boardH) { ghost.width = boardW; ghost.height = boardH; }
+    const g = ghost.getContext('2d');
+    g.clearRect(0, 0, boardW, boardH);
+    g.fillStyle = g.strokeStyle = seatColour(0).hex;
+    if (!stamp) { g.globalAlpha = 0.6; g.fillRect(at[0], at[1], 1, 1); g.globalAlpha = 1; return; }
+    const cells = stampCells(controls.tool, at[0], at[1], controls.facing, boardW, boardH);
+    if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
+    else {
+      const [, x, y] = stampInput(controls.tool, at[0], at[1], 0, boardW, boardH);
+      g.globalAlpha = 0.35; g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y)); g.globalAlpha = 1;
+    }
+  };
+  const lifeAlive = (x, y) => {
+    if (!canvas.width || x >= canvas.width || y >= canvas.height) return undefined;
+    try {
+      const [r, g, b] = canvas.getContext('2d', { alpha: false }).getImageData(x, y, 1, 1).data;
+      return !(r === 7 && g === 10 && b === 16);
+    } catch { return undefined; }
+  };
+  if (isLife) {
+    el('.sim-tools').hidden = false;
+    controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
+      for (const b of root.querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
+      btn('turn').disabled = !LIFE_STAMPS[name]?.turns;
+    }, at => drawGhost(at), register, lifeAlive);
+    btn('pause').onclick = () => controls.action(paused ? 'resume' : 'pause');
+    btn('step').onclick = () => controls.action('step');
+    btn('clear').onclick = () => controls.action('clear');
+    btn('speed').onchange = () => controls.action('speed', Number(btn('speed').value));
+  } else {
+    controls = keyControls(canvas, app, register, () => resetTouch());
+  }
+
+  let touchOn = Boolean(app.touch && globalThis.matchMedia?.('(pointer: coarse)').matches);
+  const showTouch = () => {
+    const hidden = !app.touch || !touchOn || !started || canvas.hidden;
+    if (hidden && !el('.sim-touch').hidden) resetTouch();
+    el('.sim-touch').hidden = hidden;
+  };
+  if (app.touch) {
+    const toggle = btn('touch');
+    toggle.hidden = false;
+    toggle.setAttribute('aria-pressed', String(touchOn));
+    toggle.onclick = () => { touchOn = !touchOn; toggle.setAttribute('aria-pressed', String(touchOn)); showTouch(); };
+    const state = { stick: [0, 0], held: new Set() };
+    const push = () => controls.setTouch({ stick: state.stick, held: [...state.held].map(i => app.touch.buttons[i].slice(0, 2)) });
+    const stick = el('.sim-stick'), knob = stick.querySelector('span');
+    resetTouch = () => { state.stick = [0, 0]; state.held.clear(); knob.style.transform = ''; push(); };
+    const moveStick = e => {
+      const box = stick.getBoundingClientRect(), r = box.width / 2;
+      const dx = Math.max(-1, Math.min(1, (e.clientX - box.left - r) / r)), dy = Math.max(-1, Math.min(1, (e.clientY - box.top - r) / r));
+      state.stick = [dx, dy];
+      knob.style.transform = `translate(${dx * r * 0.6}px, ${dy * r * 0.6}px)`;
+      push();
+    };
+    stick.onpointerdown = e => { e.preventDefault(); stick.setPointerCapture(e.pointerId); moveStick(e); };
+    stick.onpointermove = e => { if (stick.hasPointerCapture(e.pointerId)) moveStick(e); };
+    stick.onpointerup = stick.onpointercancel = stick.onlostpointercapture = () => { state.stick = [0, 0]; knob.style.transform = ''; push(); };
+    el('.sim-touch-buttons').replaceChildren(...app.touch.buttons.map(([, , text, title], i) => {
+      const b = button(text, { title, label: title });
+      b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); state.held.add(i); push(); };
+      b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => { state.held.delete(i); push(); };
+      b.oncontextmenu = e => e.preventDefault();
+      return b;
+    }));
+  }
+
+  function renderSound() {
+    const b = btn('sound');
+    b.hidden = !app.sound || !soundable;
+    if (b.hidden) return;
+    b.setAttribute('aria-pressed', String(soundChoice));
+    b.textContent = soundChoice ? '🔊' : '🔇';
+    b.setAttribute('aria-label', soundChoice ? 'Mute sound' : 'Unmute sound');
+  }
+  const unlockSound = () => { if (app.sound && soundChoice) { sound?.unlock(); setTimeout(renderSound, 50); } };
+  if (app.sound) {
+    root.addEventListener('pointerdown', unlockSound, true);
+    root.addEventListener('keydown', unlockSound, true);
+    btn('sound').onclick = () => {
+      soundChoice = !soundChoice;
+      if (soundChoice) unlockSound();
+      else sound?.hush();
+      renderSound();
+    };
+  }
+
+  function showHud(players) {
+    if (!players?.[0]) return;
+    lastPlayers = players;
+    const v = players[0];
+    el('.sim-hud').textContent = (app.hud || []).map(([field, label]) => label + ' ' + v[field]).join(' · ');
+    if (v.paused !== undefined) {
+      paused = Boolean(v.paused);
+      btn('pause').textContent = paused ? 'Resume' : 'Pause';
+    }
+    if (v.speed !== undefined && LIFE_SPEEDS[v.speed] && document.activeElement !== btn('speed')) {
+      btn('speed').value = String(v.speed);
+    }
+  }
+
+  function stopLoop() {
+    if (timer) { clearInterval(timer); timer = null; }
+    worker?.close();
+    worker = null;
+    sound?.hush();
+    canvas.dataset.input = 'off';
+    controls.clear?.();
+  }
+
+  let runId = 0;
+  async function bootSolo() {
+    stopLoop();
+    const gen = ++runId;
+    const valid = () => !closed && gen === runId;
+    el('.sim-intro p').textContent = 'Loading Wasm engine…';
+    try {
+      assetPromise ??= simulationData(app, text => { if (valid()) el('.sim-intro p').textContent = text; });
+      const { bytes } = await assetPromise;
+      if (!valid()) return;
+      if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
+      worker = engineWorker();
+      const booted = await worker.call('boot', { spec: app, seat: 0, bytes, state: null, tick: 0 });
+      if (!valid()) return;
+      paint(canvas, booted.frame);
+      showHud(booted.frame.players);
+      soundable = !!booted.sound;
+      renderSound();
+      canvas.hidden = false;
+      intro.hidden = true;
+      overlay.hidden = started;
+      canvas.dataset.input = started ? 'on' : 'off';
+      showTouch();
+      onReady?.();
+      if (started) canvas.focus({ preventScroll: true });
+
+      let tick = 0, busy = false, base = performance.now();
+      const vacant = Array.from({ length: Math.max(0, profile.seats - 1) }, (_, i) => i + 1);
+      timer = setInterval(async () => {
+        if (!valid() || busy || !shownHere()) { base = performance.now() - tick * 1000 / profile.hz; return; }
+        if (!started) { base = performance.now() - tick * 1000 / profile.hz; return; }
+        const target = Math.floor((performance.now() - base) * profile.hz / 1000);
+        if (target <= tick) return;
+        busy = true;
+        try {
+          const liveInputs = [];
+          for (let t = tick + 1; t <= target; t++) liveInputs.push([0, t, controls.sample()]);
+          const step = await worker.call('step', { live: liveInputs, durable: null, vacant, target });
+          if (!valid()) return;
+          tick = step.tick;
+          if (step.sounds && sound && soundChoice && shownHere()) sound.play(step.sounds, lastPlayers?.[0]);
+          if (step.frame) {
+            paint(canvas, step.frame);
+            showHud(step.frame.players);
+          }
+        } catch (e) { if (valid()) report(e); }
+        finally { busy = false; }
+      }, Math.max(8, Math.floor(500 / profile.hz)));
+    } catch (e) { if (valid()) report(e); }
+  }
+
+  const startPlay = () => {
+    started = true;
+    overlay.hidden = true;
+    canvas.dataset.input = 'on';
+    unlockSound();
+    showTouch();
+    canvas.focus({ preventScroll: true });
+  };
+  btn('play').onclick = startPlay;
+  overlay.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startPlay(); }
+  });
+  btn('restart').onclick = () => { started = true; void bootSolo(); };
+  void bootSolo();
+
+  return {
+    update() {},
+    visibility(v) { onStage = v; if (!v) { controls.clear?.(); sound?.hush(); } },
+    flush: async () => {},
+    destroy() {
+      closed = true;
+      for (const off of unregister.splice(0)) off();
+      controls.close();
+      stopLoop();
+      sound?.close();
     },
   };
 }
