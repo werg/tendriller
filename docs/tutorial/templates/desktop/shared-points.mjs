@@ -87,6 +87,7 @@ export async function writePoint({
   closed,
   id = crypto.randomUUID(),
   packed,
+  onSubmitted = null,
   onSettled = null,
   preview = null,
   visibility = null,
@@ -127,6 +128,7 @@ export async function writePoint({
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode || 'Shared edit refused.'), {
     code: done.rejectionCode, rejected: done.outcome === 'rejected',
   });
+  onSubmitted?.(op, point);
   if (onSettled) void Promise.resolve().then(() => op.finalized()).then(onSettled, () => {});
   return point;
 }

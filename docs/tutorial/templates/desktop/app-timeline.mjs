@@ -203,6 +203,7 @@ export function mountLocalApp(body, win, focus) {
         start(next, headEntry, new Uint8Array(result.reopen));
       }
     }
+    if (!disposed) render();
   }
   async function capture(explicit = false, snapshot, publish = false, coalesced = false) {
     if ((win.shared && !win.canWrite()) || disposed || !ready || candidate || (manual && !explicit)) return;
@@ -707,6 +708,10 @@ export function mountLocalApp(body, win, focus) {
     },
     kernelStatus(status) {
       if (!disposed) current?.kernelStatus?.(status);
+    },
+    applySave,
+    render() {
+      if (!disposed) render();
     },
     async flush({ requireSaved = false } = {}) {
       if (!win.shared || !win.canWrite()) return;

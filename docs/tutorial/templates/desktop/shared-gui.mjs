@@ -98,10 +98,23 @@ export function sharedGui({
     }
     let opening = openings.get(win.id);
     openings.delete(win.id);
+    const pendingSaves = new Map();
+    const supersededIds = new Set();
+    function markSuperseded(pointId) {
+      pendingSaves.delete(pointId);
+      supersededIds.add(pointId);
+      if (supersededIds.size > 64) supersededIds.delete(supersededIds.values().next().value);
+    }
     // A shared save shows at once; its device copy stays until the save settles, marked with the
     // save's operation so Resume leaves it out. Accepted: drop the copy. Refused later: an ordinary
-    // rejection, and the copy is offered back (Apps -> Resume).
-    async function settledHeld(held, final) {
+    // rejection, and the copy is offered back (Apps -> Resume). If canonical log order already
+    // superseded the save before finality, `reconcileSuperseded` has already auto-merged or offered it.
+    async function settledHeld(held, final, pointId = null) {
+      if (pointId) pendingSaves.delete(pointId);
+      if (pointId && supersededIds.delete(pointId)) {
+        await deviceSaves.remove(held).catch(() => {});
+        return;
+      }
       if (final?.outcome === 'accepted') { await deviceSaves.remove(held).catch(() => {}); return; }
       const offered = await deviceSaves.pending(held, null).catch(() => null);
       if (closed || !offered) return;
@@ -109,6 +122,7 @@ export function sharedGui({
         phase:'conflict', open:() => resumeRecovery(offered) };
       error = true;
       status({ phase:'conflict', text:'Edit kept in Apps → Resume' });
+      controller?.render?.();
     }
     // A reload drops the settlement listeners. The signed operations persist, so the copies of this
     // window's unsettled saves find theirs again.
@@ -137,19 +151,20 @@ export function sharedGui({
         // through all local steps. A retry after submission gets a separate copy.
         const prior = stage || done ? draft : null;
         const id = prior ? prior.id : crypto.randomUUID();
-        let held, heldPromise = null, captured, failure, format;
+        let held, heldPromise = null, captured, failure, format, submittedOp = null;
         const recoverable = Boolean(app && app.runtime !== 'fixed' && !win.pkg);
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
           route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview: pictures ? preview : null,
           visibility: contentVisibility,
-          onSettled: recoverable ? final => void marked.then(copy => copy && settledHeld(copy, final)) : null,
+          onSubmitted: (op) => { submittedOp = op; },
+          onSettled: recoverable ? final => void marked.then(copy => copy && settledHeld(copy, final, pointId)) : null,
         });
         // The copy names the shared save once the session folds it, until that save settles.
         // IndexedDB persistence runs in parallel with submission so normal edits never wait on disk.
         let markCopy;
         const marked = new Promise(resolve => { markCopy = resolve; });
-        async function accepted(record, point) {
+        async function accepted(record, point, pendingMeta = null) {
           if (heldPromise || held) {
             const copyReady = held ? Promise.resolve(held) : heldPromise.catch(() => null);
             void copyReady.then(copy => {
@@ -163,6 +178,20 @@ export function sharedGui({
           }
           error = false;
           if (!point) return record;
+          if (recoverable && submittedOp && pendingMeta && !inverse && !done) {
+            pendingSaves.set(point.id, {
+              op: submittedOp,
+              point,
+              branch: record,
+              bytes: pendingMeta.bytes,
+              label: pendingMeta.label,
+              parent: pendingMeta.parent,
+              route: pendingMeta.route,
+              action: pendingMeta.action,
+              format: pendingMeta.format,
+              marked,
+            });
+          }
           applied = point.id;
           awaitingBase = record.head;
           authored.add(point.id);
@@ -201,7 +230,7 @@ export function sharedGui({
           if (recoverable && ((parent ?? null) !== branch.head || (done && (latest.points.at(-1)?.id ?? null) !== branch.head)))
             throw Object.assign(Error('The edit was made at an earlier checkpoint.'), {code:'wm:gui_stale',rejected:true});
           const point = await savePoint(branch,bytes,label,parent,action,id,captured);
-          const saved = await accepted(branch,point);
+          const saved = await accepted(branch,point,{ bytes, label, parent, route, action, format });
           return inverse ? {saved,reopen:bytes,notice:'Your edit was undone.'} : saved;
         } catch (cause) {
           failure = cause;
@@ -263,8 +292,9 @@ export function sharedGui({
                 const summary=(ordered?'Applied in order · ':'Merged · ')+label;
                 const proposal=replay ? {...action,observed,summary,basis:base.id,verdict:'pending'} :
                   {kind:'merge',summary,scope:action.scope,verdict:'saved',basis:base.id,reconcile:format,observed};
-                const point=await savePoint(current,merged.bytes,summary,head.id,proposal);
-                const saved=await accepted(current,point);
+                const mergeId = crypto.randomUUID();
+                const point=await savePoint(current,merged.bytes,summary,head.id,proposal,mergeId);
+                const saved=await accepted(current,point,{ bytes:merged.bytes, label:summary, parent:head.id, route, action:proposal, format });
                 if(!point)applied=head.id;
                 failure=null;
                 return {saved,reopen:merged.bytes,notice:ordered?'High trust · Applied to the latest checkpoint.':'Independent edits merged.'};
@@ -333,6 +363,96 @@ export function sharedGui({
         ? subscribeKernelStatus('shared', pid, status => controller?.kernelStatus?.(status))
         : null;
     }
+    function findSupersededSave(head) {
+      if (!pendingSaves.size || !head) return null;
+      for (const [pointId, entry] of pendingSaves) {
+        if (latest.points.some(p => p.id === pointId)) continue;
+        if (head !== entry.parent && (!entry.parent || latest.points.some(p => p.id === entry.parent))) {
+          return [pointId, entry];
+        }
+      }
+      return null;
+    }
+    // When two peers save concurrently on the same base checkpoint, both initially fold as
+    // provisional `accepted` locally; milliseconds later canonical order rejects the second peer's
+    // save (`wm:gui_stale`). Reconcile it immediately via 3-way merge (or surface recovery UI)
+    // instead of waiting minutes for finality or silently discarding the edit.
+    async function reconcileSuperseded(pointId, entry) {
+      advancing = true;
+      let retryLater = false;
+      try {
+        const inspection = typeof entry.op?.inspect === 'function'
+          ? await entry.op.inspect().catch(() => null)
+          : null;
+        if (closed) return;
+        if (latest.points.some(p => p.id === pointId)) return;
+        const mat = inspection?.materialized;
+        const refused = mat?.outcome === 'rejected' || mat?.outcome === 'excluded' || Boolean(mat?.conflictRecorded);
+        if (!refused) {
+          entry.inspectRetries = (entry.inspectRetries ?? 0) + 1;
+          if (entry.inspectRetries >= 4) pendingSaves.delete(pointId);
+          else retryLater = true;
+          return;
+        }
+        markSuperseded(pointId);
+        let conflictMsg = 'The shared checkpoint changed.';
+        if (entry.format && entry.parent && canWrite() && !closed && controller) {
+          const current = record(latest);
+          const base = current.entries.find(p => p.id === entry.parent && p.path === entry.route)
+            ?? entry.branch.entries.find(p => p.id === entry.parent && p.path === entry.route);
+          const headPoint = current.entries.at(-1);
+          if (base && headPoint && headPoint.path === entry.route && headPoint.id !== base.id) {
+            try {
+              const [baseBytes, theirs] = await Promise.all([
+                saves.load(current, base).catch(() => saves.load(entry.branch, base)),
+                saves.load(current, headPoint),
+              ]);
+              const merged = await reconcileGuiCheckpoint(baseBytes, entry.bytes, theirs, { ordered: false });
+              if (merged.bytes && !closed && canWrite()) {
+                const observed = await controller.validateCheckpoint(merged.bytes, entry.route);
+                const summary = 'Merged · ' + entry.label;
+                const proposal = {
+                  kind: 'merge',
+                  summary,
+                  scope: entry.action?.scope,
+                  verdict: 'saved',
+                  basis: base.id,
+                  reconcile: entry.format,
+                  observed,
+                };
+                const res = await saves.save(current, merged.bytes, summary, headPoint.id, entry.route, proposal);
+                void entry.marked.then(copy => copy && deviceSaves.remove(copy).catch(() => {}));
+                if (!closed && controller?.applySave) {
+                  await controller.applySave({
+                    saved: res.saved ?? res,
+                    reopen: res.reopen ?? merged.bytes,
+                    notice: res.notice ?? 'Independent edits merged.',
+                  });
+                }
+                return;
+              }
+              if (merged.conflicts?.length) {
+                conflictMsg = 'Concurrent edit · ' + merged.conflicts.slice(0, 2).join(', ');
+              }
+            } catch (reason) {
+              conflictMsg = reason?.message || conflictMsg;
+            }
+          }
+        }
+        const copy = await entry.marked.catch(() => null);
+        const offered = copy ? await deviceSaves.pending(copy, null).catch(() => copy) : null;
+        if (!closed && offered) {
+          recoverDraft(offered, conflictMsg);
+          controller?.render?.();
+        }
+      } finally {
+        advancing = false;
+        if (!closed) {
+          if (retryLater) retrySync();
+          else setTimeout(sync, 0);
+        }
+      }
+    }
     function sync() {
       if (closed) return;
       if (!app) return shown ? ensureApp() : undefined;
@@ -363,6 +483,11 @@ export function sharedGui({
       const head = latest.points.at(-1)?.id ?? null;
       if (awaitingBase !== undefined && head === awaitingBase && head !== applied) return;
       awaitingBase = undefined;
+      const superseded = findSupersededSave(head);
+      if (superseded && controller) {
+        void reconcileSuperseded(superseded[0], superseded[1]);
+        return;
+      }
       if (controller?.settling?.()) { retrySync(); return; }
       if (draft && head !== applied) {
         // Save once more before switching. The frame may have newer input

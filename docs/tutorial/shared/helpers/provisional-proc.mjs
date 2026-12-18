@@ -231,6 +231,12 @@ export function createProvisionalProcController({
     signals = null;
   }
   const isRebaseLineMode = () => typeof rebaseLineMode === 'function' ? Boolean(rebaseLineMode()) : Boolean(rebaseLineMode);
+  const canRebaseLineProc = (proc, baseBasis) => Boolean(
+    isRebaseLineMode() && !holdForBarrier && !staged
+    && proc?.incarnation != null && proc.incarnation === baseBasis?.incarnation
+    && proc.status === 'waiting' && proc.waitReason === 'stdin'
+    && proc.tty?.echo && !proc.tty.raw && !proc.httpRequest && !proc.frame?.request,
+  );
   const stepMode = staged && stagedEditor ? 'editor' : 'final';
   const signalTopic = provisionalTopicFor(pid);
   const batchKey = (author, id) => JSON.stringify([author, id]);
@@ -732,7 +738,7 @@ export function createProvisionalProcController({
   function advancePipelined(batch, previous, next, projection) {
     if (!localDraft || !next || localDraft.baseStep !== batch.baseStep ||
         next.step !== (previous?.step ?? 0) + 1) return;
-    if (orderedInput && projection && !resizeOnly(batch.ops) && !sameProcBasis(projection, procBasis(next))) {
+    if (orderedInput && projection && !resizeOnly(batch.ops) && !sameProcBasis(projection, procBasis(next)) && !canRebaseLineProc(next, localDraft.baseBasis)) {
       staleDraft = true;
       return;
     }
@@ -824,10 +830,7 @@ export function createProvisionalProcController({
     // cooked line-mode REPLs (`rebaseLineMode`, e.g. Python) that stay cleanly
     // waiting on stdin after a peer's resize or completed line.
     const needsReview=orderedInput && ops.some(op=>op.opKind==='stdin' || op.opKind==='interaction' || op.opKind==='signal');
-    const lineModeRebase=needsReview && isRebaseLineMode() && !holdForBarrier && !staged &&
-      committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
-      committed.status==='waiting' && committed.waitReason==='stdin' &&
-      committed.tty?.echo && !committed.tty.raw && !committed.httpRequest && !committed.frame?.request &&
+    const lineModeRebase=needsReview && canRebaseLineProc(committed, batch.baseBasis) &&
       ops.every(op=>op.opKind==='stdin' || op.opKind==='resize');
     const mayRetype=needsReview && allowOrdered() && prepareOperation && !holdForBarrier &&
       committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
@@ -860,11 +863,7 @@ export function createProvisionalProcController({
       if (attempt > 1) {
         committed = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
         if (!committed || committed.status === 'exited' || committed.status === 'killed') break;
-        const stillLineMode = isRebaseLineMode() && !holdForBarrier && !staged &&
-          committed.incarnation != null && committed.incarnation === batch.baseBasis?.incarnation &&
-          committed.status === 'waiting' && committed.waitReason === 'stdin' &&
-          committed.tty?.echo && !committed.tty.raw && !committed.httpRequest && !committed.frame?.request;
-        if (!stillLineMode) break;
+        if (!canRebaseLineProc(committed, batch.baseBasis)) break;
         ops = filterObsoleteOps(ops, committed, batch.baseStep);
         if (ops.length === 0) {
           sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'committed', committedStep: committed?.step ?? 0, ops: [] });
@@ -1347,6 +1346,15 @@ export function createProvisionalProcController({
       if (destroyed || !proc) return;
       if (!staleDraft && echoOnly(localDraft) &&
           (!sameProcBasis(localDraft.baseBasis, procBasis(proc)) || mode === 'shared' && !canWrite())) {
+        if ((mode !== 'shared' || canWrite()) && canRebaseLineProc(proc, localDraft.baseBasis)) {
+          localDraft.baseBasis = procBasis(proc);
+          localDraft.baseStep = proc.step ?? localDraft.baseStep;
+          localDraft.baseCheckpointRoot = proc.checkpointRoot ?? null;
+          lastDisplayedKey = `C:${committedBaseKey(proc)}`;
+          onDisplayProc?.(proc, { provisional: false, remoteCount: 0, localCount: localDraft.ops.length });
+          emitStatus();
+          return;
+        }
         interruptDraft(localDraft, proc);
         return;
       }
