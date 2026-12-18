@@ -346,6 +346,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   }
   skipped.push(...unreadable, ...withheld);
   if (starter === 'state') {
+    await app.caughtUp?.();
     await app.session?.flushDeferredFolds?.();
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
     const publicDomains = new Set(app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain));
