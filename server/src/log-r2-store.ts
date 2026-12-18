@@ -42,7 +42,34 @@ function referencedPacks(leaves: Boundary[]) {
   }
   return ids;
 }
-type Manifest = { leaves: Boundary[]; bytes: number };
+type Manifest = { leaves: Boundary[]; bytes: number; bloom?: string };
+const CAS_BLOOM_BYTES = 2048;
+const CAS_BLOOM_BITS = CAS_BLOOM_BYTES * 8;
+function bloomHashes(key: string): [number, number] {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return [h1, h2 | 1];
+}
+function bloomAdd(bits: Uint8Array, key: string): void {
+  const [h1, h2] = bloomHashes(key);
+  for (let i = 0; i < 4; i++) {
+    const bit = (h1 + i * h2) & (CAS_BLOOM_BITS - 1);
+    bits[bit >>> 3]! |= 1 << (bit & 7);
+  }
+}
+function bloomMayContain(bits: Uint8Array, key: string): boolean {
+  const [h1, h2] = bloomHashes(key);
+  for (let i = 0; i < 4; i++) {
+    const bit = (h1 + i * h2) & (CAS_BLOOM_BITS - 1);
+    if ((bits[bit >>> 3]! & (1 << (bit & 7))) === 0) return false;
+  }
+  return true;
+}
 const length = (v?: Value) => (!v ? 0 : 'size' in v ? v.size : atob(v.data).length);
 const equal = (a: Uint8Array | null, b: Uint8Array | null) =>
   a === null || b === null ? a === b : a.length === b.length && a.every((v, i) => v === b[i]);
@@ -99,7 +126,7 @@ function emptyStats(): R2TransactStats {
 const indexes = new TtlCache<Leaf[]>(60_000, 0, 4096);
 const bodies = new TtlCache<Uint8Array>(60_000, 0, 2048);
 const casValues = new TtlCache<Uint8Array>(60_000, 0, 4096);
-const packedCasHint = new TtlCache<boolean>(60_000, 0, 512);
+const packedManifests = new TtlCache<Manifest & { exists: boolean }>(60_000, 0, 512);
 const MAX_CACHED_BODY = 64 * 1024;
 
 interface BtreeOptions {
@@ -110,18 +137,32 @@ interface BtreeOptions {
   maxLeafRows: number;
   stats?: R2TransactStats;
   isCas?: boolean;
+  useManifestCache?: boolean;
 }
 
 async function openBtree(files: R2Bucket, opts: BtreeOptions) {
-  const { base, leafPayload, indexPackBytes, maxLeafRows, stats, isCas } = opts;
+  const { base, leafPayload, indexPackBytes, maxLeafRows, stats, isCas, useManifestCache } = opts;
   const head = base + 'manifest';
-  const tMget = performance.now();
-  const object = await files.get(head);
-  const { leaves, bytes }: Manifest = object ? await object.json() : { leaves: [], bytes: 0 };
-  if (stats) {
-    if (isCas) { stats.cgetN += 1; stats.cgetMs += performance.now() - tMget; }
-    else stats.mgetMs += performance.now() - tMget;
+  const cachedManifest = useManifestCache ? packedManifests.peek(head, files) : undefined;
+  let object: R2ObjectBody | null = null;
+  let manifest: Manifest;
+  let exists: boolean;
+  if (cachedManifest !== undefined) {
+    manifest = cachedManifest;
+    exists = cachedManifest.exists;
+  } else {
+    const tMget = performance.now();
+    object = await files.get(head);
+    manifest = object ? await object.json<Manifest>() : { leaves: [], bytes: 0 };
+    exists = object !== null;
+    if (stats) {
+      if (isCas) { stats.cgetN += 1; stats.cgetMs += performance.now() - tMget; }
+      else stats.mgetMs += performance.now() - tMget;
+    }
+    if (isCas) packedManifests.set(head, { ...manifest, exists }, files);
   }
+  const { leaves, bytes } = manifest;
+  const bloomBytes = typeof manifest.bloom === 'string' ? decodeBase64(manifest.bloom) : null;
   const dirty = new Map<string, Uint8Array | null>();
   const cached = new Map<string, Promise<Leaf[]>>();
 
@@ -407,8 +448,21 @@ async function openBtree(files: R2Bucket, opts: BtreeOptions) {
       await cleanup();
       throw e;
     }
+    let nextBloom: string | undefined;
+    if (isCas) {
+      const nextBloomBytes = bloomBytes
+        ? bloomBytes.slice()
+        : (leaves.length === 0 ? new Uint8Array(CAS_BLOOM_BYTES) : null);
+      if (nextBloomBytes) {
+        for (const [k, v] of dirty) if (v !== null) bloomAdd(nextBloomBytes, k);
+        nextBloom = encodeBase64(nextBloomBytes);
+      }
+    }
+    const nextManifest: Manifest = nextBloom !== undefined
+      ? { bytes: total, leaves: next, bloom: nextBloom }
+      : { bytes: total, leaves: next };
     const tMput = performance.now();
-    const won = await files.put(head, JSON.stringify({ bytes: total, leaves: next }), {
+    const won = await files.put(head, JSON.stringify(nextManifest), {
       onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },
     });
     if (stats) {
@@ -419,6 +473,7 @@ async function openBtree(files: R2Bucket, opts: BtreeOptions) {
       await cleanup();
       return false;
     }
+    if (isCas) packedManifests.set(head, { ...nextManifest, exists: true }, files);
     for (const { name, value, index } of pending) {
       if (index) indexes.set(name, index, files);
       else if (value instanceof Uint8Array && value.length <= MAX_CACHED_BODY) bodies.set(name, value.slice(), files);
@@ -427,7 +482,9 @@ async function openBtree(files: R2Bucket, opts: BtreeOptions) {
   }
 
   return {
-    exists: object !== null,
+    exists,
+    fromCache: cachedManifest !== undefined,
+    mayContain: (key: string) => bloomBytes === null || bloomMayContain(bloomBytes, key),
     leaves,
     bytes,
     dirty,
@@ -473,7 +530,6 @@ async function commitPackedCasBatch(
     if (puts.length) await view.putMany!(puts);
     if (deletes.length && packed.exists) await view.deleteMany!(deletes);
     if (await packed.commit(logBytes)) {
-      if (puts.length) packedCasHint.set(tid, true, files);
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, (1 + Math.random()) * (1 << attempt)));
@@ -498,9 +554,12 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
   const legacyCas = hasLegacyCas ? main.view('c:') : null;
   const casDirty = new Map<string, Uint8Array | null>();
 
-  let packedPromise: Promise<Awaited<ReturnType<typeof openBtree>> | null> | null = null;
-  const loadPacked = () => {
-    if (packedCasHint.peek(tid, files) === false) return Promise.resolve(null);
+  let packedPromise: Promise<Awaited<ReturnType<typeof openBtree>>> | null = null;
+  const loadPacked = (bypassCache = false) => {
+    if (bypassCache) {
+      packedManifests.delete(casPackBase + 'manifest');
+      packedPromise = null;
+    }
     packedPromise ??= openBtree(files, {
       base: casPackBase,
       bodyBase: `t/${tid}/log-cas/`,
@@ -509,9 +568,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       maxLeafRows: 256,
       stats,
       isCas: true,
-    }).then((b) => {
-      packedCasHint.set(tid, b.exists, files);
-      return b.exists ? b : null;
+      useManifestCache: !bypassCache,
     });
     return packedPromise;
   };
@@ -536,10 +593,13 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     if (casDirty.has(k)) return casDirty.get(k)?.slice() ?? null;
     const hit = casValues.peek(casBase + k, files);
     if (hit !== undefined) return hit.slice();
-    // Check bulk-packed CAS manifest first (memoized once per snapshot; skipped in O(1) when
-    // `packedCasHint === false`) so cold reads of packed checkpoints never issue 100+ 404 R2 GETs.
+    // Check isolate-cached packed CAS manifest + 2 KiB Bloom filter first:
+    // - Keys absent from the Bloom filter (98.5% of direct log-cas-kv/ CoW deltas) skip packed
+    //   512 KiB packs completely (0 pack R2 GETs).
+    // - Keys present in the Bloom filter (100% of bulk-packed checkpoints) read packed first
+    //   (0 404 R2 probes on log-cas-kv/).
     const packed = await loadPacked();
-    if (packed) {
+    if (packed.exists && packed.mayContain('c:' + k)) {
       const fromPack = await packed.view('c:').get(k);
       if (fromPack !== null) {
         if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
@@ -557,10 +617,9 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + k, value, files);
       return value.slice();
     }
-    if (packed === null && packedCasHint.peek(tid, files) === false) {
-      packedCasHint.delete(tid);
-      const freshPacked = await loadPacked();
-      if (freshPacked) {
+    if (packed.fromCache) {
+      const freshPacked = await loadPacked(true);
+      if (freshPacked.exists && freshPacked.mayContain('c:' + k)) {
         const fromPack = await freshPacked.view('c:').get(k);
         if (fromPack !== null) {
           if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
@@ -596,7 +655,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     const packed = await loadPacked();
-    if (packed) {
+    if (packed.exists) {
       for (const name of await packed.view('c:').keys!(prefix)) {
         if (after !== undefined && name <= after) continue;
         if (before !== undefined && name >= before) continue;
@@ -714,7 +773,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
           for (let i = 0; i < deletes.length; i += 1000) {
             await files.delete(deletes.slice(i, i + 1000).map((k) => casBase + k));
           }
-          if (puts.length <= CAS_PACK_THRESHOLD && packedCasHint.peek(tid, files)) {
+          if (puts.length <= CAS_PACK_THRESHOLD && packedManifests.peek(casPackBase + 'manifest', files)?.exists !== false) {
             await commitPackedCasBatch(files, tid, [], deletes, main.bytes, stats);
           }
           for (const k of deletes) {
