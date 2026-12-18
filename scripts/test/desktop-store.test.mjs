@@ -527,7 +527,7 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   assert.equal((await launch()).forkedFromTemplate, true);
   assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
   assert.deepEqual(ops[0].updates[0].input.arguments, { pid, childPid: 'child', fromStep: 7, fromCheckpointRoot: checkpointRoot });
-  assert.deepEqual(ops[0].updates[2].input.arguments, { pid: 'child', cols: 120, rows: 42, sigwinch: true });
+  assert.deepEqual(ops[0].updates[2].input.arguments, { pid: 'child', cols: 120, rows: 42, signal: false });
   result = { outcome: 'unknown' };
   await assert.rejects(launch());
   assert.equal(ops.length, 2);
