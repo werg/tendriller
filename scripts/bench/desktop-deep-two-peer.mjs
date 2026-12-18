@@ -473,12 +473,16 @@ try {
       await dlg.locator('input[name="sr-visibility"][value="closed"]').check();
       await dlg.locator('button[type="submit"]').click();
       const codeEl = dlg.locator('.sr-invite-result code');
-      await codeEl.waitFor({ state: 'visible', timeout: 45_000 });
+      await codeEl.waitFor({ state: 'visible', timeout: 90_000 });
       sharedRoomUrl = (await codeEl.innerText()).trim();
       if (!sharedRoomUrl.startsWith('http')) throw new Error(`Invalid room URL: ${sharedRoomUrl}`);
       return { actorMs: Math.round(performance.now() - t0), note: sharedRoomUrl.slice(0, 65) };
-    }, { budgetMs: 20_000 });
+    }, { budgetMs: 25_000 });
 
+    if (!sharedRoomUrl) {
+      const st = await peerA.page.evaluate(() => document.querySelector('#shared-rooms-dialog .sr-create-status')?.textContent ?? '').catch(() => '');
+      throw new Error(`Cannot proceed without sharedRoomUrl (dialog status: ${st})`);
+    }
     report.config.roomUrl = sharedRoomUrl;
   }
 

@@ -499,22 +499,69 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     }
   }
   const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {}), ...Object.keys(layoutBindings)])].sort();
+  // Fast path: public-domain topics with small JSON seeds (or no seed) can be bound directly
+  // with `initialState` in one batched `bindTopics` authority fact instead of 3 round trips each!
+  const INLINE_STATE_MAX_BYTES = 48 * 1024;
+  const BATCH_MAX_BYTES = 240 * 1024;
+  const canBatch = typeof app.session.bindTopics === 'function';
+  const directBatches = [];
+  let currentBatch = [];
+  let currentBatchBytes = 0;
+  const remaining = [];
   for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
-    // A layout topic of a domain the copy lacks (a key group's, in a public copy) stays out
     const layoutDomain = copyDomains.has(layoutBindings[topic]?.domain) ? layoutBindings[topic].domain : undefined;
     const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutDomain;
     const group = app.groupOfTopic(topic);
-    // A topic the copy lacks, or of a key group this device is not in (an agent's copy), starts empty
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
-    if (Object.hasOwn(pending.seeds, topic)) {
+    const pubBinding = pending.publicBindings?.[topic] ?? layoutBindings[topic];
+    const topicSeed = Object.hasOwn(pending.seeds, topic) ? pending.seeds[topic] : null;
+    if (canBatch && group === null && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
+      const initialState = topicSeed ? topicSeed.state : pubBinding.initialState;
+      const spec = {
+        domain,
+        topic,
+        module: pubBinding.module,
+        exportName: pubBinding.exportName,
+        imports: pubBinding.imports,
+        builtins: pubBinding.builtins,
+        ...(initialState !== undefined ? { initialState } : {}),
+        ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
+      };
+      const specBytes = textEncoder.encode(JSON.stringify(spec)).byteLength;
+      if (specBytes <= INLINE_STATE_MAX_BYTES) {
+        if (currentBatch.length > 0 && currentBatchBytes + specBytes > BATCH_MAX_BYTES) {
+          directBatches.push(currentBatch);
+          currentBatch = [];
+          currentBatchBytes = 0;
+        }
+        currentBatch.push(spec);
+        currentBatchBytes += specBytes;
+        continue;
+      }
+    }
+    remaining.push({ topic, domain, pubBinding, topicSeed });
+  }
+  if (currentBatch.length > 0) directBatches.push(currentBatch);
+  for (const batch of directBatches) {
+    const results = await app.session.bindTopics(batch);
+    for (let i = 0; i < batch.length; i++) {
+      const res = results[i];
+      if (!res?.ok) throw refused(res?.code ?? 'PAGE_FORK_SEED_REJECTED', `Binding ${batch[i].topic} was refused: ${res?.code}`);
+      pending.done = [...(pending.done ?? []), batch[i].topic];
+      seeded.push(batch[i].topic);
+    }
+    await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
+  }
+
+  for (const { topic, domain, pubBinding, topicSeed } of remaining) {
+    if (topicSeed) {
       const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
       if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
       // The seed is this copy's alone: never offered to the family (a merge back carries only later work).
-      const result = await (await app.write(topic, 'seed', pending.seeds[topic], { target: 'log' })).materialized();
+      const result = await (await app.write(topic, 'seed', topicSeed, { target: 'log' })).materialized();
       if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
     }
-    const pubBinding = pending.publicBindings?.[topic] ?? layoutBindings[topic];
     if (pubBinding) {
       const rebound = await app.session.bindTopic({
         domain,
