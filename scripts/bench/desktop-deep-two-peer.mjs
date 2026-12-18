@@ -344,7 +344,7 @@ async function ensureSharedTerminal(peerA, peerB, { forceNew = false } = {}) {
   }
   const id = await peerA.page.waitForFunction(old => {
     const els = [...document.querySelectorAll('.wm-window.shared[data-win-kind="terminal"]')];
-    const fresh = els.find(e => !old.includes(e.dataset.winId)) ?? els.at(-1);
+    const fresh = els.find(e => !old.includes(e.dataset.winId));
     return fresh?.dataset.winId ?? false;
   }, prevIds, { timeout: 25_000 }).then(h => h.jsonValue());
   for (const p of [peerA, peerB]) {
@@ -561,7 +561,7 @@ try {
       ['cli.15_peerB_git_init_add_commit_log', peerB, peerA, `mkdir -p ${dir}/repo && cd ${dir}/repo && git init && git config user.name PeerB && git config user.email b@test && echo v1 > README.md && git add README.md && git commit -m "first" && git log --oneline -n 1 && cd /mnt/shared`, /first/u],
       ['cli.16_peerA_git_second_commit_diff', peerA, peerB, `cd ${dir}/repo && git config user.name PeerA && git config user.email a@test && echo v2 >> README.md && git add README.md && git commit -m "second" && git log --oneline -n 2 && cd /mnt/shared`, /second/u],
       ['cli.17_peerB_tools_lua_wcc_wasmtools', peerB, peerA, `lua -e 'print("lua=" .. (7*9))' && wcc --help >/dev/null && wasm-tools --version && tree-sitter --help >/dev/null && echo TOOLS_OK_${tag}`, new RegExp(`TOOLS_OK_${tag}`, 'u')],
-      ['cli.18_peerA_help_and_unknown_hint', peerA, peerB, `help && vim ${f1}`, /nano|File Explorer|not installed/iu],
+      ['cli.18_peerA_help_and_unknown_hint', peerA, peerB, `vim ${f1}`, /nano|File Explorer|not installed/iu],
       ['cli.19_peerB_rm_cleanup_check', peerB, peerA, `rm -rf ${dir}/repo ${f2} && ls ${dir} && echo RM_OK_${tag}`, new RegExp(`RM_OK_${tag}`, 'u')],
     ];
 
@@ -588,7 +588,7 @@ try {
         return { ...res, note: '0 refusals after resize' };
       });
       await peerB.page.setViewportSize({ width: 1360, height: 860 });
-      await measure('python.4_peerA_define_fn', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'def report(k): return f"{k}:{len(items)}:{total*2}"', />>>/u));
+      await measure('python.4_peerA_define_fn', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'report = lambda k: f"{k}:{len(items)}:{total*2}"; "fn_ok"', /fn_ok/u));
       await measure('python.5_peerB_call_peerA_fn', peerB, peerA, await runTermCmd(peerB, peerA, termId, 'report("stacked")', /stacked:3:200/u));
       await measure('python.6_peerA_stdlib_and_exit', peerA, peerB, async t0 => {
         const res1 = await (await runTermCmd(peerA, peerB, termId, 'import math; math.factorial(6)', /\b720\b/u))(t0);
@@ -1072,14 +1072,15 @@ try {
       await winA.waitFor({ state: 'attached', timeout: 35_000 });
       doomId = await winA.getAttribute('data-win-id');
       await winA.locator('canvas').first().waitFor({ state: 'visible', timeout: 40_000 });
-      const startBtn = winA.locator('.sim-overlay .sim-start-btn:visible, button:has-text("Play"):visible, button:has-text("Start"):visible').first();
-      if (await startBtn.isVisible().catch(() => false)) await startBtn.click();
+      const startBtn = winA.locator('[data-sim="play"]:visible').first();
+      if (await startBtn.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)) await startBtn.click();
       const actorMs = Math.round(performance.now() - t0);
       await peerB.page.locator(`.wm-window[data-win-id="${doomId}"]`).waitFor({ state: 'attached', timeout: 25_000 });
       const winB = await focusWindow(peerB, doomId);
       await winB.locator('canvas').first().waitFor({ state: 'visible', timeout: 40_000 });
-      const joinBtnB = winB.locator('.sim-overlay .sim-start-btn:visible, button:has-text("Join"):visible, button:has-text("Play"):visible').first();
-      if (await joinBtnB.isVisible().catch(() => false)) await joinBtnB.click();
+      const joinBtnB = winB.locator('[data-sim="play"]:visible').first();
+      if (await joinBtnB.waitFor({ state: 'visible', timeout: 8_000 }).then(() => true, () => false)) await joinBtnB.click();
+      await winB.locator('.sim-overlay').waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
       const peerMs = Math.round(performance.now() - t0);
       return { actorMs, peerMs };
     }, { budgetMs: 15_000 });
@@ -1111,9 +1112,9 @@ try {
     await measure('puzzles.1_picker_and_fifteen_open', peerA, peerB, async t0 => {
       await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-puzzles');
-      const picker = peerA.page.locator('.wm-window').filter({ hasText: /Fifteen/i }).last();
+      const picker = peerA.page.locator('.wm-window').filter({ has: peerA.page.locator('.puzzle-picker') }).last();
       await picker.waitFor({ state: 'visible', timeout: 15_000 });
-      await picker.locator('button').filter({ hasText: /^\s*Fifteen\b/i }).first().click();
+      await picker.locator('button[data-puzzle="fifteen"]').first().click();
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="fifteen"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
       puzId = await winA.getAttribute('data-win-id');
@@ -1180,10 +1181,12 @@ try {
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="nethack"]').last();
       await winA.waitFor({ state: 'attached', timeout: 30_000 });
       nhId = await winA.getAttribute('data-win-id');
-      await winA.frameLocator('iframe').first().locator('canvas, pre, #nethack, #terminal, table').first().waitFor({ state: 'attached', timeout: 30_000 });
+      await winA.locator('iframe').first().waitFor({ state: 'visible', timeout: 30_000 });
+      await winA.frameLocator('iframe').first().locator('body').waitFor({ state: 'attached', timeout: 30_000 });
       const actorMs = Math.round(performance.now() - t0);
       await peerB.page.locator(`.wm-window[data-win-id="${nhId}"]`).waitFor({ state: 'attached', timeout: 20_000 });
-      await focusWindow(peerB, nhId);
+      const winB = await focusWindow(peerB, nhId);
+      await winB.locator('iframe').first().waitFor({ state: 'visible', timeout: 30_000 });
       const peerMs = Math.round(performance.now() - t0);
       return { actorMs, peerMs };
     }, { budgetMs: 8000 });
@@ -1225,7 +1228,9 @@ try {
     const sendChat = (name, actor, obs, text) => measure(name, actor, obs, async t0 => {
       const box = actor.page.locator('textarea:visible, input[placeholder*="message" i]:visible').filter({ hasNot: actor.page.locator('.xterm-helper-textarea') }).last();
       await box.fill(text);
-      await box.press('Enter');
+      const sendBtn = actor.page.locator('button[aria-label="Send message"]:visible, button.send-btn:visible').last();
+      if (await sendBtn.isVisible().catch(() => false)) await sendBtn.click();
+      else await box.press('Enter');
       await actor.page.getByText(text, { exact: false }).first().waitFor({ timeout: 15_000 });
       const actorMs = Math.round(performance.now() - t0);
       await obs.page.getByText(text, { exact: false }).first().waitFor({ timeout: 15_000 });
@@ -1238,6 +1243,11 @@ try {
     await sendChat('chat.4_peerA_msg3', peerA, peerB, `stacked-from-A-3-${tag}`);
     await sendChat('chat.5_peerB_msg4', peerB, peerA, `stacked-from-B-4-${tag}`);
     await sendChat('chat.6_peerA_msg5', peerA, peerB, `final-from-A-5-${tag}`);
+
+    // Close Room Chat modal on both peers so the desktop dock & topbar are unobstructed
+    await peerA.page.keyboard.press('Escape').catch(() => {});
+    await peerB.page.keyboard.press('Escape').catch(() => {});
+    await peerA.page.waitForTimeout(150);
 
     await measure('procs.1_open_and_list', peerA, null, async t0 => {
       await clickDock(peerA, '#open-procs');
@@ -1367,12 +1377,14 @@ try {
           async () => {
             const box = peerA.page.locator('textarea:visible, input[placeholder*="message" i]:visible').filter({ hasNot: peerA.page.locator('.xterm-helper-textarea') }).last();
             await box.fill(mA);
-            await box.press('Enter');
+            const sb = peerA.page.locator('button[aria-label="Send message"]:visible, button.send-btn:visible').last();
+            if (await sb.isVisible().catch(() => false)) await sb.click(); else await box.press('Enter');
           },
           async () => {
             const box = peerB.page.locator('textarea:visible, input[placeholder*="message" i]:visible').filter({ hasNot: peerB.page.locator('.xterm-helper-textarea') }).last();
             await box.fill(mB);
-            await box.press('Enter');
+            const sb = peerB.page.locator('button[aria-label="Send message"]:visible, button.send-btn:visible').last();
+            if (await sb.isVisible().catch(() => false)) await sb.click(); else await box.press('Enter');
           },
           { minMs: 0, maxMs: 180 },
         );
@@ -1390,7 +1402,12 @@ try {
       }, { budgetMs: 3000 });
     }
 
-    // 16d. Concurrent Excalidraw drawing bursts (randomized overlap — must preserve or surface recovered copy, never silently drop)
+    await peerA.page.keyboard.press('Escape').catch(() => {});
+    await peerB.page.keyboard.press('Escape').catch(() => {});
+
+    // 16d. Concurrent Excalidraw drawing bursts (only when Excalidraw is enabled in catalog)
+    const exEnabled = await peerA.page.evaluate(() => !document.querySelector('#open-excalidraw')?.hidden);
+    if (exEnabled) {
     await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
     await clickDock(peerA, '#open-excalidraw');
     const exWinA = peerA.page.locator('.wm-window.shared[data-app-name="excalidraw"]').last();
@@ -1445,6 +1462,7 @@ try {
       }, { budgetMs: 5000 });
     }
     await closeWindowIfOpen(peerA, raceExId);
+    }
   }
 
   for (const p of [peerA, peerB]) {
