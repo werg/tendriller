@@ -15,6 +15,7 @@ import {
   OBJECT_STORE_STAGE_WRITE_PARALLEL,
   clearObjectStoreCaches,
   createObjectLogStore,
+  createReadOnlyObjectLogStore,
   openObjectLogSnapshot,
   sweepObjectLogGarbage,
   transactObjectLogStore,
@@ -65,6 +66,11 @@ export async function transact<T>(
 /** Independent callers use the same transaction protocol as the hosted service. */
 export function createPureR2LogStore(env: Env, tid: string, part: 'store' | 'casStore' = 'store'): BytesStore {
   return createObjectLogStore(bucketOf(env), prefixOf(tid), part, r2StoreOptions());
+}
+
+/** Request-scoped read-only snapshot store (e.g. zero-copy public parent lineage CAS read-through). */
+export function createReadOnlyR2LogStore(env: Env, tid: string, part: 'store' | 'casStore' = 'casStore'): BytesStore {
+  return createReadOnlyObjectLogStore(bucketOf(env), prefixOf(tid), part, r2StoreOptions());
 }
 
 export async function notaryLogBytes(env: Env, tid: string) {

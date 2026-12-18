@@ -260,4 +260,20 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   const got = await childSvc.getContent(childGenesis.logId, [rootHash], { closure: true });
   expect(got.absent).toEqual([]);
   expect(got.nodes.map(n => n.hash).sort()).toEqual([leafHash, rootHash].sort());
+
+  // Child can also bind a topic whose initialState references parent-only CAS (submitAuthorityFact
+  // sees publicParents and accepts without CONTENT_UNAVAILABLE and without uploading rootHash/leafHash).
+  const childCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const modHash = await childCas.put(new TextEncoder().encode('export default { reduce(s){return {ok:true,state:s}}, query(s){return s} }'), [], 'public');
+  const childSession = await LogSession.open({ logId: childGenesis.logId, identity: childIdentity, host: childSvc, domains: childGenesis.domains, modules: { cas: childCas, sandbox: { invoke: () => { throw new Error('unused'); } } as any } });
+  await childSession.bootFromHost();
+  await childSession.publishContent([modHash]);
+  const bound = await childSession.bindTopic({
+    domain: 'os',
+    topic: 'vfs',
+    module: `cas:sha256-${modHash}`,
+    initialState: { root: `cas:sha256-${rootHash}` },
+  });
+  expect(bound.ok).toBe(true);
+  await childSession.close();
 });
