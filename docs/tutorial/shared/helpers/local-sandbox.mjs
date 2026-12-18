@@ -292,7 +292,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     let pending = sandboxes.get(domain);
     if (!pending) {
       const branchId = domain === 'os' ? persistId : `${persistId}-${domain}`;
-      pending = app.branch({ domain, follow: false, persist: branchId }).catch(error => {
+      pending = (async () => {
+        try { await app.session?.getEngine?.(domain)?.hydrateTopics?.(); } catch {}
+        return app.branch({ domain, follow: false, persist: branchId });
+      })().catch(error => {
         if (sandboxes.get(domain) === pending) sandboxes.delete(domain);
         throw error;
       });
