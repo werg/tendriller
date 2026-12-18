@@ -410,9 +410,13 @@ async function runTermCmd(actor, observer, winId, line, expectRegex, { timeout =
   };
 }
 
-const browser = await chromium.launch(isLocal ? fixtureBrowserOptions() : {});
-const peerA = await openPeer(browser, 'peerA');
-const peerB = await openPeer(browser, 'peerB');
+const launchOpts = isLocal ? fixtureBrowserOptions() : {};
+const [browserA, browserB] = await Promise.all([
+  chromium.launch(launchOpts),
+  chromium.launch(launchOpts),
+]);
+const peerA = await openPeer(browserA, 'peerA');
+const peerB = await openPeer(browserB, 'peerB');
 const tag = randomUUID().slice(0, 8);
 
 try {
@@ -1510,5 +1514,5 @@ try {
   if (failed.length > 0) process.exitCode = 1;
 } finally {
   await Promise.all([peerA.context.close().catch(() => {}), peerB.context.close().catch(() => {})]);
-  await browser.close().catch(() => {});
+  await Promise.all([browserA.close().catch(() => {}), browserB.close().catch(() => {})]);
 }

@@ -323,4 +323,60 @@ test('in-place project restore avoids iframe remounts and New Terminal opens a f
   assert.match(startupSrc, /proc-tree\\\/\(\?:nb-\|tpl-python-kernel-\)/u, 'startup includes tpl-python-kernel-* trees for shared notebooks');
   assert.match(pageSrc, /notebookKernel\?\.templatePidFor\?\.\(kernelDesc\)/u, 'notebook read falls back to template process tree topic');
   assert.match(sharedGuiSrc, /heldPromise = keepCopy\(/u, 'shared-gui overlaps keepCopy with savePoint');
+  assert.match(sharedGuiSrc, /function findSupersededSave\(/u, 'shared-gui detects provisionally accepted saves superseded by canonical order');
+  assert.match(sharedGuiSrc, /async function reconcileSuperseded\(/u, 'shared-gui auto-merges or immediately surfaces superseded saves');
+  const sharedPointsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-points.mjs', import.meta.url), 'utf8');
+  assert.match(sharedPointsSrc, /onSubmitted\?\.\(op, point\);/u, 'shared-points hands submitted op to shared-gui for supersession tracking');
+  assert.match(timelineSrc, /applySave,\s*render\(\)/u, 'app-timeline exposes applySave and render for live in-place supersession merge');
+});
+
+test('provisional-proc cooked line-mode REPL rebases mid-typing echoOnly draft when a peer commits', async () => {
+  const { createProvisionalProcController } = await import('../../docs/tutorial/shared/helpers/provisional-proc.mjs');
+  let committed = {
+    pid: 'py-1',
+    incarnation: 1,
+    step: 1,
+    checkpointRoot: 'cp-1',
+    stateRoot: 'st-1',
+    lastInput: 'in-1',
+    status: 'waiting',
+    waitReason: 'stdin',
+    tty: { echo: true, raw: false },
+  };
+  const committedCalls = [];
+  const ctrl = createProvisionalProcController({
+    mode: 'shared',
+    pid: 'py-1',
+    authorId: 'peer-b',
+    canWrite: () => true,
+    getCommittedProc: () => committed,
+    orderedInput: true,
+    rebaseLineMode: () => true,
+    commitUpdates: async payload => {
+      committedCalls.push(payload);
+      committed = { ...committed, step: committed.step + 1, checkpointRoot: `cp-${committed.step + 1}`, stateRoot: `st-${committed.step + 1}` };
+      return null;
+    },
+    refreshCommitted: async () => committed,
+    onDisplayProc: () => {},
+    debounceMs: 5,
+    maxWaitMs: 20,
+  });
+  try {
+    // Peer B starts typing a Python line (echoOnly local draft, no Enter yet)
+    ctrl.enqueue({ opKind: 'stdin', data: 'pb1=100', predicted: true, deferPreview: true });
+    assert.equal(ctrl.getState().staleDraft, false);
+    // Peer A's line lands in the middle of Peer B typing
+    committed = { ...committed, step: 2, checkpointRoot: 'cp-2', stateRoot: 'st-2', lastInput: 'in-2' };
+    ctrl.onCommittedProc(committed);
+    assert.equal(ctrl.getState().staleDraft, false, 'mid-typing cooked REPL draft must not lock into staleDraft');
+    // Peer B finishes typing and presses Enter
+    ctrl.enqueue({ opKind: 'stdin', data: '\r', barrier: true });
+    await ctrl.flush();
+    assert.equal(committedCalls.length, 1, 'Peer B line must commit cleanly after rebasing onto Peer A state');
+    const joined = committedCalls[0].updates.map(u => u.input?.arguments?.data ?? '').join('');
+    assert.equal(joined, 'pb1=100\r');
+  } finally {
+    ctrl.destroy();
+  }
 });
