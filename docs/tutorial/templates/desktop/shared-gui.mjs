@@ -505,18 +505,6 @@ export function sharedGui({
       visibility(visible) {
         if (shown === visible) return;
         shown = visible;
-    let autoSeated = false, explicitlyLeftSeat = false;
-    function ensureTurnSeat() {
-      if (closed || !latest.seats || latest.sim || !canWrite() || autoSeated || explicitlyLeftSeat) return;
-      const me = session.identity?.publicKey;
-      if (!me) return;
-      if (latest.seats.some(s => s && s.author === me)) { autoSeated = true; return; }
-      const slot = latest.seats.findIndex(s => !s);
-      if (slot < 0) return;
-      autoSeated = true;
-      void Promise.resolve(setSeat({ id: latest.id, slot, client: tabId, join: true, epoch: latest.epoch }))
-        .catch(() => { autoSeated = false; });
-    }
         if (kernelStatusPid) followKernel(kernelStatusPid);
         if (simulation) simulation.visibility?.(visible);
         else if (visible) sync();

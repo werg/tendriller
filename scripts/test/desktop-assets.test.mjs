@@ -29,7 +29,7 @@ test('every desktop build asset is shipped in @tendriller/kit or declared in EXT
   assert.deepEqual(missing, [], `Every desktop asset in build.mjs must exist in kit or EXTERNAL_DESKTOP_ASSETS; missing: ${missing.join(', ')}`);
 
   // Spot-check key multi-part and game payloads are present and verified
-  for (const required of ['freedoom.json', 'freedoom-0.json', 'freedoom-4.json', 'freedoom-licenses.json', 'doom-engine.json', 'doom-source.json', 'nethack.json', 'chess.json', 'puzzle-mines.json']) {
+  for (const required of ['excalidraw.json', 'freedoom.json', 'freedoom-0.json', 'freedoom-4.json', 'freedoom-licenses.json', 'doom-engine.json', 'doom-source.json', 'nethack.json', 'chess.json', 'puzzle-mines.json']) {
     assert.ok(Object.hasOwn(EXTERNAL_DESKTOP_ASSETS, required), `Expected ${required} in EXTERNAL_DESKTOP_ASSETS`);
   }
 
