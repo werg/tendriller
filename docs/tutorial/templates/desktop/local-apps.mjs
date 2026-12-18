@@ -131,9 +131,10 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     if (existing && !tour) { focus(existing); if (replaces) close(replaces); return; }
     const app = await builtin(id,report);
     if (record && app.build !== record.build) throw Error('This copy needs its original build.');
+    const soloTitle = app.id === 'freedoom' ? 'Freedoom' : app.title;
     const branch = record || {
       id: (!source && !tour && preparedBranch(app)) || crypto.randomUUID(), app: id, build: app.build, entries: [],
-      title: source ? app.title + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : app.title,
+      title: source ? soloTitle + ' · fork ' + (++copy) : tour ? 'Fifteen · guided replay' : soloTitle,
     };
     const fork = (parent, index) => launch(id, null, {branch: parent, index}).catch(showError);
     open('local-app-' + branch.id, branch.title, 'local-app', {app, branch, source, saves, refresh, fork, tour, seed, onReady, replaces});

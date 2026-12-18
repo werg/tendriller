@@ -219,6 +219,14 @@ test('seat conflicts explain a recovery instead of a generic window failure', ()
   assert.match(friendlyError('wm:seat_taken').title, /seat/);
 });
 
+test('Cloudflare Worker cross-request promise errors translate into a calm plain-English notice', () => {
+  const raw = 'Workspace sync failed. This promise was created by a request that has since ended, so it can never settle. With the handle_cross_request_promise_resolution compatibility flag...';
+  const explained = friendlyError(raw);
+  assert.ok(explained);
+  assert.match(explained.title, /Workspace sync hiccuped/u);
+  assert.doesNotMatch(explained.title + explained.next, /handle_cross_request_promise_resolution/u);
+});
+
 test('429 do_daily_quota_exceeded is non-transient on boot and translates into plain English', async () => {
   const { transientOpenError } = await import('../../session/browser.mjs');
   const { fetchBootResponse } = await import('../../docs/tutorial/shared/helpers/boot-fetch.mjs');

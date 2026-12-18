@@ -527,8 +527,15 @@
     .fe-size { font: 10.5px/1 var(--mono); color: var(--deck-subtle); flex-shrink: 0; }
     .fe-tree-foot {
       padding: .34rem .55rem; border-top: 1px solid var(--deck-line);
-      font: 10.5px/1.2 var(--mono); color: var(--deck-subtle);
+      font: 10.5px/1.3 var(--mono); color: var(--deck-subtle);
     }
+    .fe-left [data-surface] {
+      padding: .34rem .55rem; border-top: 1px solid var(--deck-line);
+      background: var(--deck-surface-2); font: 11px/1.35 var(--sans); color: var(--deck-muted);
+    }
+    .fe-left [data-surface] details { margin-top: 4px; }
+    .fe-left [data-surface] summary { cursor: pointer; font-weight: 600; color: var(--mint); }
+    .fe-left [data-surface] ul { margin: 4px 0 0; padding-left: 16px; font: 11px/1.4 var(--mono); }
     .fe-empty-tree { padding: 1.2rem .7rem; color: var(--deck-subtle); font-size: 12px; text-align: center; }
     .fe-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
     .fe-file-head {
@@ -574,14 +581,23 @@
       padding: .85rem 1rem; font-size: 14px; background: transparent; color: var(--deck-ink);
     }
     .palette-input:focus-visible { outline: none; }
-    .palette-list { max-height: 340px; overflow: auto; display: flex; flex-direction: column; padding: .4rem; gap: 2px; }
+    .palette-list { max-height: 360px; overflow: auto; display: flex; flex-direction: column; padding: .4rem; gap: 2px; scrollbar-width: thin; }
     .palette-item {
-      display: flex; align-items: center; gap: .6rem; padding: .5rem .7rem; border-radius: 8px;
+      display: flex; align-items: center; gap: .6rem; padding: .48rem .68rem; border-radius: 9px;
       border: 1px solid transparent; background: transparent; color: var(--deck-ink); text-align: left; cursor: pointer;
     }
+    .palette-item .app-icon { --s: 22px; flex: none; }
+    .palette-item .palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
     .palette-item:hover, .palette-item.selected { background: var(--deck-surface-2); border-color: var(--deck-line); }
-    .palette-item .palette-cat { font-size: 10px; font-family: var(--mono); color: var(--deck-subtle); text-transform: uppercase; min-width: 58px; }
-    .palette-item .palette-hint { margin-left: auto; font-size: 11px; font-family: var(--mono); color: var(--mint); }
+    .palette-item .palette-cat { font-size: 10px; font-family: var(--mono); color: var(--deck-subtle); text-transform: uppercase; padding: 2px 6px; border-radius: 5px; background: var(--hover); flex: none; }
+    .palette-item .palette-hint { font-size: 11px; font-family: var(--mono); color: var(--mint); flex: none; }
+    .palette-empty { margin: 0; padding: 1.4rem 1rem; text-align: center; font-size: 13px; color: var(--deck-muted); }
+    .palette-foot {
+      display: flex; align-items: center; gap: 12px; padding: .45rem .85rem;
+      border-top: 1px solid var(--deck-line); background: var(--deck-surface-2);
+      font: 500 11.5px/1.2 var(--sans); color: var(--deck-muted);
+    }
+    .palette-foot kbd { font: 650 10.5px/1 var(--mono); padding: 2px 5px; border-radius: 5px; border: 1px solid var(--deck-line-strong); background: var(--deck-surface); color: var(--deck-ink); margin-right: 3px; }
 
     footer.site-foot {
       max-width: 1280px; margin: 0 auto; padding: 1.2rem clamp(1rem, 3vw, 2rem) 2.4rem;
@@ -773,8 +789,10 @@
     .observed-preview { margin: 4px 0; max-width: 100%; }
     .observed-preview img { max-width: 100%; max-height: 180px; border-radius: 8px; border: 1px solid var(--os-line); }
     .observed-preview figcaption { font-size: 11px; color: var(--os-muted); margin-top: 4px; }
-    .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 12px;}
-    .sim-view .sim-tool-list {display:flex;gap:4px;margin-right:auto;}
+    .sim-view .sim-tools,.sim-view .sim-timeline {display:flex;flex-wrap:wrap;align-items:center;gap:4px 5px;padding:5px 10px;}
+    .sim-view .sim-tool-list {display:flex;flex-wrap:wrap;gap:4px;margin-right:auto;}
+    .sim-view .sim-tools button,.sim-view .sim-tools select {padding:3px 7px;font-size:11.5px;}
+    .sim-view .sim-tools select {border:1px solid var(--deck-line-strong);background:var(--deck-surface);border-radius:6px;color:var(--deck-ink);font-family:var(--sans);font-weight:600;cursor:pointer;}
     .sim-view [data-tool][aria-pressed=true] {background:var(--mint);color:var(--on-mint);}
     .sim-view .sim-live[data-input=on] {cursor:crosshair;touch-action:none;}
     .sim-view .sim-timeline input {flex:1;min-width:12ch;}
@@ -937,7 +955,7 @@
     /* Status bar popovers */
     .sb-pop {
       position: fixed; inset: auto; top: calc(var(--sb-h) + 6px); right: 8px; margin: 0;
-      width: min(340px, calc(100vw - 16px)); max-height: min(70vh, 560px); overflow: auto;
+      width: min(364px, calc(100vw - 16px)); max-height: min(74vh, 590px); overflow: auto;
       padding: 14px; border: 0; border-radius: 14px; color: var(--deck-ink); font-size: 13px;
       background: var(--glass-strong); backdrop-filter: blur(24px) saturate(1.5); -webkit-backdrop-filter: blur(24px) saturate(1.5);
       box-shadow: var(--pop-shadow);
@@ -1030,19 +1048,20 @@
     .wm-titlebar button:hover:not(:disabled) { background: var(--hover); color: var(--deck-ink); }
     .wm-titlebar button.primary { background: var(--mint); color: var(--on-mint); }
     .wm-titlebar button.primary:hover:not(:disabled) { background: var(--green-2); color: var(--on-mint); }
-    .wm-titlebar button:is([data-action=share], [data-action=fork], [data-action=maximize], [data-action=close])::before, .wm-ctl::before {
+    .wm-titlebar button:is([data-action=share], [data-action=fork], [data-action=minimize], [data-action=maximize], [data-action=close])::before, .wm-ctl::before {
       content: ""; width: 15px; height: 15px; flex: none; background: currentColor;
       -webkit-mask: var(--glyph) center / contain no-repeat; mask: var(--glyph) center / contain no-repeat;
     }
     .wm-titlebar button.wm-sync-pill::before { content: none; }
     .wm-titlebar button[data-action=share] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3M7 8l5-5 5 5M5 14v6h14v-6'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=fork] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='5' r='2'/%3E%3Ccircle cx='18' cy='5' r='2'/%3E%3Ccircle cx='12' cy='19' r='2'/%3E%3Cpath d='M6 7c0 5 6 4 6 10M18 7c0 5-6 4-6 10'/%3E%3C/svg%3E"); }
+    .wm-titlebar button[data-action=minimize], .wm-ctl[data-ctl=minimize] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M5 13h14'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=maximize], .wm-ctl[data-ctl=maximize] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Crect x='5' y='5' width='14' height='14' rx='2.5'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=maximize][data-state=restore] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linejoin='round'%3E%3Crect x='4' y='8' width='12' height='12' rx='2'/%3E%3Cpath d='M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=close], .wm-ctl[data-ctl=close] { --glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
     .wm-titlebar button[data-action=close]:hover:not(:disabled), .wm-ctl[data-ctl=close]:hover { background: #d9463b; color: #fff; }
-    .wm-titlebar button:is([data-action=maximize], [data-action=close]) { padding: 0; width: 30px; font-size: 0; }
-    .wm-titlebar button[data-action=maximize] { margin-left: 4px; }
+    .wm-titlebar button:is([data-action=minimize], [data-action=maximize], [data-action=close]) { padding: 0; width: 30px; font-size: 0; }
+    .wm-titlebar button[data-action=minimize] { margin-left: 4px; }
     .wm-sync-pill {
       display: inline-flex; align-items: center; gap: .28rem; max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
@@ -1262,15 +1281,19 @@
       #taskbar .scope-seg, #taskbar .scope-seg:hover:not(:disabled) { padding: 5px 7px; font-size: 11.5px; }
     }
     @media (max-width: 520px) {
-      #room-pill { display: none; }
-      #status { max-width: none; }
+      #room-pill, #status { display: none; }
       /* Apps, running windows and History occupy a row above scope and chat. */
       :root { --tb-h: 114px; }
+      :root[data-os-mode=private] { --tb-h: 60px; }
       #taskbar {
         display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 46px 1fr;
         row-gap: 0; padding-right: max(8px, env(safe-area-inset-right));
       }
+      :root[data-os-mode=private] #taskbar {
+        display: flex; align-items: center; padding-right: var(--tray-reserve);
+      }
       #taskbar .tb-tray { display: contents; }
+      :root[data-os-mode=private] #taskbar .tb-tray { display: flex; border: 0; padding: 0 4px; }
       #taskbar .scope-wrap { grid-row: 2; grid-column: 1 / -1; margin-right: calc(var(--tray-reserve) - 8px); }
       #taskbar .scope-segmented { flex: 1; }
       #taskbar .scope-seg { min-height: 40px; }
@@ -1728,25 +1751,76 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 :root[data-chrome=retro] .wm-titlebar { font-family: var(--os-font-mono); letter-spacing: .02em; border-bottom: 2px solid var(--os-line-strong); }
 :root[data-chrome=retro] #topbar, :root[data-chrome=retro] #taskbar { backdrop-filter: none; background: var(--os-surface); border-width: 2px; }
 
-/* Private mode hides shared-only chrome (chat, shared people/cursors) cleanly */
+/* Private/Shared mode visibility splits */
 :root[data-os-mode=private] [data-shared-only] { display: none !important; }
+:root[data-os-mode=shared] [data-private-only] { display: none !important; }
+#settings-pop[data-panel=customize] [data-panel-only=settings] { display: none !important; }
+#settings-pop[data-panel=settings] [data-panel-only=customize] { display: none !important; }
+.pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.pop-tabs { display: inline-grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 10px; background: var(--os-surface-2); border: 1px solid var(--os-line); width: 100%; }
+.sb-pop .pop-tab { border: 0; border-radius: 7px; padding: 5px 10px; background: transparent; color: var(--os-muted); font: 650 12px/1.2 var(--os-font-sans); cursor: pointer; text-align: center; }
+.sb-pop .pop-tab[aria-selected=true], .sb-pop .pop-tab[aria-selected=true]:hover:not(:disabled) { background: var(--os-surface); color: var(--os-ink); box-shadow: var(--os-shadow-sm); }
+.pop-context { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; margin-bottom: 8px; border-radius: 9px; font: 600 11.5px/1.3 var(--os-font-sans); background: var(--os-accent-soft); color: var(--os-accent); border: 1px solid color-mix(in srgb, var(--os-accent) 28%, transparent); }
+:root[data-os-mode=shared] .pop-context { background: var(--os-shared-soft); color: var(--os-shared); border-color: color-mix(in srgb, var(--os-shared) 30%, transparent); }
+.private-sync-note { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--os-surface-2); border: 1px solid var(--os-line); font-size: 12px; line-height: 1.45; color: var(--os-muted); }
+.private-sync-note strong { color: var(--os-ink); font-size: 12.5px; }
+.peer-tool.peer-tool-primary { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 38%, transparent); color: var(--green); }
+.peer-tool.peer-tool-primary:hover { background: var(--green); border-color: transparent; color: var(--os-on-accent); }
+/* Fork magic celebration banner */
+.fork-magic-banner {
+  display: flex; align-items: center; gap: 8px; padding: 7px 11px; flex: none;
+  background: var(--os-accent-soft); border-bottom: 1px solid color-mix(in srgb, var(--os-accent) 30%, transparent);
+  color: var(--os-ink); font: 560 12px/1.35 var(--os-font-sans);
+}
+.fork-magic-banner[data-diverged=true] { background: color-mix(in srgb, var(--os-ok) 18%, var(--os-surface)); border-bottom-color: color-mix(in srgb, var(--os-ok) 45%, transparent); }
+.fork-magic-banner .fork-magic-pill {
+  flex: none; padding: 2px 7px; border-radius: 99px; font: 700 10.5px/1.3 var(--os-font-mono);
+  background: var(--os-accent); color: var(--os-on-accent); letter-spacing: .02em;
+}
+.fork-magic-banner span:nth-child(2) { flex: 1; min-width: 0; }
+.fork-magic-banner button {
+  flex: none; border: 0; background: transparent; color: var(--os-muted); width: 22px; height: 22px;
+  border-radius: 6px; display: grid; place-items: center; font-size: 14px; padding: 0; cursor: pointer;
+}
+.fork-magic-banner button:hover { background: var(--os-hover); color: var(--os-ink); }
+/* Shared Rooms instant sandbox card */
+.sr-instant {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: 12px;
+  background: linear-gradient(135deg, var(--os-accent-soft) 0%, var(--os-surface-2) 100%);
+  border: 1px solid color-mix(in srgb, var(--os-accent) 36%, transparent);
+}
+.sr-instant-copy { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.sr-instant-copy strong { font-size: 13.5px; color: var(--os-ink); }
+.sr-instant-copy small { font-size: 12px; color: var(--os-muted); line-height: 1.35; }
+.sr-current {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 11px; background: var(--os-shared-soft);
+  border: 1px solid color-mix(in srgb, var(--os-shared) 35%, transparent);
+}
+.sr-current-copy { display: grid; gap: 2px; }
+.sr-current-copy strong { font-size: 13px; color: var(--os-ink); }
+.sr-current-copy small { font-size: 11.5px; color: var(--os-muted); }
+.sr-current-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Customization swatches & form inside Settings popover */
 .swatch-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.swatch-btn { display: grid; gap: 3px; justify-items: center; padding: 4px; border-radius: 8px; border: 1.5px solid var(--os-line); background: var(--os-surface-2); font: 600 10.5px/1.15 var(--os-font-sans); color: var(--os-muted); cursor: pointer; }
-.swatch-btn[aria-pressed=true] { border-color: var(--os-accent); color: var(--os-ink); background: var(--os-accent-soft); }
+.sb-pop .swatch-btn { display: grid; gap: 3px; justify-items: center; min-width: 0; padding: 4px 3px; border-radius: 8px; border: 1.5px solid var(--os-line); background: var(--os-surface-2); font: 600 10.5px/1.2 var(--os-font-sans); color: var(--os-muted); cursor: pointer; }
+.sb-pop .swatch-btn > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-pop .swatch-btn[aria-pressed=true] { border-color: var(--os-accent); color: var(--os-ink); background: var(--os-accent-soft); }
 .swatch-chip { width: 100%; height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,.16); display: block; }
 .accent-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.accent-dot { width: 24px; height: 24px; border-radius: 99px; border: 2px solid transparent; padding: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); }
-.accent-dot[aria-pressed=true] { border-color: var(--os-ink); transform: scale(1.12); box-shadow: 0 0 0 2px var(--os-surface), 0 0 0 4px var(--os-accent); }
+.sb-pop .accent-dot { width: 24px; height: 24px; border-radius: 99px; border: 2px solid transparent; padding: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); }
+.sb-pop .accent-dot[aria-pressed=true] { border-color: var(--os-ink); transform: scale(1.12); box-shadow: 0 0 0 2px var(--os-surface), 0 0 0 4px var(--os-accent); }
 .cust-form { display: grid; gap: 8px; }
 .cust-form label { display: grid; gap: 3px; font-size: 12px; font-weight: 600; color: var(--os-muted); }
 .cust-form input { width: 100%; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink); font-size: 13px; }
 .cust-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .cust-status { font-size: 11.5px; color: var(--os-muted); }
-#open-shared-rooms { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--os-accent) 45%, transparent); background: var(--os-accent-soft); color: var(--os-accent); font: 650 11.5px/1 var(--os-font-sans); cursor: pointer; }
-#open-shared-rooms:hover { background: var(--os-accent); color: var(--os-on-accent); }
-#copy-room-invite { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 99px; border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink); font: 600 11.5px/1 var(--os-font-sans); cursor: pointer; }
+#topbar #open-shared-rooms { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--os-accent) 42%, transparent); background: var(--os-accent-soft); color: var(--os-accent); font: 650 11.5px/1 var(--os-font-sans); cursor: pointer; }
+#topbar #open-shared-rooms:hover:not(:disabled) { background: var(--os-accent); color: var(--os-on-accent); border-color: transparent; }
+#topbar #copy-room-invite { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 99px; border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink); font: 600 11.5px/1 var(--os-font-sans); cursor: pointer; }
+#topbar #copy-room-invite:hover:not(:disabled) { background: var(--os-surface-3); border-color: var(--os-accent); }
 
 /* Shared Rooms Hub dialog */
 .shared-rooms-dialog { width: min(40rem, calc(100vw - 24px)); max-height: calc(100dvh - 36px); }
@@ -1784,17 +1858,17 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 @media (max-width: 540px) { .sr-vis { grid-template-columns: minmax(0, 1fr); } .swatch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Delight polish: titlebar minimize, standby quick-start card, desktop right-click menu, micro-interactions */
-.wm-titlebar > button[data-action=minimize] { flex-shrink: 0; font-size: 14px; font-weight: 700; line-height: 1; }
+.wm-titlebar > button[data-action=minimize] { flex-shrink: 0; }
 .desk-icon { transition: transform var(--os-motion-fast) var(--os-motion-ease), background var(--os-motion-fast), border-color var(--os-motion-fast); }
 .desk-icon:hover:not(:disabled) { transform: translateY(-2px); }
 .desk-icon:active:not(:disabled) { transform: translateY(0) scale(.97); }
-.desk-widget { display: grid; gap: 10px; min-width: 248px; max-width: 320px; }
+.desk-widget { display: grid; gap: 10px; width: 326px; max-width: calc(100vw - 32px); }
 .widget-clock { display: grid; gap: 2px; }
-.widget-meta { display: grid; gap: 3px; padding-top: 8px; border-top: 1px solid var(--os-line); }
+.widget-meta { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--os-line); }
 .widget-title { font: 700 13.5px/1.25 var(--os-font-sans); color: var(--os-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.widget-desc { margin: 0; font: 500 12px/1.35 var(--os-font-sans); color: var(--os-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.widget-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
-.widget-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 99px;
+.widget-desc { margin: 0; font: 500 12px/1.4 var(--os-font-sans); color: var(--os-muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.widget-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }
+.widget-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 99px;
   border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink);
   font: 600 12px/1 var(--os-font-sans); cursor: pointer; transition: background var(--os-motion-fast), border-color var(--os-motion-fast), transform var(--os-motion-fast); }
 .widget-chip:hover { background: var(--os-surface-3); border-color: var(--os-accent); transform: translateY(-1px); }
@@ -1812,7 +1886,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .desk-context-menu button:hover, .desk-context-menu button:focus-visible { background: var(--os-accent-soft); color: var(--os-ink); outline: none; }
 .desk-context-menu button kbd { font: 600 11px/1 var(--os-font-mono); color: var(--os-muted); }
 .desk-context-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--os-line); }
-@media (max-width: 720px) { #room-pill { display: none; } #open-shared-rooms { padding: 0 7px; font-size: 11px; } }
+@media (max-width: 860px) { .desk-widget { display: none; } }
+@media (max-width: 720px) { #room-pill { display: none; } #topbar #open-shared-rooms { padding: 0 8px; font-size: 11px; } }
   </style>
 <style>
 </style></head>
@@ -1847,12 +1922,20 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <div id="presence-list">Just you</div>
         <label class="pop-switch"><span>Follow others<small>Jump to the shared window a collaborator is using.</small></span><button type="button" id="follow-toggle">Follow: Off</button></label>
       </div>
-      <div id="settings-pop" class="sb-pop" popover aria-label="Customize and Settings">
-        <h3>Customize OS</h3>
-        <div class="pop-row pop-stack" id="instance-customize">
+      <div id="settings-pop" class="sb-pop" popover data-panel="customize" aria-label="Customize and Settings">
+        <div class="pop-head">
+          <div class="pop-tabs" role="tablist" aria-label="Settings view">
+            <button type="button" class="pop-tab" id="tab-customize" role="tab" data-pop-tab="customize" aria-selected="true">Customize</button>
+            <button type="button" class="pop-tab" id="tab-settings" role="tab" data-pop-tab="settings" aria-selected="false">Settings</button>
+          </div>
+        </div>
+        <div class="pop-context" id="settings-context">
+          <span id="settings-context-text">Private OS · Saved locally in this browser</span>
+        </div>
+        <div class="pop-row pop-stack" id="instance-customize" data-panel-only="customize">
           <form class="cust-form" id="instance-meta-form">
-            <label>Instance name<input type="text" id="instance-name" maxlength="100" placeholder="Chronolog OS"></label>
-            <label>Description<input type="text" id="instance-description" maxlength="240" placeholder="Describe this desktop or shared room"></label>
+            <label><span id="instance-name-label">Desktop name</span><input type="text" id="instance-name" maxlength="100" placeholder="Chronolog OS"></label>
+            <label><span id="instance-desc-label">Description</span><input type="text" id="instance-description" maxlength="240" placeholder="Describe this desktop or shared room"></label>
             <div class="cust-actions">
               <button type="submit" class="os-btn sm primary" id="instance-save">Save details</button>
               <button type="button" class="os-btn sm" id="instance-vis-toggle" hidden>Visibility: Open</button>
@@ -1863,7 +1946,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           </form>
         </div>
         <div class="pop-row pop-stack" id="appearance-settings"></div>
-        <div class="pop-row pop-stack">
+        <div class="pop-row pop-stack" id="private-sync-note" data-panel-only="settings" data-private-only>
+          <div class="private-sync-note">
+            <strong>Private OS mode</strong>
+            <span>Your files, terminal, and apps stay locally in this browser with no remote conflicts. Collaborative edit &amp; conflict settings appear inside Shared Rooms.</span>
+            <div><button type="button" class="os-btn sm primary" id="settings-open-rooms">Open Shared Rooms →</button></div>
+          </div>
+        </div>
+        <div class="pop-row pop-stack" data-panel-only="settings" data-shared-only>
           <label for="shared-edit-mode">Shared edits</label>
           <select id="shared-edit-mode" aria-describedby="shared-edit-help">
             <option value="live">Live</option>
@@ -1871,7 +1961,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           </select>
           <small id="shared-edit-help">For newly opened apps and terminal jobs. Preview stays on this device until Done, Save or command submission. Live games keep syncing.</small>
         </div>
-        <div class="pop-row pop-stack">
+        <div class="pop-row pop-stack" data-panel-only="settings" data-shared-only>
           <label for="rebase-mode">When my edits conflict</label>
           <select id="rebase-mode" aria-describedby="rebase-help">
             <option value="auto">Workspace default</option>
@@ -1880,12 +1970,12 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           </select>
           <small id="rebase-help"></small>
         </div>
-        <div class="pop-row pop-stack" id="http-settings">
+        <div class="pop-row pop-stack" id="http-settings" data-panel-only="settings">
           <span>Internet access<small>Sites your programs may reach without asking. Requests go from this browser; only an origin that refuses it is fetched through this page's host.</small></span>
           <ul id="http-origins" role="list"></ul>
           <small id="http-origins-empty">No sites allowed yet. Programs ask first.</small>
         </div>
-        <details id="workspace-inspector">
+        <details id="workspace-inspector" data-panel-only="settings">
           <summary>Debug details</summary>
           <pre id="inspector-data"></pre>
         </details>
@@ -1914,7 +2004,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-launch="open-notebook"><span class="app-icon" data-icon="chart"></span><span>Notebook</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
               <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Freedoom</span></button>
-              <button type="button" class="desk-icon" data-launch="open-excalidraw"><span class="app-icon" data-icon="whiteboard"></span><span>Excalidraw</span></button>
+              <button type="button" class="desk-icon" data-launch="open-chess"><span class="app-icon" data-icon="chess"></span><span>Chess</span></button>
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
             </nav>
@@ -1925,14 +2015,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               </div>
               <div class="widget-meta">
                 <strong class="widget-title" id="widget-title">Chronolog OS</strong>
-                <p class="widget-desc" id="widget-desc">Your private browser OS—files &amp; theme persist locally. Start or join a Shared Room anytime.</p>
+                <p class="widget-desc" id="widget-desc">Private browser OS — files &amp; theme persist locally. Join a Shared Room anytime.</p>
               </div>
               <div class="widget-actions">
                 <button type="button" class="widget-chip primary" data-launch="open-local-shell">Terminal</button>
                 <button type="button" class="widget-chip" id="widget-customize">Customize</button>
                 <button type="button" class="widget-chip" id="widget-shared-rooms">Shared Rooms</button>
               </div>
-              <div class="widget-hint"><span>Right-click desktop for menu</span><kbd>⌘K</kbd></div>
+              <div class="widget-hint"><span>Right-click desktop for menu</span><kbd data-kbd="mod-k">⌘K</kbd></div>
             </section>
           </div>
           <div id="desk-context-menu" class="desk-context-menu" role="menu" aria-label="Desktop menu" hidden>
@@ -1942,7 +2032,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <hr>
             <button type="button" role="menuitem" data-ctx="customize"><span>Customize Wallpaper &amp; Theme…</span></button>
             <button type="button" role="menuitem" data-ctx="rooms"><span>Join or Start Shared Room…</span></button>
-            <button type="button" role="menuitem" data-ctx="palette"><span>Command Palette</span><kbd>⌘K</kbd></button>
+            <button type="button" role="menuitem" data-ctx="palette"><span>Command Palette</span><kbd data-kbd="mod-k">⌘K</kbd></button>
             <hr>
             <button type="button" role="menuitem" data-ctx="welcome"><span>Welcome Guide</span></button>
           </div>
@@ -1961,7 +2051,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <section class="drawer-cat" aria-labelledby="cat-start">
               <h3 id="cat-start">Start here</h3>
               <div class="dock-grid">
-                <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New terminal</span></button>
+                <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New Terminal</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
                 <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
@@ -1993,9 +2083,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <button type="button" id="open-preview"><span class="app-icon" data-icon="globe"></span><span class="app-name">Live Preview</span></button>
                 <button type="button" id="open-room-chat" data-shared-only disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
                 <button type="button" id="open-shared-rooms-drawer"><span class="app-icon" data-icon="rooms"></span><span class="app-name">Shared Rooms</span></button>
-                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
+                <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an Agent</span></button>
                 <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>
-                <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix workspace</span></button>
+                <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix Workspace</span></button>
                 <button type="button" data-open-welcome><span class="app-icon" data-icon="home"></span><span class="app-name">Welcome</span></button>
               </div>
             </section>
@@ -2010,7 +2100,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <section popover id="window-stack" aria-label="Switch window"></section>
       <footer id="taskbar">
         <button type="button" id="dock-toggle" aria-label="Apps" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h3v3H5zM10.5 4h3v3h-3zM16 4h3v3h-3zM5 10.5h3v3H5zM10.5 10.5h3v3h-3zM16 10.5h3v3h-3zM5 17h3v3H5zM10.5 17h3v3h-3zM16 17h3v3h-3z"/></svg><span>Apps</span></button>
-        <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd>⌘K</kbd></button>
+        <button type="button" id="open-palette" title="Search apps, windows and files (Ctrl+K)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM20 20l-4-4"/></svg><span>Search</span><kbd data-kbd="mod-k">⌘K</kbd></button>
         <div class="tb-pinned" aria-label="Pinned apps">
           <button type="button" id="tb-welcome" data-toggle-welcome title="Welcome" aria-label="Welcome" aria-pressed="false"><span class="app-icon" data-icon="home"></span></button>
           <button type="button" data-launch="open-local-shell" title="Terminal" aria-label="Terminal"><span class="app-icon" data-icon="terminal"></span></button>
@@ -2040,7 +2130,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             </nav>
             <span id="welcome-copy-slot"></span>
             <button type="button" class="welcome-enter" data-close-welcome>Enter desktop</button>
-            <button type="button" class="wm-ctl" id="welcome-minimize" data-close-welcome title="Minimize to taskbar" aria-label="Minimize welcome window">—</button>
+            <button type="button" class="wm-ctl" id="welcome-minimize" data-ctl="minimize" data-close-welcome title="Minimize to taskbar" aria-label="Minimize welcome window"></button>
             <button type="button" class="wm-ctl" id="welcome-close" data-ctl="close" aria-label="Close welcome window"></button>
           </header>
           <div class="welcome-scroll">
@@ -2052,11 +2142,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     <h2 data-copy="welcome.hero.title">A rewindable UNIX OS in your browser.</h2>
                     <p class="tour-lead"><span data-copy="welcome.hero.lead">Run real POSIX terminals, Python, SQLite, notebooks, Freedoom and creative apps directly on WebAssembly—no cloud VM. Your private desktop persists right in this browser, and you can jump into a live multiplayer Shared Room with friends or agents in one click.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter Private OS</span></button>
-                      <button type="button" id="hero-shared-rooms" class="btn-hero-sec"><span data-copy="welcome.hero.cta.shared">Join or start Shared OS</span></button>
-                      <button type="button" id="launch-demo" class="btn-hero-sec"><span data-copy="welcome.hero.cta.fork">Try Process Fork Demo</span></button>
-                      <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec" title="Open Pi, the coding agent running inside this Wasm sandbox"><span data-copy="welcome.hero.cta.pi">Ask Pi</span></button>
-                      <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec"><span data-copy="welcome.hero.cta.agent">Pair your coding agent</span></button>
+                      <button type="button" id="launch-demo" class="btn-hero-primary"><span data-copy="welcome.hero.cta.fork">▶ Try Process Fork Demo</span></button>
+                      <button type="button" id="hero-enter-desktop" class="btn-hero-sec" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter Desktop</span></button>
                     </div>
                   </div>
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
@@ -2085,9 +2172,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     <h3 data-copy="welcome.apps.title">Things to try</h3>
                     <span id="welcome-scope" data-copy="welcome.apps.scope">Choose Shared or Private on the desktop to decide who can see new windows.</span>
                   </div>
-                  <div class="peer-tools" aria-label="Test with another peer">
-                    <a id="welcome-second-tab" class="peer-tool" href="./" target="_blank" rel="noopener">Open 2nd peer tab ↗</a>
-                    <button type="button" id="welcome-copy-link" class="peer-tool" data-stay-welcome>Copy invite link</button>
+                  <div class="peer-tools" aria-label="Collaborate with another peer">
+                    <button type="button" id="welcome-start-shared" class="peer-tool peer-tool-primary" data-private-only>Start a Shared Room →</button>
+                    <a id="welcome-second-tab" class="peer-tool" data-shared-only href="./" target="_blank" rel="noopener">Open 2nd peer tab ↗</a>
+                    <button type="button" id="welcome-copy-link" class="peer-tool" data-shared-only data-stay-welcome>Copy invite link</button>
                   </div>
                 </div>
                 <div class="featured-row">
@@ -2108,6 +2196,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   </div>
                 </div>
                 <div class="scene-grid">
+                  <button type="button" id="hero-shared-rooms"><span class="app-icon" data-icon="rooms"></span><strong data-copy="welcome.hero.cta.shared">Shared OS Rooms</strong><small>Launch a live multiplayer room or join an open public OS.</small></button>
+                  <button type="button" data-quick-exp="pi" disabled title="Open Pi, the coding agent running inside this Wasm sandbox"><span class="app-icon" data-icon="pi"></span><strong data-copy="welcome.hero.cta.pi">Ask Pi</strong><small>Chat with Pi, the coding agent running inside this Wasm sandbox.</small></button>
+                  <button type="button" id="hero-agent" data-quick-exp="connect"><span class="app-icon" data-icon="link"></span><strong data-copy="welcome.hero.cta.agent">Pair your coding agent</strong><small>Connect Claude Code, Codex, or another local agent to this workspace.</small></button>
                   <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong data-copy="welcome.apps.terminal.title">UNIX Terminal</strong><small data-copy="welcome.apps.terminal.body">Run python, sqlite3, git, nano and rg on the shared filesystem. Rewind or fork any process.</small></button>
                   <button type="button" id="scene-notebook" data-scene="notebook" hidden><span class="app-icon" data-icon="chart"></span><strong data-copy="welcome.apps.notebook.title">Python Notebook</strong><small data-copy="welcome.apps.notebook.body">Run Python cells in a live Wasm kernel. Share outputs, rewind cells or fork a run.</small></button>
                   <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong data-copy="welcome.apps.excalidraw.title">Excalidraw</strong><small data-copy="welcome.apps.excalidraw.body">Sketch a diagram while a friend draws on the same board.</small></button>
@@ -2268,8 +2359,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">
     <div class="palette-box">
-      <input id="palette-input" class="palette-input" type="search" data-tendril-ephemeral placeholder="Launch an app, switch window, or open a /shared file… (Esc to close)" autocomplete="off" spellcheck="false">
+      <input id="palette-input" class="palette-input" type="search" data-tendril-ephemeral placeholder="Search apps, windows, actions, or /shared files…" autocomplete="off" spellcheck="false">
       <div id="palette-list" class="palette-list"></div>
+      <footer class="palette-foot" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span><span><kbd>Esc</kbd> Close</span></footer>
     </div>
   </div>
   <script type="module" src="./page.mjs"></script>

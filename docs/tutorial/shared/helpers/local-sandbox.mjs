@@ -245,7 +245,8 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
       async list() {
         const clean = String(dir || '/').replace(/\/+$/u, '') || '/';
         const got = await branch.query(vfsTopic, { query: 'readdir', arguments: { path: clean } });
-        return (got?.entries ?? []).map(e => ({
+        const raw = Array.isArray(got) ? got : (got?.entries ?? []);
+        return raw.map(e => ({
           name: e.name ?? e.path?.slice(e.path.lastIndexOf('/') + 1) ?? '',
           path: e.path ?? (clean === '/' ? `/${e.name}` : `${clean}/${e.name}`),
           kind: e.kind,
@@ -253,8 +254,10 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
         }));
       },
       async walk() {
+        const clean = String(dir || '/').replace(/\/+$/u, '') || '/';
         const tree = await branch.query(vfsTopic, { query: 'tree', arguments: {} });
-        return (tree?.entries ?? []).filter(e => e.path !== '/').map(e => ({
+        const raw = Array.isArray(tree) ? tree : (tree?.entries ?? []);
+        return raw.filter(e => e.path !== '/' && (clean === '/' || e.path === clean || e.path.startsWith(`${clean}/`))).map(e => ({
           name: e.path.slice(e.path.lastIndexOf('/') + 1),
           path: e.path,
           kind: e.kind,

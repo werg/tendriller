@@ -277,16 +277,17 @@ export function createLivePreview(container, {
   };
   const buildBtn = mkBtn('Build & Reload', 'Compile TypeScript/JSX with Oxc Wasm (tendril-build) and reload');
   const reloadBtn = mkBtn('↻ Reload', 'Reload preview from VFS');
+  const editBtn = onOpenFile ? mkBtn('Edit code', 'Open this app’s source file in File Explorer') : null;
   const statusEl = document.createElement('span');
   statusEl.setAttribute('role', 'status');
   statusEl.style.cssText = 'font-size:11.5px;color:var(--deck-muted,#9bb2a6);margin-left:auto';
 
-  bar.append(dirIn, apiIn, buildBtn, reloadBtn, statusEl);
+  bar.append(dirIn, apiIn, buildBtn, reloadBtn, ...(editBtn ? [editBtn] : []), statusEl);
 
   const iframe = document.createElement('iframe');
   iframe.title = 'Live App Preview';
   iframe.sandbox = 'allow-scripts';
-  iframe.style.cssText = 'flex:1;min-height:140px;width:100%;border:0;background:#fff';
+  iframe.style.cssText = 'flex:1;min-height:140px;width:100%;border:0;background:var(--deck-surface,#fff)';
 
   // Collapsible API tester & request log
   const apiDrawer = document.createElement('details');
@@ -362,7 +363,7 @@ export function createLivePreview(container, {
       ]);
       if (!html) {
         statusEl.textContent = `No index.html in ${appDir}`;
-        iframe.srcdoc = `<!doctype html><body style="font-family:system-ui;padding:16px;color:#555"><p>No <code>${appDir}/index.html</code> found yet.</p><p>Create one in Files or Terminal, then click Reload.</p></body>`;
+        iframe.srcdoc = `<!doctype html><html style="color-scheme:light dark"><body style="margin:0;font-family:system-ui,sans-serif;padding:18px;background:Canvas;color:CanvasText"><p>No <code>${appDir}/index.html</code> found yet.</p><p style="opacity:.75">Create one in Files or Terminal, then click Reload.</p></body></html>`;
         return;
       }
       const assets = {};
@@ -436,6 +437,15 @@ export function createLivePreview(container, {
 
   reloadBtn.onclick = () => void loadApp({ force: true });
   buildBtn.onclick = () => void runBuildAndReload();
+  if (editBtn) {
+    editBtn.onclick = async () => {
+      appDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+      const candidates = [`${appDir}/page.tsx`, `${appDir}/page.ts`, `${appDir}/page.mjs`, `${appDir}/index.html`];
+      const stats = await Promise.all(candidates.map(p => os.file(p).stat().catch(() => null)));
+      const found = candidates[stats.findIndex(Boolean)] ?? `${appDir}/index.html`;
+      void onOpenFile(found);
+    };
+  }
   dirIn.onchange = () => void loadApp({ force: true });
   apiIn.onchange = () => void loadApp({ force: true });
   apiForm.onsubmit = async ev => {

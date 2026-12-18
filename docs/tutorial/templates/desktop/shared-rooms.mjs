@@ -4,6 +4,11 @@
 import { accentColor, wallpaperSwatch } from './appearance.mjs';
 
 const DEFAULT_CAP = 10;
+const INSTANT_NAMES = Object.freeze([
+  'Emerald Lounge', 'Amber Lab', 'Cedar Studio', 'Quartz Deck',
+  'Harbor Forge', 'Moss Workshop', 'Solstice Den', 'Pebble Arcade',
+]);
+const pickInstantName = () => INSTANT_NAMES[Math.floor(Math.random() * INSTANT_NAMES.length)];
 
 function formatExpiry(expiresAt) {
   if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return '';
@@ -66,7 +71,62 @@ export function mountSharedRooms({
 
     const intro = document.createElement('p');
     intro.className = 'sr-intro';
-    intro.textContent = 'Your personal desktop is private and saved locally in this browser. Start a shared OS room to collaborate in real time with up to 10 people (returning participants can always rejoin), or join an open public room below.';
+    intro.textContent = 'Your personal desktop is private and saved locally in this browser. Start a shared OS room to collaborate in real time with up to 10 people, or join an open public room below.';
+
+    // --- Optional: Current Shared Room quick peer actions ---
+    let currentCard = null;
+    if (isInSharedRoom()) {
+      const meta = getRoomMeta?.();
+      const shareUrl = meta?.visibility === 'closed'
+        ? (meta?.inviteUrl || location.href)
+        : (meta?.bareUrl || meta?.inviteUrl || location.href);
+      currentCard = document.createElement('div');
+      currentCard.className = 'sr-current';
+      const copy = document.createElement('div');
+      copy.className = 'sr-current-copy';
+      const titleEl = document.createElement('strong');
+      titleEl.textContent = 'You are in a live Shared Room';
+      const hintEl = document.createElement('small');
+      hintEl.textContent = 'Invite friends or open a 2nd browser tab to test real-time P2P sync & co-op.';
+      copy.append(titleEl, hintEl);
+      const btns = document.createElement('div');
+      btns.className = 'sr-current-btns';
+      const cp = document.createElement('button');
+      cp.type = 'button';
+      cp.className = 'os-btn sm primary';
+      cp.textContent = 'Copy invite link';
+      cp.onclick = () => {
+        void navigator.clipboard?.writeText(shareUrl).then(() => {
+          cp.textContent = 'Copied ✓';
+          setTimeout(() => { cp.textContent = 'Copy invite link'; }, 1800);
+        }).catch(() => {});
+      };
+      const peerTab = document.createElement('a');
+      peerTab.className = 'os-btn sm';
+      peerTab.href = shareUrl;
+      peerTab.target = '_blank';
+      peerTab.rel = 'noopener';
+      peerTab.textContent = 'Open 2nd peer tab ↗';
+      btns.append(cp, peerTab);
+      currentCard.append(copy, btns);
+    }
+
+    // --- Quick-launch: 1-click Instant Shared Sandbox ---
+    const instantCard = document.createElement('div');
+    instantCard.className = 'sr-instant';
+    const instantCopy = document.createElement('div');
+    instantCopy.className = 'sr-instant-copy';
+    const instantTitle = document.createElement('strong');
+    instantTitle.textContent = '⚡ Instant Shared Sandbox';
+    const instantSub = document.createElement('small');
+    instantSub.textContent = 'Spin up a live multiplayer room in one click — test P2P sync, shared terminal, or Freedoom co-op right away.';
+    instantCopy.append(instantTitle, instantSub);
+    const instantBtn = document.createElement('button');
+    instantBtn.type = 'button';
+    instantBtn.className = 'os-btn primary';
+    instantBtn.id = 'sr-instant-start';
+    instantBtn.textContent = 'Start Instant Room';
+    instantCard.append(instantCopy, instantBtn);
 
     // --- Section 1: Public Shared Rooms ---
     const publicSec = document.createElement('section');
@@ -152,14 +212,13 @@ export function mountSharedRooms({
     inviteResultEl.className = 'sr-invite-result';
     inviteResultEl.hidden = true;
 
-    form.append(nameRow, descRow, visField, actions, inviteResultEl);
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      const name = nameInput.value.trim() || 'Shared Chronolog OS';
-      const description = descInput.value.trim();
-      const visibility = visClosedRadio.checked ? 'closed' : 'open';
+    form.append(nameRow, descRow, visField, actions);
+    async function launchRoom({ name, description, visibility, triggerBtn }) {
       const style = currentStyle?.() ?? undefined;
       createBtn.disabled = true;
+      instantBtn.disabled = true;
+      const prevLabel = triggerBtn?.textContent;
+      if (triggerBtn === instantBtn) instantBtn.textContent = 'Creating room…';
       createStatusEl.textContent = 'Creating shared OS room…';
       inviteResultEl.hidden = true;
       try {
@@ -182,18 +241,30 @@ export function mountSharedRooms({
         const shareUrl = visibility === 'closed'
           ? (result.invite_url ?? result.page_url)
           : (result.bare_url ?? result.page_url);
-        createStatusEl.textContent = 'Shared room ready!';
+        createStatusEl.textContent = `${name} is ready!`;
         inviteResultEl.hidden = false;
         inviteResultEl.replaceChildren();
         const heading = document.createElement('strong');
-        heading.textContent = visibility === 'closed' ? 'Invite link (keep secret):' : 'Public room link:';
+        heading.textContent = visibility === 'closed'
+          ? `${name} · Invite link (keep secret):`
+          : `${name} · Live multiplayer room ready:`;
         const urlBox = document.createElement('code');
         urlBox.textContent = shareUrl;
         const row = document.createElement('div');
         row.className = 'sr-invite-btns';
+        const openNow = document.createElement('a');
+        openNow.className = 'os-btn sm primary';
+        openNow.href = shareUrl;
+        openNow.textContent = 'Enter room →';
+        const secondPeer = document.createElement('a');
+        secondPeer.className = 'os-btn sm';
+        secondPeer.href = shareUrl;
+        secondPeer.target = '_blank';
+        secondPeer.rel = 'noopener';
+        secondPeer.textContent = 'Open 2nd peer tab ↗';
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
-        copyBtn.className = 'os-btn sm primary';
+        copyBtn.className = 'os-btn sm';
         copyBtn.textContent = 'Copy invite link';
         copyBtn.onclick = () => {
           void navigator.clipboard?.writeText(shareUrl).then(() => {
@@ -201,24 +272,38 @@ export function mountSharedRooms({
             setTimeout(() => { copyBtn.textContent = 'Copy invite link'; }, 1800);
           }).catch(() => {});
         };
-        const openLink = document.createElement('a');
-        openLink.className = 'os-btn sm';
-        openLink.href = shareUrl;
-        openLink.target = '_blank';
-        openLink.rel = 'noopener';
-        openLink.textContent = 'Open room ↗';
-        row.append(copyBtn, openLink);
+        row.append(openNow, secondPeer, copyBtn);
         inviteResultEl.append(heading, urlBox, row);
+        inviteResultEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
         void refreshList();
       } catch (err) {
         createStatusEl.textContent = err?.message ?? 'Could not create shared room.';
       } finally {
         createBtn.disabled = false;
+        instantBtn.disabled = false;
+        if (triggerBtn === instantBtn && prevLabel) instantBtn.textContent = prevLabel;
       }
+    }
+    instantBtn.onclick = () => {
+      const roomName = pickInstantName();
+      if (nameInput) nameInput.value = roomName;
+      void launchRoom({
+        name: roomName,
+        description: 'Quick multiplayer sandbox — open two tabs or invite friends!',
+        visibility: 'open',
+        triggerBtn: instantBtn,
+      });
+    };
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const name = nameInput.value.trim() || pickInstantName();
+      const description = descInput.value.trim();
+      const visibility = visClosedRadio.checked ? 'closed' : 'open';
+      void launchRoom({ name, description, visibility, triggerBtn: createBtn });
     });
 
     createSec.append(createTitle, form);
-    body.append(intro, publicSec, createSec);
+    body.append(...(currentCard ? [currentCard] : []), intro, instantCard, inviteResultEl, publicSec, createSec);
 
     if (isInSharedRoom()) {
       const meta = getRoomMeta?.();

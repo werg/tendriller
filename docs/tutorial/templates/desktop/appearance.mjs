@@ -167,6 +167,7 @@ export function mountAppearance(doc = document) {
 
     const wpSet = doc.createElement('fieldset');
     wpSet.className = 'pop-choice';
+    wpSet.dataset.panelOnly = 'customize';
     const wpLegend = doc.createElement('legend');
     wpLegend.textContent = 'Wallpaper';
     const wpGrid = doc.createElement('div');
@@ -192,6 +193,7 @@ export function mountAppearance(doc = document) {
 
     const acSet = doc.createElement('fieldset');
     acSet.className = 'pop-choice';
+    acSet.dataset.panelOnly = 'customize';
     const acLegend = doc.createElement('legend');
     acLegend.textContent = 'Accent';
     const acRow = doc.createElement('div');
@@ -218,6 +220,7 @@ export function mountAppearance(doc = document) {
       options: CHROMES.map(c => [c.id, c.label]),
       onChange: value => { chrome = value; emitStyle(); },
     });
+    chromeControl.dataset.panelOnly = 'customize';
 
     const toggle = doc.createElement('button');
     toggle.type = 'button';

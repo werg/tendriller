@@ -28,7 +28,7 @@ const SCREEN_CHARS = 4000;
 
 const STYLE = `
 #tt-toggle[aria-pressed="true"]{background:var(--os-warn-soft);color:var(--os-ink)}
-#tt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-2) var(--os-space-3);
+#tt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-2) max(var(--os-space-3), var(--tray-reserve, 12px)) var(--os-space-2) var(--os-space-3);
   background:var(--os-surface);border-top:1px solid var(--os-line);color:var(--os-ink);font:var(--os-text-sm)/1.3 var(--os-font-sans)}
 #tt-bar[hidden]{display:none}
 #tt-bar .tt-range{flex:1 1 220px;min-width:160px;accent-color:var(--os-warn)}
@@ -286,7 +286,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       const index = state.mode === 'past' ? state.moments.findIndex(m => m.id === state.selected?.id) : count - 1;
       range.value = String(Math.max(0, index));
       output.textContent = state.loading && !count ? 'Loading history…' : state.error ? 'History unavailable: ' + state.error
-        : state.mode === 'past' ? momentText(state.selected, { who }) : count ? `Now · ${count} moments` : 'Now · nothing has changed yet';
+        : state.mode === 'past' ? momentText(state.selected, { who }) : count ? `Now · ${count === 1 ? '1 moment' : `${count} moments`}` : 'Now · nothing has changed yet';
       range.setAttribute('aria-valuetext', output.textContent);
       back.disabled = count < 2 || index <= 0;
       fwd.disabled = state.mode !== 'past';

@@ -253,6 +253,7 @@ export function createCodeEditor(container, {
   readOnly = false,
   onChange = null,
   onSave = null,
+  lineWrapping = false,
 } = {}) {
   const doc = container.ownerDocument ?? document;
   const langCompartment = new Compartment();
@@ -298,6 +299,7 @@ export function createCodeEditor(container, {
     EditorView.updateListener.of(update => {
       if (update.docChanged && onChange) onChange(update.state.doc.toString());
     }),
+    ...(lineWrapping ? [EditorView.lineWrapping] : []),
   ];
 
   container.replaceChildren();

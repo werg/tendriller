@@ -62,6 +62,14 @@ export function friendlyError(error) {
   if (explained) return { title: explained.title, next: explained.next, code: explained.details, kind: explained.kind };
   // Extract known authority/host/session codes even inside multi-word error messages.
   const fullText = [text, typeof error === 'object' && error?.message ? error.message : ''].filter(Boolean).join(' ');
+  if (/handle_cross_request_promise_resolution|promise was created by a request that has since ended/iu.test(fullText)) {
+    return {
+      title: 'Workspace sync hiccuped.',
+      next: 'Your private desktop is unaffected; reconnect will retry automatically.',
+      code: 'worker_request_interrupted',
+      kind: 'network',
+    };
+  }
   for (const [code, entry] of Object.entries(EXTRA_CODES)) {
     if (new RegExp(`(?<![A-Za-z0-9_])${code}(?![A-Za-z0-9_])`, 'u').test(fullText)) {
       return { title: entry.title, next: entry.next, code, kind: entry.kind };

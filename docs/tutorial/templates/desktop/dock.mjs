@@ -1,5 +1,5 @@
 import { openWelcome, closeWelcome } from './desktop-shell.mjs';
-import { displayTitle } from './desktop-icons.mjs';
+import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 
 /** What the full-screen button says where a page cannot go full screen (iPhone Safari). */
@@ -114,19 +114,20 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       .filter(button => !button.hidden && !button.disabled)
       .map(button => ({
         cat: 'App',
+        icon: button.querySelector('.app-icon')?.dataset?.icon || 'app',
         label: button.querySelector('.app-name')?.textContent?.trim() || button.textContent.trim(),
         hint: button.closest('.drawer-cat')?.querySelector('h3')?.textContent?.replace(/\s*\d+$/u, '').trim() || '',
         run: () => button.click(),
       }));
     const allWins = getWindows();
-    if (openSharedRooms) items.push({ cat: 'Action', label: 'Shared Rooms · Join or Start', hint: 'Multiplayer OS', run: () => openSharedRooms() });
-    if (openCustomize) items.push({ cat: 'Action', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
-    if (toggleTheme) items.push({ cat: 'Action', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
-    if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });
-    if (allWins.length > 1 && toggleLayout) items.push({ cat: 'Action', label: 'Switch Side-by-Side / Focus Layout', hint: 'Layout', run: () => toggleLayout() });
-    items.push({ cat: 'Help', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
+    if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared Rooms · Join or Start', hint: 'Multiplayer OS', run: () => openSharedRooms() });
+    if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
+    if (toggleTheme) items.push({ cat: 'Action', icon: 'palette', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
+    if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', icon: 'home', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });
+    if (allWins.length > 1 && toggleLayout) items.push({ cat: 'Action', icon: 'app', label: 'Switch Side-by-Side / Focus Layout', hint: 'Layout', run: () => toggleLayout() });
+    items.push({ cat: 'Help', icon: 'home', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
     allWins.forEach((w, idx) => {
-      items.push({ cat: 'Window', label: displayTitle(w), hint: idx < 9 ? keyLabel(`Alt+${idx + 1}`) : w.kind, run: () => focusAnyWindow(w) });
+      items.push({ cat: 'Window', icon: iconKey(w), label: displayTitle(w), hint: idx < 9 ? keyLabel(`Alt+${idx + 1}`) : w.kind, run: () => focusAnyWindow(w) });
     });
     return items;
   }
@@ -137,19 +138,28 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       ? paletteItems.filter(i => `${i.cat} ${i.label} ${i.hint}`.toLowerCase().includes(q))
       : paletteItems;
     paletteIdx = Math.max(0, Math.min(paletteIdx, filtered.length - 1));
+    if (filtered.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'palette-empty';
+      empty.textContent = `No apps, windows, or files match “${paletteInput.value.trim()}”.`;
+      paletteList.replaceChildren(empty);
+      return;
+    }
     paletteList.replaceChildren(...filtered.slice(0, 24).map((item, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `palette-item${idx === paletteIdx ? ' selected' : ''}`;
+      const ico = createIcon(item.icon || 'app', item.label);
       const cat = document.createElement('span');
       cat.className = 'palette-cat';
       cat.textContent = item.cat;
       const lbl = document.createElement('span');
+      lbl.className = 'palette-label';
       lbl.textContent = item.label;
       const hint = document.createElement('span');
       hint.className = 'palette-hint';
       hint.textContent = item.hint;
-      btn.append(cat, lbl, hint);
+      btn.append(ico, lbl, cat, hint);
       btn.onclick = () => {
         closePalette();
         if (item.cat !== 'Help') closeWelcome();
@@ -157,6 +167,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       };
       return btn;
     }));
+    paletteList.querySelector('.palette-item.selected')?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function openPalette() {
@@ -176,7 +187,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       const fileItems = [];
       for (const f of files) {
         if (f.kind === 'file') {
-          fileItems.push({ cat: 'File', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
+          fileItems.push({ cat: 'File', icon: 'folder', label: f.path, hint: `${f.size} B`, run: () => void openFileInWorkspace(f.path) });
         }
       }
       if (fileItems.length > 0) {

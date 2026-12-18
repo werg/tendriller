@@ -407,6 +407,8 @@ const boot = async () => {
       title: `${win.appName || win.kind} · fork${step ? ` at step ${step.step}` : ''}`,
       kind: win.kind, appName: win.appName, pid: childPid,
     };
+    const forkedInfo = { fromStep: step?.step ?? null, fromTitle: win.title };
+    forkedWindows.set(window.id, forkedInfo);
     if (win.isLocal) {
       await submitLocalProc('fork', args, win.procTopic);
       openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
@@ -414,6 +416,7 @@ const boot = async () => {
       localFocusedId = window.id;
       await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(win.pid), 'fork', args), window);
     }
+    toast(step ? `Forked from step ${step.step} — both copies run independently!` : 'Forked live process — try two different answers side-by-side!', { tone: 'ok' });
   }
 
   // Check the current record again after saves. A terminal may have started a
@@ -491,6 +494,7 @@ const boot = async () => {
   // timeline (GUI apps, simulations) report that point through setFork.
   const forkSources = new Map();
   const historicalSteps = new Map();
+  const forkedWindows = new Map();
   function renderFork(win) {
     const entry = mounted.get(win.id);
     const button = entry?.forkBtn;
@@ -498,11 +502,13 @@ const boot = async () => {
     let source = forkSources.get(win.id);
     if (!source && win.pid) {
       const step = historicalSteps.get(win.id) ?? null;
-      const root = step ? step.checkpointRoot : procOf(win)?.checkpointRoot;
+      const proc = procOf(win);
+      const root = step ? step.checkpointRoot : proc?.checkpointRoot;
       source = {
         label: step ? `Fork step ${step.step}` : 'Fork',
         title: step ? `Open an independent copy from step ${step.step}` : 'Open an independent copy of this app as it is now',
         enabled: (win.isLocal || canWrite()) && Boolean(root),
+        highlight: Boolean(step || proc?.status === 'waiting'),
         run: () => forkProcWindow(win, step),
       };
     }
@@ -511,6 +517,7 @@ const boot = async () => {
     button.textContent = source.label;
     button.title = source.title ?? '';
     button.disabled = !source.enabled;
+    button.classList.toggle('primary', Boolean(source.highlight && source.enabled));
     entry.forkRun = source.run;
   }
   const forkSetter = win => source => {
@@ -702,7 +709,7 @@ const boot = async () => {
     { id: 'os', title: 'Shared terminal commands', target: { topic: 'os/desktop' } },
     ...demand.views(v => v.visible && v.target).map(v => ({ id: v.id, title: mounted.get(v.id)?.titleSpan?.textContent || v.id, target: v.target })),
   ] });
-  document.getElementById('sb-settings')?.before(desktopTrust.trayButton());
+  (document.getElementById('sb-customize') ?? document.getElementById('sb-settings'))?.before(desktopTrust.trayButton());
   // A compile is claimed as a build of its inputs on the OS topic (build-note.mjs), when the line is
   // the compile alone and its run kept its read set; the toast names who claimed the same build.
   let buildsHeld = null;
@@ -1747,6 +1754,7 @@ const boot = async () => {
               app: win.app,
               visible: visibleIds.has(win.id),
               onReady: win.onReady,
+              onStartCoop: () => $('open-shared-rooms')?.click(),
             });
           } else {
             controller = mountLocalApp(body, {...win,setFork:forkSetter(win),link:cell => copyCellLink(win, cell),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
@@ -1806,6 +1814,23 @@ const boot = async () => {
         else controller = mountProcsBody(body);
 
         if (forkNotice) body.prepend(forkNotice);
+        const forkedInfo = forkedWindows.get(win.id);
+        if (forkedInfo) {
+          const banner = document.createElement('div');
+          banner.className = 'fork-magic-banner';
+          const pill = document.createElement('span');
+          pill.className = 'fork-magic-pill';
+          pill.textContent = forkedInfo.fromStep ? `⑂ Forked at step ${forkedInfo.fromStep}` : '⑂ Live fork';
+          const msg = document.createElement('span');
+          msg.textContent = 'Shared memory pages intact — enter a different answer here while the original keeps running independently.';
+          const dismiss = document.createElement('button');
+          dismiss.type = 'button';
+          dismiss.textContent = '×';
+          dismiss.setAttribute('aria-label', 'Dismiss fork banner');
+          dismiss.onclick = () => { banner.remove(); forkedWindows.delete(win.id); };
+          banner.append(pill, msg, dismiss);
+          body.prepend(banner);
+        }
         entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
         mounted.set(win.id, entry);
       }
@@ -1911,6 +1936,23 @@ const boot = async () => {
     const note = isShared ? 'Shared windows open for everyone on this page. Choose Private to work on your own.' :
       'Your private OS is saved locally in this browser. Open Shared Rooms anytime to collaborate live.';
     if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
+    const drawerNote = $('local-app-status');
+    if (drawerNote) {
+      const nextDrawerNote = isShared
+        ? 'Shared windows are visible to everyone in this room. Private windows stay in this browser.'
+        : 'Private mode — apps and files stay in this browser. Open Shared Rooms to collaborate live.';
+      if (drawerNote.textContent !== nextDrawerNote) drawerNote.textContent = nextDrawerNote;
+    }
+    const ctxText = $('settings-context-text');
+    if (ctxText) {
+      ctxText.textContent = isShared
+        ? 'Shared Room · Customizations & edits sync for everyone here'
+        : 'Private OS · Saved locally in this browser';
+    }
+    const nameLbl = $('instance-name-label');
+    if (nameLbl) nameLbl.textContent = isShared ? 'Room name' : 'Desktop name';
+    const saveBtn = $('instance-save');
+    if (saveBtn) saveBtn.textContent = isShared ? 'Save for room' : 'Save locally';
     const privBtn = $('scope-btn-private');
     const sharedBtn = $('scope-btn-shared');
     if (privBtn) {
@@ -2415,8 +2457,25 @@ const boot = async () => {
     openLocalWorkspaceApp('local-connect-agent', 'Connect an agent', 'connect-agent');
   }
 
+  const setSettingsPanel = panel => {
+    const pop = $('settings-pop');
+    if (!pop) return;
+    const next = panel === 'settings' ? 'settings' : 'customize';
+    pop.dataset.panel = next;
+    for (const tab of pop.querySelectorAll('[data-pop-tab]')) {
+      tab.setAttribute('aria-selected', String(tab.dataset.popTab === next));
+    }
+    pop.scrollTop = 0;
+  };
+  for (const tab of document.querySelectorAll('#settings-pop [data-pop-tab]')) {
+    tab.addEventListener('click', () => setSettingsPanel(tab.dataset.popTab));
+  }
+  $('sb-customize')?.addEventListener('click', () => setSettingsPanel('customize'));
+  $('sb-settings')?.addEventListener('click', () => setSettingsPanel('settings'));
+
   const openCustomizePanel = () => {
     closeDesktopDock();
+    setSettingsPanel('customize');
     const pop = $('settings-pop');
     if (pop?.showPopover) {
       try { pop.showPopover(); } catch { $('sb-customize')?.click(); }
@@ -2804,15 +2863,20 @@ const boot = async () => {
       const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : '';
       const desc = typeof meta.description === 'string' ? meta.description.trim() : '';
       if (name) {
-        if ($('title')) $('title').textContent = name;
+        const titleEl = $('title');
+        if (titleEl) {
+          titleEl.textContent = name;
+          const heading = titleEl.closest('.sb-workspace');
+          if (heading) heading.hidden = name.toLowerCase() === 'chronolog os';
+        }
         if ($('widget-title')) $('widget-title').textContent = name;
-        customPageTitle = `${name} · Chronolog OS`;
+        customPageTitle = name.toLowerCase() === 'chronolog os' ? 'Chronolog OS' : `${name} · Chronolog OS`;
         document.title = customPageTitle;
       }
       if ($('widget-desc')) {
         $('widget-desc').textContent = desc || (isPrivateMode()
-          ? 'Your private browser OS—files & theme persist locally. Start or join a Shared Room anytime.'
-          : 'Live multiplayer Shared OS room—everyone here collaborates in real time.');
+          ? 'Private browser OS — files & theme persist locally. Join a Shared Room anytime.'
+          : 'Live multiplayer Shared OS — collaborate in real time with everyone here.');
       }
       const nameEl = $('instance-name');
       if (nameEl && !metaFormDirty && document.activeElement !== nameEl && name) nameEl.value = name;
@@ -2972,10 +3036,11 @@ const boot = async () => {
       }
       sharedRoomsHub.open();
     };
-    for (const triggerId of ['open-shared-rooms', 'open-shared-rooms-drawer', 'hero-shared-rooms']) {
+    for (const triggerId of ['open-shared-rooms', 'open-shared-rooms-drawer', 'hero-shared-rooms', 'welcome-start-shared', 'settings-open-rooms']) {
       const btn = $(triggerId);
       if (btn) btn.addEventListener('click', () => {
-        if (triggerId === 'hero-shared-rooms') closeWelcome();
+        if (triggerId === 'hero-shared-rooms' || triggerId === 'welcome-start-shared') closeWelcome();
+        if (triggerId === 'settings-open-rooms') try { $('settings-pop')?.hidePopover?.(); } catch {}
         void openSharedRoomsHub().catch(reportError);
       });
     }
