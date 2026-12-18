@@ -80,14 +80,17 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   let current = win, app = null, shown = true;
   const pad = document.createElement('div');
   pad.className = 'pane-pad observed-window';
+  const card = document.createElement('div');
+  card.className = 'observed-card';
   const title = document.createElement('strong');
   const facts = document.createElement('div');
   facts.className = 'observed-facts';
   const button = document.createElement('button');
   button.type = 'button';
+  button.className = 'os-btn primary';
   button.dataset.action = 'open-observed';
-  button.textContent = 'Open';
-  button.title = 'Load this app here. Until then this device only shows what others signed.';
+  button.textContent = win?.sim ? '▶ Join Game' : 'Open App';
+  button.title = 'Load this app in your browser.';
   button.onclick = () => open();
   const figure = document.createElement('figure');
   figure.className = 'observed-preview';
@@ -97,7 +100,8 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   img.hidden = true;
   const caption = document.createElement('figcaption');
   figure.append(img, caption);
-  pad.append(title, figure, facts, button);
+  card.append(title, figure, facts, button);
+  pad.append(card);
   body.replaceChildren(pad);
   const onScreen = () => shown && !app && !globalThis.document?.hidden;
   const picture = previews ? showPreview(img, null, { read: p => previews.read(p), shown: onScreen, onShown: p => {

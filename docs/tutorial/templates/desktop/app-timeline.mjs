@@ -133,15 +133,17 @@ export function mountLocalApp(body, win, focus) {
     counter.textContent = count ? (position+1) + ' / ' + count : '0';
     detail.classList.toggle('is-error', !!(warning || recovery));
     const label = entry ? (entry.action?.summary || entry.label) + ' · ' + new Date(entry.time).toLocaleTimeString() : '';
-    detail.textContent = warning || (seeding ? 'Recording the first steps…' : playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
+    const activeDetail = warning || (seeding ? 'Recording the first steps…' : playing ? (tour ? 'Live demo · ' : 'Playing · ') + (entry?.action?.summary || 'Starting') :
       !ready && !candidate ? 'Waiting for the app' :
       candidate ? 'Restoring into a fresh window…' :
       background ? (waiting ? 'Sharing · changes queued' : 'Sharing · keep editing') :
       staging ? 'Saving local preview…' :
       staged && !busy ? 'Local preview saved on this device · Done to share' :
       busy ? (win.shared ? 'Sharing checkpoint…' : 'Saving on this device…') :
-      advice || recovery?.text || (previewMode && !readOnly ? 'Preview locally · Done to share' : '') || [mode, label || (manual ? (win.shared ? 'Finish the prompts to begin' : 'Save at an idle turn') : 'Ready'), selected < count-1 ? 'Earlier point' : ''].filter(Boolean).join(' · '));
-    detail.title = detail.textContent;
+      advice || recovery?.text || (previewMode && !readOnly ? 'Preview locally · Done to share' : '') || (selected < count - 1 ? [mode, label, 'Earlier point'].filter(Boolean).join(' · ') : ''));
+    detail.textContent = activeDetail;
+    detail.hidden = !activeDetail;
+    detail.title = activeDetail;
   }
   function applySave(result) {
     const next = result.saved ?? result;

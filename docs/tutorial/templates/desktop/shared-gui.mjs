@@ -84,6 +84,18 @@ export function sharedGui({
       retryTimer,
       // Lazy by default: off stage, the window neither replays nor reloads; it catches up when shown.
       shown = visible;
+    let autoSeated = false, explicitlyLeftSeat = false;
+    function ensureTurnSeat() {
+      if (closed || !latest.seats || latest.sim || !canWrite() || autoSeated || explicitlyLeftSeat) return;
+      const me = session.identity?.publicKey;
+      if (!me) return;
+      if (latest.seats.some(s => s && s.author === me)) { autoSeated = true; return; }
+      const slot = latest.seats.findIndex(s => !s);
+      if (slot < 0) return;
+      autoSeated = true;
+      void Promise.resolve(setSeat({ id: latest.id, slot, client: tabId, join: true, epoch: latest.epoch }))
+        .catch(() => { autoSeated = false; });
+    }
     let opening = openings.get(win.id);
     openings.delete(win.id);
     // A shared save shows at once; its device copy stays until the save settles, marked with the
@@ -391,10 +403,14 @@ export function sharedGui({
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, previewUntilDone:previewMode, recovery:() => recovery, demand, link,
           tour: !head && opening?.tour, seed: !head && opening?.seed,
-          // White and Black in a turn-based window (Chess): told to the app, claimed by setSeat
+          // White and Black in a turn-based window (Chess): auto-claimed seamlessly for writers, still switchable
           ...(latest.seats && !latest.sim && {
             seats: () => frameSeats(latest.seats, session.identity?.publicKey, keyName),
-            takeSeat: (slot, join) => setSeat({ id: latest.id, slot, client: tabId, join, epoch: latest.epoch }),
+            takeSeat: (slot, join) => {
+              if (!join) explicitlyLeftSeat = true;
+              else explicitlyLeftSeat = false;
+              return setSeat({ id: latest.id, slot, client: tabId, join, epoch: latest.epoch });
+            },
           }),
           // A notebook runs its cells in the window's shared kernel process (notebook-host.mjs).
           kernel: app.kernel && kernelFor ? kernelFor(latest, 'shared') : undefined,
@@ -406,6 +422,7 @@ export function sharedGui({
         status({ phase:recovery.phase, text:'Edit kept in Apps → Resume' });
         error = null;
       }
+      ensureTurnSeat();
     }
     if (win.pkg) {
       controller = mountPackage(body, {
@@ -488,6 +505,18 @@ export function sharedGui({
       visibility(visible) {
         if (shown === visible) return;
         shown = visible;
+    let autoSeated = false, explicitlyLeftSeat = false;
+    function ensureTurnSeat() {
+      if (closed || !latest.seats || latest.sim || !canWrite() || autoSeated || explicitlyLeftSeat) return;
+      const me = session.identity?.publicKey;
+      if (!me) return;
+      if (latest.seats.some(s => s && s.author === me)) { autoSeated = true; return; }
+      const slot = latest.seats.findIndex(s => !s);
+      if (slot < 0) return;
+      autoSeated = true;
+      void Promise.resolve(setSeat({ id: latest.id, slot, client: tabId, join: true, epoch: latest.epoch }))
+        .catch(() => { autoSeated = false; });
+    }
         if (kernelStatusPid) followKernel(kernelStatusPid);
         if (simulation) simulation.visibility?.(visible);
         else if (visible) sync();

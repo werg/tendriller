@@ -137,7 +137,7 @@ export function localProcessBranch(session, domain = 'os') {
  * Private persisted VFS adapter matching the `@tendriller/core/os-bridge` surface used by
  * File Explorer (`workspace-apps.mjs`), backed directly by the private persisted `os` branch.
  */
-export function localVfsAdapter(branch, vfsTopic = 'vfs') {
+export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/desktop' } = {}) {
   const utf8Dec = new TextDecoder();
   const utf8Enc = new TextEncoder();
   const b64ToBytes = b64 => {
@@ -224,7 +224,34 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs') {
       const [stat, bytes] = await Promise.all([statPath(path), readBytes(path)]);
       return URL.createObjectURL(new Blob([bytes], { type: stat?.mediaType || 'application/octet-stream' }));
     },
-    tree: () => ({
+    async run(cmd, { mode = 'commit', env = {}, cwd = '/mnt/shared' } = {}) {
+      const updates = [
+        { topic: osTopic, command: 'run', input: { command: 'run', arguments: { cmd, cwd, env } } },
+        { topic: vfsTopic, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic: osTopic } } },
+      ];
+      const res = mode === 'ephemeral'
+        ? await branch.simulate({ updates })
+        : await branch.submit({ updates });
+      const row = res?.states?.[osTopic]?.results?.at?.(-1);
+      const r = row?.result ?? {};
+      return {
+        stdout: String(r.stdout ?? ''),
+        stderr: String(r.stderr ?? ''),
+        exitCode: Number.isInteger(r.exitCode) ? r.exitCode : (res?.accepted === false ? 1 : 0),
+        cwd: r.cwd ?? cwd,
+      };
+    },
+    tree: (dir = '/') => ({
+      async list() {
+        const clean = String(dir || '/').replace(/\/+$/u, '') || '/';
+        const got = await branch.query(vfsTopic, { query: 'readdir', arguments: { path: clean } });
+        return (got?.entries ?? []).map(e => ({
+          name: e.name ?? e.path?.slice(e.path.lastIndexOf('/') + 1) ?? '',
+          path: e.path ?? (clean === '/' ? `/${e.name}` : `${clean}/${e.name}`),
+          kind: e.kind,
+          size: e.size ?? 0,
+        }));
+      },
       async walk() {
         const tree = await branch.query(vfsTopic, { query: 'tree', arguments: {} });
         return (tree?.entries ?? []).filter(e => e.path !== '/').map(e => ({

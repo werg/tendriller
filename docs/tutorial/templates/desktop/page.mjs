@@ -13,6 +13,7 @@ import { windowClosePlan } from './window-close.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
 import { builtin, warmLinkedApp } from './app-assets.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
+import { mountLocalSimulation } from './simulation-view.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
@@ -1721,9 +1722,17 @@ const boot = async () => {
             open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); } });
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
-          controller = mountLocalApp(body, {...win,setFork:forkSetter(win),link:cell => copyCellLink(win, cell),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
-            if (localFocusedId !== win.id) focusAnyWindow(win);
-          });
+          if (win.app?.runtime === 'fixed') {
+            controller = mountLocalSimulation(body, {
+              app: win.app,
+              visible: visibleIds.has(win.id),
+              onReady: win.onReady,
+            });
+          } else {
+            controller = mountLocalApp(body, {...win,setFork:forkSetter(win),link:cell => copyCellLink(win, cell),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
+              if (localFocusedId !== win.id) focusAnyWindow(win);
+            });
+          }
         }
         // Process windows mount when first shown (observed-window.mjs)
         else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body, onSyncStatus));
@@ -1766,6 +1775,10 @@ const boot = async () => {
         }, 'Loading File Explorer…');
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
           const { createLivePreview } = await loadLivePreview();
+          if (isPrivateMode()) {
+            const localOs = localVfsAdapter(ensureLocalSandboxBranch(), 'vfs');
+            return createLivePreview(body, { os: localOs, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
+          }
           return createLivePreview(body, { os, canWrite, onOpenFile: path => openFileInWorkspace(path) });
         }, 'Loading Live Preview…');
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
@@ -1892,6 +1905,8 @@ const boot = async () => {
     }
     const resetPrivateBtn = $('instance-reset-private');
     if (resetPrivateBtn) resetPrivateBtn.hidden = isShared;
+    const scopeWrap = document.querySelector('.scope-wrap');
+    if (scopeWrap) scopeWrap.hidden = isPrivateFirstDemo() && !administrator;
     const visBtn = $('instance-vis-toggle');
     if (visBtn) visBtn.hidden = !isShared || !isTransitoryRoom();
     const copyInvBtn = $('instance-copy-invite');
@@ -1947,6 +1962,8 @@ const boot = async () => {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
       statusEl.replaceChildren(a, ' to collaborate');
+    } else if (!signed && isPrivateMode() && isPrivateFirstDemo()) {
+      statusEl.replaceChildren();
     } else if (!signed && anonymousWrite && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
@@ -1954,7 +1971,7 @@ const boot = async () => {
     } else {
       statusEl.textContent = shortWho();
     }
-    if (osUpdate) statusEl.append(' · ', osUpdateNote());
+    if (osUpdate) statusEl.append(statusEl.textContent ? ' · ' : '', osUpdateNote());
     const apps = snapshot.wm?.apps ?? {};
     const bindAppBtn = (id, appName, optional = false) => {
       const btn = $(id);

@@ -149,10 +149,10 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     button.onpointerenter = () => { hover = setTimeout(()=>warmLocalApp(spec.id),180); };
     button.onpointerleave = () => clearTimeout(hover);
     button.onfocus = () => warmLocalApp(spec.id);
-    button.querySelector('.app-name').textContent = spec.title;
+    button.querySelector('.app-name').textContent = spec.id === 'freedoom' ? 'Freedoom' : spec.title;
     if (spec.seats) {
       button.classList.add('sim-launch');
-      button.title='Open a shared simulation. Page members can join as players.';
+      button.title = 'Play solo in your Private OS, or multiplayer in a Shared Room.';
     }
     button.onclick=()=>launch(spec.id).catch(showError);
     button.hidden = button.disabled = false;
