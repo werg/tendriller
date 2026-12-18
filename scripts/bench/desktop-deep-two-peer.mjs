@@ -21,6 +21,7 @@ const { values } = parseArgs({
     'room-url': { type: 'string' },
     rtt: { type: 'string', default: '0' },
     'target-ms': { type: 'string', default: '2000' },
+    seed: { type: 'string' },
     only: { type: 'string' },
     out: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
@@ -28,13 +29,32 @@ const { values } = parseArgs({
 });
 
 if (values.help) {
-  console.log('Usage: node scripts/bench/desktop-deep-two-peer.mjs [--url URL] [--room-url URL] [--rtt 0] [--target-ms 2000] [--only group1,group2] [--out report.json]');
+  console.log('Usage: node scripts/bench/desktop-deep-two-peer.mjs [--url URL] [--room-url URL] [--rtt 0] [--target-ms 2000] [--seed N] [--only group1,group2] [--out report.json]');
   process.exit(0);
 }
 
 const baseUrl = new URL(values.url);
 const rttMs = Math.max(0, Number(values.rtt) || 0);
 const targetMs = Math.max(250, Number(values['target-ms']) || 2000);
+const seed = values.seed !== undefined ? (Number(values.seed) >>> 0) : (Date.now() >>> 0);
+let rngState = seed || 0x9e3779b9;
+const nextRand = () => {
+  rngState = (rngState + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const randDelayMs = (minMs = 0, maxMs = 220) => Math.round(minMs + nextRand() * (maxMs - minMs));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function concurrentJitter(fnA, fnB, { minMs = 0, maxMs = 220 } = {}) {
+  const delayA = randDelayMs(minMs, maxMs);
+  const delayB = randDelayMs(minMs, maxMs);
+  const [a, b] = await Promise.all([
+    sleep(delayA).then(() => fnA(delayA)),
+    sleep(delayB).then(() => fnB(delayB)),
+  ]);
+  return { delayA, delayB, a, b };
+}
 const onlyGroups = values.only ? new Set(values.only.split(',').map(s => s.trim()).filter(Boolean)) : null;
 const want = group => !onlyGroups || onlyGroups.has(group);
 const isLocal = baseUrl.hostname === '127.0.0.1' || baseUrl.hostname === 'localhost' || baseUrl.hostname.endsWith('.localhost');
@@ -332,10 +352,11 @@ async function ensureSharedTerminal(peerA, peerB, { forceNew = false } = {}) {
 
 const report = {
   timestamp: new Date().toISOString(),
-  config: { url: baseUrl.href, roomUrl: values['room-url'] ?? null, rttMs, targetMs },
+  config: { url: baseUrl.href, roomUrl: values['room-url'] ?? null, rttMs, targetMs, seed },
   results: [],
   errors: [],
 };
+console.log(`Seed: ${seed} (re-run with --seed ${seed} to reproduce exact contention timings)`);
 
 async function measure(name, actor, peer, fn, { budgetMs = targetMs } = {}) {
   const beforeA = await actor.capture();
@@ -489,9 +510,9 @@ try {
     }, { budgetMs: 4000 });
   }
 
-  // Open one shared terminal for CLI + Terminal App groups
+  // Open one shared terminal for CLI + Terminal App + Contention groups
   let termId = null;
-  if (want('cli') || want('python') || want('nano') || want('sqlite') || want('bc')) {
+  if (want('cli') || want('python') || want('nano') || want('sqlite') || want('bc') || want('contention')) {
     termId = await ensureSharedTerminal(peerA, peerB, { forceNew: false });
   }
 
@@ -1211,6 +1232,205 @@ try {
       const rows = await win.locator('table.proc-table tbody tr').count();
       return { actorMs: Math.round(performance.now() - t0), note: `rows=${rows}` };
     });
+  }
+
+  // =========================================================================
+  // 16. RANDOMIZED CONCURRENT CONTENTION & ZERO-SILENT-DROP VERIFICATION
+  // =========================================================================
+  if (want('contention')) {
+    console.log(`\n=== GROUP 16: Randomized Concurrent Contention & Zero-Silent-Drop (seed=${seed}) ===`);
+    const raceTermId = await ensureSharedTerminal(peerA, peerB, { forceNew: true });
+
+    // 16a. 5 rounds of simultaneous randomized shell submits from Peer A & Peer B into the same shared terminal
+    const raceDir = `/mnt/shared/race-${tag}`;
+    await measure('contention.1_shell_setup_dir', peerA, peerB, await runTermCmd(peerA, peerB, raceTermId, `mkdir -p ${raceDir} && echo RACE_READY_${tag}`, new RegExp(`RACE_READY_${tag}`, 'u'), { requirePromptAfter: true }));
+
+    for (let r = 1; r <= 5; r++) {
+      await measure(`contention.shell_burst_${r}`, peerA, peerB, async t0 => {
+        const winA = await focusWindow(peerA, raceTermId);
+        const winB = await focusWindow(peerB, raceTermId);
+        await winA.locator('.xterm:visible').last().click();
+        await winB.locator('.xterm:visible').last().click();
+        const fileA = `${raceDir}/a${r}.txt`;
+        const fileB = `${raceDir}/b${r}.txt`;
+        const cmdA = `echo A${r}-${tag} > ${fileA} && echo OK_A${r}_${tag}`;
+        const cmdB = `echo B${r}-${tag} > ${fileB} && echo OK_B${r}_${tag}`;
+        const { delayA, delayB } = await concurrentJitter(
+          async () => {
+            await peerA.page.keyboard.type(cmdA);
+            await peerA.page.keyboard.press('Enter');
+          },
+          async () => {
+            await peerB.page.keyboard.type(cmdB);
+            await peerB.page.keyboard.press('Enter');
+          },
+          { minMs: 0, maxMs: 220 },
+        );
+        // BOTH commands must land cleanly on BOTH peers — neither may be silently dropped!
+        const rxA = new RegExp(`OK_A${r}_${tag}`, 'u');
+        const rxB = new RegExp(`OK_B${r}_${tag}`, 'u');
+        await Promise.all([
+          waitTermText(peerA, raceTermId, rxA, { timeout: 25_000 }),
+          waitTermText(peerA, raceTermId, rxB, { timeout: 25_000 }),
+        ]);
+        const actorMs = Math.round(performance.now() - t0);
+        await Promise.all([
+          waitTermText(peerB, raceTermId, rxA, { timeout: 25_000 }),
+          waitTermText(peerB, raceTermId, rxB, { timeout: 25_000 }),
+        ]);
+        const peerMs = Math.round(performance.now() - t0);
+        return { actorMs, peerMs, note: `jitter=${delayA}ms/${delayB}ms both landed` };
+      }, { budgetMs: 4000 });
+    }
+
+    // Verify ALL 10 files written by the 5 concurrent bursts actually persisted on VFS
+    await measure('contention.shell_verify_all_10_files', peerB, peerA, await runTermCmd(
+      peerB, peerA, raceTermId,
+      `ls ${raceDir} | wc -l && cat ${raceDir}/a5.txt ${raceDir}/b5.txt`,
+      /\b10\b/u,
+      { requirePromptAfter: true },
+    ));
+
+    // 16b. 5 rounds of simultaneous randomized Python REPL lines (zero silent drops!)
+    const pyRace = await measure('contention.python_launch', peerA, peerB, await runTermCmd(peerA, peerB, raceTermId, 'python3', />>>(?:\s|$)/u, { timeout: 45_000, checkFromEnd: false }), { budgetMs: 6000 });
+    if (!pyRace.failed) {
+      for (let r = 1; r <= 5; r++) {
+        await measure(`contention.python_burst_${r}`, peerA, peerB, async t0 => {
+          const winA = await focusWindow(peerA, raceTermId);
+          const winB = await focusWindow(peerB, raceTermId);
+          await winA.locator('.xterm:visible').last().click();
+          await winB.locator('.xterm:visible').last().click();
+          const tokA = `PYA${r}_${tag}`;
+          const tokB = `PYB${r}_${tag}`;
+          const { delayA, delayB } = await concurrentJitter(
+            async () => {
+              await peerA.page.keyboard.type(`pa${r}=${r * 10}; print("${tokA}", pa${r})`);
+              await peerA.page.keyboard.press('Enter');
+            },
+            async () => {
+              await peerB.page.keyboard.type(`pb${r}=${r * 100}; print("${tokB}", pb${r})`);
+              await peerB.page.keyboard.press('Enter');
+            },
+            { minMs: 0, maxMs: 200 },
+          );
+          const rxA = new RegExp(`${tokA}\\s+${r * 10}`, 'u');
+          const rxB = new RegExp(`${tokB}\\s+${r * 100}`, 'u');
+          await Promise.all([
+            waitTermText(peerA, raceTermId, rxA, { timeout: 25_000 }),
+            waitTermText(peerA, raceTermId, rxB, { timeout: 25_000 }),
+          ]);
+          const actorMs = Math.round(performance.now() - t0);
+          await Promise.all([
+            waitTermText(peerB, raceTermId, rxA, { timeout: 25_000 }),
+            waitTermText(peerB, raceTermId, rxB, { timeout: 25_000 }),
+          ]);
+          const peerMs = Math.round(performance.now() - t0);
+          return { actorMs, peerMs, note: `jitter=${delayA}ms/${delayB}ms both evaluated` };
+        }, { budgetMs: 4000 });
+      }
+      // Verify BOTH peers' variables exist together in the single converged Python interpreter!
+      await measure('contention.python_verify_all_10_vars', peerA, peerB, await runTermCmd(
+        peerA, peerB, raceTermId,
+        'pa1+pa2+pa3+pa4+pa5 + pb1+pb2+pb3+pb4+pb5',
+        /\b1650\b/u,
+      ));
+      const winA = peerA.page.locator(`.wm-window[data-win-id="${raceTermId}"]`);
+      await winA.locator('.xterm:visible').last().click();
+      await peerA.page.keyboard.type('exit()');
+      await peerA.page.keyboard.press('Enter');
+      await winA.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 20_000 }).catch(() => {});
+    }
+    await closeWindowIfOpen(peerA, raceTermId);
+
+    // 16c. 5 rounds of simultaneous randomized Room Chat bursts (10 messages, zero drops)
+    await clickDock(peerA, '#open-room-chat');
+    await clickDock(peerB, '#open-room-chat');
+    for (let r = 1; r <= 5; r++) {
+      await measure(`contention.chat_burst_${r}`, peerA, peerB, async t0 => {
+        const mA = `race-chat-A${r}-${tag}`;
+        const mB = `race-chat-B${r}-${tag}`;
+        const { delayA, delayB } = await concurrentJitter(
+          async () => {
+            const box = peerA.page.locator('textarea:visible, input[placeholder*="message" i]:visible').filter({ hasNot: peerA.page.locator('.xterm-helper-textarea') }).last();
+            await box.fill(mA);
+            await box.press('Enter');
+          },
+          async () => {
+            const box = peerB.page.locator('textarea:visible, input[placeholder*="message" i]:visible').filter({ hasNot: peerB.page.locator('.xterm-helper-textarea') }).last();
+            await box.fill(mB);
+            await box.press('Enter');
+          },
+          { minMs: 0, maxMs: 180 },
+        );
+        await Promise.all([
+          peerA.page.getByText(mA, { exact: false }).first().waitFor({ timeout: 15_000 }),
+          peerA.page.getByText(mB, { exact: false }).first().waitFor({ timeout: 15_000 }),
+        ]);
+        const actorMs = Math.round(performance.now() - t0);
+        await Promise.all([
+          peerB.page.getByText(mA, { exact: false }).first().waitFor({ timeout: 15_000 }),
+          peerB.page.getByText(mB, { exact: false }).first().waitFor({ timeout: 15_000 }),
+        ]);
+        const peerMs = Math.round(performance.now() - t0);
+        return { actorMs, peerMs, note: `jitter=${delayA}ms/${delayB}ms both delivered` };
+      }, { budgetMs: 3000 });
+    }
+
+    // 16d. Concurrent Excalidraw drawing bursts (randomized overlap — must preserve or surface recovered copy, never silently drop)
+    await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+    await clickDock(peerA, '#open-excalidraw');
+    const exWinA = peerA.page.locator('.wm-window.shared[data-app-name="excalidraw"]').last();
+    await exWinA.waitFor({ state: 'attached', timeout: 25_000 });
+    const raceExId = await exWinA.getAttribute('data-win-id');
+    await exWinA.frameLocator('iframe').first().locator('canvas').first().waitFor({ state: 'visible', timeout: 30_000 });
+    await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"]`).waitFor({ state: 'attached', timeout: 20_000 });
+    await focusWindow(peerB, raceExId);
+    await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"]`).frameLocator('iframe').first().locator('canvas').first().waitFor({ state: 'visible', timeout: 30_000 });
+
+    const readExCount = async p => {
+      const txt = await p.page.locator(`.wm-window[data-win-id="${raceExId}"] .local-history output`).innerText().catch(() => '0 / 0');
+      const m = /(\d+)\s*\/\s*(\d+)/u.exec(txt);
+      return m ? Number(m[2]) : 0;
+    };
+    const drawOn = async (p, toolKey, x1, y1, x2, y2) => {
+      const win = await focusWindow(p, raceExId);
+      const canvas = win.frameLocator('iframe').first().locator('canvas.interactive, canvas').last();
+      const box = await canvas.boundingBox();
+      if (!box) throw new Error('Excalidraw canvas missing');
+      await p.page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.1);
+      await p.page.keyboard.press(toolKey);
+      await p.page.mouse.move(box.x + box.width * x1, box.y + box.height * y1);
+      await p.page.mouse.down();
+      await p.page.mouse.move(box.x + box.width * x2, box.y + box.height * y2, { steps: 5 });
+      await p.page.mouse.up();
+    };
+    for (let r = 1; r <= 3; r++) {
+      await measure(`contention.excalidraw_burst_${r}`, peerA, peerB, async t0 => {
+        const before = await readExCount(peerA);
+        const { delayA, delayB } = await concurrentJitter(
+          () => drawOn(peerA, '2', 0.15 + r * 0.05, 0.2, 0.25 + r * 0.05, 0.35),
+          () => drawOn(peerB, '4', 0.50 + r * 0.05, 0.45, 0.62 + r * 0.05, 0.62),
+          { minMs: 0, maxMs: 220 },
+        );
+        await peerA.page.waitForFunction(({ id, prev }) => {
+          const out = document.querySelector(`.wm-window[data-win-id="${id}"] .local-history output`)?.textContent ?? '';
+          const m = /(\d+)\s*\/\s*(\d+)/u.exec(out);
+          return m && Number(m[2]) > prev;
+        }, { id: raceExId, prev: before }, { timeout: 15_000 });
+        await peerA.page.waitForTimeout(600);
+        const afterA = await readExCount(peerA);
+        const afterB = await readExCount(peerB);
+        const recA = await peerA.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy")`).count();
+        const recB = await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy")`).count();
+        const delta = Math.max(afterA, afterB) - before;
+        // Both landed (delta >= 2) OR one landed + loser surfaced recovered copy (non-silent!)
+        if (delta < 2 && recA + recB === 0) {
+          throw new Error(`SILENT DROP in Excalidraw! before=${before} afterA=${afterA} afterB=${afterB} recoveredCopies=0 (jitter=${delayA}/${delayB}ms)`);
+        }
+        return { actorMs: Math.round(performance.now() - t0), peerMs: Math.round(performance.now() - t0), note: `jitter=${delayA}/${delayB}ms delta=${delta} recovered=${recA + recB}` };
+      }, { budgetMs: 5000 });
+    }
+    await closeWindowIfOpen(peerA, raceExId);
   }
 
   for (const p of [peerA, peerB]) {
