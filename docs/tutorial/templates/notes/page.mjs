@@ -601,7 +601,7 @@ async function connect() {
     for (const fn of agentListeners) fn();
     // Every current snapshot is persisted for the next launch's first paint.
     const readNotes = createNotesReader();
-    live = createLiveView(reads, view => readNotes(view, shown + 1), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId) });
+    live = createLiveView(reads, view => readNotes(view, shown + 1), { onError: showViewError, persistKey: viewKey, storage: liveViewStorage(profileId), pauseWhenHidden: true });
     live.subscribe(renderNotes);
     media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
       getContext: () => live.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },

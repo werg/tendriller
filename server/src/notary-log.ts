@@ -173,7 +173,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
     let wrote = null as DomainLogGenesis | null;
-    const { value, notify } = await transact(env, tid, async ({ store, casStore, dirty }) => {
+    const { value, notify } = await transact(env, tid, async ({ store, casStore }) => {
       wrote = null;
       const service = open(store, casStore).service;
       const notify: (() => void)[] = [];

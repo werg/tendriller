@@ -1,7 +1,9 @@
 // Foreground terminal job launcher and idle WASI shell/run-lane warmer.
-// Extracted from page.mjs so job launch policy (warm Python REPL CoW fork,
-// cached admission permissions, wm:job_already_running handling, and idle
-// run-lane Worker pre-warming) is clean, focused, and unit-testable.
+// Delegates warm-template discovery to upstream `@chronolog/wasm-os/proc-templates`
+// and program capability lookup to `@chronolog/wasm-os/jobs` so EVERY heavy interactive
+// runtime (python, sqlite3, js, etc.) automatically gets O(1) CoW forks on demand.
+import { describeOsProgram } from '@chronolog/wasm-os/jobs';
+import { findWarmProcessTemplate as findUpstreamWarmTemplate } from '@chronolog/wasm-os/proc-templates';
 import { findWarmPythonReplTemplate } from './desktop-store.mjs';
 
 const warn = (error, operation) => console.warn(operation, error);
@@ -30,7 +32,10 @@ export function createShellWarmer({ session, savesData, isHidden = () => documen
       pendingWarm = null;
       if (isHidden() || savesData()) return;
       workerWarmStarted = true;
-      void session.extensions.call('os.prefetchShell', [{ warmWorker: true }]).catch(error => {
+      const warmCall = typeof session.warmCompute === 'function'
+        ? session.warmCompute()
+        : session.extensions.call('os.prefetchShell', [{ warmWorker: true }]);
+      void Promise.resolve(warmCall).catch(error => {
         workerWarmStarted = false;
         onError(error, 'Terminal worker startup');
       });
@@ -74,9 +79,9 @@ export function createProcessPrefetcher(session, { savesData, onError = warn } =
 }
 
 /**
- * Launch a shared foreground terminal job (preferring O(1) CoW fork from a clean
- * warm Python REPL template when starting bare `python`/`python3` in `/mnt/shared`,
- * with clean fallback to `os/desktop exec` and `wm:job_already_running` recovery).
+ * Launch a shared foreground terminal job, preferring O(1) CoW fork from a clean warm
+ * template for ANY eligible heavy runtime (`python`, `python3`, `sqlite3`, `js`, etc.)
+ * via upstream `@chronolog/wasm-os/proc-templates`, with clean fallback to `os/desktop exec`.
  */
 export async function launchSharedTerminalJob({
   session,
@@ -93,6 +98,7 @@ export async function launchSharedTerminalJob({
   getGuests,
   roomProcessPermissions,
   terminalJobUpdates,
+  templateForkUpdates,
   pythonTemplateForkUpdates,
   jobFailure,
   signal,
@@ -101,30 +107,46 @@ export async function launchSharedTerminalJob({
   const permissions = roomProcessPermissions(await getGuests());
   signal?.throwIfAborted();
   const job = { topic: osTopic, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
-  const isBarePython = argv.length === 1 && (argv[0] === 'python' || argv[0] === 'python3') && cwd === '/mnt/shared';
-  let warmTpl = isBarePython && typeof pythonTemplateForkUpdates === 'function'
-    ? findWarmPythonReplTemplate(snapshot, { member, program: argv[0] })
-    : null;
-  let parent = warmTpl && snapshot.trees?.[warmTpl.topic]?.[warmTpl.pid];
-  // Warm templates are no longer eagerly materialized on cold Desktop boot; look up the
-  // active Python REPL template topic on demand when a user actually launches `python`.
-  if (isBarePython && !parent && typeof pythonTemplateForkUpdates === 'function' && typeof session?.query === 'function') {
-    const program = argv[0];
-    const pyJob = snapshot?.jobs?.find(j => j?.name === program || j === program);
-    const descriptorRef = snapshot?.jobDescriptors?.[program] ?? pyJob?.descriptor ?? snapshot?.os?.packages?.[program]?.job ?? null;
-    if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
-      const tplPid = `tpl-python-repl-${descriptorRef.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
-      const tplTopic = processTreeTopic(tplPid);
-      try {
-        const proc = await session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } });
-        signal?.throwIfAborted();
-        if (proc && typeof proc === 'object') {
-          const probeSnapshot = { ...snapshot, trees: { ...(snapshot?.trees ?? {}), [tplTopic]: { [tplPid]: proc } } };
-          warmTpl = findWarmPythonReplTemplate(probeSnapshot, { member, program });
-          if (warmTpl) parent = proc;
+  const program = argv[0];
+  const profile = describeOsProgram(program);
+  const isBareWarmable = argv.length === 1 && Boolean(profile.warmTemplate) && cwd === '/mnt/shared';
+  const buildForkUpdates = templateForkUpdates ?? pythonTemplateForkUpdates;
+
+  let warmTpl = null;
+  let parent = null;
+  if (isBareWarmable && typeof buildForkUpdates === 'function') {
+    const isPython = program === 'python' || program === 'python3';
+    if (isPython) {
+      warmTpl = findWarmPythonReplTemplate(snapshot, { member, program });
+      parent = warmTpl && snapshot.trees?.[warmTpl.topic]?.[warmTpl.pid];
+    }
+    if (!parent) {
+      const jobEntry = snapshot?.jobs?.find(j => j?.name === program || j === program)
+        ?? snapshot?.jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
+      const descriptorRef = snapshot?.jobDescriptors?.[program]
+        ?? snapshot?.jobDescriptors?.[profile.warmTemplate]
+        ?? jobEntry?.descriptor
+        ?? snapshot?.os?.packages?.[program]?.job
+        ?? null;
+      if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
+        try {
+          const found = await findUpstreamWarmTemplate({
+            program,
+            descriptorRef,
+            argv,
+            cwd,
+            trees: snapshot?.trees,
+            session,
+            member: member ? { role: 'writer' } : { role: 'guest' },
+          });
+          signal?.throwIfAborted();
+          if (found) {
+            warmTpl = { topic: found.topic, pid: found.pid };
+            parent = found.proc;
+          }
+        } catch {
+          // Template not yet provisioned or unreachable; fall back cleanly to normal launch.
         }
-      } catch {
-        // Template not yet provisioned or unreachable; fall back cleanly to normal launch.
       }
     }
   }
@@ -143,7 +165,7 @@ export async function launchSharedTerminalJob({
     }
   };
   if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot)) {
-    const forkUpdates = pythonTemplateForkUpdates({
+    const forkUpdates = buildForkUpdates({
       procTopic: warmTpl.topic,
       templatePid: warmTpl.pid,
       fromStep: parent.step,
@@ -152,6 +174,7 @@ export async function launchSharedTerminalJob({
       childPid: pid,
       permissions,
       win,
+      appName: program,
       expectedPid,
     });
     const done = await submitJob({

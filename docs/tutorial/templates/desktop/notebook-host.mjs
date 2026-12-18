@@ -5,7 +5,8 @@ import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // Peers see the recorded outputs in the shared notebook and may re-execute the
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
-import { KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
+import { KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp } from '@chronolog/wasm-os/notebook-kernel';
+import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import { downloadProgress } from './download-progress.mjs';
 import { friendlyError } from './friendly-failures.mjs';
@@ -538,11 +539,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   }
 
   function isCleanTemplateProc(proc, descriptorRef) {
-    if (!record(proc) || proc.status !== 'waiting' || !['stdin', 'input'].includes(proc.waitReason)) return false;
-    if (typeof proc.descriptorRef === 'string' && proc.descriptorRef !== descriptorRef) return false;
-    if (proc.lastInput != null || proc.inbox?.length) return false;
-    const frames = parseKernelFrames(proc.stdout ?? proc.stdoutDelta);
-    return frames.length > 0 && frames.at(-1)?.type === 'ready' && !frames.some(f => f.type === 'execute_reply' || f.type === 'refused');
+    return isCleanTemplateProcess(proc, {
+      descriptorRef,
+      readyCheck: p => isCleanKernelTemplate(p, descriptorRef),
+    });
   }
 
   async function warmSharedTemplate(mode) {

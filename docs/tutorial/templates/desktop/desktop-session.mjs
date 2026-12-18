@@ -16,5 +16,6 @@ export const roomTemplatePermissions = provisionalProc.roomTemplatePermissions ?
   ...roomProcessPermissions(guests, rules), deliver: 'admins', signal: 'admins',
 }));
 // A kit without a template helper takes the ordinary atomic OS exec path.
+export const templateForkUpdates = provisionalProc.templateForkUpdates;
 export const pythonTemplateForkUpdates = provisionalProc.pythonTemplateForkUpdates;
 export { startHttpEgress, httpPrompter, rememberedOrigins } from '@tendriller/kit/helpers/http-egress';

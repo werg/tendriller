@@ -71,7 +71,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) for (const pa
       // Explicit key handoffs load the portable HPKE owner only when used.
       (['contract/key-envelope.mjs', 'server/src/mcp-crypto.ts'].includes(rel) && match[1] === '@chronolog/peer-session') ||
       contractCodecImports.get(rel)?.has(match[1]) ||
-      (['server/src/log-service.ts', 'server/src/log-edge.ts', 'server/src/notary-signals.ts', 'server/src/notary-log.ts', 'server/src/log-authority.ts', 'server/src/wasm.d.ts', 'server/src/shared-content.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
+      (['server/src/log-service.ts', 'server/src/log-r2-store.ts', 'server/src/log-edge.ts', 'server/src/notary-signals.ts', 'server/src/notary-log.ts', 'server/src/log-authority.ts', 'server/src/wasm.d.ts', 'server/src/shared-content.ts'].includes(rel) && match[1] === '@chronolog/peer-session/log-service') ||
       // The host's one reader of page authority: Chronolog exports its grant vocabulary (roles,
       // targets, grant keys, the evaluator) only from the portable package root
       (rel === 'server/src/log-authority.ts' && match[1] === '@chronolog/peer-session') ||
