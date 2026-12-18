@@ -2262,7 +2262,8 @@ const boot = async () => {
       mruWindowIds = mruWindowIds.map(slot => slot === replaces ? id : slot);
       knownWinIds.add(id);
     }
-    localWindows.set(id, { id, title, kind, ...extra });
+    const resolvedAppName = extra.appName ?? extra.app?.id ?? extra.branch?.app ?? null;
+    localWindows.set(id, { id, title, kind, ...(resolvedAppName ? { appName: resolvedAppName } : {}), ...extra });
     localFocusedId = id;
     syncWindows();
     renderStatus();
@@ -2435,9 +2436,22 @@ const boot = async () => {
     for (const entry of mounted.values()) void entry.controller?.flush?.({ background: true }).catch(warnOn('Saving pending edits'));
   };
   window.addEventListener('pagehide', flushAllProvisional);
+  let hideTrimTimer = null;
   document.addEventListener('visibilitychange', () => {
     scheduleProcesses();
-    if (document.visibilityState === 'hidden') flushAllProvisional();
+    if (document.visibilityState === 'hidden') {
+      flushAllProvisional();
+      clearTimeout(hideTrimTimer);
+      hideTrimTimer = setTimeout(() => {
+        hideTrimTimer = null;
+        if (document.visibilityState === 'hidden' && session?.extensions?.call) {
+          void session.extensions.call('worker.trimIdle', []).catch(() => {});
+        }
+      }, 15_000);
+    } else if (hideTrimTimer !== null) {
+      clearTimeout(hideTrimTimer);
+      hideTrimTimer = null;
+    }
   });
   function openConnectAgent() {
     if (!workspaceReady) {

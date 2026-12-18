@@ -661,6 +661,8 @@ export function sharedGui({
         lifetime.abort();
         closed = true;
         clearTimeout(retryTimer);
+        pendingSaves.clear();
+        supersededIds.clear();
         kernelStatusUnsub?.();
         kernelStatusUnsub = null;
         kernelStatusPid = null;
