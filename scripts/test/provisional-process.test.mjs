@@ -1432,4 +1432,19 @@ test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit r
   await assert.rejects(box.send(task), err => err.unsent === true);
   assert.equal(box.status().unknown, false);
   assert.equal(box.status().pending, 0);
+
+  // Custody-taken submit whose materialization threw transiently stays stored and resolves pending without Receipt unknown
+  const storedBox = createProcOutbox({
+    scope: 'app', pid, topic: 'procs', author: 'me', storage: webStorage(), key: 'pending-custody',
+    lookup: async id => ({
+      id,
+      inspect: async () => ({ applicationId: 'app', operationId: id, author: 'me', opId: id, materialized: null, excluded: false, finalized: false }),
+      materialized: async () => ({ outcome: 'accepted' }),
+    }),
+    submit: async () => { throw new Error('materialization interrupted'); },
+  });
+  const pendingRes = await storedBox.send(task);
+  assert.equal(pendingRes.outcome, 'pending');
+  assert.equal(storedBox.status().unknown, false);
+  assert.equal(storedBox.status().pending, 1);
 });

@@ -686,7 +686,7 @@ export function createProvisionalProcController({
     const code = err?.code ?? err?.cause?.code;
     if (code === 'FOLD_INTERRUPTED') return true;
     const msg = `${err?.message ?? ''} ${err?.cause?.message ?? ''}`;
-    return /FOLD_INTERRUPTED|CONTENT_MISSING/u.test(msg);
+    return /FOLD_INTERRUPTED|CONTENT_MISSING|MISSING_DEPENDENCY|CAS_MISSING_NODE|waiting for content/u.test(msg);
   };
 
   const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis) => {
@@ -936,6 +936,11 @@ export function createProvisionalProcController({
         }
         return;
       } catch (rebaseErr) {
+        if (rebaseErr?.unsent && isTransientContentError(rebaseErr) && attempt < maxRebaseAttempts && !destroyed) {
+          await new Promise(resolve => setTimeout(resolve, 600));
+          batch.lastError = String(rebaseErr?.message ?? rebaseErr);
+          continue;
+        }
         if (interruptAttempt(batch, rebaseErr, `proc.${batch.batchId}${suffix}`)) return;
         batch.lastError = String(rebaseErr?.message ?? rebaseErr);
       }

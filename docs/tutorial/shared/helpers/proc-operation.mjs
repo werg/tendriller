@@ -177,6 +177,10 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
         throw processRefusal(result.inspection.materialized?.rejectionCode ?? `proc:${result.status}`);
       }
       if (result?.status === 'accepted' || success(result?.inspection?.materialized)) return result.inspection.materialized;
+      // The session took custody of the operation (`observe` already transitioned it to `stored` and
+      // attached `follow(ref)`) while materialization is still catching up (e.g. waiting for a peer's
+      // in-flight content upload). Let the recovery poller settle it without locking the terminal.
+      if (result?.status === 'pending') return result.inspection?.materialized ?? { outcome: 'pending' };
       // The session holds the write and refused it against its own pending
       // order. Only settlement decides it, and the stored reference follows
       // that receipt. Planning it again now could run the input twice.
@@ -184,7 +188,9 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
       // A pre-custody fold/content miss (e.g. peer's background upload still in flight)
       // never stored or signed the operation in the session; remove the unsent journal record
       // and report `unsent` instead of locking the terminal in `Receipt unknown`.
-      if (!result && (error?.code === 'FOLD_INTERRUPTED' || /FOLD_INTERRUPTED|CONTENT_MISSING/u.test(String(error?.message ?? error)))) {
+      const errCode = error?.code ?? error?.cause?.code;
+      const errText = `${error?.message ?? ''} ${error?.cause?.message ?? ''}`;
+      if (!result && (errCode === 'FOLD_INTERRUPTED' || /FOLD_INTERRUPTED|CONTENT_MISSING|MISSING_DEPENDENCY|CAS_MISSING_NODE|waiting for content/u.test(errText))) {
         set(task.id, null);
         throw processNotSent(error);
       }
