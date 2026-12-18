@@ -332,13 +332,16 @@ export function createLivePreview(container, {
     }));
   }
 
-  async function detectHandler(dir) {
+  async function detectHandler(dir, entries = null) {
     if (apiIn.value.trim()) return apiIn.value.trim();
-    for (const candidate of [`${dir}/api.mjs`, `${dir}/api.js`, `${dir}/api.py`]) {
-      const exists = await os.file(candidate).stat().catch(() => null);
-      if (exists) return candidate;
+    const candidates = [`${dir}/api.mjs`, `${dir}/api.js`, `${dir}/api.py`];
+    if (Array.isArray(entries)) {
+      const files = new Set(entries.filter(e => e.kind === 'file').map(e => e.path));
+      return candidates.find(c => files.has(c)) ?? '';
     }
-    return '';
+    const stats = await Promise.all(candidates.map(c => os.file(c).stat().catch(() => null)));
+    const idx = stats.findIndex(Boolean);
+    return idx >= 0 ? candidates[idx] : '';
   }
 
   async function loadApp({ force = false } = {}) {
@@ -348,24 +351,25 @@ export function createLivePreview(container, {
     try {
       const entries = await os.tree(appDir).list().catch(() => []);
       const digest = entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
-      handlerPath = await detectHandler(appDir);
+      handlerPath = await detectHandler(appDir, entries);
       if (!force && digest && digest === lastDigest) { loading = false; return; }
       lastDigest = digest;
 
-      const html = await os.file(`${appDir}/index.html`).readText().catch(() => null);
+      const assetEntries = entries.filter(e => e.kind === 'file' && /\.(css|js|mjs|json|svg)$/iu.test(e.name ?? e.path.split('/').pop()));
+      const [html, ...assetTexts] = await Promise.all([
+        os.file(`${appDir}/index.html`).readText().catch(() => null),
+        ...assetEntries.map(entry => os.file(entry.path).readText().catch(() => null)),
+      ]);
       if (!html) {
         statusEl.textContent = `No index.html in ${appDir}`;
         iframe.srcdoc = `<!doctype html><body style="font-family:system-ui;padding:16px;color:#555"><p>No <code>${appDir}/index.html</code> found yet.</p><p>Create one in Files or Terminal, then click Reload.</p></body>`;
         return;
       }
       const assets = {};
-      for (const entry of entries) {
-        if (entry.kind !== 'file') continue;
+      assetEntries.forEach((entry, idx) => {
         const name = entry.name ?? entry.path.split('/').pop();
-        if (!/\.(css|js|mjs|json|svg)$/iu.test(name)) continue;
-        const content = await os.file(entry.path).readText().catch(() => null);
-        if (typeof content === 'string') assets[name] = content;
-      }
+        if (typeof assetTexts[idx] === 'string') assets[name] = assetTexts[idx];
+      });
       // If index.html loads ./page.mjs and it has not been built yet while page.tsx/page.ts exists, build once automatically.
       const needsPageMjs = /<script\b[^>]*src=["'](?:\.\/)?page\.mjs["']/iu.test(html) && !assets['page.mjs'];
       const hasTsSource = entries.some(e => e.kind === 'file' && /^(?:page\.tsx|page\.ts)$/u.test(e.name ?? e.path.split('/').pop()));
