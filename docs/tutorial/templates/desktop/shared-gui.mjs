@@ -36,6 +36,7 @@ export function sharedGui({
   // anyone may read a preview, so a private page's saves carry none (PREVIEW_PRIVATE_DOMAIN).
   pictures = true,
   contentVisibility = null,
+  activity = null,
 }) {
   const openings = new Map();
   const reconcilers = new Map();
@@ -139,10 +140,14 @@ export function sharedGui({
       error = true;
       status({ phase:'conflict', text:'Edit kept in Apps → Resume' });
     }
+    const winLabel = () => app?.title || latest?.title || win.appName || 'App';
+    const trackGui = (detail, fn) => (activity ? activity.track(winLabel(), fn, { detail }) : fn(() => {}));
     const saves = {
       async verdict() {}, // Verification is independent on each replica.
-      load: (branch, point) => win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point, session),
+      load: (branch, point) => trackGui('Loading checkpoint…', () =>
+        (win.pkg ? readStep(session,branch,point) : readPoint(os, win.build, branch, point, session))),
       async save(branch, bytes, label, parent, route, action, inverse = false, { preview = null, stage = false, done = false, beforeRecovery } = {}) {
+        const saveActivity = (!stage && activity) ? activity.start(winLabel(), { detail: inverse ? 'Undoing edit…' : 'Saving…' }) : null;
         writing = true;
         hold = false;
         if (!stage) status({ phase: 'provisional', text: 'Sharing…' });
@@ -279,6 +284,7 @@ export function sharedGui({
           if (!done && !inverse && cause.rejected && cause.code==='wm:gui_stale' && canWrite() && !closed &&
               (format || replay) && base && head?.path===route && head.id!==base.id) {
             try {
+              saveActivity?.update('Merging concurrent edit…');
               const theirs=await saves.load(current,head);
               const merged=replay
                 ? await replayAtHead(app,body.querySelector('.local-viewport'),head,theirs,action,
@@ -306,6 +312,7 @@ export function sharedGui({
           recoverDraft(held, text);
           throw Error(recovery.text);
         } finally {
+          saveActivity?.done();
           writing = false;
           status(draft && !hold ? {phase:'provisional',text:'Local preview · Done to share'} : recovery && failure ? {phase:recovery.phase, text:'Edit kept in Apps → Resume'} : hold ?
             {phase:'conflict',text:'Recovery storage unavailable · edit still open'} : null);

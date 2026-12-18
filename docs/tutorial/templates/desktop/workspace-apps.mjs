@@ -152,7 +152,9 @@ export function createFileExplorer(container, {
   copyLink = null,
   // "Live Preview": open web app files right in the Live Preview window
   onPreview = null,
+  activity = null,
 } = {}) {
+  const trackFiles = (detail, fn) => (activity ? activity.track('File Explorer', fn, { detail }) : fn(() => {}));
   const root = document.createElement('div');
   root.className = 'fe-wrap';
 
@@ -439,6 +441,7 @@ export function createFileExplorer(container, {
     }
     const pending = savingFile = {editor:active};
     const file = os.file(selectedPath);
+    const saveHandle = activity?.start('File Explorer', { detail: `Saving ${selectedPath.split('/').pop() || selectedPath}…` }) ?? null;
     syncWriteButtons();
     try {
       for (;;) {
@@ -471,6 +474,7 @@ export function createFileExplorer(container, {
     } catch (err) {
       if (editor === active) fileSubEl.textContent = 'Save failed. Copy your draft before reloading. ' + err.message;
     } finally {
+      saveHandle?.done();
       if (savingFile === pending) savingFile = null;
       if (!disposed) syncWriteButtons();
     }
@@ -483,6 +487,7 @@ export function createFileExplorer(container, {
     const isImg = isImagePath(path);
     const isBin = isBinaryPath(path) && !isSvg;
     let stat, snap, editorModule;
+    const openHandle = activity?.start('File Explorer', { detail: `Opening ${path.split('/').pop() || path}…` }) ?? null;
     try {
       const file = os.file(path);
       if (isBin || (isImg && !(isSvg && svgSourceMode))) {
@@ -494,6 +499,8 @@ export function createFileExplorer(container, {
     } catch (e) {
       if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
       return;
+    } finally {
+      openHandle?.done();
     }
     if (disposed || seq !== opening || before !== editor?.getValue()) return;
     fileRevision = snap ?? (stat && {expectedVersion:stat.version, expectedPageRoot:stat.pageRoot, expectedOpId:stat.opId});
@@ -720,16 +727,20 @@ export function createFileExplorer(container, {
     if (!files?.length || !canWrite()) return;
     const base = currentDir === '/' ? '' : currentDir;
     fileSubEl.textContent = `Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`;
-    let lastPath = null;
-    for (const f of files) {
-      const safeName = String(f.name || 'upload.bin').replace(/[^A-Za-z0-9._-]/gu, '_');
-      const dest = `${base}/${safeName}`.replace(/\/+/gu, '/');
-      await os.importFile(f, dest);
-      lastPath = dest;
-    }
-    expanded.add(currentDir);
-    await refreshTree({ keepSelection: true });
-    if (lastPath) await openFile(lastPath);
+    await trackFiles(`Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`, async report => {
+      let lastPath = null;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const safeName = String(f.name || 'upload.bin').replace(/[^A-Za-z0-9._-]/gu, '_');
+        const dest = `${base}/${safeName}`.replace(/\/+/gu, '/');
+        report(`Uploading ${safeName}…`, files.length > 1 ? { fraction: i / files.length } : undefined);
+        await os.importFile(f, dest);
+        lastPath = dest;
+      }
+      expanded.add(currentDir);
+      await refreshTree({ keepSelection: true });
+      if (lastPath) await openFile(lastPath);
+    });
   };
 
   uploadBtn.onclick = () => fileInput.click();

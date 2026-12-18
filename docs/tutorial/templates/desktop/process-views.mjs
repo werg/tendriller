@@ -31,6 +31,7 @@ export function desktopProcessViews({
   resolveConflict,
   simulateSubmission,
   processStorage,
+  activity = null,
 }) {
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
@@ -59,6 +60,12 @@ export function desktopProcessViews({
       return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
     };
     let controller;
+    let commitActivity = null;
+    const procLabel = win.title || win.appName || 'Process';
+    const clearCommitActivity = () => {
+      commitActivity?.done();
+      commitActivity = null;
+    };
     const operationJournal = win.isLocal ? null : createProcOutbox({
       topic,
       storage: processStorage.storage,
@@ -107,6 +114,15 @@ export function desktopProcessViews({
       },
       onDisplayProc,
       onStatus: st => {
+        if (activity) {
+          if (st.phase === 'committing' || st.phase === 'queued') {
+            const detail = st.text || 'Running…';
+            if (!commitActivity) commitActivity = activity.start(procLabel, { detail });
+            else commitActivity.update(detail);
+          } else if (commitActivity) {
+            clearCommitActivity();
+          }
+        }
         controls?.update(st);
         onStatus?.(st);
       },
@@ -117,6 +133,13 @@ export function desktopProcessViews({
       previewDebounceMs,
       previewMaxWaitMs,
     });
+    const baseDestroy = controller.destroy?.bind(controller);
+    if (baseDestroy) {
+      controller.destroy = (...args) => {
+        clearCommitActivity();
+        return baseDestroy(...args);
+      };
+    }
     controls?.bind(controller);
     return controller;
   };
