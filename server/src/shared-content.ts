@@ -130,6 +130,7 @@ const mapCache = new Map<string, RootMap>();
 const servedCache = new Map<string, string>();
 /** `<root>/<tid>` references this isolate wrote: each is written once. */
 const referencedCache = new Set<string>();
+const referenceInFlight = new Map<string, Promise<void>>();
 
 interface SharedSnapshot {
   readonly v: 2;
@@ -478,8 +479,14 @@ export async function holdsWhole(env: Env, hash: string, now = Date.now(), tid: 
 async function referenceOnce(env: Env, root: string, tid: string): Promise<void> {
   const key = root + '/' + tid;
   if (referencedCache.has(key)) return;
-  await referenceSharedRoot(env, root, tid);
-  referencedCache.add(key);
+  let pending = referenceInFlight.get(key);
+  if (!pending) {
+    pending = referenceSharedRoot(env, root, tid)
+      .then(() => { referencedCache.add(key); })
+      .finally(() => { referenceInFlight.delete(key); });
+    referenceInFlight.set(key, pending);
+  }
+  await pending;
 }
 
 /** A node of `record` was served: at most one write per root per day. */
@@ -803,7 +810,9 @@ export async function referenceSharedRoot(env: Env, root: string, tid: string): 
 /** The page no longer names `root` (deleted, or upgraded off it). */
 export async function releaseSharedRoot(env: Env, root: string, tid: string): Promise<void> {
   if (HEX.test(root)) await env.FILES.delete(REFS + root + '/' + tid);
-  referencedCache.delete(root + '/' + tid);
+  const key = root + '/' + tid;
+  referencedCache.delete(key);
+  referenceInFlight.delete(key);
 }
 
 /**
@@ -814,7 +823,10 @@ export async function releaseSharedRoot(env: Env, root: string, tid: string): Pr
 export async function releasePageSharedRoots(env: Env, tid: string, now = Date.now()): Promise<void> {
   const keys = (await rootList(env, now, true)).map(root => root + '/' + tid);
   await deleteKeys(env, keys.map(key => REFS + key));
-  for (const key of keys) referencedCache.delete(key);
+  for (const key of keys) {
+    referencedCache.delete(key);
+    referenceInFlight.delete(key);
+  }
 }
 
 const OS_IMAGE_REF = /^cas:sha256-([0-9a-f]{64})$/u;
