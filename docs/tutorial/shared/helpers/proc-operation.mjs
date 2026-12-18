@@ -12,18 +12,12 @@ import {
   processNotSent,
   processRefusal,
   roomProcessPermissions,
+  roomTemplatePermissions,
   sameProcBasis,
   terminalJobUpdates as osTerminalJobUpdates,
   validProcSubmission,
 } from '@chronolog/wasm-os/proc-interactions';
-
-/** Write-protected room template permissions (delegates to `@chronolog/wasm-os` rules). */
-export function roomTemplatePermissions(guests, rules = {
-  compute: 'writers', deliver: 'admins', signal: 'admins', fork: 'writers',
-}) {
-  const permissions = roomProcessPermissions(guests, rules);
-  return { ...permissions, deliver: 'admins', signal: 'admins' };
-}
+import { warmTemplateForkUpdates as osWarmTemplateForkUpdates } from '@chronolog/wasm-os/proc-templates';
 
 export {
   checkedInteraction,
@@ -35,6 +29,7 @@ export {
   processNotSent,
   processRefusal,
   roomProcessPermissions,
+  roomTemplatePermissions,
   sameProcBasis,
 };
 
@@ -270,28 +265,29 @@ export function terminalJobUpdates({ topic, procTopic = 'procs', pid, argv, cwd,
 }
 
 /**
- * Atomic O(1) CoW fork from a shared warm interactive Python REPL template (`tpl-python-repl-*`)
- * plus `setPermissions` and `wm.openWindow` (guarded by `expectedPid`) in one signed fact.
+ * Atomic O(1) CoW fork from any shared warm process template (`tpl-*`) plus `setPermissions`,
+ * optional `resize`, and `wm.openWindow` (guarded by `expectedPid`) in one signed fact.
  */
-export function pythonTemplateForkUpdates({ procTopic, templatePid, childPid, permissions, win, expectedPid, fromStep, fromCheckpointRoot, tty }) {
-  const args = { pid: templatePid, childPid };
-  if (Number.isSafeInteger(fromStep)) args.fromStep = fromStep;
-  if (typeof fromCheckpointRoot === 'string') args.fromCheckpointRoot = fromCheckpointRoot;
-  const updates = [
-    { topic: procTopic, command: 'fork', input: { command: 'fork', arguments: args } },
-  ];
-  if (permissions) {
-    updates.push({ topic: procTopic, command: 'setPermissions', input: { command: 'setPermissions', arguments: { pid: childPid, permissions } } });
-  }
-  if (tty) {
-    updates.push({ topic: procTopic, command: 'resize', input: { command: 'resize',
-      arguments: { pid: childPid, cols: tty.cols, rows: tty.rows } } });
-  }
-  if (win) {
-    updates.push({ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
-      id: win.id, title: win.title, kind: 'terminal', pid: childPid, appName: 'python',
+export function templateForkUpdates({ procTopic, templatePid, childPid, permissions, win, appName = 'process', expectedPid, fromStep, fromCheckpointRoot, tty }) {
+  const extraUpdates = win
+    ? [{ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
+      id: win.id, title: win.title, kind: 'terminal', pid: childPid, appName: String(appName).slice(0, 64),
       ...(expectedPid !== undefined && { expectedPid }),
-    } } });
-  }
-  return updates;
+    } } }]
+    : [];
+  return osWarmTemplateForkUpdates({
+    topic: procTopic,
+    templatePid,
+    childPid,
+    fromStep,
+    fromCheckpointRoot,
+    permissions,
+    tty,
+    extraUpdates,
+  });
+}
+
+/** Compat alias for Python REPL template forks. */
+export function pythonTemplateForkUpdates(args) {
+  return templateForkUpdates({ appName: 'python', ...args });
 }

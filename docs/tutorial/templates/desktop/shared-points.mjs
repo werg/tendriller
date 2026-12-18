@@ -11,24 +11,10 @@ export function record(w) {
   };
 }
 
-function contentVisibility(session, explicit = null) {
-  if (explicit === 'public' || explicit === 'private') return explicit;
-  const domains = session?.genesis?.domains;
-  if (Array.isArray(domains) && domains.length > 0) {
-    const target = domains.find(d => d.domain === 'os' || d.topics?.includes?.('wm'))
-      ?? domains.find(d => d.isDefaultDomain) ?? domains[0];
-    if (target?.privacy?.content === 'public') return 'public';
-    if (target?.privacy?.content) return 'private';
-  }
-  if (session?.genesis?.privateLog === false) return 'public';
-  if (session?.genesis?.privateLog === true) return 'private';
-  return globalThis.__TENDRIL__?.privateLog === true ? 'private' : 'public';
-}
-
 /**
  * Store immutable checkpoint/tape bytes in Chronolog CAS (`session.content`).
- * Uses `publish: 'background'` so local UI & `submit` proceed in ~3 ms while the CAS upload
- * overlaps with signing/pushing (deduplicated automatically by `LogSession.publishContent`).
+ * Uses upstream domain visibility inference (`domain: 'os'`) and `publish: 'background'`
+ * so local UI & `submit` proceed in ~3 ms while the CAS upload overlaps with signing/pushing.
  */
 export async function putContentBlob(session, blobOrBytes, visibility = null) {
   if (typeof session?.content?.put !== 'function') {
@@ -37,9 +23,9 @@ export async function putContentBlob(session, blobOrBytes, visibility = null) {
   const bytes = blobOrBytes instanceof Uint8Array
     ? blobOrBytes
     : new Uint8Array(await blobOrBytes.arrayBuffer());
-  const resolvedVisibility = contentVisibility(session, visibility);
+  const explicit = visibility === 'public' || visibility === 'private' ? visibility : null;
   const ref = await session.content.put(bytes, {
-    visibility: resolvedVisibility,
+    ...(explicit ? { visibility: explicit } : { domain: 'os' }),
     deduplicate: true,
     mediaType: 'application/octet-stream',
     publish: 'background',

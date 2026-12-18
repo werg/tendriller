@@ -533,7 +533,7 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
   assert.equal((await launch()).forkedFromTemplate, true);
   assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
   assert.deepEqual(ops[0].updates[0].input.arguments, { pid, childPid: 'child', fromStep: 7, fromCheckpointRoot: checkpointRoot });
-  assert.deepEqual(ops[0].updates[2].input.arguments, { pid: 'child', cols: 120, rows: 42 });
+  assert.deepEqual(ops[0].updates[2].input.arguments, { pid: 'child', cols: 120, rows: 42, sigwinch: true });
   result = { outcome: 'unknown' };
   await assert.rejects(launch());
   assert.equal(ops.length, 2);
@@ -632,21 +632,23 @@ test('large rooms keep worker batches within the read-view limit', async () => {
   assert.equal(Object.keys(snapshot.trees).length, 130);
 });
 
-test('process hints use supported priorities on both descriptor-aware and legacy workers', () => {
+test('process hints use upstream active/explicit/idle priorities on descriptor-aware and generic workers', () => {
   const descriptorRef = 'cas:sha256-' + '1'.repeat(64);
   const checkpointRoot = 'cas:sha256-' + '2'.repeat(64);
   const request = { descriptorRef, checkpointRoot, ramRoot: checkpointRoot, priority: 'high' };
   const calls = [];
   const app = { prefetch(refs, options) {
-    assert.equal(options.priority, 'idle');
-    calls.push(refs);
+    calls.push([refs, options.priority]);
   } };
   assert.equal(queueProcessPrefetch(app, request).queued, 2);
-  assert.deepEqual(calls, [[descriptorRef, checkpointRoot]]);
+  assert.deepEqual(calls, [[[descriptorRef, checkpointRoot], 'active']]);
   calls.length = 0;
   app.prefetchWasiDescriptor = target => calls.push(target);
   queueProcessPrefetch(app, request);
-  assert.deepEqual(calls, [{ descriptorRef, priority: 'explicit' }, [checkpointRoot]]);
+  assert.deepEqual(calls, [{ descriptorRef, priority: 'active' }, [[checkpointRoot], 'active']]);
+  calls.length = 0;
+  queueProcessPrefetch(app, { ...request, priority: 'idle' });
+  assert.deepEqual(calls, [{ descriptorRef, priority: 'idle' }, [[checkpointRoot], 'idle']]);
   assert.equal(queueProcessPrefetch(app, { descriptorRef: 'invalid' }).queued, 0);
 });
 

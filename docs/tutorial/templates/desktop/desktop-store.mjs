@@ -1,84 +1,25 @@
 // Incremental, topic-scoped desktop snapshot reader & shared state caches.
 //
-// Delegates topic-revision caching and single-RPC `view.queryMany(...)` batching to
-// upstream `createTopicReader` from `@chronolog/peer-session/browser`, turning a 20-RPC
-// full-room snapshot on every keystroke or tick into ONE batched Worker RPC (or 0 when
-// `stateRoot` and view flags are unchanged).
-//
-// `stepHistory` on live process lists is projected once per cache miss to lightweight
-// metadata refs (`{ step, stepId, checkpointRoot, ramRoot, timeMs }`), avoiding
-// structured-cloning up to 64 × 8 KiB historical `stdout` & `frame` blobs across
-// `postMessage`. Full historical frames are hydrated lazily when the user scrubs back.
+// Delegates topic-revision caching, staged `followUp` batching, `changedTopics` tracking,
+// and bounded `view.queryMany(...)` RPCs to upstream `createTopicReader` from
+// `@chronolog/peer-session/browser`, and delegates `stepHistory` slimming + warm template
+// validation to upstream `@chronolog/wasm-os`.
 import { createTopicReader } from '@chronolog/peer-session/browser';
+import {
+  slimProcessRecord,
+  slimProcessTree,
+  slimStepHistory,
+  stepHasContent,
+} from '@chronolog/wasm-os/proc-interactions';
+import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
 import { fileVersions } from './startup.mjs';
+
+export { slimProcessRecord, slimProcessTree, slimStepHistory, stepHasContent };
 
 const WARM_TEMPLATE_TOPIC_RE = /^proc-tree\/tpl-/u;
 const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/nb-/u;
 const PROC_TOPIC_RE = /^proc-tree\//u;
 const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
-const MAX_BATCH = 128;
-
-// The packaged reader predates automatic chunking. Keep every request on
-// the same pinned view, including on clients running that version.
-async function queryBatches(view, requests) {
-  if (requests.length <= MAX_BATCH) return view.queryMany(requests);
-  const results = [];
-  for (let i = 0; i < requests.length; i += MAX_BATCH) {
-    results.push(...await view.queryMany(requests.slice(i, i + MAX_BATCH)));
-  }
-  return results;
-}
-
-/** True when a `stepHistory` entry already carries renderable historical output. */
-export function stepHasContent(entry) {
-  if (!entry || typeof entry !== 'object') return false;
-  return Object.hasOwn(entry, 'stdout') || Object.hasOwn(entry, 'frame');
-}
-
-/** Strip bulky historical `stdout`/`frame` payloads from `stepHistory` while keeping all rebase/timeline/scrubber refs. */
-export function slimStepHistory(history) {
-  if (!Array.isArray(history) || history.length === 0) return history;
-  let out = null;
-  for (let i = 0; i < history.length; i += 1) {
-    const item = history[i];
-    if (!item || typeof item !== 'object') {
-      continue;
-    }
-    if (Object.hasOwn(item, 'stdout') || Object.hasOwn(item, 'frame')) {
-      out ??= history.slice();
-      out[i] = {
-        step: item.step,
-        ...(item.stepId !== undefined ? { stepId: item.stepId } : {}),
-        ...(item.checkpointRoot !== undefined ? { checkpointRoot: item.checkpointRoot } : {}),
-        ...(item.ramRoot !== undefined ? { ramRoot: item.ramRoot } : {}),
-        ...(item.timeMs !== undefined ? { timeMs: item.timeMs } : {}),
-      };
-    }
-  }
-  return out ?? history;
-}
-
-/** Project one process record to slim `stepHistory` refs while keeping its live `stdout`/`frame` intact. */
-export function slimProcessRecord(proc) {
-  if (!proc || typeof proc !== 'object' || !Array.isArray(proc.stepHistory) || proc.stepHistory.length === 0) {
-    return proc;
-  }
-  const slimmed = slimStepHistory(proc.stepHistory);
-  return slimmed === proc.stepHistory ? proc : { ...proc, stepHistory: slimmed };
-}
-
-/** Project every process in a `proc-tree` map to slim `stepHistory` refs. */
-export function slimProcessTree(procs) {
-  if (!procs || typeof procs !== 'object') return {};
-  let changed = false;
-  const out = {};
-  for (const [pid, proc] of Object.entries(procs)) {
-    const slim = slimProcessRecord(proc);
-    if (slim !== proc) changed = true;
-    out[pid] = slim;
-  }
-  return changed ? out : procs;
-}
 
 function safeTopicKey(view, topic) {
   if (typeof view?.topicLastOpId !== 'function') return null;
@@ -103,6 +44,25 @@ function projectJobs(raw) {
     }
   }
   return { names, descriptors };
+}
+
+function treeSpec(topic) {
+  return {
+    topic,
+    key: `tree:${topic}`,
+    input: TREE_QUERY,
+    project: res => slimProcessTree(res?.procs ?? {}),
+  };
+}
+
+function wantedTreesFor(view, wm) {
+  const wanted = new Set((wm?.list ?? []).map(win => win.procTopic).filter(Boolean));
+  if ((wm?.list ?? []).some(win => win.appName === 'notebook')) {
+    for (const topic of view.topics ?? []) {
+      if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) wanted.add(topic);
+    }
+  }
+  return wanted;
 }
 
 /**
@@ -137,7 +97,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
   let ephemeral = 0;
   let activeInspect = false;
   let activeNeedFileVersions = false;
-  let prevValues = new Map();
+  let activeTreeTopics = new Set();
   let prevWmKey = null;
   let prevVfsKey = null;
   let processReadsVal = null;
@@ -160,26 +120,28 @@ function snapshotState(osTopic, draftCache, session, onError) {
           return null;
         } });
       }
-      // When the window list can change, batch non-template proc-tree candidates with wm so
-      // open windows stay 1-RPC batched and cached by createTopicReader. Dormant warm templates
-      // (`proc-tree/tpl-*`) are never materialized on cold boot — they are queried on demand
-      // when launching Python or Notebook.
+      // On initial read or when `wm` moved, batch non-template proc-tree candidates with `wm` in
+      // 1 RPC; when `wm` is stable, query only currently open windows' proc-tree topics. Dormant
+      // `proc-tree/tpl-*` warm templates are never materialized on cold boot.
       const stableWindows = prevWmKey !== null && safeTopicKey(view, 'wm') === prevWmKey;
-      const hasOpenNotebook = (prevValues.get('wm')?.list ?? []).some(win => win.appName === 'notebook');
       for (const topic of view.topics ?? []) {
         if (!PROC_TOPIC_RE.test(topic) || WARM_TEMPLATE_TOPIC_RE.test(topic)) continue;
-        if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic) && !hasOpenNotebook && !prevValues.has(`tree:${topic}`)) continue;
-        if (stableWindows && !prevValues.has(`tree:${topic}`) && !NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) continue;
-        specs.push({
-          topic,
-          key: `tree:${topic}`,
-          input: TREE_QUERY,
-          project: res => slimProcessTree(res?.procs ?? {}),
-        });
+        if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic) && !activeTreeTopics.has(topic)) continue;
+        if (stableWindows && !activeTreeTopics.has(topic)) continue;
+        specs.push(treeSpec(topic));
       }
       return specs;
     },
-    assemble: async (view, values) => {
+    followUp: (view, values) => {
+      const wm = values.get('wm') ?? { windows: {}, list: [], apps: {} };
+      const wanted = wantedTreesFor(view, wm);
+      const extra = [];
+      for (const topic of wanted) {
+        if (!values.has(`tree:${topic}`)) extra.push(treeSpec(topic));
+      }
+      return extra;
+    },
+    assemble: async (view, values, info) => {
       const wm = values.get('wm') ?? { windows: {}, list: [], apps: {} };
       const osState = values.get('os:env') ?? null;
       const jobs = values.get('os:jobs');
@@ -187,44 +149,20 @@ function snapshotState(osTopic, draftCache, session, onError) {
       const db = activeInspect ? (values.get('db') ?? null) : null;
       const dbRoot = activeInspect ? (db?.dbRoot ?? null) : null;
 
-      const wantedTreeTopics = new Set((wm.list ?? []).map(win => win.procTopic).filter(Boolean));
-      const hasNotebookWindow = (wm.list ?? []).some(win => win.appName === 'notebook');
-      if (hasNotebookWindow) {
-        for (const topic of view.topics ?? []) {
-          if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) wantedTreeTopics.add(topic);
-        }
-      }
-
+      const wantedTreeTopics = wantedTreesFor(view, wm);
       const trees = Object.create(null);
-      const missingTopics = [];
       for (const topic of wantedTreeTopics) {
-        const key = `tree:${topic}`;
-        if (values.has(key)) {
-          trees[topic] = values.get(key);
-        } else {
-          missingTopics.push(topic);
-        }
-      }
-      if (missingTopics.length > 0) {
-        const extra = await Promise.all(
-          missingTopics.map(topic =>
-            view.query(topic, TREE_QUERY)
-              .then(res => [topic, slimProcessTree(res?.procs ?? {})]),
-          ),
-        );
-        for (const [topic, procs] of extra) trees[topic] = procs;
+        if (values.has(`tree:${topic}`)) trees[topic] = values.get(`tree:${topic}`);
       }
 
       const changedTopics = new Set();
-      if (prevValues.get('wm') !== wm) changedTopics.add('wm');
-      if (prevValues.get('os:env') !== osState || prevValues.get('os:jobs') !== jobs) changedTopics.add(osTopic);
-      if (prevValues.get('os/journals') !== journals) changedTopics.add('os/journals');
-      if (activeInspect && prevValues.get('db') !== db) changedTopics.add('db');
-      for (const topic of wantedTreeTopics) {
-        if (prevValues.get(`tree:${topic}`) !== trees[topic]) changedTopics.add(topic);
+      for (const topic of info?.changedTopics ?? []) {
+        if (!PROC_TOPIC_RE.test(topic) || wantedTreeTopics.has(topic) || activeTreeTopics.has(topic)) {
+          changedTopics.add(topic);
+        }
       }
-      for (const key of prevValues.keys()) {
-        if (key.startsWith('tree:') && !wantedTreeTopics.has(key.slice(5))) changedTopics.add(key.slice(5));
+      for (const topic of activeTreeTopics) {
+        if (!wantedTreeTopics.has(topic)) changedTopics.add(topic);
       }
 
       const nextVfsKey = safeTopicKey(view, 'vfs');
@@ -237,9 +175,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
         processReadsVal = null;
       }
 
-      prevValues = new Map([['wm', wm], ['os:env', osState], ['os:jobs', jobs], ['os/journals', journals]]);
-      if (activeInspect) prevValues.set('db', db);
-      for (const topic of wantedTreeTopics) prevValues.set(`tree:${topic}`, trees[topic]);
+      activeTreeTopics = wantedTreeTopics;
       prevWmKey = safeTopicKey(view, 'wm');
       prevVfsKey = nextVfsKey;
       prevNeedFileVersions = activeNeedFileVersions;
@@ -269,17 +205,16 @@ function snapshotState(osTopic, draftCache, session, onError) {
       activeNeedFileVersions = Boolean(needFileVersions);
       // Views without a real stateRoot (synthetic mocks in unit tests) bypass root-level memoization.
       const hasRoot = typeof view?.stateRoot === 'string' && view.stateRoot;
-      const large = typeof view?.queryMany === 'function' && view.topics?.length > MAX_BATCH - 5;
-      const normalized = hasRoot && !large
+      const normalized = hasRoot
         ? view
         : {
-            stateRoot: hasRoot ? view.stateRoot : `ephemeral:${++ephemeral}`,
+            stateRoot: `ephemeral:${++ephemeral}`,
             bindingsRoot: view?.bindingsRoot ?? '',
             authorityRoot: view?.authorityRoot ?? null,
             topics: view?.topics ?? [],
             topicLastOpId: typeof view?.topicLastOpId === 'function' ? t => view.topicLastOpId(t) : () => null,
             query: (t, i) => view.query(t, i),
-            ...(typeof view?.queryMany === 'function' ? { queryMany: reqs => queryBatches(view, reqs) } : {}),
+            ...(typeof view?.queryMany === 'function' ? { queryMany: reqs => view.queryMany(reqs) } : {}),
           };
       return reader.derive(normalized);
     },
@@ -328,8 +263,7 @@ export function findWarmProcessTemplate(trees, topicPrefix, { descriptorRef = nu
     if (!treeTopic.startsWith(topicPrefix)) continue;
     for (const proc of Object.values(tree ?? {})) {
       if (!proc || !proc.pid) continue;
-      if (proc.status !== 'waiting' || (proc.waitReason !== 'stdin' && proc.waitReason !== 'input')) continue;
-      if (proc.lastInput != null || proc.inbox?.length) continue;
+      if (!isCleanTemplateProcess(proc, { descriptorRef })) continue;
       if (descriptorRef && proc.descriptorRef !== descriptorRef) continue;
       if (!member && proc.permissions?.fork !== 'anyone') continue;
       if (typeof readyCheck === 'function' && !readyCheck(proc, treeTopic)) continue;

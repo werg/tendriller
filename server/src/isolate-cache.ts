@@ -83,7 +83,15 @@ export class TtlCache<V> {
   }
 }
 
+const clearers = new Set<() => void>();
+
+/** Register an external isolate cache clearer invoked by `clearIsolateCaches()`. */
+export function registerIsolateCacheClearer(fn: () => void): void {
+  clearers.add(fn);
+}
+
 /** Drops every isolate cache (tests and administrative state changes). */
 export function clearIsolateCaches(): void {
   for (const cache of caches) cache.clear();
+  for (const clear of clearers) clear();
 }
