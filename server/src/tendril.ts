@@ -72,6 +72,63 @@ export interface Link {
   created_by_agent?: number;
 }
 
+type ForkFile = VersionFile & { risk: number };
+
+async function copyForkAssets(t: Tendril, sourceId: string, files: readonly ForkFile[], options: { pageLimit?: number | null } = {}) {
+  const versionMap = new Map<string, VersionFile>();
+  const entries: Record<string, string> = Object.create(null);
+  const assets = new Map<string, ForkFile>();
+  const configs: ForkFile[] = [];
+  for (const file of files) {
+    if (file.path === "configuration.json") { configs.push(file); continue; }
+    const prior = assets.get(file.hash);
+    if (prior && prior.size !== file.size) throw new HttpError(409, "fork_asset_corrupt", "Inconsistent source file sizes.");
+    if (!prior) assets.set(file.hash, file);
+    versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
+  }
+
+  const refs = new Map<string, string>();
+  async function copy(file: ForkFile) {
+    await copyContent(t, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, options);
+    const object = await storedFileObject(t.env, t.tid, file.hash);
+    if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
+    refs.set(file.hash, releaseBlobRef(new Uint8Array(await object.arrayBuffer())));
+  }
+
+  // Computing release refs buffers complete bodies. Give a large file its own
+  // wave and let every in-flight reservation settle before returning a failure.
+  const pending = [...assets.values()];
+  for (let i = 0; i < pending.length;) {
+    const start = i;
+    let bytes = 0;
+    while (i < pending.length && i - start < 12) {
+      const size = pending[i]!.size;
+      if (i > start && bytes + size > 8 * 1024 * 1024) break;
+      bytes += size;
+      i++;
+    }
+    const results = await Promise.allSettled(pending.slice(start, i).map(copy));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }
+  for (const file of versionMap.values()) entries[file.path] = refs.get(file.hash)!;
+  return { versionMap, entries, configs };
+}
+
+async function readForkConfiguration(t: Tendril, sourceId: string, file: ForkFile) {
+  if (file.size > 256 * 1024) throw new HttpError(409, "fork_configuration_invalid", "The published configuration is too large.");
+  const object = await storedFileObject(t.env, sourceId, file.hash);
+  if (!object) throw new HttpError(409, "fork_asset_missing", "The published configuration is no longer stored.");
+  const text = await object.text();
+  let decoded: Record<string, unknown>;
+  try { decoded = JSON.parse(text); }
+  catch { throw new HttpError(409, "fork_configuration_invalid", "Invalid configuration JSON."); }
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+    throw new HttpError(409, "fork_configuration_invalid", "Expected a configuration object.");
+  }
+  const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
+  return rest;
+}
+
 /** When this isolate loaded the Worker module (first page object constructed here is the isolate's cold start). */
 const isolateLoadedAt = Date.now();
 let isolatePages = 0;
@@ -839,38 +896,14 @@ export class Tendril extends DurableObject<Env> {
 
     const pageUrlValue = this.mainPageUrl();
     let version = 0;
-    const copied = (files ?? []) as Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
+    const copied = (files ?? []) as ForkFile[];
     if (copyFrom && copied.length > 0) {
       const sourceId = copyFrom.sourceId as string;
       const ent = await getAccountEntitlements(this.env, account, now).catch(() => null);
       const pageLimit = ent?.quotas.pageStorageBytes;
-      const versionMap = new Map<string, VersionFile>();
-      // The copy's treeRoot (its configuration differs from the source's): the first browser signs it on-log.
-      const entries: Record<string, string> = Object.create(null);
-      const blobRefs = new Map<string, string>();
-      for (const file of copied) {
-        if (file.path !== "configuration.json") {
-          await copyContent(this, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, { pageLimit });
-          versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
-          let ref = blobRefs.get(file.hash);
-          if (ref === undefined) {
-            const object = await storedFileObject(this.env, this.tid, file.hash);
-            if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
-            ref = releaseBlobRef(new Uint8Array(await object.arrayBuffer()));
-            blobRefs.set(file.hash, ref);
-          }
-          entries[file.path] = ref;
-          continue;
-        }
-        // The source's app configuration stays; its page identity is replaced by the new page's.
-        const object = file.size <= 256 * 1024 ? await storedFileObject(this.env, sourceId, file.hash) : null;
-        let appConfig: Record<string, unknown>;
-        try {
-          const decoded = JSON.parse(await object!.text()) as Record<string, unknown>;
-          if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw Error();
-          const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
-          appConfig = rest;
-        } catch { throw new HttpError(409, 'fork_configuration_invalid', 'The published configuration cannot be copied into a new page.'); }
+      const { versionMap, entries, configs } = await copyForkAssets(this, sourceId, copied, { pageLimit });
+      for (const file of configs) {
+        const appConfig = await readForkConfiguration(this, sourceId, file);
         const existingParams = appConfig.params && typeof appConfig.params === "object" && !Array.isArray(appConfig.params)
           ? appConfig.params as Record<string, unknown>
           : {};
@@ -993,41 +1026,12 @@ export class Tendril extends DurableObject<Env> {
     const pageUrlValue = this.mainPageUrl();
     const bareUrlValue = this.barePageUrl();
     let version = 0;
-    const copied = (files ?? []) as Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
+    const copied = (files ?? []) as ForkFile[];
     if (copyFrom && copied.length > 0) {
       const sourceId = copyFrom.sourceId as string;
-      const versionMap = new Map<string, VersionFile>();
-      const entries: Record<string, string> = Object.create(null);
-      const blobRefs = new Map<string, string>();
-      const regularFiles = copied.filter(f => f.path !== "configuration.json");
-      const configFiles = copied.filter(f => f.path === "configuration.json");
-      // Copy immutable publication assets in parallel waves so creating a Shared Room takes ~1s instead of 10s+.
-      const COPY_CONCURRENCY = 12;
-      for (let i = 0; i < regularFiles.length; i += COPY_CONCURRENCY) {
-        await Promise.all(regularFiles.slice(i, i + COPY_CONCURRENCY).map(async file => {
-          await copyContent(this, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk });
-          versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
-          let ref = blobRefs.get(file.hash);
-          if (ref === undefined) {
-            const object = await storedFileObject(this.env, this.tid, file.hash);
-            if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
-            ref = releaseBlobRef(new Uint8Array(await object.arrayBuffer()));
-            blobRefs.set(file.hash, ref);
-          }
-          entries[file.path] = ref;
-        }));
-      }
-      for (const file of configFiles) {
-        const object = file.size <= 256 * 1024 ? await storedFileObject(this.env, sourceId, file.hash) : null;
-        let appConfig: Record<string, unknown>;
-        try {
-          const decoded = JSON.parse(await object!.text()) as Record<string, unknown>;
-          if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) throw Error();
-          const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
-          appConfig = rest;
-        } catch {
-          throw new HttpError(409, "fork_configuration_invalid", "The published configuration cannot be copied into a new room.");
-        }
+      const { versionMap, entries, configs } = await copyForkAssets(this, sourceId, copied);
+      for (const file of configs) {
+        const appConfig = await readForkConfiguration(this, sourceId, file);
         const existingParams = appConfig.params && typeof appConfig.params === "object" && !Array.isArray(appConfig.params)
           ? appConfig.params as Record<string, unknown>
           : {};

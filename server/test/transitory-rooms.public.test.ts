@@ -25,6 +25,7 @@ async function publishPublicDemoPage() {
   await createLog(host, { creator: createLogIdentity({ accountId: handle.account! }) });
   const files = [
     ['index.html', '<!doctype html><h1>Chronolog OS Demo</h1>', 'text/html'],
+    ['alias.html', '<!doctype html><h1>Chronolog OS Demo</h1>', 'text/html'],
     ['configuration.json', JSON.stringify({
       applicationId: handle.application.id,
       page_url: handle.page_url,
@@ -76,6 +77,14 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
   expect(openRoom.bare_url).toBe(`${new URL(openRoom.page_url).origin}/`);
   expect(openRoom.invite_url).toBe(openRoom.page_url);
   expect(openRoom.forkHandoff).toMatchObject({ requestId: 'anon-open-room-1', sourceOrigin: parentOrigin, mode: 'closed' });
+
+  await inDO(openRoom.id, t => {
+    const hash = (path: string) => t.db.one<{ hash: string }>(
+      'SELECT hash FROM version_files WHERE version = 1 AND path = ?', path,
+    )?.hash;
+    expect(hash('index.html')).toBeTruthy();
+    expect(hash('alias.html')).toBe(hash('index.html'));
+  });
 
   // Verify rewritten configuration.json puts the fork immediately in shared mode.
   const cfgRow = await inDO(openRoom.id, t =>

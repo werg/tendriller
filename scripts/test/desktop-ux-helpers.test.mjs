@@ -190,10 +190,19 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
       },
     },
   };
+  const reads = [];
+  const transfer = cas.getTransferBodies.bind(cas);
+  cas.getTransferBodies = (hashes, ...args) => {
+    reads.push(...hashes);
+    return transfer(hashes, ...args);
+  };
   const seed = await captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' });
   assert.ok(Array.isArray(seed.inlineCas), 'inlineCas should be populated');
   const inlinedHashes = new Set(seed.inlineCas.map(n => n.hash));
   assert.equal(inlinedHashes.has(rootHash), true, 'derived VFS root should be inlined');
   assert.equal(inlinedHashes.has(leafHash), true, 'derived VFS leaf should be inlined');
   assert.equal(inlinedHashes.has(modHash), false, 'parent-held module should not be inlined');
+  assert.deepEqual(reads, [rootHash, leafHash]);
+  fakeApp.session.host.holdsContent = async () => { throw new Error('probe failed'); };
+  await assert.rejects(captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' }), /probe failed/);
 });

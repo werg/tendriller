@@ -50,7 +50,7 @@ servePageWorker({
         warmCompute: warmWorker,
       }),
       'os.prefetchProcess': request => prefetchOsProcess(app, request),
-      'os.installWasiTool': request => installWasiToolPackage(app, { osTopic: 'os/desktop', domain: 'os', ...request }),
+      'os.installWasiTool': request => installWasiToolPackage(app, { ...request, osTopic: 'os/desktop', domain: 'os' }),
     },
     access: {
       'compute.compare': 'read',
