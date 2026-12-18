@@ -230,8 +230,9 @@ function mountStatusBar() {
   $('welcome').addEventListener('welcomechange', syncFocus);
   syncFocus();
   const people = () => {
-    const n = $('presence-list').querySelectorAll('.presence-pill').length;
-    $('people-count').textContent = String(Math.max(1, n));
+    // `#presence-list` renders remote peers only; total participants includes this tab.
+    const remote = $('presence-list').querySelectorAll('.presence-pill').length;
+    $('people-count').textContent = String(remote + 1);
   };
   new MutationObserver(people).observe($('presence-list'), { childList: true, subtree: true });
   people();

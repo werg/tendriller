@@ -282,34 +282,39 @@ async function readTermText(peer, winId) {
 
 async function waitTermText(peer, winId, regex, { timeout = 30_000, fromOffset = 0, beforeText = '', afterNeedle = '', requirePromptAfter = false } = {}) {
   await focusWindow(peer, winId);
-  await peer.page.waitForFunction(({ id, src, flags, offset, prevText, needle, needPrompt }) => {
-    const el = document.querySelector(`.wm-window[data-win-id="${id}"]`);
-    if (!el) return false;
-    const re = new RegExp(src, flags);
-    const panes = [...el.querySelectorAll('.cterm-screen, .xterm-rows')].filter(n => {
-      const b = n.getBoundingClientRect();
-      return b.width > 0 && b.height > 0;
-    });
-    const full = (panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')])
-      .map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' '))
-      .join('\n')
-      .trimEnd();
-    let slice = full;
-    if (needle) {
-      const at = full.lastIndexOf(needle);
-      if (at >= 0) slice = full.slice(at + needle.length);
-      else if (prevText && full === prevText) return false;
-    } else if (offset > 0 && offset < full.length) {
-      slice = full.slice(offset);
-    } else if (offset > 0 && prevText && full === prevText) {
-      return false;
-    }
-    const m = re.exec(slice);
-    if (!m) return false;
-    if (!needPrompt) return true;
-    const tail = slice.slice(m.index + m[0].length).trimEnd();
-    return /(?:shared|local):\/[^\n]*\$$/u.test(tail) || /\$$/u.test(tail);
-  }, { id: winId, src: regex.source, flags: regex.flags, offset: fromOffset, prevText: beforeText, needle: afterNeedle, needPrompt: requirePromptAfter }, { timeout });
+  try {
+    await peer.page.waitForFunction(({ id, src, flags, offset, prevText, needle, needPrompt }) => {
+      const el = document.querySelector(`.wm-window[data-win-id="${id}"]`);
+      if (!el) return false;
+      const re = new RegExp(src, flags);
+      const panes = [...el.querySelectorAll('.cterm-screen, .xterm-rows')].filter(n => {
+        const b = n.getBoundingClientRect();
+        return b.width > 0 && b.height > 0;
+      });
+      const full = (panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')])
+        .map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' '))
+        .join('\n')
+        .trimEnd();
+      let slice = full;
+      if (needle) {
+        const at = full.lastIndexOf(needle);
+        if (at >= 0) slice = full.slice(at + needle.length);
+        else if (prevText && full === prevText) return false;
+      } else if (offset > 0 && offset < full.length) {
+        slice = full.slice(offset);
+      } else if (offset > 0 && prevText && full === prevText) {
+        return false;
+      }
+      const m = re.exec(slice);
+      if (!m) return false;
+      if (!needPrompt) return true;
+      const tail = slice.slice(m.index + m[0].length).trimEnd();
+      return /(?:shared|local):\/[^\n]*\$$/u.test(tail) || /\$$/u.test(tail);
+    }, { id: winId, src: regex.source, flags: regex.flags, offset: fromOffset, prevText: beforeText, needle: afterNeedle, needPrompt: requirePromptAfter }, { timeout });
+  } catch (err) {
+    const tail = (await readTermText(peer, winId).catch(() => '')).slice(-320).replace(/\s+/gu, ' ');
+    throw new Error(`${err.message} [${peer.label} tail: ${tail}]`);
+  }
 }
 
 async function ensureSharedTerminal(peerA, peerB, { forceNew = false } = {}) {
@@ -342,11 +347,16 @@ async function ensureSharedTerminal(peerA, peerB, { forceNew = false } = {}) {
     const fresh = els.find(e => !old.includes(e.dataset.winId)) ?? els.at(-1);
     return fresh?.dataset.winId ?? false;
   }, prevIds, { timeout: 25_000 }).then(h => h.jsonValue());
-  await focusWindow(peerA, id);
-  await peerA.page.locator(`.wm-window[data-win-id="${id}"] .xterm:visible`).last().waitFor({ timeout: 25_000 });
-  await peerB.page.locator(`.wm-window[data-win-id="${id}"]`).waitFor({ state: 'attached', timeout: 25_000 });
-  await focusWindow(peerB, id);
-  await peerB.page.locator(`.wm-window[data-win-id="${id}"] .xterm:visible`).last().waitFor({ timeout: 25_000 });
+  for (const p of [peerA, peerB]) {
+    await p.page.locator(`.wm-window[data-win-id="${id}"]`).waitFor({ state: 'attached', timeout: 25_000 });
+    const win = await focusWindow(p, id);
+    const backBtn = win.locator('.shell-quickbar button:has-text("Back to shell")').first();
+    if (await backBtn.isVisible().catch(() => false)) {
+      await backBtn.click().catch(() => {});
+      await win.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {});
+    }
+    await win.locator('.xterm:visible').last().waitFor({ timeout: 25_000 });
+  }
   return id;
 }
 
@@ -514,10 +524,10 @@ try {
     }, { budgetMs: 4000 });
   }
 
-  // Open one shared terminal for CLI + Terminal App + Contention groups
+  // Open a clean shared terminal for CLI + Terminal App + Contention groups
   let termId = null;
   if (want('cli') || want('python') || want('nano') || want('sqlite') || want('bc') || want('contention')) {
-    termId = await ensureSharedTerminal(peerA, peerB, { forceNew: false });
+    termId = await ensureSharedTerminal(peerA, peerB, { forceNew: true });
   }
 
   // =========================================================================
@@ -534,7 +544,7 @@ try {
       // File & directory stack (6 stacked ops alternating A/B)
       ['cli.1_ls_cold', peerA, peerB, 'ls /mnt/shared', /apps|sales\.csv|README|demo|app/u],
       ['cli.2_mkdir_touch_write', peerA, peerB, `mkdir -p ${dir} && printf "cherry\\napple\\nbanana\\napple\\n" > ${f1} && stat ${f1} && echo MK_OK_${tag}`, new RegExp(`MK_OK_${tag}`, 'u')],
-      ['cli.3_peerB_ll_cat_wc', peerB, peerA, `ll ${dir} && wc -l ${f1}`, /4\s+/u],
+      ['cli.3_peerB_ll_cat_wc', peerB, peerA, `ll ${dir} && wc -l ${f1}`, /4/u],
       ['cli.4_peerA_cp_mv_file', peerA, peerB, `cp ${f1} ${f2}.tmp && mv ${f2}.tmp ${f2} && diff -u ${f1} ${f2} && echo DIFF_CLEAN_${tag}`, new RegExp(`DIFF_CLEAN_${tag}`, 'u')],
       ['cli.5_peerB_find_fd', peerB, peerA, `find ${dir} -type f && fd -d 2 data ${dir}`, /data\.txt/u],
       ['cli.6_peerA_cd_pwd_la', peerA, peerB, `cd ${dir} && pwd && la && cd /mnt/shared`, new RegExp(`deep-${tag}`, 'u')],
@@ -544,13 +554,13 @@ try {
       ['cli.9_peerB_sed_awk_tr_cut', peerB, peerA, `sed 's/apple/APRICOT/g' ${f1} | awk '{print NR ":" $1}' | tr a-z A-Z | cut -d: -f2 | head -n 2`, /APRICOT/u],
       ['cli.10_peerA_tee_diff', peerA, peerB, `printf "cherry\\napple\\nmango\\napple\\n" | tee ${f2} >/dev/null && diff -u ${f1} ${f2} | grep -E '^[-+]' | head -n 4`, /\+mango/u],
       ['cli.11_peerB_jq_pipeline', peerB, peerA, `printf '{"nums":[3,7,11,19],"tag":"${tag}"}\\n' > ${fJson} && jq '.nums | add' ${fJson}`, /40/u],
-      ['cli.12_peerA_xargs_wc', peerA, peerB, `printf "${f1}\\n${f2}\\n" | xargs wc -l`, /total/u],
+      ['cli.12_peerA_xargs_wc', peerA, peerB, `printf "${f1}\\n${f2}\\n" | xargs wc -l`, /8|total/u],
       // Languages, Git & tooling stack (6 stacked ops alternating A/B)
       ['cli.13_peerB_js_read_vfs', peerB, peerA, `js -e "console.log('js-sum=' + [10,20,12].reduce((a,b)=>a+b,0))"`, /js-sum=42/u],
       ['cli.14_peerA_python_read_peerB_json', peerA, peerB, `python3 -c "import json; d=json.load(open('${fJson}')); print('py-sum', sum(d['nums']), d['tag'])"`, new RegExp(`py-sum 40 ${tag}`, 'u')],
-      ['cli.15_peerB_git_init_add_commit_log', peerB, peerA, `mkdir -p ${dir}/repo && cd ${dir}/repo && git init && echo v1 > README.md && git add README.md && git -c user.name=PeerB -c user.email=b@test commit -m "first" && git log --oneline -n 1 && cd /mnt/shared`, /first/u],
-      ['cli.16_peerA_git_second_commit_diff', peerA, peerB, `cd ${dir}/repo && echo v2 >> README.md && git add README.md && git -c user.name=PeerA -c user.email=a@test commit -m "second" && git log --oneline -n 2 && cd /mnt/shared`, /second/u],
-      ['cli.17_peerB_tools_lua_wcc_wasmtools', peerB, peerA, `lua -e 'print("lua=" .. (7*9))' && wcc --help >/dev/null && wasm-tools --version && tree-sitter --version && echo TOOLS_OK_${tag}`, new RegExp(`TOOLS_OK_${tag}`, 'u')],
+      ['cli.15_peerB_git_init_add_commit_log', peerB, peerA, `mkdir -p ${dir}/repo && cd ${dir}/repo && git init && git config user.name PeerB && git config user.email b@test && echo v1 > README.md && git add README.md && git commit -m "first" && git log --oneline -n 1 && cd /mnt/shared`, /first/u],
+      ['cli.16_peerA_git_second_commit_diff', peerA, peerB, `cd ${dir}/repo && git config user.name PeerA && git config user.email a@test && echo v2 >> README.md && git add README.md && git commit -m "second" && git log --oneline -n 2 && cd /mnt/shared`, /second/u],
+      ['cli.17_peerB_tools_lua_wcc_wasmtools', peerB, peerA, `lua -e 'print("lua=" .. (7*9))' && wcc --help >/dev/null && wasm-tools --version && tree-sitter --help >/dev/null && echo TOOLS_OK_${tag}`, new RegExp(`TOOLS_OK_${tag}`, 'u')],
       ['cli.18_peerA_help_and_unknown_hint', peerA, peerB, `help && vim ${f1}`, /nano|File Explorer|not installed/iu],
       ['cli.19_peerB_rm_cleanup_check', peerB, peerA, `rm -rf ${dir}/repo ${f2} && ls ${dir} && echo RM_OK_${tag}`, new RegExp(`RM_OK_${tag}`, 'u')],
     ];

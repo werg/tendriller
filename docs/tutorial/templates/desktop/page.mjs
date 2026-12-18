@@ -869,7 +869,7 @@ const boot = async () => {
                 const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
                 return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
               })();
-          if (cmd === 'help' || cmd.startsWith('help ')) {
+          if (/^help(?:\s+--?\w+)?$/u.test(cmd)) {
             const pkgs = Object.keys(snapshot.os?.packages ?? {}).sort();
             const jobs = [...(snapshot.jobs ?? [])].sort();
             const lines = [
@@ -1132,7 +1132,16 @@ const boot = async () => {
           await job?.view.flush({ requireSaved:true });
           if (job?.pid !== pid) return;
           if (win.isLocal) await localJob.kill(pid, procTopic);
-          else await submitShared([command(procTopic, 'signal', { pid, signal: 'SIGKILL' })]);
+          else {
+            try {
+              await submitShared([command(procTopic, 'signal', { pid, signal: 'SIGKILL' })]);
+            } catch (err) {
+              if (!/kill_denied/iu.test(String(err?.message ?? err))) throw err;
+              // Another peer started this job: send cooperative Ctrl+C (`SIGINT`) and inform the user.
+              await submitShared([command(procTopic, 'stdin', { pid, data: '\x03' })]).catch(() => {});
+              toast('Sent Ctrl+C to this shared program (only its starter or an admin can force-stop it). Click Back to shell to return to your prompt.');
+            }
+          }
           if (!win.isLocal) await live.refresh();
         } catch (error) { reportError(error); }
       };
@@ -1864,7 +1873,7 @@ const boot = async () => {
       if (entry.shareBtn) entry.shareBtn.hidden = !publicWorkspace || !canWrite() || !proc?.checkpointRoot ||
         Boolean(proc.httpRequest || (proc.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
       renderFork(win);
-      entry.controller.update?.(win);
+      entry.controller.update?.(win, { vfsLastOpId: snapshot.vfsLastOpId ?? null });
     }
     renderInspector(all.find(w => w.id === focused));
     if (isPrivateMode() && privateWorkspaceHydrated) {
@@ -3130,6 +3139,7 @@ const boot = async () => {
           if (!autoDemoStarted && localWindows.size === 0 && (!sharedScope() || (snapshot.wm?.list?.length ?? 0) === 0)) {
             autoDemoStarted = true;
             if (isPrivateMode()) void openTerminal({ shared: false }).catch(reportError);
+            else if (isTransitoryRoom()) void openTerminal({ shared: true }).catch(reportError);
             else startPrimaryScene();
           }
         }

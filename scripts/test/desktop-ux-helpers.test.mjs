@@ -206,3 +206,16 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
   fakeApp.session.host.holdsContent = async () => { throw new Error('probe failed'); };
   await assert.rejects(captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' }), /probe failed/);
 });
+
+test('desktop-shell people count includes local tab plus remote presence pills and page.mjs help matcher skips compound commands', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const shellSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
+  assert.match(shellSrc, /String\(remote \+ 1\)/u, 'people-count must add 1 for the local participant');
+
+  const pageSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
+  assert.match(pageSrc, /\/\^help\(\?:\\s\+--\?\\w\+\)\?\$\/u\.test\(cmd\)/u, 'help interceptor must only match standalone help');
+  assert.match(pageSrc, /else if \(isTransitoryRoom\(\)\) void openTerminal\(\{ shared: true \}\)/u, 'transitory shared room must open clean shared terminal');
+
+  const wsSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');
+  assert.match(wsSrc, /nextOpId && nextOpId !== lastVfsOpId/u, 'File Explorer must auto-refresh when vfsLastOpId changes');
+});
