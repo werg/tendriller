@@ -709,10 +709,12 @@ export async function openLogPage({
         { relation: 'revoke_grant', subject: accountSubject(identity.accountId), role: 'owner', target: PAGE },
       ] : []),
     ];
-    // A private page already signs its first key epoch. Include the same
-    // device profile that boot and background name sync would otherwise send.
-    if (keys.length && page.creatorProfile === true) {
+    // Include the creator's wrap key in genesis `initialAuthority` so boot never submits a
+    // separate `wrap_key` authority fact + 3 follow-up `pullAfter` calls on a newly created log.
+    if (identity.wrapPublicKey) {
       initialAuthority.push({ relation: 'wrap_key', wrapKeyHex: bytesHex(identity.wrapPublicKey) });
+    }
+    if (keys.length && page.creatorProfile === true) {
       const { chosen, name } = pageNameTarget(page.name);
       if (chosen && name !== null) initialAuthority.push({ relation: 'display_name', displayName: name });
     }
@@ -889,9 +891,14 @@ export async function openLogPage({
         } });
       }
     };
-    // Seed a copy (or finish seeding one) before the app's own programs are bound. Binding stays
-    // before the open returns: the device's next write folds under the app's current programs
-    const seeding = app.can('bind') ? await seedForkLog(app, store, seed, { contentImports, bindLayout: Object.keys(topics ?? {}).length === 0 }) : null;
+    // Seed a copy (or finish seeding one) before the app's own programs are bound. Passing the
+    // page's target topic bindings lets `seedForkLog` bind public topics directly to the current
+    // modules (preserving seeded state/config) in one authority fact, avoiding a follow-up rebind pass.
+    const hasPageTopics = Object.keys(topics ?? {}).length > 0;
+    const forkTargetBindings = seed && hasPageTopics && app.can('bind')
+      ? await pageTopicBindings(app, { cas: app.cas, imports, topics }) : null;
+    const seeding = app.can('bind')
+      ? await seedForkLog(app, store, seed, { contentImports, bindLayout: !hasPageTopics, targetBindings: forkTargetBindings }) : null;
     // A fresh template can submit these bindings with its OS. Copies need
     // their seed layout first. A retry opens an existing log and binds normally.
     const initialBindings = deferInitialBindings && created && !seed && !builders && app.can('bind')

@@ -152,6 +152,7 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
               if (typeof h === 'string') heldByTarget.add(h);
             }
           }
+          if (heldByTarget.size > 0) app.session?.noteHostHolds?.(heldByTarget);
         } catch (error) {
           console.warn('Target content probe failed. Fetching unconfirmed roots from the parent.', error);
         }
@@ -567,7 +568,7 @@ const seedKey = logId => `tendriller/fork-seed/${logId}`;
  * its seed, and leave the app's bindings to `bindPageTopics` (they keep the seeded state). The
  * seed is kept on the device until every topic is seeded, so an interrupted copy resumes.
  */
-export async function seedForkLog(app, store, seed, { contentImports, parentUrl = null, fetch: doFetch, bindLayout = false } = {}) {
+export async function seedForkLog(app, store, seed, { contentImports, parentUrl = null, fetch: doFetch, bindLayout = false, targetBindings = null } = {}) {
   if (seed) await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(seed)));
   const kept = await store.get(seedKey(app.logId));
   if (!kept) return { seeded: [] };
@@ -597,6 +598,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
       if (await app.cas.put(bytes, [], 'public') !== hash) throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
     }
   }
+  const targetByTopic = new Map(Array.isArray(targetBindings) ? targetBindings.map(b => [b.topic, b]) : []);
   const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {}), ...Object.keys(layoutBindings)])].sort();
   // Fast path: public-domain topics with small JSON seeds (or no seed) can be bound directly
   // with `initialState` in one batched `bindTopics` authority fact instead of 3 round trips each!
@@ -614,18 +616,20 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     const group = app.groupOfTopic(topic);
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
     const pubBinding = pending.publicBindings?.[topic] ?? layoutBindings[topic];
+    const targetBinding = targetByTopic.get(topic);
     const topicSeed = Object.hasOwn(pending.seeds, topic) ? pending.seeds[topic] : null;
     if (canBatch && group === null && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
       const initialState = topicSeed ? topicSeed.state : pubBinding.initialState;
+      const useTarget = Boolean(targetBinding && targetBinding.domain === domain);
       const spec = {
         domain,
         topic,
-        module: pubBinding.module,
-        exportName: pubBinding.exportName,
-        imports: pubBinding.imports,
-        builtins: pubBinding.builtins,
+        module: useTarget ? targetBinding.module : pubBinding.module,
+        exportName: useTarget ? targetBinding.exportName : pubBinding.exportName,
+        imports: useTarget ? targetBinding.imports : pubBinding.imports,
+        builtins: useTarget ? targetBinding.builtins : pubBinding.builtins,
         ...(initialState !== undefined ? { initialState } : {}),
-        ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
+        ...(pubBinding.config !== undefined ? { config: pubBinding.config } : targetBinding?.config !== undefined ? { config: targetBinding.config } : {}),
       };
       const specBytes = textEncoder.encode(JSON.stringify(spec)).byteLength;
       if (specBytes <= INLINE_STATE_MAX_BYTES) {
