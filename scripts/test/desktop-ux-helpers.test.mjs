@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { iconKey, paintIcon } from '../../docs/tutorial/templates/desktop/desktop-icons.mjs';
-import { pullPublicCasFromParent } from '../../session/log-forks.mjs';
+import { captureForkSeed, pullPublicCasFromParent } from '../../session/log-forks.mjs';
+import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import {
   clearSavedPrivateWindows,
   loadSavedPrivateWindows,
@@ -162,4 +163,37 @@ test('pullPublicCasFromParent skips shared image roots already held by target ho
   assert.equal(holdsCalls, 1);
   assert.equal(fetchCalls, 0);
   assert.deepEqual(out, { pulledRoots: [] });
+});
+
+test('captureForkSeed inlines local-only derived public CAS nodes not yet held by parent host', async () => {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const leafHash = await cas.put(new TextEncoder().encode('hello vfs leaf'), [], 'public');
+  const rootHash = await cas.put(new TextEncoder().encode('prolly root'), [leafHash], 'public');
+  const modHash = await cas.put(new TextEncoder().encode('export default { reduce: s => ({ ok: true, state: s }) }'), [], 'public');
+  const bindings = new Map([
+    ['vfs', { domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} }],
+  ]);
+  const fakeApp = {
+    logId: '1'.repeat(64),
+    familyRootLogId: '1'.repeat(64),
+    cas,
+    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs'] }] },
+    groupOfTopic: () => null,
+    holdsGroup: () => true,
+    topic: t => (t === 'vfs' ? { format: 'chronolog-vfs/v2', treeRoot: `cas:sha256-${rootHash}` } : null),
+    session: {
+      authority: { latest: () => ({ registers: { bindings } }) },
+      finality: () => ({ finalThroughMs: null }),
+      host: {
+        // Parent host holds the module reducer, but does NOT yet hold the locally folded VFS Prolly tree.
+        holdsContent: async (_id, hashes) => ({ held: hashes.filter(h => h === modHash) }),
+      },
+    },
+  };
+  const seed = await captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/' });
+  assert.ok(Array.isArray(seed.inlineCas), 'inlineCas should be populated');
+  const inlinedHashes = new Set(seed.inlineCas.map(n => n.hash));
+  assert.equal(inlinedHashes.has(rootHash), true, 'derived VFS root should be inlined');
+  assert.equal(inlinedHashes.has(leafHash), true, 'derived VFS leaf should be inlined');
+  assert.equal(inlinedHashes.has(modHash), false, 'parent-held module should not be inlined');
 });

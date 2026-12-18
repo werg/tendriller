@@ -349,6 +349,39 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   }
   if (casHashes.size > FORK_MAX_CAS_NODES) throw refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
   const publicCasRoots = [...casHashes].sort();
+  // Derived public CAS trees (e.g. a VFS Prolly tree folded locally before the parent host
+  // receives a checkpoint) exist in this device's CAS even when the parent host does not hold
+  // them yet. Probe the parent host and inline any local-only nodes into the sealed seed so
+  // forks never fail with PAGE_FORK_DATA_MISSING on uncheckpointed logs.
+  const inlineCas = [];
+  if (parentUrl && publicCasRoots.length > 0 && app.cas && typeof app.session?.host?.holdsContent === 'function') {
+    const queue = [...publicCasRoots];
+    const visited = new Set(queue);
+    const parentHeld = new Set();
+    let inlineBytes = 0;
+    while (queue.length > 0) {
+      const batch = queue.splice(0, 256);
+      try {
+        const probe = await app.session.host.holdsContent(app.logId, batch);
+        for (const h of probe?.held ?? []) if (typeof h === 'string') parentHeld.add(h);
+      } catch { break; }
+      for (const hash of batch) {
+        if (parentHeld.has(hash)) continue;
+        const transfer = await app.cas.getTransferBody(hash, 'deflate-raw').catch(() => null);
+        if (!transfer?.body) continue;
+        inlineBytes += transfer.body.byteLength;
+        if (total + inlineBytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
+        inlineCas.push({ hash, bytes: transfer.body });
+        const node = await app.cas.get(hash, 'public').catch(() => null);
+        for (const link of node?.links ?? []) {
+          if (HEX64.test(link) && !visited.has(link) && visited.size < FORK_MAX_CAS_NODES) {
+            visited.add(link);
+            queue.push(link);
+          }
+        }
+      }
+    }
+  }
   // Where the parent's family facts stood when it was copied: a copy that follows takes what comes after
   return {
     v: 1,
@@ -361,7 +394,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     ...(releases.length > 0 ? { releases } : {}),
     // A private page's tabs know its topics only from its sealed app: the copy's come from its log
     ...(app.genesis.domains.some(d => domainLabel(d) === 'public') ? {} : { layout: await privateLayout(app, { publicCopy }) }),
-    ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings } : {}),
+    ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings, ...(inlineCas.length > 0 ? { inlineCas } : {}) } : {}),
     // A public copy opens to readers (the host serves it to anyone once its log says so); one with
     // anonymous participation also takes anyone's writes, as guests (`writer` on each public domain
     // for `@anyone`, which also lets them decide derivations there)
@@ -441,6 +474,9 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   if (!kept) return { seeded: [] };
   const pending = decodeLogWire(new TextDecoder().decode(kept));
   const casSourceUrl = pending.parentUrl ?? parentUrl;
+  if (Array.isArray(pending.inlineCas) && pending.inlineCas.length > 0) {
+    await app.cas.putManyVerified(pending.inlineCas.map(n => ({ hash: n.hash, bytes: n.bytes, partition: 'public' })));
+  }
   if (Array.isArray(pending.publicCasRoots) && pending.publicCasRoots.length > 0 && casSourceUrl) {
     const { pulledRoots } = await pullPublicCasFromParent(app, {
       parentUrl: casSourceUrl,
