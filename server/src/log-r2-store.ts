@@ -26,11 +26,11 @@ const LEAF_PAYLOAD = 48 * 1024;
 export const STAGE_WRITE_PARALLEL = 6;
 export const PAGE_READ_PARALLEL = 6;
 export const CAS_IO_PARALLEL = 16;
-export const CAS_PACK_THRESHOLD = 48;
+export const CAS_PACK_THRESHOLD = 24;
 const READER_GRACE_MS = 10 * 60_000;
 const INDEX_PACK_BYTES = 384 * 1024;
 const CAS_LEAF_PAYLOAD = 128 * 1024;
-const CAS_INDEX_PACK_BYTES = 1024 * 1024;
+const CAS_INDEX_PACK_BYTES = 512 * 1024;
 
 type Part = [pack: string, offset: number];
 type Boundary = [first: string, pack: string, offset: number, additions?: Part];
@@ -516,6 +516,22 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     return packedPromise;
   };
 
+  let casIoActive = 0;
+  const casIoQueue: (() => void)[] = [];
+  const limitCasIo = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (casIoActive >= CAS_IO_PARALLEL) {
+      await new Promise<void>((resolve) => casIoQueue.push(resolve));
+    }
+    casIoActive += 1;
+    try {
+      return await fn();
+    } finally {
+      casIoActive -= 1;
+      const next = casIoQueue.shift();
+      if (next) next();
+    }
+  };
+
   async function casGet(k: string): Promise<Uint8Array | null> {
     if (casDirty.has(k)) return casDirty.get(k)?.slice() ?? null;
     const hit = casValues.peek(casBase + k, files);
@@ -530,9 +546,12 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
         return fromPack;
       }
     }
-    const t0 = performance.now();
-    const obj = await files.get(casBase + k);
-    if (stats) { stats.cgetN += 1; stats.cgetMs += performance.now() - t0; }
+    const obj = await limitCasIo(async () => {
+      const t0 = performance.now();
+      const got = await files.get(casBase + k);
+      if (stats) { stats.cgetN += 1; stats.cgetMs += performance.now() - t0; }
+      return got;
+    });
     if (obj) {
       const value = new Uint8Array(await obj.arrayBuffer());
       if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + k, value, files);

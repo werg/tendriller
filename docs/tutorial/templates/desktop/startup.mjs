@@ -55,8 +55,10 @@ export async function desktopSnapshot(view, osTopic, inspect, draftCache = null,
   // Read each visible binding once from the same immutable view as the WM.
   // PIDs are unique within a tree only.
   const topics = new Set((wm.list ?? []).map(win => win.procTopic).filter(Boolean));
-  for (const topic of view.topics ?? []) {
-    if (/^proc-tree\/(?:tpl-python-kernel-|tpl-python-repl-|nb-)/u.test(topic)) topics.add(topic);
+  if ((wm.list ?? []).some(win => win.appName === 'notebook')) {
+    for (const topic of view.topics ?? []) {
+      if (/^proc-tree\/nb-/u.test(topic)) topics.add(topic);
+    }
   }
   const trees = Object.fromEntries(await Promise.all([...topics].map(async topic =>
     [topic, (await view.query(topic, { query: 'list', arguments: {} }))?.procs ?? {}])));

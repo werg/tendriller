@@ -486,25 +486,31 @@ test('desktop keeps job names and only picks the template for the active Python 
         assert.equal(input.includeDescriptors, true);
         return [{ name: 'python3', descriptor: 'new' }];
       }
-      if (!trees.includes(topic)) return {};
-      const pid = topic.slice('proc-tree/'.length);
-      return { procs: { [pid]: { pid, descriptorRef: pid.split('-').at(-1), status: 'waiting',
-        waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } } };
+      return {};
     },
   };
   const snapshot = await createDesktopSnapshotReader().read(view);
   assert.deepEqual(snapshot.jobs, ['python3']);
-  assert.equal(findWarmPythonReplTemplate(snapshot)?.topic, trees[1]);
-  const proc = snapshot.trees[trees[1]]['tpl-python-repl-new'];
+  assert.deepEqual(Object.keys(snapshot.trees), [], 'dormant warm templates must not be eagerly materialized on boot');
+  const withTrees = {
+    ...snapshot,
+    trees: Object.fromEntries(trees.map(topic => {
+      const pid = topic.slice('proc-tree/'.length);
+      return [topic, { [pid]: { pid, descriptorRef: pid.split('-').at(-1), status: 'waiting',
+        waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } }];
+    })),
+  };
+  assert.equal(findWarmPythonReplTemplate(withTrees)?.topic, trees[1]);
+  const proc = withTrees.trees[trees[1]]['tpl-python-repl-new'];
   proc.cwd = '/mnt';
-  assert.equal(findWarmPythonReplTemplate(snapshot), null);
+  assert.equal(findWarmPythonReplTemplate(withTrees), null);
   proc.cwd = '/mnt/shared';
   proc.tty = { raw: true };
-  assert.equal(findWarmPythonReplTemplate(snapshot), null);
+  assert.equal(findWarmPythonReplTemplate(withTrees), null);
   proc.tty.raw = false;
-  assert.equal(findWarmPythonReplTemplate(snapshot)?.topic, trees[1]);
+  assert.equal(findWarmPythonReplTemplate(withTrees)?.topic, trees[1]);
   delete proc.descriptorRef;
-  assert.equal(findWarmPythonReplTemplate(snapshot), null);
+  assert.equal(findWarmPythonReplTemplate(withTrees), null);
 });
 
 test('warm Python launch pins the observed checkpoint, resizes the child and never retries an uncertain fork', async () => {
@@ -545,17 +551,83 @@ test('overlapping inspector and normal reads keep independent settings', async (
   assert.equal(normal.dbRoot, null);
 });
 
+test('cold boot never eagerly materializes dormant warm templates or closed notebook kernels', async () => {
+  const queried = [];
+  const view = {
+    stateRoot: 'root-cold',
+    authorityRoot: 'a',
+    bindingsRoot: 'b',
+    topics: [
+      'wm', 'os/desktop', 'os/journals', 'vfs',
+      'proc-tree/tpl-python-kernel-ead86435cb12',
+      'proc-tree/tpl-python-repl-ead86435cb12',
+      'proc-tree/nb-closed-1',
+    ],
+    topicLastOpId: () => 'op',
+    async query(topic) {
+      queried.push(topic);
+      if (topic === 'wm') return { list: [], windows: {}, apps: {} };
+      return {};
+    },
+  };
+  const snap = await createDesktopSnapshotReader().read(view);
+  assert.deepEqual(Object.keys(snap.trees), []);
+  assert.equal(queried.some(t => t.startsWith('proc-tree/')), false, 'must not query dormant templates or closed notebook kernels on boot');
+});
+
+test('warm Python launch queries tpl-python-repl on demand when not preloaded in snapshot.trees', async () => {
+  const hash = 'a'.repeat(64);
+  const descriptorRef = 'cas:sha256-' + hash;
+  const tplPid = 'tpl-python-repl-' + hash.slice(0, 12);
+  const tplTopic = 'proc-tree/' + tplPid;
+  const checkpointRoot = 'cas:sha256-' + 'c'.repeat(64);
+  const queried = [];
+  const ops = [];
+  const res = await launchSharedTerminalJob({
+    session: {
+      async query(topic, input) {
+        queried.push([topic, input]);
+        if (topic === tplTopic) {
+          return { pid: tplPid, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
+            step: 1, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'anyone' } };
+        }
+        return null;
+      },
+      async submit(op) { ops.push(op); return { materialized: async () => ({ outcome: 'accepted' }) }; },
+    },
+    snapshot: { jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: {} },
+    pid: 'child-1', win: { id: 'win-1' }, processTreeTopic: id => 'proc-tree/' + id,
+    argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 80, rows: 24 }, member: false,
+    getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
+    pythonTemplateForkUpdates,
+    terminalJobUpdates: () => [{ command: 'exec' }],
+  });
+  assert.equal(res.forkedFromTemplate, true);
+  assert.equal(queried.length, 1);
+  assert.equal(queried[0][0], tplTopic);
+  assert.equal(ops[0].updates[0].command, 'fork');
+});
+
 test('large rooms keep worker batches within the read-view limit', async () => {
   const topics = Array.from({ length: 130 }, (_, i) => 'proc-tree/nb-' + i);
+  const windows = topics.map((procTopic, i) => ({ id: 'w-' + i, procTopic, appName: 'notebook' }));
   const sizes = [];
-  const snapshot = await createDesktopSnapshotReader().read({
-    stateRoot: 'r', authorityRoot: 'a', bindingsRoot: 'b', topics: ['wm', 'os/desktop', 'os/journals', ...topics],
-    topicLastOpId: () => 'op',
+  const reader = createDesktopSnapshotReader();
+  const makeView = stateRoot => ({
+    stateRoot, authorityRoot: 'a', bindingsRoot: 'b', topics: ['wm', 'os/desktop', 'os/journals', ...topics],
+    topicLastOpId: () => stateRoot,
     async queryMany(requests) {
       sizes.push(requests.length);
-      return requests.map(() => ({ ok: true, value: {} }));
+      return requests.map(r => ({ ok: true, value: r.topic === 'wm' ? { list: windows, windows: {}, apps: {} } : {} }));
+    },
+    async query(topic) {
+      return topic === 'wm' ? { list: windows, windows: {}, apps: {} } : {};
     },
   });
+  // First read populates wm; second read batches all 130 open proc-trees with wm within the 128-query cap.
+  await reader.read(makeView('r1'));
+  sizes.length = 0;
+  const snapshot = await reader.read(makeView('r2'));
   assert.deepEqual(sizes, [128, 6]);
   assert.equal(Object.keys(snapshot.trees).length, 130);
 });

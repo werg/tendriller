@@ -2559,12 +2559,17 @@ const boot = async () => {
         const openedManifest = appManifestOf(args.appName);
         if (openedManifest?.warmTemplate === 'python-kernel' && !savesData()) {
           const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
-          if (kernelDesc) prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
-          const prefix = openedManifest.warmTemplateTopicPrefix;
-          for (const [treeTopic, tree] of Object.entries(snapshot.trees ?? {})) {
-            if (!prefix || !treeTopic.startsWith(prefix)) continue;
-            const tpl = Object.values(tree ?? {})[0];
-            if (tpl) prefetchProcess?.(tpl, { priority: 'high' });
+          if (kernelDesc) {
+            prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
+            if (kernelDesc.startsWith('cas:sha256-')) {
+              const tplPid = `tpl-python-kernel-${kernelDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
+              const tplTopic = processTreeTopic(tplPid);
+              const cachedTpl = snapshot.trees?.[tplTopic]?.[tplPid];
+              if (cachedTpl) prefetchProcess?.(cachedTpl, { priority: 'high' });
+              else void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
+                .then(tpl => { if (tpl) prefetchProcess?.(tpl, { priority: 'high' }); })
+                .catch(() => {});
+            }
           }
           if (canWrite() && kernelDesc) {
             void notebookKernel?.warmTemplate?.('shared').catch(warnOn('Notebook warm-up'));

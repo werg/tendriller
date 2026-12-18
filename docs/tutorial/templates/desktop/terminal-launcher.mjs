@@ -102,9 +102,32 @@ export async function launchSharedTerminalJob({
   signal?.throwIfAborted();
   const job = { topic: osTopic, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
   const isBarePython = argv.length === 1 && (argv[0] === 'python' || argv[0] === 'python3') && cwd === '/mnt/shared';
-  const warmTpl = isBarePython && typeof pythonTemplateForkUpdates === 'function'
+  let warmTpl = isBarePython && typeof pythonTemplateForkUpdates === 'function'
     ? findWarmPythonReplTemplate(snapshot, { member, program: argv[0] })
     : null;
+  let parent = warmTpl && snapshot.trees?.[warmTpl.topic]?.[warmTpl.pid];
+  // Warm templates are no longer eagerly materialized on cold Desktop boot; look up the
+  // active Python REPL template topic on demand when a user actually launches `python`.
+  if (isBarePython && !parent && typeof pythonTemplateForkUpdates === 'function' && typeof session?.query === 'function') {
+    const program = argv[0];
+    const pyJob = snapshot?.jobs?.find(j => j?.name === program || j === program);
+    const descriptorRef = snapshot?.jobDescriptors?.[program] ?? pyJob?.descriptor ?? snapshot?.os?.packages?.[program]?.job ?? null;
+    if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
+      const tplPid = `tpl-python-repl-${descriptorRef.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
+      const tplTopic = processTreeTopic(tplPid);
+      try {
+        const proc = await session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } });
+        signal?.throwIfAborted();
+        if (proc && typeof proc === 'object') {
+          const probeSnapshot = { ...snapshot, trees: { ...(snapshot?.trees ?? {}), [tplTopic]: { [tplPid]: proc } } };
+          warmTpl = findWarmPythonReplTemplate(probeSnapshot, { member, program });
+          if (warmTpl) parent = proc;
+        }
+      } catch {
+        // Template not yet provisioned or unreachable; fall back cleanly to normal launch.
+      }
+    }
+  }
 
   const submitJob = async submission => {
     let phase = 'submit';
@@ -119,7 +142,6 @@ export async function launchSharedTerminalJob({
       throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, { code: error?.code });
     }
   };
-  const parent = warmTpl && snapshot.trees[warmTpl.topic]?.[warmTpl.pid];
   if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot)) {
     const forkUpdates = pythonTemplateForkUpdates({
       procTopic: warmTpl.topic,
