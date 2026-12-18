@@ -2750,12 +2750,29 @@ const boot = async () => {
       },
       async read(mode, pid) {
         if (mode === 'private') return { proc: localTrees.get(localTopicFor(pid))?.[pid] ?? null };
+        const readOne = async topic => {
+          try { return slimProcessRecord(await readDesktopProcess(session, pid, topic, { history: 'refs' })); }
+          catch (error) {
+            if (error.message === 'SESSION_TOPIC_NOT_QUERYABLE:' + topic || error.message === 'UNKNOWN_TOPIC:' + topic) return null;
+            throw error;
+          }
+        };
         const topic = kernelTopic(mode, pid);
-        try { return { proc: slimProcessRecord(await readDesktopProcess(session, pid, topic, { history: 'refs' })) }; }
-        catch (error) {
-          if (error.message === 'SESSION_TOPIC_NOT_QUERYABLE:' + topic || error.message === 'UNKNOWN_TOPIC:' + topic) return { proc:null };
-          throw error;
+        const found = await readOne(topic);
+        if (found) return { proc: found };
+        // A shared notebook kernel forked from the warm CPython template lives in the
+        // template's `proc-tree/tpl-python-kernel-*` topic rather than `proc-tree/<childPid>`.
+        const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+        const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
+        const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
+        if (tplTopic && tplTopic !== topic) {
+          const fromTpl = await readOne(tplTopic);
+          if (fromTpl) {
+            kernelTopics.set(pid, tplTopic);
+            return { proc: fromTpl };
+          }
         }
+        return { proc: null };
       },
     });
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).

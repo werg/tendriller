@@ -57,7 +57,7 @@ export async function desktopSnapshot(view, osTopic, inspect, draftCache = null,
   const topics = new Set((wm.list ?? []).map(win => win.procTopic).filter(Boolean));
   if ((wm.list ?? []).some(win => win.appName === 'notebook')) {
     for (const topic of view.topics ?? []) {
-      if (/^proc-tree\/nb-/u.test(topic)) topics.add(topic);
+      if (/^proc-tree\/(?:nb-|tpl-python-kernel-)/u.test(topic)) topics.add(topic);
     }
   }
   const trees = Object.fromEntries(await Promise.all([...topics].map(async topic =>
