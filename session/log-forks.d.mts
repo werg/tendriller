@@ -64,3 +64,13 @@ export declare function forkExtensions(app: LogApplicationSession, options?: { r
   /** Set on a copy that follows its parent (`forkHandoff.mode` 'open'), given the device's store. */
   readonly follower: ParentFollower | null;
 };
+export declare function receiveForkSeed(options: {
+  readonly configuration: {
+    readonly applicationId: string;
+    readonly forkHandoff?: { readonly requestId: string; readonly sourceOrigin: string; readonly parentLogId: string; readonly mode: 'closed' | 'open'; readonly label: string; readonly starter: 'clean' | 'state' | 'follow' };
+    readonly forkReceiverPresent?: boolean;
+  };
+  readonly identity: LogIdentity;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+}): Promise<ForkSeed>;

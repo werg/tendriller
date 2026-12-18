@@ -1,5 +1,4 @@
 import type { BrowserPageSession } from './browser.d.mts';
-import type { ForkSeed } from './log-forks.mjs';
 
 export interface BrowserForkRequest {
   readonly requestId: string;
@@ -31,9 +30,3 @@ export declare function createBrowserPageForkProvider(options: {
   readonly notice: { readonly status: 'not-requested' };
 }>;
 export declare function openForkHandoffReceiver(configuration?: BrowserForkConfiguration): null | { complete(info: { readonly logId: string }): void; close(): void };
-export declare function receiveForkSeed(options: {
-  readonly configuration: BrowserForkConfiguration;
-  readonly identity: { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array };
-  readonly signal?: AbortSignal;
-  readonly timeoutMs?: number;
-}): Promise<ForkSeed>;

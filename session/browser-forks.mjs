@@ -3,9 +3,7 @@
 // Worker sends its device keys, the source's Worker seals what it can copy to them, and the
 // target's Worker opens it and creates the copy's log with it. The tabs relay only public keys
 // and the sealed copy.
-import { bytesToHex } from '@chronolog/peer-session';
 import { assertValid } from '../contract/index.mjs';
-import { openForkSeed } from './log-forks.mjs';
 
 const PROTOCOL = 'tendriller/page-fork/v2';
 const HEX = /^[0-9a-f]{64}$/u;
@@ -42,44 +40,6 @@ export function openForkHandoffReceiver(configuration) {
     complete({ logId }) { source.postMessage({ ...identity, type: 'ready', logId, parentLogId: handoff.parentLogId, page_url: configuration.page_url }, handoff.sourceOrigin); },
     close() { window.removeEventListener('message', receive); channel.close(); },
   };
-}
-
-/**
- * The target page's Worker: send this device's keys to the source page and open the copy it
- * seals to them (`openLogPage`'s `forkSeed`). `identity` is this device's log identity.
- */
-export async function receiveForkSeed({ configuration, identity, signal, timeoutMs = 110_000 }) {
-  const handoff = handoffOf(configuration);
-  if (!handoff) throw failure('PAGE_FORK_HANDOFF_INVALID');
-  if (configuration.forkReceiverPresent !== true) throw failure('PAGE_FORK_SOURCE_REQUIRED', 'Return to the source page’s Forks panel and retry this copy. Keep that page open until the copy is ready.');
-  const channel = new BroadcastChannel(channelName(configuration.applicationId, handoff.requestId));
-  const keys = { protocol: PROTOCOL, type: 'keys', requestId: handoff.requestId, applicationId: configuration.applicationId,
-    publicKey: identity.publicKeyHex, wrapKey: bytesToHex(identity.wrapPublicKey), parentLogId: handoff.parentLogId };
-  try {
-    return await new Promise((resolve, reject) => {
-      let opening = false, settled = false;
-      const finish = (error, seed) => {
-        if (settled) return; settled = true; clearTimeout(deadline); signal?.removeEventListener('abort', aborted);
-        if (error) reject(error); else resolve(seed);
-      };
-      const aborted = () => finish(signal.reason ?? failure('PAGE_FORK_CANCELLED'));
-      const deadline = setTimeout(() => finish(failure('PAGE_FORK_SOURCE_REQUIRED', 'The source page did not send the copy. Return there and retry this same copy.')), timeoutMs);
-      channel.onmessage = async ({ data }) => {
-        if (opening || data?.protocol !== PROTOCOL || data.type !== 'package' || data.requestId !== handoff.requestId || data.applicationId !== configuration.applicationId) return;
-        opening = true;
-        try {
-          const seed = await openForkSeed(data.sealed, identity, `${handoff.requestId}/${identity.publicKeyHex}`);
-          const expectedStarter = handoff.starter === 'follow' ? 'state' : handoff.starter;
-          if (seed.parentLogId !== handoff.parentLogId || seed.starter !== expectedStarter) throw failure('PAGE_FORK_IDENTITY_MISMATCH', 'The copy does not match this page’s request.');
-          finish(null, seed);
-        } catch (error) { finish(error); }
-      };
-      signal?.addEventListener('abort', aborted, { once: true });
-      // One send suffices: this tab's receiver (openForkHandoffReceiver) listens on the channel
-      // before its Worker starts, and the source tab listens before it navigates the pop-up here.
-      if (signal?.aborted) aborted(); else channel.postMessage(keys);
-    });
-  } finally { channel.close(); }
 }
 
 /** The source page's fork provider: the host allocates the new page, and the pop-up receives the sealed copy. */
