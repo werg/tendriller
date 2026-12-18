@@ -20,7 +20,7 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { describeOsProgram, isProcessTreeTopic, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
-import { templatePidFor } from '@chronolog/wasm-os/proc-templates';
+import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import { joinWindowGroup, joinProcessGroup, processGroupRoot } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
@@ -787,13 +787,13 @@ const boot = async () => {
         return;
       }
       for (const [, { program, desc }] of pending) {
-        const tplPid = templatePidFor(program, desc);
-        if (!tplPid) continue;
-        const tplTopic = processTreeTopic(tplPid);
-        const cached = snapshot.trees?.[tplTopic]?.[tplPid];
-        if (cached) { prefetchProcess(cached, { priority: 'idle' }); continue; }
-        void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
-          .then(tpl => { if (tpl) prefetchProcess(tpl, { priority: 'idle' }); })
+        void findWarmProcessTemplate({
+          program,
+          descriptorRef: desc,
+          trees: snapshot.trees,
+          session,
+        })
+          .then(found => { if (found?.proc) prefetchProcess(found.proc, { priority: 'idle' }); })
           .catch(() => {});
       }
     };
