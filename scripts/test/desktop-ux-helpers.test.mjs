@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { iconKey, paintIcon } from '../../docs/tutorial/templates/desktop/desktop-icons.mjs';
-import { captureForkSeed, pullPublicCasFromParent } from '../../session/log-forks.mjs';
+import { captureForkSeed, publicAccessAssertions, pullPublicCasFromParent } from '../../session/log-forks.mjs';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import {
   clearSavedPrivateWindows,
@@ -382,4 +382,52 @@ test('provisional-proc cooked line-mode REPL rebases mid-typing echoOnly draft w
   } finally {
     ctrl.destroy();
   }
+});
+
+test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and skips ad-hoc proc-tree/* when cleanWindows=true', async () => {
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const modHash = await cas.put(new TextEncoder().encode('export default { reduce: s => ({ ok: true, state: s }) }'), [], 'public');
+  const ckptHash = await cas.put(new TextEncoder().encode('warm-python-ckpt'), [], 'public');
+  const bindings = new Map([
+    ['wm', { domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} }],
+    ['proc-tree', { domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} }],
+  ]);
+  const engineTopics = ['wm', 'proc-tree/tpl-python-repl-1234567890ab', 'proc-tree/user-shell-99'];
+  const states = {
+    wm: { windows: { w1: { id: 'w1' } }, nextOrder: 2 },
+    'proc-tree/tpl-python-repl-1234567890ab': {
+      procs: { 'tpl-python-repl-1234567890ab': { pid: 'tpl-python-repl-1234567890ab', step: 1, checkpointRoot: `cas:sha256-${ckptHash}`, stdout: '>>> ' } },
+    },
+    'proc-tree/user-shell-99': { procs: { 'user-shell-99': { pid: 'user-shell-99', step: 3 } } },
+  };
+  const fakeApp = {
+    logId: '2'.repeat(64),
+    familyRootLogId: '2'.repeat(64),
+    cas,
+    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['wm', 'proc-tree'] }] },
+    groupOfTopic: () => null,
+    holdsGroup: () => true,
+    topic: t => states[t],
+    session: {
+      authority: { latest: () => ({ registers: { bindings } }) },
+      finality: () => ({ finalThroughMs: null }),
+      getEngine: d => (d === 'os' ? { topics: engineTopics } : null),
+      host: { holdsContent: async (_id, hashes) => ({ held: hashes }) },
+    },
+  };
+  const seed = await captureForkSeed(fakeApp, { starter: 'state', parentUrl: 'https://example.test/', cleanWindows: true, publicWrite: true });
+  assert.ok(seed.seeds['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must be captured');
+  assert.ok(seed.publicBindings['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must inherit prefix binding');
+  assert.equal(seed.seeds['proc-tree/user-shell-99'], undefined, 'ad-hoc user proc-tree topic must be skipped under cleanWindows');
+  assert.ok(seed.publicCasRoots.includes(ckptHash), 'warm template checkpointRoot must be included in publicCasRoots');
+
+  const assertions = publicAccessAssertions({
+    openRead: true,
+    anyoneWrites: true,
+    domains: fakeApp.genesis.domains,
+  });
+  assert.deepEqual(
+    assertions.map(a => `${a.relation}:${a.role ?? a.name}:${a.target ?? ''}`),
+    ['grant:reader:page', 'role:decider:', 'grant:decider:page', 'grant:writer:domain:os'],
+  );
 });

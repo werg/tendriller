@@ -16,7 +16,7 @@
 // keep their writes on their own log, so a private page's copies neither follow nor merge.
 import { bytesToHex, decodeSignedFact, domainLabel, encodeSignedFact, hexToBytes } from '@chronolog/peer-session';
 import { groupPolicyOf } from './log-groups.mjs';
-import { setGuestDeciders } from './log-grants.mjs';
+import { ANYONE, DECIDER_ROLE, PAGE, grantsTo, registersOf, submitAssertions } from './log-grants.mjs';
 import { connectLogService, decodeLogWire, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openPublicLog } from './log-public-reader.mjs';
 import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.mjs';
@@ -139,14 +139,18 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
   let host = null;
   try {
     while (want.length > 0) {
-      const batch = want.splice(0, 256);
-      // Skip any CAS root/node already held whole by the child log's host (e.g. shared OS images
-      // and kit content in shared-content.ts) — zero downloads, zero child walks, zero re-uploads.
+      const waveBatches = [];
+      while (want.length > 0 && waveBatches.length < 4) waveBatches.push(want.splice(0, 256));
+      const batch = waveBatches.flat();
+      // Skip any CAS root/node already held whole by the child log's host (shared OS images,
+      // kit content, or same-host public parent lineage CAS) — zero downloads, zero re-uploads.
       if (canProbeHeld && batch.length > 0) {
         try {
-          const probe = await targetHost.holdsContent(app.logId, batch);
-          for (const h of probe?.held ?? []) {
-            if (typeof h === 'string') heldByTarget.add(h);
+          const probes = await Promise.all(waveBatches.map(part => targetHost.holdsContent(app.logId, part)));
+          for (const probe of probes) {
+            for (const h of probe?.held ?? []) {
+              if (typeof h === 'string') heldByTarget.add(h);
+            }
           }
         } catch (error) {
           console.warn('Target content probe failed. Fetching unconfirmed roots from the parent.', error);
@@ -281,6 +285,46 @@ export function layoutDomains(layout, { group, newGroup, privateLog = true }) {
  * A copy anyone reads (`publicCopy`, implied by `publicWrite`) publishes the app as public
  * content, and never takes a declared key group's topics or releases, even from a member.
  */
+function bindingForTopic(bindings, topic) {
+  if (bindings.has(topic)) return bindings.get(topic);
+  for (let i = topic.lastIndexOf('/'); i > 0; i = topic.lastIndexOf('/', i - 1)) {
+    const prefix = topic.slice(0, i);
+    if (bindings.has(prefix)) return bindings.get(prefix);
+  }
+  return undefined;
+}
+
+/**
+ * Authority assertions granting public read and/or open anonymous writes + derivation deciding
+ * on every public domain. Shared by `createLog({ initialAuthority })` and `seedForkLog` so
+ * public/transitory rooms initialize their full access policy in 0 extra authority round trips.
+ */
+export function publicAccessAssertions({ openRead = false, anyoneWrites = false, domains = [], existingRoles = null, existingGrants = null } = {}) {
+  const assertions = [];
+  const hasGrant = (subject, role, target) => existingGrants
+    ? existingGrants.some(g => g.subject === subject && g.role === role && g.target === target)
+    : false;
+  if (openRead && !hasGrant(ANYONE, 'reader', PAGE)) {
+    assertions.push({ relation: 'grant', subject: ANYONE, role: 'reader', target: PAGE });
+  }
+  if (anyoneWrites) {
+    if (!existingRoles || !existingRoles.some(r => r.name === DECIDER_ROLE)) {
+      assertions.push({ relation: 'role', name: DECIDER_ROLE, label: 'Decides derivations', caps: ['decide'] });
+    }
+    if (!hasGrant(ANYONE, DECIDER_ROLE, PAGE)) {
+      assertions.push({ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE });
+    }
+    for (const d of domains) {
+      if (domainLabel(d) !== 'public') continue;
+      const target = `domain:${d.domain}`;
+      if (!hasGrant(ANYONE, 'writer', target)) {
+        assertions.push({ relation: 'grant', subject: ANYONE, role: 'writer', target });
+      }
+    }
+  }
+  return assertions;
+}
+
 export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite, cleanWindows = false, desktopMeta = null } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
@@ -291,10 +335,22 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   }
   skipped.push(...unreadable, ...withheld);
   if (starter === 'state') {
+    await app.session?.flushDeferredFolds?.();
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
     const publicDomains = new Set(app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain));
     const ownGroup = domainLabel(app.genesis.domains.find(d => d.isDefaultDomain)) ?? null;
-    for (const topic of [...bindings.keys()].sort()) {
+    // Include both explicitly bound topics and active prefix-bound subtopics (e.g. `proc-tree/tpl-*`
+    // warm runtime templates living under the `proc-tree` prefix binding).
+    const allTopics = new Set(bindings.keys());
+    for (const d of app.genesis.domains) {
+      try {
+        const engine = app.session.getEngine(d.domain);
+        for (const t of engine?.topics ?? []) {
+          if (!allTopics.has(t) && bindingForTopic(bindings, t) !== undefined) allTopics.add(t);
+        }
+      } catch { /* unreadable or uninitialized domain */ }
+    }
+    for (const topic of [...allTopics].sort()) {
       // The app's releases come along as `releases`, sealed again for the copy
       if (isReleasesTopic(topic)) continue;
       // For a clean-room transitory fork, skip ad-hoc user proc-tree topics while preserving warm templates (`proc-tree/tpl-*`).
@@ -303,7 +359,8 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
       // A key group's topics stay encrypted: a public copy never takes them, even from a member
       if (publicCopy && group !== null && group !== ownGroup) { skipped.push(topic); continue; }
-      const b = bindings.get(topic);
+      const b = bindingForTopic(bindings, topic);
+      if (!b) continue;
       const canCarryCas = Boolean(parentUrl) && publicDomains.has(b.domain) && group === null;
       if (canCarryCas) {
         // Provisioner-bound topics still need their live reducer when they have no seeded data.
@@ -360,11 +417,17 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     const visited = new Set(queue);
     let inlineBytes = 0;
     for (let cursor = 0; cursor < queue.length;) {
-      const batch = queue.slice(cursor, cursor + 256);
-      cursor += batch.length;
-      const probe = await app.session.host.holdsContent(app.logId, batch);
-      const held = new Set(probe.held);
-      const local = batch.filter(hash => !held.has(hash));
+      const wave = [];
+      while (cursor < queue.length && wave.length < 4) {
+        wave.push(queue.slice(cursor, cursor + 256));
+        cursor += wave[wave.length - 1].length;
+      }
+      const probes = await Promise.all(wave.map(batch => app.session.host.holdsContent(app.logId, batch)));
+      const local = [];
+      for (let w = 0; w < wave.length; w++) {
+        const held = new Set(probes[w].held);
+        for (const hash of wave[w]) if (!held.has(hash)) local.push(hash);
+      }
       for (let i = 0; i < local.length; i += 8) {
         const part = local.slice(i, i + 8);
         const transfers = await app.cas.getTransferBodies(part, 'deflate-raw', { links: true });
@@ -505,8 +568,8 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   const topics = [...new Set([...Object.keys(pending.seeds), ...Object.keys(pending.publicBindings ?? {}), ...Object.keys(layoutBindings)])].sort();
   // Fast path: public-domain topics with small JSON seeds (or no seed) can be bound directly
   // with `initialState` in one batched `bindTopics` authority fact instead of 3 round trips each!
-  const INLINE_STATE_MAX_BYTES = 48 * 1024;
-  const BATCH_MAX_BYTES = 240 * 1024;
+  const INLINE_STATE_MAX_BYTES = 192 * 1024;
+  const BATCH_MAX_BYTES = 384 * 1024;
   const canBatch = typeof app.session.bindTopics === 'function';
   const directBatches = [];
   let currentBatch = [];
@@ -596,15 +659,17 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
   if (pending.publicAccess && !pending.publicAccessApplied && app.can?.('admin')) {
-    if (pending.publicAccess.openRead && app.openRole === null) await app.setOpenRole('reader');
-    if (pending.publicAccess.anyoneWrites) {
-      // Anyone writes as a guest, and decides derivations (a public demo's visitors run its programs)
-      await setGuestDeciders(app, 'anyone');
-      const held = new Set(app.grants().filter(g => g.subject === '@anyone' && g.role === 'writer').map(g => g.target));
-      for (const d of app.genesis.domains) {
-        if (domainLabel(d) === 'public' && !held.has(`domain:${d.domain}`)) await app.grant({ subject: '@anyone', role: 'writer', target: `domain:${d.domain}` });
-      }
-    }
+    const regs = registersOf(app);
+    const needed = publicAccessAssertions({
+      openRead: pending.publicAccess.openRead === true && app.openRole === null,
+      anyoneWrites: pending.publicAccess.anyoneWrites === true,
+      domains: app.genesis.domains,
+      existingRoles: app.roles(),
+      existingGrants: app.grants(),
+    });
+    // Also honor openRole already granted at genesis so resumed seeds never emit duplicate facts.
+    const filtered = needed.filter(a => !(a.relation === 'grant' && a.subject === ANYONE && a.role === 'reader' && a.target === PAGE && grantsTo(regs, ANYONE, PAGE).includes('reader')));
+    if (filtered.length > 0) await submitAssertions(app, filtered);
     pending.publicAccessApplied = true;
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }

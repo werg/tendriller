@@ -72,7 +72,7 @@ export interface Link {
   created_by_agent?: number;
 }
 
-type ForkFile = VersionFile & { risk: number };
+type ForkFile = VersionFile & { risk: number; blobRef?: string };
 
 const releaseBlobRefCache = new Map<string, string>();
 function cacheReleaseBlobRef(hash: string, ref: string): void {
@@ -105,6 +105,11 @@ async function copyForkAssets(t: Tendril, sourceId: string, files: readonly Fork
   async function copy(file: ForkFile) {
     if (!lacking || lacking.has(file.hash)) {
       await copyContent(t, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, options);
+    }
+    if (typeof file.blobRef === "string" && /^cas:sha256-[0-9a-f]{64}$/u.test(file.blobRef)) {
+      cacheReleaseBlobRef(file.hash, file.blobRef);
+      refs.set(file.hash, file.blobRef);
+      return;
     }
     const cachedRef = releaseBlobRefCache.get(file.hash);
     if (cachedRef) {
@@ -903,6 +908,9 @@ export class Tendril extends DurableObject<Env> {
       if (themeColorVal !== null) this.db.set("theme_color", themeColorVal);
       this.db.set("owner_account", account);
       this.db.set("claimed_at", now);
+      if (copyFrom && typeof copyFrom.sourceId === "string" && /^[a-z2-7]{12}$/u.test(copyFrom.sourceId)) {
+        this.db.set("parent_id", copyFrom.sourceId);
+      }
       if (body.publicRead === true) this.db.set("open_readers", true);
       if (label) this.db.set("owner_label", label.login.slice(0, 80));
       this.db.set("lifetime", expiresAt !== null ? "ephemeral" : "ad_hoc");
@@ -1129,11 +1137,44 @@ export class Tendril extends DurableObject<Env> {
     }
     const v = servedVersion(this, delivery.branch);
     if (v <= 0) throw new HttpError(409, "not_published", "Publish a version before copying this page.");
-    const files = this.db.all<{ path: string; hash: string; type: string; size: number; risk: number }>(`SELECT f.path, f.hash, f.type, f.size, COALESCE(s.risk_score, 0) AS risk FROM version_files f
+    const rawFiles = this.db.all<{ path: string; hash: string; type: string; size: number; risk: number }>(`SELECT f.path, f.hash, f.type, f.size, COALESCE(s.risk_score, 0) AS risk FROM version_files f
       LEFT JOIN stored_files s ON s.hash = f.hash WHERE f.version = ? ORDER BY f.path`, v);
-    if (!hasHandoff && files.some(f => f.path === "shell.mjs")) {
+    if (!hasHandoff && rawFiles.some(f => f.path === "shell.mjs")) {
       throw new HttpError(409, "encrypted_remix_requires_page", "This page uses an encrypted app release and cannot be copied from the dashboard. Open the page to make a copy.");
     }
+    // Memoize per-version releaseBlobRefs once on the source DO so forks adopting public files
+    // perform zero R2 body reads on copyForkAssets.
+    const blobRefKey = `blob_refs:${v}`;
+    let blobRefs = this.db.get<Record<string, string> | null>(blobRefKey, null);
+    if (!blobRefs) {
+      const unique = new Map<string, { hash: string; size: number }>();
+      for (const f of rawFiles) if (f.path !== "configuration.json" && !unique.has(f.hash)) unique.set(f.hash, { hash: f.hash, size: f.size });
+      const computed: Record<string, string> = {};
+      const pending = [...unique.values()];
+      for (let i = 0; i < pending.length;) {
+        const start = i;
+        let bytes = 0;
+        while (i < pending.length && i - start < 12) {
+          if (i > start && bytes + pending[i]!.size > 8 * 1024 * 1024) break;
+          bytes += pending[i]!.size;
+          i++;
+        }
+        await Promise.all(pending.slice(start, i).map(async ({ hash }) => {
+          const cached = releaseBlobRefCache.get(hash);
+          if (cached) { computed[hash] = cached; return; }
+          const obj = await storedFileObject(this.env, this.tid, hash);
+          if (!obj) return;
+          const ref = releaseBlobRef(new Uint8Array(await obj.arrayBuffer()));
+          cacheReleaseBlobRef(hash, ref);
+          computed[hash] = ref;
+        }));
+      }
+      if (Object.keys(computed).length === unique.size) {
+        this.db.set(blobRefKey, computed);
+      }
+      blobRefs = computed;
+    }
+    const files = rawFiles.map(f => ({ ...f, ...(blobRefs?.[f.hash] ? { blobRef: blobRefs[f.hash] } : {}) }));
     const ver = this.db.one<{ entry: string | null }>("SELECT entry FROM versions WHERE version = ?", v);
     const upstreamTreeRoot = versionTreeRoot(this, v);
     return json({

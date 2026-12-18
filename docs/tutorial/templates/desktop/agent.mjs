@@ -57,6 +57,26 @@ export const openPage = async context => {
           if (res?.skipped || res?.ready === false) context.report?.({ state: `${name}_warm_skipped`, message: res.skipped ?? `${name} did not reach its prompt.` });
           else if (res?.pid && !res.reused && res.ready) context.report?.({ state: name === 'python3' ? 'python_repl_warmed' : `${name}_warmed`, pid: res.pid });
         }
+        // Publish an `os` checkpoint once the setup/warm-template entries reach a final cut so
+        // cold visitors boot straight from a verified checkpoint bundle (zero historical replay).
+        const ensureOsCheckpoint = async (attempt = 0) => {
+          try {
+            if (owner.app.status?.phase === 'closed') return;
+            await owner.app.sync?.();
+            const published = await owner.app.publishCheckpoint?.('os');
+            if (Array.isArray(published) && published.length > 0) {
+              context.report?.({ state: 'os_checkpoint_published', throughMs: published[0]?.claim?.throughMs ?? null });
+              return;
+            }
+            if (attempt < 4) {
+              const slack = owner.app.session?.finality?.('os')?.policy?.slackMs ?? 60_000;
+              const waitMs = Math.min(Math.max(15_000, slack + 3_000), 130_000);
+              const timer = setTimeout(() => { void ensureOsCheckpoint(attempt + 1); }, waitMs);
+              timer.unref?.();
+            }
+          } catch (error) { reportFailure(context, 'os_checkpoint_failed', error); }
+        };
+        void ensureOsCheckpoint(0);
       })
       .catch(error => reportFailure(context, 'template_setup_failed', error));
   }, 0);

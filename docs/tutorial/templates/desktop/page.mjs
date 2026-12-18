@@ -757,11 +757,33 @@ const boot = async () => {
     else setTimeout(run, 800);
   }
 
+  let pyReplTemplatePrefetched = false;
+  function schedulePythonReplTemplatePrefetch() {
+    if (pyReplTemplatePrefetched || document.hidden || savesData() || !prefetchProcess) return;
+    const pyEntry = snapshot.jobs?.find(j => j?.name === 'python3' || j === 'python3');
+    const desc = snapshot.jobDescriptors?.python3 ?? pyEntry?.descriptor ?? snapshot.os?.packages?.python3?.job ?? null;
+    if (typeof desc !== 'string' || !desc.startsWith('cas:sha256-')) return;
+    pyReplTemplatePrefetched = true;
+    const tplPid = `tpl-python-repl-${desc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
+    const tplTopic = processTreeTopic(tplPid);
+    const warm = () => {
+      if (document.hidden || savesData()) { pyReplTemplatePrefetched = false; return; }
+      const cached = snapshot.trees?.[tplTopic]?.[tplPid];
+      if (cached) { prefetchProcess(cached, { priority: 'idle' }); return; }
+      void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
+        .then(tpl => { if (tpl) prefetchProcess(tpl, { priority: 'idle' }); })
+        .catch(() => {});
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 2_000 });
+    else setTimeout(warm, 500);
+  }
+
   function mountShellBody(win, body, onSyncStatus) {
     let cwd = '/mnt/shared';
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
+    if (!win.isLocal) schedulePythonReplTemplatePrefetch();
     // Each run already has a signed operation ID and a bounded result in the
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.

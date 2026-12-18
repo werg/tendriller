@@ -470,10 +470,50 @@ async function holders(env: Env, hash: string, now: number): Promise<{ record: S
  * content under it): the page refers to the root for as long as it lives.
  */
 export async function holdsWhole(env: Env, hash: string, now = Date.now(), tid: string | null = null): Promise<boolean> {
-  if (!HEX.test(hash)) return false;
-  const complete = (await holders(env, hash, now)).filter(({ record }) => record.state === 'complete');
-  if (tid !== null) for (const { record } of complete) if (record.kind === 'kit') await referenceOnce(env, record.root, tid);
-  return complete.length > 0;
+  return (await holdsManyWhole(env, [hash], now, tid))[0] ?? false;
+}
+
+/**
+ * Batched `holdsWhole`: loads the shared root index once and resolves all hashes in memory,
+ * deduplicating kit-root reference writes across the whole batch.
+ */
+export async function holdsManyWhole(env: Env, hashes: readonly string[], now = Date.now(), tid: string | null = null): Promise<boolean[]> {
+  if (hashes.length === 0) return [];
+  await loadRoots(env, now);
+  const out = new Array<boolean>(hashes.length).fill(false);
+  const kitRootsToRef = tid === null ? null : new Set<string>();
+  if (snapshotCache !== null) {
+    const byHash = snapshotCache.byHash;
+    for (let i = 0; i < hashes.length; i++) {
+      const hash = hashes[i]!;
+      if (!HEX.test(hash)) continue;
+      const hit = byHash.get(hash);
+      if (hit === undefined) continue;
+      let hasComplete = false;
+      for (const { record } of hit) {
+        if (record.state !== 'complete') continue;
+        hasComplete = true;
+        if (kitRootsToRef !== null && record.kind === 'kit') kitRootsToRef.add(record.root);
+      }
+      if (hasComplete) out[i] = true;
+    }
+  } else {
+    for (let i = 0; i < hashes.length; i++) {
+      const hash = hashes[i]!;
+      if (!HEX.test(hash)) continue;
+      const complete = (await holders(env, hash, now)).filter(({ record }) => record.state === 'complete');
+      if (complete.length > 0) {
+        out[i] = true;
+        if (kitRootsToRef !== null) {
+          for (const { record } of complete) if (record.kind === 'kit') kitRootsToRef.add(record.root);
+        }
+      }
+    }
+  }
+  if (kitRootsToRef !== null && kitRootsToRef.size > 0) {
+    await Promise.all([...kitRootsToRef].map(root => referenceOnce(env, root, tid!)));
+  }
+  return out;
 }
 
 async function referenceOnce(env: Env, root: string, tid: string): Promise<void> {
@@ -591,6 +631,7 @@ export function sharedContentSource(env: Env, now: () => number = Date.now, tid:
       delete: readOnly,
     },
     holdsWhole: (hash: string) => holdsWhole(env, hash, now(), tid),
+    holdsManyWhole: (hashes: readonly string[]) => holdsManyWhole(env, hashes, now(), tid),
   };
 }
 

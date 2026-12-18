@@ -1,11 +1,13 @@
 import { sharedContentSource } from './shared-content';
 import {
+  composeSharedContentSources,
   createLogAuthorityCache,
   guestLimitsOf,
   opensWrites,
   deriveLogPrincipal,
   LOG_SERVICE_METHODS,
   openLogServiceHost,
+  parentLogSharedContentSource,
   type LogPrincipalIdentity,
   type LogServiceHost,
   type LogServiceMethod,
@@ -151,11 +153,14 @@ async function finishSubmits(
       throw Error('NOTARY_RECEIPT_NOT_STORED');
 }
 
+type PublicParentRef = { readonly tid: string; readonly logId: string };
 type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'casStore' | 'identity' | 'autoAnchor'> & {
   pageRpc?: boolean;
   /** A write reached a log this host signs anchors for (log-anchors.ts): its duty is due. */
   onAnchorDue?: (genesis: DomainLogGenesis) => void;
   onR2Stats?: (stats: R2TransactStats) => void;
+  /** Public ancestor logs on this host whose immutable `cas/pub/` content this forked log reads through. */
+  publicParents?: readonly PublicParentRef[];
 };
 /** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
 const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
@@ -164,10 +169,20 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
-  const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, ...serviceOpts } = opts;
+  const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, publicParents, ...serviceOpts } = opts;
   // Every page's service reads through to the host's one copy of its admitted OS images and kit
-  // content (shared-content.ts); content a page takes under a kit root keeps that root for it
-  const sharedContent = sharedContentSource(env, Date.now, tid);
+  // content (shared-content.ts), plus any public ancestor page's immutable public CAS for same-host
+  // forks (zero-copy lineage read-through).
+  const baseShared = sharedContentSource(env, Date.now, tid);
+  const sharedContent = publicParents && publicParents.length > 0
+    ? composeSharedContentSources([
+        baseShared,
+        ...publicParents.map(parent => parentLogSharedContentSource({
+          logId: parent.logId,
+          casStore: createPureR2LogStore(env, parent.tid, 'casStore'),
+        })),
+      ])
+    : baseShared;
   const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false, sharedContent, authorityCache });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
@@ -301,11 +316,44 @@ interface PageIndex {
   log_id: string | null;
   open_readers: number;
   page_url: string | null;
+  parent_id: string | null;
   signal_listeners_until: number | null;
 }
 const pageIndex = new TtlCache<PageIndex | null>(10_000, 0);
 const keyedLinks = new TtlCache<boolean>(10_000);
 export const invalidateNotaryPage = (tid: string) => pageIndex.delete(tid);
+
+async function loadPageIndex(env: Env, tid: string): Promise<PageIndex | null> {
+  return pageIndex.get(
+    tid,
+    () =>
+      env.ACCOUNTS.prepare(
+        `SELECT t.log_id,t.open_readers,t.signal_listeners_until,
+          json_extract(t.summary_json,'$.page_url') AS page_url,
+          json_extract(t.summary_json,'$.parent_id') AS parent_id
+        FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account
+        WHERE t.id=? AND t.state='active' AND t.held=0 AND (t.owner_account IS NULL OR a.id IS NOT NULL AND a.suspended_at IS NULL AND a.deleting_at IS NULL)`,
+      )
+        .bind(tid)
+        .first<PageIndex>(),
+    env.ACCOUNTS,
+  );
+}
+
+/** Resolve up to 4 active public (`open_readers = 1`) ancestor logs for zero-copy public CAS read-through. */
+async function resolvePublicParents(env: Env, tid: string, firstParentId: string | null): Promise<PublicParentRef[]> {
+  const out: PublicParentRef[] = [];
+  const seen = new Set<string>([tid]);
+  let cur = firstParentId;
+  while (cur && out.length < 4 && /^[a-z2-7]{12}$/u.test(cur) && !seen.has(cur)) {
+    seen.add(cur);
+    const parent = await loadPageIndex(env, cur);
+    if (!parent || !parent.open_readers || !parent.log_id) break;
+    out.push({ tid: cur, logId: parent.log_id });
+    cur = parent.parent_id;
+  }
+  return out;
+}
 /**
  * The page log's authority version as the Worker last committed it (D1 `authority_mark`; '' before
  * any change). The router sends it with each relay call to the page's object, which reloads its copy
@@ -349,17 +397,7 @@ export async function handleStatelessLogRoute(
     tid = page.id;
   if (internalOnly.has(method)) throw new HttpError(404, 'not_found');
   if (subPath !== '/capabilities' && !notaryMethods.includes(method)) return null;
-  const index = await pageIndex.get(
-    tid,
-    () =>
-      env.ACCOUNTS.prepare(
-        `SELECT t.log_id,t.open_readers,t.signal_listeners_until,json_extract(t.summary_json,'$.page_url') AS page_url FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account
-    WHERE t.id=? AND t.state='active' AND t.held=0 AND (t.owner_account IS NULL OR a.id IS NOT NULL AND a.suspended_at IS NULL AND a.deleting_at IS NULL)`,
-      )
-        .bind(tid)
-        .first<PageIndex>(),
-    env.ACCOUNTS,
-  );
+  const index = await loadPageIndex(env, tid);
   if (!index) throw new HttpError(403, 'disabled');
   const headers = new Headers({
     'x-tendril-id': tid,
@@ -383,15 +421,21 @@ export async function handleStatelessLogRoute(
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
     const tStart = performance.now();
-    const suspendedAccount = method === 'getContent' || method === 'holdsContent'
-      ? () => false
-      : await grantedNotaryAccounts(env, tid);
+    const [suspendedAccount, publicParents] = await Promise.all([
+      method === 'getContent' || method === 'holdsContent'
+        ? Promise.resolve(() => false)
+        : grantedNotaryAccounts(env, tid),
+      index.parent_id && (method === 'getContent' || method === 'holdsContent' || method === 'putContent' || method === 'submitEntries')
+        ? resolvePublicParents(env, tid, index.parent_id)
+        : Promise.resolve([] as PublicParentRef[]),
+    ]);
     const tD1 = performance.now() - tStart;
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
     let r2: R2TransactStats | null = null;
     const host = openStatelessLogHost(env, tid, {
       suspendedAccount,
       pageRpc: true,
+      ...(publicParents.length > 0 ? { publicParents } : {}),
       onR2Stats: (s) => { r2 = s; },
       // A page whose log the host anchors (host finality): its object runs the duty, debounced
       onAnchorDue: (genesis) => anchorDutyAfterWrite(env, tid, genesis, serviceKey, context ? (p) => context.waitUntil(p) : undefined),

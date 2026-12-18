@@ -199,3 +199,65 @@ it('lists announced copies on their parent: id, name and origin, never the keyed
   expect(await inDO(handle.id, t => announcedForks(t).map(f => f.id))).toEqual([loud.id, 'abcdefghijkl']);
   await expect(inDO(handle.id, t => announceFork(t, { id: 'NOT-AN-ID', name: 'x' }))).rejects.toThrow();
 });
+
+it('a transitory fork of a public page inherits parent public CAS via holdsContent and getContent with zero child upload', async () => {
+  const { connectLogService, createLog, createLogIdentity, LogSession } = await import('@chronolog/peer-session/log-service');
+  const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
+  const { env } = await import('cloudflare:workers');
+  const handle = await create();
+  const origin = new URL(handle.page_url).origin;
+  await inDO(handle.id, async t => {
+    t.db.set('open_readers', true);
+    const bytes = new TextEncoder().encode('<!doctype html><h1>Lineage CAS</h1>');
+    const hash = await sha256Hex(bytes);
+    await storeContent(t, bytes.slice().buffer, 'text/html');
+    await createVersion(t, new Map([['index.html', { path: 'index.html', hash, type: 'text/html', size: bytes.length }]]),
+      null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
+  });
+  await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = 1 WHERE id = ?').bind(handle.id).run();
+  const parentIdentity = createLogIdentity({ accountId: handle.account! });
+  const parentHdrs = ownerHeaders(handle.page_url);
+  const parentFetch = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
+    { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), ...parentHdrs } });
+  const parentSvc = connectLogService(`${handle.page_url}_tendril/log`, { fetch: parentFetch, signals: false });
+  const parentGenesis = await createLog(parentSvc, { creator: parentIdentity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['vfs'] }] });
+  const parentCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const leafHash = await parentCas.put(new TextEncoder().encode('warm-python-heap-page'), [], 'public');
+  const rootHash = await parentCas.put(new TextEncoder().encode('warm-python-ckpt'), [leafHash], 'public');
+  const parentSession = await LogSession.open({ logId: parentGenesis.logId, identity: parentIdentity, host: parentSvc, domains: parentGenesis.domains, modules: { cas: parentCas, sandbox: { invoke: () => { throw new Error('unused'); } } as any } });
+  await parentSession.bootFromHost();
+  await parentSession.publishContent([rootHash]);
+  await parentSession.close();
+
+  const forkRes = await req(`${origin}/_tendril/forks`, {
+    method: 'POST',
+    anonymous: true,
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requestId: 'lineage-cas-test-room',
+      name: 'Lineage Room',
+      mode: 'closed',
+      starter: 'state',
+      announce: false,
+      keepParentWriters: false,
+      transitory: true,
+      visibility: 'closed',
+    }),
+  });
+  expect(forkRes.status).toBe(201);
+  const forked = await json<any>(forkRes);
+  const childIdentity = createLogIdentity();
+  const childOrigin = new URL(forked.page_url).origin;
+  const childFetch = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
+    { ...init, anonymous: true, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: childOrigin } });
+  const childSvc = connectLogService(`${forked.page_url}_tendril/log`, { fetch: childFetch, signals: false });
+  const childGenesis = await createLog(childSvc, { creator: childIdentity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['vfs'] }] });
+
+  // Child reports parent's public CAS root as held whole and serves its closure with ZERO uploads to child!
+  const missingHash = '00'.repeat(32);
+  const heldRes = await childSvc.holdsContent(childGenesis.logId, [rootHash, missingHash]);
+  expect(heldRes.held).toEqual([rootHash]);
+  const got = await childSvc.getContent(childGenesis.logId, [rootHash], { closure: true });
+  expect(got.absent).toEqual([]);
+  expect(got.nodes.map(n => n.hash).sort()).toEqual([leafHash, rootHash].sort());
+});
