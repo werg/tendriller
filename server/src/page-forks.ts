@@ -115,16 +115,16 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
 }
 
 /** Purge expired intents, then enforce the page and per-account bounds for a new one. */
-function admitIntent(t: Tendril, accountId: string): void {
+function admitIntent(t: Tendril, accountId: string, { windowMs = FORK_INTENT_TTL, perAccountLimit = FORK_INTENTS_PER_ACCOUNT } = {}): void {
   const now = t.now();
   let total = 0, mine = 0;
   for (const { k, v } of t.db.all<{ k: string; v: string }>(`SELECT k, v FROM meta WHERE ${RANGE}`)) {
     const intent = JSON.parse(v) as Partial<ForkIntent>;
     if (typeof intent.createdAt !== 'number' || intent.createdAt + FORK_INTENT_TTL <= now) { t.db.del(k); continue; }
     total++;
-    if (intent.accountId === accountId) mine++;
+    if (intent.accountId === accountId && intent.createdAt + windowMs > now) mine++;
   }
-  if (mine >= FORK_INTENTS_PER_ACCOUNT) throw new HttpError(429, 'fork_intent_limit', 'You have too many fork requests on this page in progress. Finish or retry one of them, or wait a day.');
+  if (mine >= perAccountLimit) throw new HttpError(429, 'fork_intent_limit', 'You have too many fork requests on this page in progress. Try again in a few minutes.');
   if (total >= FORK_INTENTS_PER_PAGE) throw new HttpError(429, 'fork_intent_limit', 'This page has too many fork requests in progress. Try again later.');
 }
 
@@ -273,9 +273,10 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     }
     await requireWritesOpen(t.env);
     const key = `${PREFIX}${request.requestId}`;
+    const visitorIp = (req.headers.get('x-visitor-ip') ?? req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for') ?? 'unknown').slice(0, 64);
     const creatorKey = principal.kind === 'page' && principal.accountId
       ? `acct:${principal.accountId}`
-      : `anon:${(req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for') ?? 'unknown').slice(0, 64)}`;
+      : `anon:${visitorIp}`;
     const existing = t.db.get<ForkIntent | null>(key, null);
     if (existing?.result && existing.createdAt + FORK_INTENT_TTL > t.now()) {
       return json({
@@ -286,7 +287,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
         forkHandoff: existing.handoff,
       }, 200, { 'Cache-Control': 'no-store' });
     }
-    admitIntent(t, creatorKey);
+    admitIntent(t, creatorKey, { windowMs: HOUR, perAccountLimit: 32 });
     const applicationId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
     const visibility = request.visibility ?? 'open';
     const participantCap = request.participantCap ?? DEFAULT_TRANSITORY_PARTICIPANT_CAP;
@@ -313,7 +314,7 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
       parentId: t.tid,
       parentOrigin: sourceOrigin,
       handoff,
-      creatorIp: (req.headers.get('cf-connecting-ip') ?? '').slice(0, 64) || null,
+      creatorIp: visitorIp && visitorIp !== 'unknown' ? visitorIp : null,
     });
     t.db.set(key, {
       accountId: creatorKey,
