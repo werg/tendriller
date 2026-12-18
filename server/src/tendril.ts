@@ -999,8 +999,12 @@ export class Tendril extends DurableObject<Env> {
       const versionMap = new Map<string, VersionFile>();
       const entries: Record<string, string> = Object.create(null);
       const blobRefs = new Map<string, string>();
-      for (const file of copied) {
-        if (file.path !== "configuration.json") {
+      const regularFiles = copied.filter(f => f.path !== "configuration.json");
+      const configFiles = copied.filter(f => f.path === "configuration.json");
+      // Copy immutable publication assets in parallel waves so creating a Shared Room takes ~1s instead of 10s+.
+      const COPY_CONCURRENCY = 12;
+      for (let i = 0; i < regularFiles.length; i += COPY_CONCURRENCY) {
+        await Promise.all(regularFiles.slice(i, i + COPY_CONCURRENCY).map(async file => {
           await copyContent(this, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk });
           versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
           let ref = blobRefs.get(file.hash);
@@ -1011,8 +1015,9 @@ export class Tendril extends DurableObject<Env> {
             blobRefs.set(file.hash, ref);
           }
           entries[file.path] = ref;
-          continue;
-        }
+        }));
+      }
+      for (const file of configFiles) {
         const object = file.size <= 256 * 1024 ? await storedFileObject(this.env, sourceId, file.hash) : null;
         let appConfig: Record<string, unknown>;
         try {
