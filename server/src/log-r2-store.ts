@@ -8,22 +8,29 @@ import { ACCOUNT_STORAGE_LIMIT } from './limits';
 // boundaries and immutable leaf references; leaves contain small values or references to immutable
 // bodies. Mutable log mutations become visible together after (and only after) a successful head CAS.
 //
-// Immutable content-addressed CAS nodes and per-log markers (`casStore`) live directly in R2 under
-// `t/<tid>/log-cas-kv/<key>` with an isolate-scoped positive cache. Decoupling CAS from the log
-// manifest keeps the manifest small (~25 KiB instead of 500+ KiB), eliminates random-hash leaf
-// read/write amplification on `putContent`, and removes ETag contention between `putContent` and
-// `submitEntry`. Legacy `c:` leaves in existing manifests remain readable transparently as a fallback.
+// Immutable content-addressed CAS nodes and per-log markers (`casStore`) are decoupled from the
+// mutable log manifest using a hybrid strategy:
+// - Small interactive batches (<= CAS_PACK_THRESHOLD keys: CLIs, VFS edits, warm CoW deltas) write
+//   directly to `t/<tid>/log-cas-kv/<key>` with zero manifest reads/writes and zero ETag contention.
+// - Bulk batches (> CAS_PACK_THRESHOLD keys: cold 1,000-page CPython checkpoints) pack into 1 MiB
+//   index packs under a separate `t/<tid>/log-cas-store/` manifest (~5 R2 PUTs total, staying well
+//   below Cloudflare Workers' 1,000-subrequest limit while still keeping `log-store/manifest` tiny).
+// Legacy `c:` leaves in pre-existing manifests remain transparently readable as a fallback.
 type Value = { data: string } | { object: string; size: number };
 type Leaf = [string, Value][];
 type Garbage = { name: string; key?: string };
-// Pack small records together, including 4 KiB WASI RAM pages with CBOR/CAS framing (~4.2 KiB).
-export const INLINE_BYTES = 4608;
+// Pack small records together, including 4 KiB WASI RAM pages and ML-DSA-65 signed facts
+// (~5.5–8 KiB), so routine submits and pulls stay inline in one index pack without external body R2 I/O.
+export const INLINE_BYTES = 12288;
 const LEAF_PAYLOAD = 48 * 1024;
 export const STAGE_WRITE_PARALLEL = 6;
 export const PAGE_READ_PARALLEL = 6;
 export const CAS_IO_PARALLEL = 16;
+export const CAS_PACK_THRESHOLD = 48;
 const READER_GRACE_MS = 10 * 60_000;
 const INDEX_PACK_BYTES = 384 * 1024;
+const CAS_LEAF_PAYLOAD = 128 * 1024;
+const CAS_INDEX_PACK_BYTES = 1024 * 1024;
 
 type Part = [pack: string, offset: number];
 type Boundary = [first: string, pack: string, offset: number, additions?: Part];
@@ -92,20 +99,30 @@ function emptyStats(): R2TransactStats {
 const indexes = new TtlCache<Leaf[]>(60_000, 0, 4096);
 const bodies = new TtlCache<Uint8Array>(60_000, 0, 2048);
 const casValues = new TtlCache<Uint8Array>(60_000, 0, 4096);
+const packedCasHint = new TtlCache<boolean>(60_000, 0, 512);
 const MAX_CACHED_BODY = 64 * 1024;
 
-async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenCas?: Set<string>) {
-  const files = env.FILES,
-    base = `t/${tid}/log-store/`,
-    casBase = `t/${tid}/log-cas-kv/`,
-    head = base + 'manifest';
+interface BtreeOptions {
+  base: string;
+  bodyBase?: string;
+  leafPayload: number;
+  indexPackBytes: number;
+  maxLeafRows: number;
+  stats?: R2TransactStats;
+  isCas?: boolean;
+}
+
+async function openBtree(files: R2Bucket, opts: BtreeOptions) {
+  const { base, leafPayload, indexPackBytes, maxLeafRows, stats, isCas } = opts;
+  const head = base + 'manifest';
   const tMget = performance.now();
   const object = await files.get(head);
   const { leaves, bytes }: Manifest = object ? await object.json() : { leaves: [], bytes: 0 };
-  if (stats) stats.mgetMs += performance.now() - tMget;
-  const hasLegacyCas = leaves.length > 0 && leaves[0]![0].startsWith('c:');
+  if (stats) {
+    if (isCas) { stats.cgetN += 1; stats.cgetMs += performance.now() - tMget; }
+    else stats.mgetMs += performance.now() - tMget;
+  }
   const dirty = new Map<string, Uint8Array | null>();
-  const casDirty = new Map<string, Uint8Array | null>();
   const cached = new Map<string, Promise<Leaf[]>>();
 
   const part = async (id: string, offset: number) => {
@@ -114,7 +131,10 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       p = indexes.get(base + id, async () => {
         const t0 = performance.now();
         const obj = await files.get(base + id);
-        if (stats) { stats.lgetN += 1; stats.lgetMs += performance.now() - t0; }
+        if (stats) {
+          if (isCas) { stats.cgetN += 1; stats.cgetMs += performance.now() - t0; }
+          else { stats.lgetN += 1; stats.lgetMs += performance.now() - t0; }
+        }
         if (!obj) throw new Error('Missing notary index leaf');
         return obj.json<Leaf[]>();
       }, files);
@@ -130,11 +150,9 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     return existing.concat(additions).sort(([a], [b]) => cmp(a, b));
   }
   async function lookup([, id, offset, extra]: Boundary, key: string) {
-    // Readers awakened by a new fact usually want its freshly inserted nodes.
     const added = extra ? findInLeaf(await part(...extra), key) : undefined;
     return added ?? findInLeaf(await part(id, offset), key);
   }
-  // The manifest is sorted by the first key in each immutable leaf.
   function slot(key: string) {
     let lo = 0, hi = leaves.length;
     while (lo < hi) {
@@ -149,7 +167,10 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     const load = async () => {
       const t0 = performance.now();
       const body = await files.get(v.object);
-      if (stats) { stats.bgetN += 1; stats.bgetMs += performance.now() - t0; }
+      if (stats) {
+        if (isCas) { stats.cgetN += 1; stats.cgetMs += performance.now() - t0; }
+        else { stats.bgetN += 1; stats.bgetMs += performance.now() - t0; }
+      }
       if (!body) throw new Error('Missing notary value');
       return new Uint8Array(await body.arrayBuffer());
     };
@@ -164,9 +185,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     if (!v) return null;
     return readValue(v);
   }
-  function btreeStore(ns: string): BytesStore {
-    // A paged pull often stops after a single row. Read later leaves only on demand when
-    // open-ended; for bounded ranges (`before !== undefined`), prefetch overlapping leaves in parallel.
+  function view(ns: string): BytesStore {
     async function* rangeEntries(prefix = '', after?: string, before?: string, limit = Infinity, width = 1) {
       const p = ns + prefix;
       const first = slot(after !== undefined && ns + after > p ? ns + after : p);
@@ -183,8 +202,6 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       if (before !== undefined && leaves.length > 0) {
         endLeaf = Math.min(endLeaf, slot(ns + before));
       }
-      // Bounded range scans (e.g. guest-quota window) know their exact leaf span upfront:
-      // prefetch leaves in parallel batches instead of reading them strictly 1-by-1.
       const prefetched = new Map<number, Promise<Leaf>>();
       const getLeaf = (idx: number): Promise<Leaf> => {
         if (!leaves[idx]) return Promise.resolve([]);
@@ -238,18 +255,10 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       get: read,
       getMany: (ks) => Promise.all(ks.map(read)),
       keys,
-      async put(k, v) {
-        dirty.set(ns + k, v.slice());
-      },
-      async putMany(es) {
-        for (const e of es) dirty.set(ns + e.key, e.value.slice());
-      },
-      async delete(k) {
-        dirty.set(ns + k, null);
-      },
-      async deleteMany(ks) {
-        for (const k of ks) dirty.set(ns + k, null);
-      },
+      async put(k, v) { dirty.set(ns + k, v.slice()); },
+      async putMany(es) { for (const e of es) dirty.set(ns + e.key, e.value.slice()); },
+      async delete(k) { dirty.set(ns + k, null); },
+      async deleteMany(ks) { for (const k of ks) dirty.set(ns + k, null); },
       async compareAndSwap(k, expected, v) {
         if (!equal(await read(k), expected)) return false;
         dirty.set(ns + k, v.slice());
@@ -263,12 +272,8 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
         return true;
       },
       async *iteratePrefix(p, opts) {
-        // Bounded scans (explicit limit or before) overlap external reads; open-ended scans stay
-        // demand-driven (width 1) while still decoding inline values directly without O(N^2) lookup.
         const width = (Number.isFinite(opts?.limit) || opts?.before !== undefined) ? PAGE_READ_PARALLEL : 1;
         for await (const batch of rangeEntries(p, opts?.after, opts?.before, opts?.limit, width)) {
-          // A later failure matters only if that row is consumed. Drain all reads
-          // before yielding so an early return cannot leave outstanding storage I/O.
           const results = await Promise.allSettled(batch.map(async (item) => {
             if (dirty.has(item.fullKey)) return dirty.get(item.fullKey)!.slice();
             if (item.value !== undefined) return readValue(item.value);
@@ -282,12 +287,253 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       },
     };
   }
+  async function commit(extraBytes = 0) {
+    if (!dirty.size) return true;
+    let total = bytes;
+    const garbage: Garbage[] = [];
+    const replacement = new Map<number, Boundary[]>(),
+      staged: string[] = [];
+    const pending: { name: string; value: Uint8Array | string; index?: Leaf[] }[] = [];
+    let next: Boundary[];
+    const changed = new Map<number, Map<string, Value>>();
+    const cleanup = async () => {
+      for (let i = 0; i < staged.length; i += 1000) await files.delete(staged.slice(i, i + 1000));
+    };
+    try {
+      const touched = [...new Set([...dirty.keys()].map(slot))].sort((a, b) => a - b);
+      for (let at = 0; at < touched.length; at += PAGE_READ_PARALLEL) {
+        const batch = touched.slice(at, at + PAGE_READ_PARALLEL);
+        const rows = await Promise.all(batch.map(i => leaves[i] ? leaf(leaves[i]!) : []));
+        batch.forEach((i, j) => changed.set(i, new Map(rows[j]!)));
+      }
+      for (const [k, v] of dirty) {
+        const i = slot(k);
+        const rows = changed.get(i)!;
+        const old = rows.get(k);
+        if (old && 'object' in old) garbage.push({ name: old.object, key: k });
+        total += (v?.length ?? 0) - length(old);
+        if (!v) rows.delete(k);
+        else if (v.length <= INLINE_BYTES) rows.set(k, { data: encodeBase64(v) });
+        else {
+          const name = (opts.bodyBase ?? base) + crypto.randomUUID();
+          pending.push({ name, value: v });
+          rows.set(k, { object: name, size: v.length });
+        }
+      }
+      if (total + extraBytes > ACCOUNT_STORAGE_LIMIT && total > bytes)
+        throw new HttpError(413, 'quota', 'Page log storage limit reached');
+      let pack: Leaf[] = [], encoded: string[] = [], size = 2;
+      let id = 'index/' + crypto.randomUUID();
+      const flush = () => {
+        if (!pack.length) return;
+        pending.push({ name: base + id, value: '[' + encoded.join(',') + ']', index: pack });
+        pack = [];
+        encoded = [];
+        size = 2;
+        id = 'index/' + crypto.randomUUID();
+      };
+      const encoder = new TextEncoder();
+      function stage(index: Leaf, json: string, len: number): Part {
+        if (size + len > indexPackBytes) flush();
+        const ref: Part = [id, pack.length];
+        pack.push(index);
+        encoded.push(json);
+        size += len;
+        return ref;
+      }
+      for (const [i, rows] of changed) {
+        const boundary = leaves[i];
+        if (boundary) {
+          const [, original, offset] = boundary;
+          const existing = await part(original, offset);
+          const substantial = existing.length >= 8 || existing.some(([, v]) => 'data' in v && v.data.length >= 1024);
+          if (substantial && rows.size <= existing.length + 32 &&
+              existing.every(([key, value]) => rows.get(key) === value)) {
+            const keys = new Set(existing.map(([key]) => key));
+            const extra = [...rows].filter(([key]) => !keys.has(key)).sort(([a], [b]) => cmp(a, b));
+            if (!extra.length) {
+              replacement.set(i, [[existing[0]![0], original, offset]]);
+              continue;
+            }
+            const json = JSON.stringify(extra);
+            const cost = encoder.encode(json).length + 1;
+            if (cost <= leafPayload / 4) {
+              const first = extra[0]![0] < existing[0]![0] ? extra[0]![0] : existing[0]![0];
+              replacement.set(i, [[first, original, offset, stage(extra, json, cost)]]);
+              continue;
+            }
+          }
+        }
+        const sorted = [...rows].sort(([a], [b]) => cmp(a, b));
+        const ranges: Boundary[] = [];
+        for (let j = 0; j < sorted.length;) {
+          let end = j, payload = 0;
+          while (end < sorted.length && end - j < maxLeafRows) {
+            const value = sorted[end]![1];
+            payload += 'data' in value ? value.data.length : 0;
+            if (end > j && payload > leafPayload) break;
+            end++;
+          }
+          const index = sorted.slice(j, end);
+          const json = JSON.stringify(index);
+          const len = encoder.encode(json).length + 1;
+          ranges.push([sorted[j]![0], ...stage(index, json, len)]);
+          j = end;
+        }
+        replacement.set(i, ranges);
+      }
+      flush();
+      next = leaves.length ? leaves.flatMap((b, i) => replacement.get(i) ?? [b]) : (replacement.get(0) ?? []);
+      const retired = referencedPacks(leaves);
+      for (const name of referencedPacks(next)) retired.delete(name);
+      for (const name of retired) garbage.push({ name: base + name });
+      if (garbage.length) {
+        const name = base + 'gc/' + crypto.randomUUID();
+        pending.push({ name, value: JSON.stringify(garbage) });
+      }
+      for (let i = 0; i < pending.length; i += STAGE_WRITE_PARALLEL) {
+        const batch = pending.slice(i, i + STAGE_WRITE_PARALLEL);
+        staged.push(...batch.map(({ name }) => name));
+        const t0 = performance.now();
+        const results = await Promise.allSettled(batch.map(async ({ name, value }) => files.put(name, value)));
+        if (stats) {
+          if (isCas) { stats.cputN += batch.length; stats.cputMs += performance.now() - t0; }
+          else { stats.sputN += batch.length; stats.sputMs += performance.now() - t0; }
+        }
+        const failed = results.find((result) => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      }
+    } catch (e) {
+      await cleanup();
+      throw e;
+    }
+    const tMput = performance.now();
+    const won = await files.put(head, JSON.stringify({ bytes: total, leaves: next }), {
+      onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },
+    });
+    if (stats) {
+      if (isCas) { stats.cputN += 1; stats.cputMs += performance.now() - tMput; }
+      else stats.mputMs += performance.now() - tMput;
+    }
+    if (!won) {
+      await cleanup();
+      return false;
+    }
+    for (const { name, value, index } of pending) {
+      if (index) indexes.set(name, index, files);
+      else if (value instanceof Uint8Array && value.length <= MAX_CACHED_BODY) bodies.set(name, value.slice(), files);
+    }
+    return true;
+  }
 
-  const legacyCas = hasLegacyCas ? btreeStore('c:') : null;
+  return {
+    exists: object !== null,
+    leaves,
+    bytes,
+    dirty,
+    view,
+    commit,
+    async referenced(candidate: Garbage) {
+      if (candidate.key === undefined) return candidate.name.startsWith(base) && referencedPacks(leaves).has(candidate.name.slice(base.length));
+      const b = leaves[slot(candidate.key)];
+      const value = b && await lookup(b, candidate.key);
+      return value && 'object' in value && value.object === candidate.name;
+    },
+    async lastKey(prefix: string) {
+      const p = 'l:' + prefix;
+      for (let i = slot(p + '\uffff'); i >= slot(p) && leaves[i]; i--) {
+        const key = (await leaf(leaves[i]!)).findLast(([k]) => k.startsWith(p))?.[0];
+        if (key) return key.slice(2);
+      }
+      return null;
+    },
+  };
+}
+
+async function commitPackedCasBatch(
+  files: R2Bucket,
+  tid: string,
+  puts: readonly { key: string; value: Uint8Array }[],
+  deletes: readonly string[],
+  logBytes: number,
+  stats?: R2TransactStats,
+) {
+  const casPackBase = `t/${tid}/log-cas-store/`;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const packed = await openBtree(files, {
+      base: casPackBase,
+      bodyBase: `t/${tid}/log-cas/`,
+      leafPayload: CAS_LEAF_PAYLOAD,
+      indexPackBytes: CAS_INDEX_PACK_BYTES,
+      maxLeafRows: 256,
+      stats,
+      isCas: true,
+    });
+    const view = packed.view('c:');
+    if (puts.length) await view.putMany!(puts);
+    if (deletes.length && packed.exists) await view.deleteMany!(deletes);
+    if (await packed.commit(logBytes)) {
+      if (puts.length) packedCasHint.set(tid, true, files);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, (1 + Math.random()) * (1 << attempt)));
+  }
+  throw new HttpError(503, 'notary_busy', 'Concurrent CAS pack writes; retry');
+}
+
+async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenCas?: Set<string>) {
+  const files = env.FILES,
+    base = `t/${tid}/log-store/`,
+    casBase = `t/${tid}/log-cas-kv/`,
+    casPackBase = `t/${tid}/log-cas-store/`;
+  const main = await openBtree(files, {
+    base,
+    bodyBase: base,
+    leafPayload: LEAF_PAYLOAD,
+    indexPackBytes: INDEX_PACK_BYTES,
+    maxLeafRows: 96,
+    stats,
+  });
+  const hasLegacyCas = main.leaves.length > 0 && main.leaves[0]![0].startsWith('c:');
+  const legacyCas = hasLegacyCas ? main.view('c:') : null;
+  const casDirty = new Map<string, Uint8Array | null>();
+
+  let packedPromise: Promise<Awaited<ReturnType<typeof openBtree>> | null> | null = null;
+  const loadPacked = () => {
+    packedPromise ??= openBtree(files, {
+      base: casPackBase,
+      bodyBase: `t/${tid}/log-cas/`,
+      leafPayload: CAS_LEAF_PAYLOAD,
+      indexPackBytes: CAS_INDEX_PACK_BYTES,
+      maxLeafRows: 256,
+      stats,
+      isCas: true,
+    }).then((b) => {
+      if (b.exists) {
+        packedCasHint.set(tid, true, files);
+        return b;
+      }
+      return null;
+    });
+    return packedPromise;
+  };
+
   async function casGet(k: string): Promise<Uint8Array | null> {
     if (casDirty.has(k)) return casDirty.get(k)?.slice() ?? null;
     const hit = casValues.peek(casBase + k, files);
     if (hit !== undefined) return hit.slice();
+    // If bulk-packed CAS is known to exist on this page, check its cached B-tree first so cold
+    // template reads hit isolate index caches with zero 404 R2 probes on `log-cas-kv/`.
+    if (packedCasHint.peek(tid, files)) {
+      const packed = await loadPacked();
+      if (packed) {
+        const fromPack = await packed.view('c:').get(k);
+        if (fromPack !== null) {
+          if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
+          return fromPack;
+        }
+      }
+    }
     const t0 = performance.now();
     const obj = await files.get(casBase + k);
     if (stats) { stats.cgetN += 1; stats.cgetMs += performance.now() - t0; }
@@ -295,6 +541,16 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       const value = new Uint8Array(await obj.arrayBuffer());
       if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + k, value, files);
       return value.slice();
+    }
+    if (!packedCasHint.peek(tid, files)) {
+      const packed = await loadPacked();
+      if (packed) {
+        const fromPack = await packed.view('c:').get(k);
+        if (fromPack !== null) {
+          if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
+          return fromPack;
+        }
+      }
     }
     if (legacyCas !== null) return legacyCas.get(k);
     return null;
@@ -323,6 +579,15 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
+    const packed = await loadPacked();
+    if (packed) {
+      for (const name of await packed.view('c:').keys!(prefix)) {
+        if (after !== undefined && name <= after) continue;
+        if (before !== undefined && name >= before) continue;
+        if (casDirty.get(name) === null) continue;
+        found.add(name);
+      }
+    }
     if (legacyCas !== null) {
       for (const name of await legacyCas.keys!(prefix)) {
         if (after !== undefined && name <= after) continue;
@@ -345,20 +610,16 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     get: casGet,
     getMany: casGetMany,
     keys: (p = '') => casKeys(p),
-    async put(k, v) {
-      casDirty.set(k, v.slice());
-    },
-    async putMany(es) {
-      for (const e of es) casDirty.set(e.key, e.value.slice());
-    },
+    async put(k, v) { casDirty.set(k, v.slice()); },
+    async putMany(es) { for (const e of es) casDirty.set(e.key, e.value.slice()); },
     async delete(k) {
       casDirty.set(k, null);
-      if (legacyCas !== null) dirty.set('c:' + k, null);
+      if (legacyCas !== null) main.dirty.set('c:' + k, null);
     },
     async deleteMany(ks) {
       for (const k of ks) {
         casDirty.set(k, null);
-        if (legacyCas !== null) dirty.set('c:' + k, null);
+        if (legacyCas !== null) main.dirty.set('c:' + k, null);
       }
     },
     async compareAndSwap(k, expected, v) {
@@ -372,7 +633,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       if (!equal(await casGet(cond.key), cond.expected)) return false;
       for (const c of changes) {
         casDirty.set(c.key, c.value?.slice() ?? null);
-        if (c.value === null && legacyCas !== null) dirty.set('c:' + c.key, null);
+        if (c.value === null && legacyCas !== null) main.dirty.set('c:' + c.key, null);
       }
       return true;
     },
@@ -390,26 +651,13 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
   };
 
   return {
-    store: btreeStore('l:'),
+    store: main.view('l:'),
     casStore,
-    bytes,
-    dirty,
-    async referenced(candidate: Garbage) {
-      if (candidate.key === undefined) return candidate.name.startsWith(base) && referencedPacks(leaves).has(candidate.name.slice(base.length));
-      const b = leaves[slot(candidate.key)];
-      const value = b && await lookup(b, candidate.key);
-      return value && 'object' in value && value.object === candidate.name;
-    },
-    async lastKey(prefix: string) {
-      const p = 'l:' + prefix;
-      for (let i = slot(p + '\uffff'); i >= slot(p) && leaves[i]; i--) {
-        const key = (await leaf(leaves[i]!)).findLast(([k]) => k.startsWith(p))?.[0];
-        if (key) return key.slice(2);
-      }
-      return null;
-    },
+    bytes: main.bytes,
+    dirty: main.dirty,
+    referenced: main.referenced,
+    lastKey: main.lastKey,
     async commit() {
-      // 1. Flush direct CAS mutations first (immutable content-addressed objects + per-log markers).
       if (casDirty.size > 0) {
         const puts: { key: string; value: Uint8Array }[] = [];
         const deletes: string[] = [];
@@ -422,23 +670,36 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
             casAddedBytes += v.length;
           }
         }
-        if (bytes + casAddedBytes > ACCOUNT_STORAGE_LIMIT && casAddedBytes > 0)
+        if (main.bytes + casAddedBytes > ACCOUNT_STORAGE_LIMIT && casAddedBytes > 0)
           throw new HttpError(413, 'quota', 'Page log storage limit reached');
-        for (let i = 0; i < puts.length; i += CAS_IO_PARALLEL) {
-          const batch = puts.slice(i, i + CAS_IO_PARALLEL);
-          const t0 = performance.now();
-          const results = await Promise.allSettled(batch.map(({ key, value }) => files.put(casBase + key, value)));
-          if (stats) { stats.cputN += batch.length; stats.cputMs += performance.now() - t0; }
-          const failed = results.find((r) => r.status === 'rejected');
-          if (failed) throw failed.reason;
-          for (const { key, value } of batch) {
+        if (puts.length > CAS_PACK_THRESHOLD) {
+          // Bulk upload (e.g. cold 1,000-page CPython checkpoint): pack into 1 MiB R2 index packs
+          // under a dedicated CAS manifest to stay well under Cloudflare's 1,000-subrequest limit.
+          await commitPackedCasBatch(files, tid, puts, deletes, main.bytes, stats);
+          for (const { key, value } of puts) {
             writtenCas?.add(key);
             if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + key, value.slice(), files);
+          }
+        } else {
+          for (let i = 0; i < puts.length; i += CAS_IO_PARALLEL) {
+            const batch = puts.slice(i, i + CAS_IO_PARALLEL);
+            const t0 = performance.now();
+            const results = await Promise.allSettled(batch.map(({ key, value }) => files.put(casBase + key, value)));
+            if (stats) { stats.cputN += batch.length; stats.cputMs += performance.now() - t0; }
+            const failed = results.find((r) => r.status === 'rejected');
+            if (failed) throw failed.reason;
+            for (const { key, value } of batch) {
+              writtenCas?.add(key);
+              if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + key, value.slice(), files);
+            }
           }
         }
         if (deletes.length > 0) {
           for (let i = 0; i < deletes.length; i += 1000) {
             await files.delete(deletes.slice(i, i + 1000).map((k) => casBase + k));
+          }
+          if (puts.length <= CAS_PACK_THRESHOLD && packedCasHint.peek(tid, files)) {
+            await commitPackedCasBatch(files, tid, [], deletes, main.bytes, stats);
           }
           for (const k of deletes) {
             writtenCas?.delete(k);
@@ -446,148 +707,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
           }
         }
       }
-      if (!dirty.size) return true;
-      let total = bytes;
-      const garbage: Garbage[] = [];
-      const replacement = new Map<number, Boundary[]>(),
-        staged: string[] = [];
-      const pending: { name: string; value: Uint8Array | string; index?: Leaf[] }[] = [];
-      let next: Boundary[];
-      const changed = new Map<number, Map<string, Value>>();
-      const cleanup = async () => {
-        for (let i = 0; i < staged.length; i += 1000) await files.delete(staged.slice(i, i + 1000));
-      };
-      try {
-        // Pin only affected ranges. The per-snapshot cache shares each
-        // physical read, even when many dirty keys fall in the same pack.
-        const touched = [...new Set([...dirty.keys()].map(slot))].sort((a, b) => a - b);
-        for (let at = 0; at < touched.length; at += PAGE_READ_PARALLEL) {
-          const batch = touched.slice(at, at + PAGE_READ_PARALLEL);
-          const rows = await Promise.all(batch.map(i => leaves[i] ? leaf(leaves[i]!) : []));
-          batch.forEach((i, j) => changed.set(i, new Map(rows[j]!)));
-        }
-        for (const [k, v] of dirty) {
-          const i = slot(k);
-          const rows = changed.get(i)!;
-          const old = rows.get(k);
-          if (old && 'object' in old) garbage.push({ name: old.object, key: k });
-          total += (v?.length ?? 0) - length(old);
-          if (!v) rows.delete(k);
-          else if (v.length <= INLINE_BYTES) rows.set(k, { data: encodeBase64(v) });
-          else {
-            const name = (k.startsWith('c:') ? `t/${tid}/log-cas/` : base) + crypto.randomUUID();
-            pending.push({ name, value: v });
-            rows.set(k, { object: name, size: v.length });
-          }
-        }
-        if (total > ACCOUNT_STORAGE_LIMIT && total > bytes)
-          throw new HttpError(413, 'quota', 'Page log storage limit reached');
-        let pack: Leaf[] = [], encoded: string[] = [], size = 2;
-        let id = 'index/' + crypto.randomUUID();
-        const flush = () => {
-          if (!pack.length) return;
-          pending.push({ name: base + id, value: '[' + encoded.join(',') + ']', index: pack });
-          pack = [];
-          encoded = [];
-          size = 2;
-          id = 'index/' + crypto.randomUUID();
-        };
-        const encoder = new TextEncoder();
-        function stage(index: Leaf, json: string, bytes: number): Part {
-          if (size + bytes > INDEX_PACK_BYTES) flush();
-          const ref: Part = [id, pack.length];
-          pack.push(index);
-          encoded.push(json);
-          size += bytes;
-          return ref;
-        }
-        for (const [i, rows] of changed) {
-          const boundary = leaves[i];
-          if (boundary) {
-            const [, original, offset] = boundary;
-            const existing = await part(original, offset);
-            // The maps above retain the exact Value objects for untouched keys.
-            // Only pure insertions may reuse the base. Fold previous additions
-            // into this batch so a cold read always needs at most two parts.
-            const substantial = existing.length >= 8 || existing.some(([, v]) => 'data' in v && v.data.length >= 1024);
-            if (substantial && rows.size <= existing.length + 32 &&
-                existing.every(([key, value]) => rows.get(key) === value)) {
-              const keys = new Set(existing.map(([key]) => key));
-              const extra = [...rows].filter(([key]) => !keys.has(key)).sort(([a], [b]) => cmp(a, b));
-              if (!extra.length) {
-                replacement.set(i, [[existing[0]![0], original, offset]]);
-                continue;
-              }
-              const json = JSON.stringify(extra);
-              const cost = encoder.encode(json).length + 1;
-              if (cost <= LEAF_PAYLOAD / 4) {
-                const first = extra[0]![0] < existing[0]![0] ? extra[0]![0] : existing[0]![0];
-                replacement.set(i, [[first, original, offset, stage(extra, json, cost)]]);
-                continue;
-              }
-            }
-          }
-          const sorted = [...rows].sort(([a], [b]) => cmp(a, b));
-          const ranges: Boundary[] = [];
-          for (let j = 0; j < sorted.length;) {
-            let end = j, payload = 0;
-            while (end < sorted.length && end - j < 96) {
-              const value = sorted[end]![1];
-              payload += 'data' in value ? value.data.length : 0;
-              if (end > j && payload > LEAF_PAYLOAD) break;
-              end++;
-            }
-            const index = sorted.slice(j, end);
-            const json = JSON.stringify(index);
-            const bytes = encoder.encode(json).length + 1;
-            ranges.push([sorted[j]![0], ...stage(index, json, bytes)]);
-            j = end;
-          }
-          replacement.set(i, ranges);
-        }
-        flush();
-        next = leaves.length ? leaves.flatMap((b, i) => replacement.get(i) ?? [b]) : (replacement.get(0) ?? []);
-        // Untouched ranges may still point into a partly replaced pack.
-        const retired = referencedPacks(leaves);
-        for (const name of referencedPacks(next)) retired.delete(name);
-        for (const name of retired) garbage.push({ name: base + name });
-        if (garbage.length) {
-          const name = base + 'gc/' + crypto.randomUUID();
-          pending.push({ name, value: JSON.stringify(garbage) });
-        }
-        // These names are fresh and invisible to readers until the manifest commit. Wait for
-        // every put in an attempted batch before cleaning up, including a sibling of a failed put.
-        for (let i = 0; i < pending.length; i += STAGE_WRITE_PARALLEL) {
-          const batch = pending.slice(i, i + STAGE_WRITE_PARALLEL);
-          staged.push(...batch.map(({ name }) => name));
-          const t0 = performance.now();
-          const results = await Promise.allSettled(batch.map(async ({ name, value }) => files.put(name, value)));
-          if (stats) { stats.sputN += batch.length; stats.sputMs += performance.now() - t0; }
-          const failed = results.find((result) => result.status === 'rejected');
-          if (failed) throw failed.reason;
-        }
-      } catch (e) {
-        await cleanup();
-        throw e;
-      }
-      // Never delete staged values on an ambiguous transport failure: the manifest may be live.
-      const tMput = performance.now();
-      const won = await files.put(head, JSON.stringify({ bytes: total, leaves: next }), {
-        onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },
-      });
-      if (stats) stats.mputMs += performance.now() - tMput;
-      if (!won) {
-        await cleanup();
-        return false;
-      }
-      // A notice can bring many readers at once. Seed only committed immutable
-      // objects so the first wave need not download identical leaves and bodies.
-      // Each transaction still reads the current manifest from the bucket.
-      for (const { name, value, index } of pending) {
-        if (index) indexes.set(name, index, files);
-        else if (value instanceof Uint8Array && value.length <= MAX_CACHED_BODY) bodies.set(name, value.slice(), files);
-      }
-      return true;
+      return main.commit();
     },
   };
 }
@@ -644,24 +764,31 @@ export async function notaryLogBytes(env: Env, tid: string) {
 
 /** Old snapshots get a read grace. A failed CAS cannot retire objects still reachable from the head. */
 export async function sweepNotaryGarbage(env: Env, tid: string, now = Date.now()) {
-  const files = env.FILES,
-    prefix = `t/${tid}/log-store/gc/`;
-  let cursor: string | undefined,
-    deleted = 0;
-  do {
-    const batch: R2Objects = await files.list({ prefix, cursor });
-    for (const q of batch.objects) {
-      if (q.uploaded.getTime() + READER_GRACE_MS >= now) continue;
-      const record = await files.get(q.key);
-      if (!record) continue;
-      const state = await snapshot(env, tid),
-        expired: string[] = [];
-      for (const item of await record.json<Garbage[]>()) if (!(await state.referenced(item))) expired.push(item.name);
-      for (let i = 0; i < expired.length; i += 1000) await files.delete(expired.slice(i, i + 1000));
-      await files.delete(q.key);
-      deleted += expired.length;
-    }
-    cursor = batch.truncated ? batch.cursor : undefined;
-  } while (cursor);
+  const files = env.FILES;
+  let deleted = 0;
+  for (const storeBase of [`t/${tid}/log-store/`, `t/${tid}/log-cas-store/`]) {
+    const prefix = storeBase + 'gc/';
+    let cursor: string | undefined;
+    do {
+      const batch: R2Objects = await files.list({ prefix, cursor });
+      for (const q of batch.objects) {
+        if (q.uploaded.getTime() + READER_GRACE_MS >= now) continue;
+        const record = await files.get(q.key);
+        if (!record) continue;
+        const state = await openBtree(files, {
+          base: storeBase,
+          leafPayload: storeBase.includes('cas') ? CAS_LEAF_PAYLOAD : LEAF_PAYLOAD,
+          indexPackBytes: storeBase.includes('cas') ? CAS_INDEX_PACK_BYTES : INDEX_PACK_BYTES,
+          maxLeafRows: storeBase.includes('cas') ? 256 : 96,
+        });
+        const expired: string[] = [];
+        for (const item of await record.json<Garbage[]>()) if (!(await state.referenced(item))) expired.push(item.name);
+        for (let i = 0; i < expired.length; i += 1000) await files.delete(expired.slice(i, i + 1000));
+        await files.delete(q.key);
+        deleted += expired.length;
+      }
+      cursor = batch.truncated ? batch.cursor : undefined;
+    } while (cursor);
+  }
   return deleted;
 }

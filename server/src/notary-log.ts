@@ -99,18 +99,17 @@ type Upload = Parameters<Service['putContent']>[0];
 
 // Chronolog counts guest facts from the log itself (log-guest-quota.ts: every replica and the
 // service refuse one past a limit as `quota`), but a guest's content uploads only in the service's
-// RAM, which here lasts one call. Count those in the manifest transaction instead: non-empty
-// authenticated uploads of keys that write without joining, per key, account and log.
-async function guestUploadMeter(service: Service, store: BytesStore, id: string, now: number) {
-  const regs = await service.authorityRegisters(id);
+// RAM, which here lasts one call. Count those in a dedicated per-page R2 object (instead of the
+// mutable log manifest) so intermediate putContent batches never rewrite or contend on `manifest`.
+async function guestUploadMeter(env: Env, tid: string, service: Service, id: string, now: number) {
+  const r2Key = `t/${tid}/guest-uploads/${id}`;
+  const [regs, savedObj] = await Promise.all([service.authorityRegisters(id), env.FILES.get(r2Key)]);
   if (!opensWrites(regs)) return null;
   const genesis = await service.genesisOf(id),
     limits = guestLimitsOf(regs.guestLimits);
-  const bucket = Math.floor(now / limits.windowMs),
-    key = `tendriller/guest-uploads/${id}`;
-  const saved = await store.get(key);
-  let w: { bucket: number; windowMs: number; counts: Record<string, number> } = saved
-    ? JSON.parse(new TextDecoder().decode(saved))
+  const bucket = Math.floor(now / limits.windowMs);
+  let w: { bucket: number; windowMs: number; counts: Record<string, number> } | null = savedObj
+    ? await savedObj.json<{ bucket: number; windowMs: number; counts: Record<string, number> }>().catch(() => null)
     : null;
   if (!w || w.bucket !== bucket || w.windowMs !== limits.windowMs) w = { bucket, windowMs: limits.windowMs, counts: {} };
   return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined) => {
@@ -134,7 +133,7 @@ async function guestUploadMeter(service: Service, store: BytesStore, id: string,
           expiredTuples: 0,
         };
     for (const [k] of subjects) w.counts[k] = (w.counts[k] ?? 0) + 1;
-    await store.put(key, encoder.encode(JSON.stringify(w)));
+    await env.FILES.put(r2Key, JSON.stringify(w));
   };
 }
 
@@ -186,7 +185,16 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       };
       const first = args[0] as { genesis?: { logId?: string }; logId?: string } | string | null;
       const id = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
-      const state = opts.pageRpc ? await readState(store) : null;
+      // Warm page state alongside the log's core header leaves in one parallel R2 wave on cold isolates.
+      let state: PageState | null = null;
+      if (opts.pageRpc) {
+        if (id && store.getMany) {
+          const [rawState] = await store.getMany([pageStateKey, `log/${id}/meta`, `log/${id}/auth`, `log/${id}/ingress`]);
+          state = rawState ? JSON.parse(new TextDecoder().decode(rawState)) : null;
+        } else {
+          state = await readState(store);
+        }
+      }
       if (opts.pageRpc && restores.has(method)) {
         if (!id || state?.deleted === id || (state?.logId ?? state?.lost) !== id)
           throw new Error(
@@ -198,7 +206,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       const invoke = () =>
         Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
       let value: unknown;
-      const meter = id && method === 'putContent' ? await guestUploadMeter(service, store, id, opts.now?.() ?? Date.now()) : null;
+      const meter = id && method === 'putContent' ? await guestUploadMeter(env, tid, service, id, opts.now?.() ?? Date.now()) : null;
       if (meter) {
         const req = args[0] as Upload;
         value = await invoke(); // validate request, including credentials, before accounting
