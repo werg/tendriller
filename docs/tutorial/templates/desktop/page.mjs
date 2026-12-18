@@ -2051,6 +2051,7 @@ const boot = async () => {
     for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
     const scope = $('app-scope');
+    const prevScope = scope.value;
     scope.querySelector('[value=shared]').disabled = !canWrite();
     if (!scopeChosen || !canWrite()) {
       scope.value = !canWrite()
@@ -2062,6 +2063,7 @@ const boot = async () => {
             : 'shared';
     }
     syncScopeButtons();
+    if (scope.value !== prevScope) syncRoomChat();
     updateRoomPills();
     renderScenes();
   }
@@ -2623,7 +2625,7 @@ const boot = async () => {
       ? new URL(`/auth/page?tendril=${encodeURIComponent(configuration.pageId)}${key ? `&key=${key}&host=${encodeURIComponent(location.hostname)}` : '&bare=1'}`, configuration.serviceOrigin).href : null;
     const profileId = browserProfileId(configuration.applicationId);
     const {
-      openBrowserOwner, createOsBridge, createLiveView, desktopProcessViews,
+      openBrowserOwner, createApplicationBackend, createOsBridge, createLiveView, desktopProcessViews,
       packageShelf, enablePackage, sharedGui, roomAgents, reviewedSharedFile, notebookKernels,
     } = runtime;
     const attachment = await openBrowserOwner({
@@ -2637,6 +2639,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
+    window.tendril?.application?.install?.(createApplicationBackend(session));
     ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     // Internet access for this account's own programs: asked here, fetched by this browser.
@@ -3267,8 +3270,8 @@ const boot = async () => {
         anonymousWrite = admission?.access === 'write-anonymous' || admission?.guests?.who === 'anyone';
         syncHttpEgress();
         syncWindows();
-        syncRoomChat();
         renderStatus();
+        syncRoomChat();
         accessReady();
         if (announcedLabel !== shortWho()) {
           announcedLabel = shortWho();

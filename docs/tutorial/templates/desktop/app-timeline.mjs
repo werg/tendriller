@@ -176,7 +176,7 @@ export function mountLocalApp(body, win, focus) {
     detail.hidden = !activeDetail;
     detail.title = activeDetail;
   }
-  function applySave(result) {
+  async function applySave(result) {
     const next = result.saved ?? result;
     if (next.head !== branch.head && !disposed) {
       check(next,next.entries.at(-1));
@@ -189,21 +189,16 @@ export function mountLocalApp(body, win, focus) {
       advice = result.notice;
       const headEntry = next.entries.at(-1);
       if (current && ready && !candidate && frameMode === 'project' && headEntry && current.path === headEntry.path) {
-        busy = true;
-        render();
-        void current.request('restore', new Uint8Array(result.reopen), headEntry.action?.observed)
-          .then(() => {
-            if (!disposed) {
-              selected = next.entries.length - 1;
-              unsaved = false;
-            }
-          }, () => {
-            if (!disposed) start(next, headEntry, new Uint8Array(result.reopen));
-          })
-          .finally(() => {
-            busy = false;
-            if (!disposed) render();
-          });
+        try {
+          await current.request('restore', new Uint8Array(result.reopen), headEntry.action?.observed);
+          if (!disposed) {
+            selected = next.entries.length - 1;
+            unsaved = false;
+            interacted = false;
+          }
+        } catch {
+          if (!disposed) start(next, headEntry, new Uint8Array(result.reopen));
+        }
       } else {
         start(next, headEntry, new Uint8Array(result.reopen));
       }
@@ -265,7 +260,7 @@ export function mountLocalApp(body, win, focus) {
       });
       staged = Boolean(result.staged);
       if (staged) unsaved = false;
-      else applySave(result);
+      else await applySave(result);
     } catch (error) {
       if (!disposed && epoch === version) {
         warning = error.message;
@@ -539,7 +534,7 @@ export function mountLocalApp(body, win, focus) {
     busy = true;
     warning = advice = '';
     render();
-    try { applySave(await saves.undo(branch)); }
+    try { await applySave(await saves.undo(branch)); }
     catch (error) { warning = error.message; }
     finally { busy = false; if (!disposed) render(); }
   };
@@ -621,7 +616,7 @@ export function mountLocalApp(body, win, focus) {
       if (unsaved || (active && await frameChanged(await current.request('save'))))
           throw Error('Save the open shared edit before merging this recovered copy.');
         if (disposed || version !== epoch) throw Error('The shared window changed while checking the recovered copy.');
-        applySave(await saves.mergeRecovered(recovered));
+        await applySave(await saves.mergeRecovered(recovered));
       } finally { busy = false; if (!disposed) render(); }
     },
     // Advance a caught-up replica in its existing Wasm instance. If the
@@ -633,15 +628,18 @@ export function mountLocalApp(body, win, focus) {
       if ((interacted || document.activeElement === current.frame) && !manual && win.canWrite()) {
         // The child's change message is debounced. Read the actual settled
         // state before replacing a frame that could already hold a new stroke.
+        // For in-place format-lens apps (`frameMode === 'project'`), avoid
+        // toggling `frame.inert` during the read check so focus and pointer
+        // strokes inside the iframe are never dropped.
         let snapshot, edited;
         const epoch = version;
         busy = true;
-        render();
+        if (frameMode !== 'project') render();
         try {
           snapshot = await current.request('save');
           edited = await frameChanged(snapshot);
         } catch { return null; }
-        finally { busy = false; if (!disposed) render(); }
+        finally { busy = false; if (!disposed && frameMode !== 'project') render(); }
         if (disposed) return false;
         if (version !== epoch) return null;
         if (edited) { await capture(true,snapshot); return null; }
@@ -675,6 +673,7 @@ export function mountLocalApp(body, win, focus) {
           }
           branch = next;
           selected = next.entries.length - 1;
+          interacted = false;
           return true;
         }
         // Checkpoint-first: show the point its author saved and signed. Replaying the step (an

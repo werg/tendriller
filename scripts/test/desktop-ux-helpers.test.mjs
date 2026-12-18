@@ -310,7 +310,10 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
 test('in-place project restore avoids iframe remounts and New Terminal opens a fresh shared terminal', () => {
   const dockSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/dock.mjs', import.meta.url), 'utf8');
   const timelineSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-timeline.mjs', import.meta.url), 'utf8');
+  const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
   assert.match(dockSrc, /openTerminal\(\{\s*forceNew:\s*true\s*\}\)/u);
   assert.match(timelineSrc, /const inPlaceSnapshot = !replay && frameMode === 'project';/u);
   assert.match(timelineSrc, /if \(inPlaceSnapshot\) \{\s*const bytes = await saves\.load\(next, point, app\);/u);
+  assert.match(pageSrc, /window\.tendril\?\.application\?\.install\?\.\(createApplicationBackend\(session\)\)/u);
+  assert.match(pageSrc, /renderStatus\(\);\s*syncRoomChat\(\);/u);
 });
