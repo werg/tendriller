@@ -7,7 +7,7 @@ import { cancelAnonymousCreation, releaseAnonymousCreation, reopenAnonymousCreat
 import { recordDoUsage, flushDoUsageNow } from '../src/do-quotas';
 import { clearIsolateCaches } from '../src/isolate-cache';
 import { writeBudgetOf, admitWrites, WRITE_BUDGET } from '../src/traffic-budget';
-import { createPureR2LogStore } from '../src/log-r2-store';
+import { createPureR2LogStore, INLINE_BYTES } from '../src/log-r2-store';
 import { route } from '../src/router';
 import { handleHomeAccountRequest } from '../src/home-account-api';
 import { pageIconUrl } from '../src/page-icon';
@@ -205,7 +205,8 @@ it('first concurrent readers of a committed log need only the manifest in the wr
   const bucket = { ...env, FILES: files } as unknown as Env;
   const manifest = `t/${tid}/log-store/manifest`;
   const writer = createPureR2LogStore(bucket, tid);
-  const bytes = new Uint8Array(8192).fill(13);
+  const extSize = INLINE_BYTES + 1;
+  const bytes = new Uint8Array(extSize).fill(13);
   await writer.putMany!([{key:'body', value:bytes}, {key:'small', value:Uint8Array.of(7)}]);
   bytes.fill(0);
   calls.length = 0;
@@ -213,7 +214,7 @@ it('first concurrent readers of a committed log need only the manifest in the wr
     createPureR2LogStore(bucket, tid).getMany!(['body', 'small'])));
   expect(calls).toEqual(Array(8).fill(manifest));
   for (const [body, small] of reads) {
-    expect(body?.length).toBe(8192);
+    expect(body?.length).toBe(extSize);
     expect(body?.every(b => b === 13)).toBe(true);
     expect(small).toEqual(Uint8Array.of(7));
     body![0] = 77;

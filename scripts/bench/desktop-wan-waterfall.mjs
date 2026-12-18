@@ -829,6 +829,7 @@ try {
           await peerA.page.keyboard.press('n');
         }
         await win.locator('.shell-quickbar', { hasText: 'is running' }).waitFor({ state: 'hidden', timeout: 20_000 });
+        await peerA.page.waitForTimeout(250);
         return { actorMs: Math.round(performance.now() - t0), peerMs: {} };
       }));
     }
@@ -871,18 +872,20 @@ try {
       }));
     }
 
-    // 3e. Pi Agent TUI window (open from dock + verify terminal mounts)
-    await runStage('termapp.pi_open', () => measureAction(peerA, [], async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
-      const piBtn = peerA.page.locator('#open-pi');
-      await clickDockButton(peerA, '#open-pi');
-      const piWin = peerA.page.locator('.wm-window').filter({ hasText: /Pi/i }).last();
-      await piWin.waitFor({ state: 'visible', timeout: 25_000 });
-      await piWin.locator('.xterm, canvas, textarea, input').first().waitFor({ state: 'visible', timeout: 25_000 });
-      const actorMs = Math.round(performance.now() - t0);
-      await piWin.locator('.wm-close, button[aria-label="Close"]').first().click().catch(() => {});
-      return { actorMs, note: `disabled=${await piBtn.isDisabled().catch(() => false)}` };
-    }, { budgetMs: 6000 }));
+    // 3e. Pi Agent TUI window (only when enabled for this visitor)
+    const piDisabled = await peerA.page.locator('#open-pi').isDisabled().catch(() => true);
+    if (!piDisabled) {
+      await runStage('termapp.pi_open', () => measureAction(peerA, [], async t0 => {
+        await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
+        await clickDockButton(peerA, '#open-pi');
+        const piWin = peerA.page.locator('.wm-window').filter({ hasText: /Pi/i }).last();
+        await piWin.waitFor({ state: 'visible', timeout: 25_000 });
+        await piWin.locator('.xterm, canvas, textarea, input').first().waitFor({ state: 'visible', timeout: 25_000 });
+        const actorMs = Math.round(performance.now() - t0);
+        await piWin.locator('.wm-close, button[aria-label="Close"]').first().click().catch(() => {});
+        return { actorMs };
+      }, { budgetMs: 6000 }));
+    }
   }
 
   // 4. Notebook App (open + run 2 Python cells + peer visibility)

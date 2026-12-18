@@ -787,19 +787,30 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
   expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));
 });
 
-it('stores CAS blobs directly without bloating or rewriting the mutable log manifest', async () => {
-  const tid = 'direct-cas-no-manifest-bloat';
+it('stores small CAS batches directly and packs bulk CAS checkpoints without bloating the mutable log manifest', async () => {
+  const tid = 'hybrid-cas-no-manifest-bloat';
   const cas = createPureR2LogStore(env, tid, 'casStore');
-  const pages = Array.from({ length: 32 }, (_, i) => ({
-    key: 'cas/pub/' + String(i).padStart(4, '0'),
+  const smallPages = Array.from({ length: 16 }, (_, i) => ({
+    key: 'cas/pub/small-' + String(i).padStart(4, '0'),
     value: new Uint8Array(4220).fill(i + 1),
   }));
-  await cas.putMany!(pages);
-  const manifestObj = await env.FILES.get(`t/${tid}/log-store/manifest`);
-  const casObjects = (await env.FILES.list({ prefix: `t/${tid}/log-cas-kv/` })).objects;
-  expect(manifestObj).toBeNull();
-  expect(casObjects).toHaveLength(32);
-  expect(await cas.getMany!(pages.map(p => p.key))).toEqual(pages.map(p => p.value));
-  await cas.delete!(pages[0]!.key);
-  expect(await cas.get(pages[0]!.key)).toBeNull();
+  await cas.putMany!(smallPages);
+  expect(await env.FILES.get(`t/${tid}/log-store/manifest`)).toBeNull();
+  expect((await env.FILES.list({ prefix: `t/${tid}/log-cas-kv/` })).objects).toHaveLength(16);
+  expect(await cas.getMany!(smallPages.map(p => p.key))).toEqual(smallPages.map(p => p.value));
+
+  // Bulk checkpoint (> CAS_PACK_THRESHOLD): packs into <= 3 R2 objects under log-cas-store/,
+  // staying well below Cloudflare Workers' 1,000-subrequest cap while keeping log-store/manifest untouched.
+  const bulkPages = Array.from({ length: 100 }, (_, i) => ({
+    key: 'cas/pub/bulk-' + String(i).padStart(4, '0'),
+    value: new Uint8Array(4220).fill((i % 250) + 1),
+  }));
+  await cas.putMany!(bulkPages);
+  expect(await env.FILES.get(`t/${tid}/log-store/manifest`)).toBeNull();
+  const packObjects = (await env.FILES.list({ prefix: `t/${tid}/log-cas-store/` })).objects;
+  expect(packObjects.length).toBeLessThanOrEqual(4);
+  const coldCas = createPureR2LogStore(env, tid, 'casStore');
+  expect(await coldCas.getMany!(bulkPages.map(p => p.key))).toEqual(bulkPages.map(p => p.value));
+  await cas.delete!(smallPages[0]!.key);
+  expect(await coldCas.get(smallPages[0]!.key)).toBeNull();
 });
