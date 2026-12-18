@@ -299,7 +299,14 @@ function bindingForTopic(bindings, topic) {
  * on every public domain. Shared by `createLog({ initialAuthority })` and `seedForkLog` so
  * public/transitory rooms initialize their full access policy in 0 extra authority round trips.
  */
-export function publicAccessAssertions({ openRead = false, anyoneWrites = false, domains = [], existingRoles = null, existingGrants = null } = {}) {
+export function publicAccessAssertions({
+  openRead = false,
+  anyoneWrites = false,
+  domains = [],
+  existingRoles = null,
+  existingGrants = null,
+  includeDeciderGrant = true,
+} = {}) {
   const assertions = [];
   const hasGrant = (subject, role, target) => existingGrants
     ? existingGrants.some(g => g.subject === subject && g.role === role && g.target === target)
@@ -308,10 +315,13 @@ export function publicAccessAssertions({ openRead = false, anyoneWrites = false,
     assertions.push({ relation: 'grant', subject: ANYONE, role: 'reader', target: PAGE });
   }
   if (anyoneWrites) {
-    if (!existingRoles || !existingRoles.some(r => r.name === DECIDER_ROLE)) {
+    const hasDeciderRole = Boolean(existingRoles?.some(r => r.name === DECIDER_ROLE));
+    if (!hasDeciderRole) {
       assertions.push({ relation: 'role', name: DECIDER_ROLE, label: 'Decides derivations', caps: ['decide'] });
     }
-    if (!hasGrant(ANYONE, DECIDER_ROLE, PAGE)) {
+    // Chronolog validates a grant's role against registers *before* the fact: `role: 'decider'`
+    // must land in an earlier fact (e.g. genesis `initialAuthority`) before granting it.
+    if (includeDeciderGrant && hasDeciderRole && !hasGrant(ANYONE, DECIDER_ROLE, PAGE)) {
       assertions.push({ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE });
     }
     for (const d of domains) {
@@ -692,6 +702,9 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     // Also honor openRole already granted at genesis so resumed seeds never emit duplicate facts.
     const filtered = needed.filter(a => !(a.relation === 'grant' && a.subject === ANYONE && a.role === 'reader' && a.target === PAGE && grantsTo(regs, ANYONE, PAGE).includes('reader')));
     if (filtered.length > 0) await submitAssertions(app, filtered);
+    if (pending.publicAccess.anyoneWrites === true && !grantsTo(registersOf(app), ANYONE, PAGE).includes(DECIDER_ROLE)) {
+      await submitAssertions(app, [{ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE }]);
+    }
     pending.publicAccessApplied = true;
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }

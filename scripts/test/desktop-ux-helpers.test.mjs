@@ -428,13 +428,28 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
   assert.equal(seed.seeds['proc-tree/user-shell-99'], undefined, 'ad-hoc user proc-tree topic must be skipped under cleanWindows');
   assert.ok(seed.publicCasRoots.includes(ckptHash), 'warm template checkpointRoot must be included in publicCasRoots');
 
-  const assertions = publicAccessAssertions({
+  const genesisAssertions = publicAccessAssertions({
     openRead: true,
     anyoneWrites: true,
     domains: fakeApp.genesis.domains,
+    includeDeciderGrant: false,
   });
   assert.deepEqual(
-    assertions.map(a => `${a.relation}:${a.role ?? a.name}:${a.target ?? ''}`),
-    ['grant:reader:page', 'role:decider:', 'grant:decider:page', 'grant:writer:domain:os'],
+    genesisAssertions.map(a => `${a.relation}:${a.role ?? a.name}:${a.target ?? ''}`),
+    ['grant:reader:page', 'role:decider:', 'grant:writer:domain:os'],
+  );
+  const followUpAssertions = publicAccessAssertions({
+    openRead: true,
+    anyoneWrites: true,
+    domains: fakeApp.genesis.domains,
+    existingRoles: [{ name: 'decider' }],
+    existingGrants: [
+      { subject: '@anyone', role: 'reader', target: 'page' },
+      { subject: '@anyone', role: 'writer', target: 'domain:os' },
+    ],
+  });
+  assert.deepEqual(
+    followUpAssertions.map(a => `${a.relation}:${a.role ?? a.name}:${a.target ?? ''}`),
+    ['grant:decider:page'],
   );
 });

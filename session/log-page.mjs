@@ -693,9 +693,10 @@ export async function openLogPage({
           openRead: seed.publicAccess.openRead === true,
           anyoneWrites: seed.publicAccess.anyoneWrites === true,
           domains,
+          includeDeciderGrant: false,
         })
       : page.room?.transitory === true
-        ? publicAccessAssertions({ openRead: true, anyoneWrites: true, domains })
+        ? publicAccessAssertions({ openRead: true, anyoneWrites: true, domains, includeDeciderGrant: false })
         : [];
     const initialAuthority = [
       ...policies.flatMap(p => groupPolicyAssertions(p.group, p.policy)),
