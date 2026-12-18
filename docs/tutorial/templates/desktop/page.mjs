@@ -56,6 +56,7 @@ import { desktopEgress } from './egress-approval.mjs';
 import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar, registerTerminal } from './key-bar.mjs';
 import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, jobFailure, procFailureReason, receivedSince, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { clearSavedPrivateWindows, loadSavedPrivateWindows, savePrivateWindows } from './private-windows.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 let _pkgRegPromise = null;
@@ -688,6 +689,7 @@ const boot = async () => {
   const refusals = refusalLog();
   mountRefusals({ log: refusals, button: $('sb-refused'), count: $('refused-count'), list: $('refused-list'), toast });
   const minimized = new Set(); // off stage until focused again (Alt+Shift+H, desktop-a11y.mjs)
+  let privateWorkspaceHydrated = false;
   const partHere = win => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
     me: [names?.account, session?.publicKeyHex, session?.identity?.publicKey] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
@@ -1057,7 +1059,9 @@ const boot = async () => {
       ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
       : win.title.includes('Python')
         ? ['py -c "print([x*x for x in range(6)])"', 'pip install asciichartpy', 'py -c "import asciichartpy as a; print(a.plot([1,4,2,7,5,9], {\'height\':4}))"']
-        : ['npm install marked', 'pip install asciichartpy', 'cargo add itoa', 'wcc --help', 'rg Wasm /mnt/shared', 'ls /mnt/shared/apps'];
+        : win.isLocal
+          ? ['ls /mnt/shared', 'python3 -c "print(2**100)"', 'nano /mnt/shared/notes.txt', 'sqlite3 --version', 'rg Wasm /mnt/shared', 'help']
+          : ['ls /mnt/shared', 'python3 -c "print(2**100)"', 'nano /mnt/shared/notes.txt', 'rg Wasm /mnt/shared', 'npm install marked', 'help'];
     for (const cmd of starterCmds) {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -1437,7 +1441,7 @@ const boot = async () => {
     desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
     desktop.classList.toggle('layout-single', visibleIds.size <= 1);
     if ($('follow-toggle')) $('follow-toggle').textContent = followPeers ? 'Follow: On' : 'Follow: Off';
-    $('empty-hint').hidden = all.length > 0 && !forceTour;
+    $('empty-hint').hidden = stageOrder.length > 0 && !forceTour;
     if ($('close-tour')) $('close-tour').hidden = true;
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
@@ -1658,6 +1662,13 @@ const boot = async () => {
             };
           }
         }
+        const minBtn = document.createElement('button');
+        minBtn.type = 'button';
+        minBtn.textContent = '—';
+        minBtn.dataset.action = 'minimize';
+        minBtn.title = 'Minimize to taskbar';
+        minBtn.setAttribute('aria-label', 'Minimize window');
+        minBtn.onclick = () => minimizeWindow(win.id);
         const maxBtn = document.createElement('button');
         maxBtn.type = 'button';
         maxBtn.dataset.action = 'maximize';
@@ -1708,7 +1719,7 @@ const boot = async () => {
           inviteBtn.onclick = () => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() });
         }
 
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1761,6 +1772,7 @@ const boot = async () => {
         }, 'Loading…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
+          const onPreview = () => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview');
           if (isPrivateMode()) {
             const branch = ensureLocalSandboxBranch();
             const localOs = localVfsAdapter(branch, 'vfs');
@@ -1768,10 +1780,10 @@ const boot = async () => {
               applicationId: configuration?.applicationId ?? 'private-os',
               query: (topic, input) => branch.query(topic, input),
             };
-            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true });
+            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true, onPreview });
           }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
-            copyLink: path => timeTravel.copyLink({ file: path }, path) });
+            copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview });
         }, 'Loading File Explorer…');
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
           const { createLivePreview } = await loadLivePreview();
@@ -1855,6 +1867,9 @@ const boot = async () => {
       entry.controller.update?.(win);
     }
     renderInspector(all.find(w => w.id === focused));
+    if (isPrivateMode() && privateWorkspaceHydrated) {
+      savePrivateWindows(all, localFocusedId);
+    }
     shownPids = new Map();
     for (const w of all) if (!w.isLocal && w.pid && visibleIds.has(w.id)) {
       if (!shownPids.has(w.procTopic)) shownPids.set(w.procTopic, new Set());
@@ -2391,15 +2406,91 @@ const boot = async () => {
     openLocalWorkspaceApp('local-connect-agent', 'Connect an agent', 'connect-agent');
   }
 
+  const openCustomizePanel = () => {
+    closeDesktopDock();
+    const pop = $('settings-pop');
+    if (pop?.showPopover) {
+      try { pop.showPopover(); } catch { $('sb-customize')?.click(); }
+    } else $('sb-customize')?.click();
+    requestAnimationFrame(() => {
+      if (pop) pop.scrollTop = 0;
+      $('instance-name')?.focus?.({ preventScroll: true });
+    });
+  };
+  const minimizeWindow = id => {
+    animateMinimize(mounted.get(id)?.el, document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
+    minimized.add(id);
+    stageSlots = stageSlots.filter(x => x !== id);
+    const ids = new Set(allWindows().map(w => w.id));
+    localFocusedId = mruWindowIds.find(x => x !== id && ids.has(x) && !minimized.has(x)) ?? null;
+    syncWindows();
+    if (localFocusedId) wmFocus(localFocusedId);
+    else document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`)?.focus();
+  };
+  const showDesktop = () => {
+    const all = allWindows();
+    if (!all.length) return;
+    for (const w of all) minimized.add(w.id);
+    stageSlots = [];
+    localFocusedId = null;
+    syncWindows();
+  };
+
   const dock = mountDesktopDock({ getOs: () => os, canWrite, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
     wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError,
     openConnectAgent,
+    openCustomize: openCustomizePanel,
+    openSharedRooms: () => $('open-shared-rooms')?.click(),
+    toggleTheme: () => {
+      const next = appearance.toggleTheme();
+      toast(`Switched to ${next} theme`, { tone: 'ok' });
+    },
+    showDesktop,
     getTour: () => forceTour, setTour: value => { forceTour = value; }, setFocused: id => { localFocusedId = id; },
     getWindows: allWindows,
     onFullscreenToggle: fitVisibleWindows,
     toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
   });
+
+  // Standby card quick actions & desktop right-click context menu
+  if ($('widget-customize')) $('widget-customize').onclick = openCustomizePanel;
+  if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => $('open-shared-rooms')?.click();
+  const ctxMenu = $('desk-context-menu');
+  const closeCtxMenu = () => { if (ctxMenu && !ctxMenu.hidden) ctxMenu.hidden = true; };
+  if (ctxMenu) {
+    desktop.addEventListener('contextmenu', ev => {
+      if (ev.target.closest('.wm-window, input, textarea, [contenteditable]')) return;
+      ev.preventDefault();
+      ctxMenu.hidden = false;
+      const rect = ctxMenu.getBoundingClientRect();
+      const x = Math.min(ev.clientX, Math.max(8, window.innerWidth - rect.width - 8));
+      const y = Math.min(ev.clientY, Math.max(8, window.innerHeight - rect.height - 8));
+      ctxMenu.style.left = `${x}px`;
+      ctxMenu.style.top = `${y}px`;
+      ctxMenu.querySelector('button')?.focus?.({ preventScroll: true });
+    });
+    ctxMenu.addEventListener('click', ev => {
+      const btn = ev.target.closest('button[data-ctx]');
+      if (!btn) return;
+      const act = btn.dataset.ctx;
+      closeCtxMenu();
+      if (act === 'terminal') $('open-local-shell')?.click();
+      else if (act === 'files') $('open-files')?.click();
+      else if (act === 'preview') $('open-preview')?.click();
+      else if (act === 'customize') openCustomizePanel();
+      else if (act === 'rooms') $('open-shared-rooms')?.click();
+      else if (act === 'palette') dock.togglePalette();
+      else if (act === 'welcome') openWelcome();
+    });
+    document.addEventListener('pointerdown', ev => {
+      if (!ctxMenu.hidden && !ctxMenu.contains(ev.target)) closeCtxMenu();
+    }, true);
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && !ctxMenu.hidden) { ev.preventDefault(); closeCtxMenu(); }
+    });
+    window.addEventListener('resize', closeCtxMenu);
+  }
   // Keyboard access to the window manager: Alt+Shift keys, help, split divider (desktop-a11y.mjs)
   const narrow = () => matchMedia('(max-width: 860px)').matches;
   const wmFocus = id => {
@@ -2425,14 +2516,7 @@ const boot = async () => {
       fitVisibleWindows();
     },
     minimize(id) {
-      animateMinimize(mounted.get(id)?.el, document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`));
-      minimized.add(id);
-      stageSlots = stageSlots.filter(x => x !== id);
-      const ids = new Set(allWindows().map(w => w.id));
-      localFocusedId = mruWindowIds.find(x => x !== id && ids.has(x) && !minimized.has(x)) ?? null;
-      syncWindows();
-      if (localFocusedId) wmFocus(localFocusedId);
-      else document.querySelector(`#window-tabs [data-tab-win-id="${CSS.escape(id)}"]`)?.focus();
+      minimizeWindow(id);
     },
     move(id, side) {
       const other = stageSlots.find(x => x !== id);
@@ -2708,8 +2792,14 @@ const boot = async () => {
       const desc = typeof meta.description === 'string' ? meta.description.trim() : '';
       if (name) {
         if ($('title')) $('title').textContent = name;
+        if ($('widget-title')) $('widget-title').textContent = name;
         customPageTitle = `${name} · Chronolog OS`;
         document.title = customPageTitle;
+      }
+      if ($('widget-desc')) {
+        $('widget-desc').textContent = desc || (isPrivateMode()
+          ? 'Your private browser OS—files & theme persist locally. Start or join a Shared Room anytime.'
+          : 'Live multiplayer Shared OS room—everyone here collaborates in real time.');
       }
       const nameEl = $('instance-name');
       if (nameEl && document.activeElement !== nameEl && name) nameEl.value = name;
@@ -2826,6 +2916,7 @@ const boot = async () => {
         try {
           await ensureLocalSandboxBranch().reset();
           saveCachedPrivateMeta(null);
+          clearSavedPrivateWindows();
           localTrees.clear();
           for (const id of [...localWindows.keys()]) localWindows.delete(id);
           appearance.applyMeta({ name: configuration?.params?.title ?? 'Chronolog OS Demo', description: '', style: { wallpaper: 'default', accent: 'emerald', theme: 'system', chrome: 'glass' } });
@@ -2999,6 +3090,27 @@ const boot = async () => {
               applyDesktopMeta(restored);
             }
           }).catch(() => {});
+        }
+        // Restore a returning visitor's open private workspace windows once after connect.
+        if (workspaceReady && isPrivateMode() && !privateWorkspaceHydrated) {
+          privateWorkspaceHydrated = true;
+          if (!autoDemoStarted && localWindows.size === 0) {
+            const saved = loadSavedPrivateWindows();
+            if (saved.windows.length > 0) {
+              autoDemoStarted = true;
+              for (const item of saved.windows) {
+                if (item.kind === 'local-app') {
+                  if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(item.appId);
+                } else {
+                  openLocalWorkspaceApp(item.id, item.title, item.kind);
+                }
+              }
+              if (saved.focusedId && localWindows.has(saved.focusedId)) {
+                localFocusedId = saved.focusedId;
+                syncWindows();
+              }
+            }
+          }
         }
         // The template's demoMode starts a clean desktop window for whoever arrives at an empty desktop
         // and opportunistically warms the WASI shell & demo scene assets while idle.

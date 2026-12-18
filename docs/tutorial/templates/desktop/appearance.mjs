@@ -273,6 +273,13 @@ export function mountAppearance(doc = document) {
       paint();
       syncControls();
     },
+    toggleTheme() {
+      const currentDark = doc.documentElement.dataset.theme === 'dark';
+      theme = currentDark ? 'light' : 'dark';
+      write(THEME, theme);
+      emitStyle();
+      return theme;
+    },
     onStyleChange(fn) { onStyleChange = fn; },
   };
 }

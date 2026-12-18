@@ -15,6 +15,7 @@ export function closeDesktopDock() {
 export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWorkspace,
   wmCommand, openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, syncWindows, reportError = () => {},
   openConnectAgent = () => {}, openTerminal,
+  openCustomize = null, openSharedRooms = null, toggleTheme = null, showDesktop = null,
   getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   // One Terminal: shared when new windows open in the shared workspace (page.mjs openTerminal).
   $('open-local-shell').onclick = () => {
@@ -117,8 +118,13 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
         hint: button.closest('.drawer-cat')?.querySelector('h3')?.textContent?.replace(/\s*\d+$/u, '').trim() || '',
         run: () => button.click(),
       }));
-    items.push({ cat: 'Help', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
     const allWins = getWindows();
+    if (openSharedRooms) items.push({ cat: 'Action', label: 'Shared Rooms · Join or Start', hint: 'Multiplayer OS', run: () => openSharedRooms() });
+    if (openCustomize) items.push({ cat: 'Action', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
+    if (toggleTheme) items.push({ cat: 'Action', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
+    if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });
+    if (allWins.length > 1 && toggleLayout) items.push({ cat: 'Action', label: 'Switch Side-by-Side / Focus Layout', hint: 'Layout', run: () => toggleLayout() });
+    items.push({ cat: 'Help', label: 'Welcome to Chronolog OS', hint: '', run: () => openWelcome() });
     allWins.forEach((w, idx) => {
       items.push({ cat: 'Window', label: displayTitle(w), hint: idx < 9 ? keyLabel(`Alt+${idx + 1}`) : w.kind, run: () => focusAnyWindow(w) });
     });
