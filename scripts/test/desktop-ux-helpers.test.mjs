@@ -400,6 +400,7 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
     },
     'proc-tree/user-shell-99': { procs: { 'user-shell-99': { pid: 'user-shell-99', step: 3 } } },
   };
+  const hydrated = new Set();
   const fakeApp = {
     logId: '2'.repeat(64),
     familyRootLogId: '2'.repeat(64),
@@ -407,11 +408,17 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
     genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['wm', 'proc-tree'] }] },
     groupOfTopic: () => null,
     holdsGroup: () => true,
-    topic: t => states[t],
+    topic: t => {
+      if (t === 'proc-tree/tpl-python-repl-1234567890ab' && !hydrated.has(t)) throw new Error('TOPIC_NOT_RESIDENT:test');
+      return states[t];
+    },
     session: {
       authority: { latest: () => ({ registers: { bindings } }) },
       finality: () => ({ finalThroughMs: null }),
-      getEngine: d => (d === 'os' ? { topics: engineTopics } : null),
+      getEngine: d => (d === 'os' ? {
+        topics: engineTopics,
+        hydrateTopics: async list => { for (const t of list) hydrated.add(t); },
+      } : null),
       host: { holdsContent: async (_id, hashes) => ({ held: hashes }) },
     },
   };

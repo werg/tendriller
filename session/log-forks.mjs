@@ -342,6 +342,12 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     // Include both explicitly bound topics and active prefix-bound subtopics (e.g. `proc-tree/tpl-*`
     // warm runtime templates living under the `proc-tree` prefix binding).
     const allTopics = new Set(bindings.keys());
+    const topicsByDomain = new Map();
+    const recordDomainTopic = (domain, t) => {
+      let list = topicsByDomain.get(domain);
+      if (!list) topicsByDomain.set(domain, (list = []));
+      list.push(t);
+    };
     for (const d of app.genesis.domains) {
       try {
         const engine = app.session.getEngine(d.domain);
@@ -350,6 +356,22 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         }
       } catch { /* unreadable or uninitialized domain */ }
     }
+    // Hydrate any lazy segmented-checkpoint TopicPages for topics we are about to copy so
+    // `app.topic(topic)` never throws `TOPIC_NOT_RESIDENT`.
+    for (const topic of allTopics) {
+      if (isReleasesTopic(topic)) continue;
+      if (cleanWindows && topic.startsWith('proc-tree/') && !topic.startsWith('proc-tree/tpl-')) continue;
+      const b = bindingForTopic(bindings, topic);
+      if (b?.domain) recordDomainTopic(b.domain, topic);
+    }
+    await Promise.all([...topicsByDomain.entries()].map(async ([domain, list]) => {
+      try {
+        const engine = app.session.getEngine(domain);
+        if (typeof engine?.hydrateTopics === 'function' && list.length > 0) {
+          await engine.hydrateTopics(list);
+        }
+      } catch { /* unreadable or uninitialized domain */ }
+    }));
     for (const topic of [...allTopics].sort()) {
       // The app's releases come along as `releases`, sealed again for the copy
       if (isReleasesTopic(topic)) continue;
