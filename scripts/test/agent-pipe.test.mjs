@@ -26,6 +26,7 @@ test('the shared helper declares a pinned resource query for its chosen state ow
   const pipe = agentPipe({ module: 'app/chat', topic: 'conversation' });
   assert.equal(typeof pipe.imports['app/chat'], 'string');
   assert.equal(typeof pipe.imports['tendriller/retained-feed'], 'string');
+  assert.match(pipe.imports['tendriller/retained-feed'], /!tx\.guest && !ctx\.can\('writer'\)/u, 'retained-feed allows authority-approved guest writers while still gating non-writers');
   assert.deepEqual(applicationQuery(pipe.queries.forkResources, { topics: ['conversation'] }), {
     topic: 'conversation', input: { query: 'forkResources', arguments: { topics: ['conversation'] } },
   });

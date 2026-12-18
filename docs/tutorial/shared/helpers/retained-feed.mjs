@@ -10,7 +10,7 @@ import { withDb } from 'chronolog/sqlite-helpers';
 const SCHEMA = 'CREATE TABLE feed (position INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, op_id TEXT NOT NULL, author TEXT NOT NULL, operation_id TEXT NOT NULL, ts TEXT NOT NULL, topic TEXT NOT NULL, payload TEXT NOT NULL)';
 
 export function appendEvents(state, tx, ctx, events) {
-  if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
+  if (!tx.guest && !ctx.can('writer')) return { ok: false, code: 'writer_required' };
   if (!Array.isArray(events) || !events.length || events.length > 64
     || events.some(event => typeof event.topic !== 'string' || !event.topic || event.payload === undefined)) {
     return { ok: false, code: 'invalid_events' };

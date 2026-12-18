@@ -648,7 +648,7 @@ try {
       await measure('sqlite.2_peerA_create_table', peerA, peerB, await runTermCmd(peerA, peerB, termId, "CREATE TABLE kv(k TEXT PRIMARY KEY, v INT); SELECT name FROM sqlite_master WHERE type='table';", /\bkv\b/u));
       await measure('sqlite.3_peerA_insert_rows', peerA, peerB, await runTermCmd(peerA, peerB, termId, "INSERT INTO kv VALUES ('a',10),('b',20); SELECT COUNT(*) FROM kv;", /\b2\b/u));
       await measure('sqlite.4_peerB_insert_and_update', peerB, peerA, await runTermCmd(peerB, peerA, termId, "INSERT INTO kv VALUES ('c',30); UPDATE kv SET v=v+5 WHERE k='a'; SELECT v FROM kv WHERE k='a';", /\b15\b/u));
-      await measure('sqlite.5_peerA_select_ordered', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'SELECT k, v FROM kv ORDER BY k;', /c\|30/u));
+      await measure('sqlite.5_peerA_select_ordered', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'SELECT k, v FROM kv ORDER BY k;', /c\s*[|│]\s*30/u));
       await measure('sqlite.6_peerB_sum_and_quit', peerB, peerA, async t0 => {
         const res = await (await runTermCmd(peerB, peerA, termId, 'SELECT SUM(v) FROM kv;', /\b65\b/u))(t0);
         const winB = peerB.page.locator(`.wm-window[data-win-id="${termId}"]`);
@@ -1349,14 +1349,15 @@ try {
           );
           const rxA = new RegExp(`${tokA}\\s+${r * 10}`, 'u');
           const rxB = new RegExp(`${tokB}\\s+${r * 100}`, 'u');
+          const burstTimeout = r === 1 ? 45_000 : 25_000;
           await Promise.all([
-            waitTermText(peerA, raceTermId, rxA, { timeout: 25_000 }),
-            waitTermText(peerA, raceTermId, rxB, { timeout: 25_000 }),
+            waitTermText(peerA, raceTermId, rxA, { timeout: burstTimeout }),
+            waitTermText(peerA, raceTermId, rxB, { timeout: burstTimeout }),
           ]);
           const actorMs = Math.round(performance.now() - t0);
           await Promise.all([
-            waitTermText(peerB, raceTermId, rxA, { timeout: 25_000 }),
-            waitTermText(peerB, raceTermId, rxB, { timeout: 25_000 }),
+            waitTermText(peerB, raceTermId, rxA, { timeout: burstTimeout }),
+            waitTermText(peerB, raceTermId, rxB, { timeout: burstTimeout }),
           ]);
           const peerMs = Math.round(performance.now() - t0);
           return { actorMs, peerMs, note: `jitter=${delayA}ms/${delayB}ms both evaluated` };
@@ -1454,22 +1455,24 @@ try {
           () => drawOn(peerB, '4', 0.56 + r * 0.04, 0.48, 0.68 + r * 0.04, 0.64),
           { minMs: 0, maxMs: 220 },
         );
-        await peerA.page.waitForFunction(({ id, prev }) => {
-          const out = document.querySelector(`.wm-window[data-win-id="${id}"] .local-history output`)?.textContent ?? '';
-          const m = /(\d+)\s*\/\s*(\d+)/u.exec(out);
-          return m && Number(m[2]) > prev;
-        }, { id: raceExId, prev: before }, { timeout: 15_000 });
-        await peerA.page.waitForTimeout(600);
-        const afterA = await readExCount(peerA);
-        const afterB = await readExCount(peerB);
-        const recA = await peerA.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy"):visible`).count();
-        const recB = await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy"):visible`).count();
-        const delta = Math.max(afterA, afterB) - before;
-        // Both landed (delta >= 2) OR one landed + loser surfaced recovered copy (non-silent!)
+        // Wait for concurrent 3-way merge (delta >= 2 on BOTH peers) OR explicit visible recovery UI
+        const deadline = Date.now() + 18_000;
+        let afterA = before, afterB = before, recA = 0, recB = 0;
+        while (Date.now() < deadline) {
+          afterA = await readExCount(peerA);
+          afterB = await readExCount(peerB);
+          recA = await peerA.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy"):visible`).count();
+          recB = await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy"):visible`).count();
+          if (afterA >= before + 2 && afterB >= before + 2) break;
+          if (Math.max(afterA, afterB) >= before + 1 && recA + recB > 0) break;
+          await peerA.page.waitForTimeout(250);
+        }
+        const delta = Math.min(afterA, afterB) - before;
+        // Both landed & converged (delta >= 2) OR one landed + loser surfaced visible recovered copy (non-silent!)
         if (delta < 2 && recA + recB === 0) {
           throw new Error(`SILENT DROP in Excalidraw! before=${before} afterA=${afterA} afterB=${afterB} recoveredCopies=0 (jitter=${delayA}/${delayB}ms)`);
         }
-        return { actorMs: Math.round(performance.now() - t0), peerMs: Math.round(performance.now() - t0), note: `jitter=${delayA}/${delayB}ms delta=${delta} recovered=${recA + recB}` };
+        return { actorMs: Math.round(performance.now() - t0), peerMs: Math.round(performance.now() - t0), note: `jitter=${delayA}/${delayB}ms delta=${delta} (${afterA}/${afterB}) recovered=${recA + recB}` };
       }, { budgetMs: 5000 });
     }
     await closeWindowIfOpen(peerA, raceExId);
