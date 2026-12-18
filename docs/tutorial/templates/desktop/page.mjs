@@ -19,7 +19,8 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
-import { isProcessTreeTopic, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { describeOsProgram, isProcessTreeTopic, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { templatePidFor } from '@chronolog/wasm-os/proc-templates';
 import { joinWindowGroup, joinProcessGroup, processGroupRoot } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
@@ -757,22 +758,44 @@ const boot = async () => {
     else setTimeout(run, 800);
   }
 
-  let pyReplTemplatePrefetched = false;
-  function schedulePythonReplTemplatePrefetch() {
-    if (pyReplTemplatePrefetched || document.hidden || savesData() || !prefetchProcess) return;
-    const pyEntry = snapshot.jobs?.find(j => j?.name === 'python3' || j === 'python3');
-    const desc = snapshot.jobDescriptors?.python3 ?? pyEntry?.descriptor ?? snapshot.os?.packages?.python3?.job ?? null;
-    if (typeof desc !== 'string' || !desc.startsWith('cas:sha256-')) return;
-    pyReplTemplatePrefetched = true;
-    const tplPid = `tpl-python-repl-${desc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
-    const tplTopic = processTreeTopic(tplPid);
+  const prefetchedWarmTemplates = new Set();
+  function scheduleWarmTemplatePrefetch() {
+    if (document.hidden || savesData() || !prefetchProcess) return;
+    // Collect all installed interpreted/interactive runtimes that declare a warm CoW template
+    // (python3, js, sqlite3, or any future language registered in the OS image).
+    const candidates = new Map();
+    const record = (name, desc) => {
+      if (typeof name !== 'string' || typeof desc !== 'string' || !desc.startsWith('cas:sha256-')) return;
+      const profile = describeOsProgram(name);
+      if (!profile.warmTemplate) return;
+      const key = `${profile.warmTemplate}:${desc}`;
+      if (!candidates.has(key)) candidates.set(key, { program: profile.warmTemplate, desc });
+    };
+    for (const entry of snapshot.jobs ?? []) {
+      const name = typeof entry === 'string' ? entry : entry?.name;
+      const desc = snapshot.jobDescriptors?.[name] ?? entry?.descriptor ?? snapshot.os?.packages?.[name]?.job ?? null;
+      record(name, desc);
+    }
+    for (const [name, desc] of Object.entries(snapshot.jobDescriptors ?? {})) record(name, desc);
+    for (const [name, pkg] of Object.entries(snapshot.os?.packages ?? {})) record(name, pkg?.job);
+    const pending = [...candidates.entries()].filter(([key]) => !prefetchedWarmTemplates.has(key));
+    if (pending.length === 0) return;
+    for (const [key] of pending) prefetchedWarmTemplates.add(key);
     const warm = () => {
-      if (document.hidden || savesData()) { pyReplTemplatePrefetched = false; return; }
-      const cached = snapshot.trees?.[tplTopic]?.[tplPid];
-      if (cached) { prefetchProcess(cached, { priority: 'idle' }); return; }
-      void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
-        .then(tpl => { if (tpl) prefetchProcess(tpl, { priority: 'idle' }); })
-        .catch(() => {});
+      if (document.hidden || savesData()) {
+        for (const [key] of pending) prefetchedWarmTemplates.delete(key);
+        return;
+      }
+      for (const [, { program, desc }] of pending) {
+        const tplPid = templatePidFor(program, desc);
+        if (!tplPid) continue;
+        const tplTopic = processTreeTopic(tplPid);
+        const cached = snapshot.trees?.[tplTopic]?.[tplPid];
+        if (cached) { prefetchProcess(cached, { priority: 'idle' }); continue; }
+        void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
+          .then(tpl => { if (tpl) prefetchProcess(tpl, { priority: 'idle' }); })
+          .catch(() => {});
+      }
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 2_000 });
     else setTimeout(warm, 500);
@@ -783,7 +806,7 @@ const boot = async () => {
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
-    if (!win.isLocal) schedulePythonReplTemplatePrefetch();
+    if (!win.isLocal) scheduleWarmTemplatePrefetch();
     // Each run already has a signed operation ID and a bounded result in the
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.
@@ -3137,6 +3160,7 @@ const boot = async () => {
     }, derive, {
       pauseWhenHidden: true,
       onError(err) {
+        if (!workspaceReady && /UNKNOWN_TOPIC:/u.test(String(err?.message ?? err))) return;
         console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
         else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }
