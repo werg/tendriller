@@ -141,9 +141,9 @@ export async function createOwnerPage(
       // At the active-page limit the least recently active idle page is archived first,
       // except for a tryout: it never displaces the account's real pages.
       await reserveActiveSlot(env, accountId, () => env.ACCOUNTS.prepare(
-        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers)
-          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?)`,
-      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, expiresAt, options.publicRead === true ? 1 : 0).run(),
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers, summary_json)
+          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, expiresAt, options.publicRead === true ? 1 : 0, options.copyFrom ? JSON.stringify({ parent_id: options.copyFrom.id }) : null).run(),
       { makeRoom: !ephemeral });
       indexed = true;
 
@@ -291,8 +291,8 @@ export async function allocateTransitoryFork(env: Env, sourceId: string, request
 
     try {
       await env.ACCOUNTS.prepare(
-        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers, open_writers)
-          VALUES (?, NULL, NULL, ?, ?, NULL, 'ad_hoc', ?, ?, ?, ?, ?, 1)`,
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers, open_writers, summary_json)
+          VALUES (?, NULL, NULL, ?, ?, NULL, 'ad_hoc', ?, ?, ?, ?, ?, 1, ?)`,
       ).bind(
         id,
         request.creatorIp ?? null,
@@ -302,6 +302,7 @@ export async function allocateTransitoryFork(env: Env, sourceId: string, request
         request.applicationId,
         expiresAt,
         request.visibility === 'open' ? 1 : 0,
+        JSON.stringify({ parent_id: request.parentId }),
       ).run();
       indexed = true;
 

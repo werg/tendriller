@@ -32,6 +32,7 @@ export async function pageSummary(t: Tendril, cachedHintsOnly = false) {
     fallback_bare_url: t.barePageUrl({ fallback: true }),
     subdomain: t.activeSubdomain(),
     icon_url: iconUrl,
+    ...(t.db.get<string | null>("parent_id", null) ? { parent_id: t.db.get<string | null>("parent_id", null) } : {}),
     ...(upstream ? { upstream } : {}),
     theme_color: t.db.get<string | null>("theme_color", null) ?? t.db.get<string | null>("authored_theme_color", null),
     version: t.db.get("current", 0), held: t.db.get("disabled", false),

@@ -21,7 +21,7 @@ import { domainLabel } from '@chronolog/peer-session';
 import { classifyLimitError, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.mjs';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.mjs';
 import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.mjs';
-import { forkOrigin, keepFollowPlace, layoutDomains, seedForkLog } from './log-forks.mjs';
+import { forkOrigin, keepFollowPlace, layoutDomains, publicAccessAssertions, seedForkLog } from './log-forks.mjs';
 import { linkPageToHome } from './log-home-keyring.mjs';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.mjs';
 import { syncCentralAccess } from './log-central-access.mjs';
@@ -29,7 +29,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, setGuestDeciders } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -687,8 +687,19 @@ export async function openLogPage({
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
     const opener = { info, openLog: openLog ?? (params => host.openLog(params)) };
+    const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
+    const initialPublicAccess = seed?.publicAccess
+      ? publicAccessAssertions({
+          openRead: seed.publicAccess.openRead === true,
+          anyoneWrites: seed.publicAccess.anyoneWrites === true,
+          domains,
+        })
+      : page.room?.transitory === true
+        ? publicAccessAssertions({ openRead: true, anyoneWrites: true, domains })
+        : [];
     const initialAuthority = [
       ...policies.flatMap(p => groupPolicyAssertions(p.group, p.policy)),
+      ...initialPublicAccess,
       ...(immediateHandover ? [
         { relation: 'group_member', group: OWNERS_GROUP, member: accountSubject(page.owner) },
         { relation: 'grant', subject: OWNERS_GROUP, role: 'owner', target: PAGE },
@@ -709,7 +720,7 @@ export async function openLogPage({
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       finality: pageSettlement(page, settlement),
       ...(track !== undefined ? { track } : {}),
-      domains: layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds }),
+      domains,
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
@@ -887,16 +898,17 @@ export async function openLogPage({
     if (!initialBindings) await bindTopics();
     await seeding?.finish?.();
     // An unowned transitory shared room opened without a fork seed (e.g. direct navigation on a
-    // clean room) still needs open guest reads & writes on its public domains.
+    // clean room) still needs open guest reads & writes on its public domains (normally already in
+    // `initialAuthority` at genesis; this batched fallback covers resumed opens).
     if (created && !seed && page.room?.transitory === true && app.can?.('admin')) {
-      if (app.openRole === null) await app.setOpenRole('reader');
-      await setGuestDeciders(app, 'anyone');
-      const held = new Set(app.grants().filter(g => g.subject === '@anyone' && g.role === 'writer').map(g => g.target));
-      for (const d of app.genesis.domains) {
-        if (domainLabel(d) === 'public' && !held.has(`domain:${d.domain}`)) {
-          await app.grant({ subject: '@anyone', role: 'writer', target: `domain:${d.domain}` });
-        }
-      }
+      const needed = publicAccessAssertions({
+        openRead: app.openRole === null,
+        anyoneWrites: true,
+        domains: app.genesis.domains,
+        existingRoles: app.roles(),
+        existingGrants: app.grants(),
+      });
+      if (needed.length > 0) await submitAssertions(app, needed);
     }
     // Link a private page to the owner's Home, so a new device of the account opens it through Home.
     // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`): when the
