@@ -99,6 +99,7 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       else if (data.type === 'presence') {
         frame.dispatchEvent(new CustomEvent('app-presence', { bubbles: true, detail: { cell: data.cell, at: data.at } }));
       }
+      else if (data.type === 'restore-progress') pending.get(data.id)?.renewRestore?.();
       else if (pending.has(data.id)) {
         const task = pending.get(data.id);
         pending.delete(data.id);
@@ -205,11 +206,17 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       } else if (type !== 'save') throw Error('Unknown application operation.');
       const id = ++sequence;
       const reply = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          pending.delete(id);
-          reject(Error('The app did not finish. Try again when it is idle.'));
-        }, 30000);
+        let timer;
+        const renew = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            pending.delete(id);
+            reject(Error('The app did not finish. Try again when it is idle.'));
+          }, 30000);
+        };
+        renew();
         pending.set(id, {
+          renewRestore: type === 'restore' ? renew : undefined,
           resolve(value) { clearTimeout(timer); resolve(value); },
           reject(error) { clearTimeout(timer); reject(error); },
         });

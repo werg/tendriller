@@ -1387,3 +1387,49 @@ test('cooked line-mode REPL rebases cleanly across peer resize or peer line inst
   assert.equal(sends.length, 1, 'raw-mode TUI must not silently rebase Enter across moved state');
   assert.equal(ctrl.getState().staleDraft, true);
 });
+
+test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit retries cleanly without locking the terminal', async t => {
+  const base = {
+    pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op0',
+  };
+  let prepareCalls = 0;
+  const sends = [];
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-b', orderedInput: true, rebaseLineMode: true,
+    getCommittedProc: () => base,
+    refreshCommitted: async () => base,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async input => {
+      prepareCalls++;
+      if (prepareCalls === 1) throw Object.assign(new Error('FOLD_INTERRUPTED: waiting for content deadbeef'), { code: 'FOLD_INTERRUPTED' });
+      return { intent: { submission: input, projection: { ...base, step: 2 } } };
+    },
+    commitUpdates: async input => { sends.push(input); },
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+  ctrl.enqueue({ opKind: 'stdin', data: 'pb1=100\r', barrier: true });
+  await ctrl.flush({ requireSaved: true });
+  assert.equal(prepareCalls, 2);
+  assert.equal(sends.length, 1);
+  assert.equal(ctrl.getState().localDraft, null);
+  assert.equal(ctrl.getState().staleDraft, false);
+
+  // Pre-custody FOLD_INTERRUPTED inside createProcOutbox.send cleans up the prepared entry instead of marking Receipt unknown
+  const storage = webStorage();
+  const task = await planProcOperation({
+    id: 'proc.precustody', scope: 'app', pid, topic: 'procs', authorTimeMs: 200, ordered: true,
+    expected: procBasis(base), read: async () => ({ proc: base }), updates: buildProcUpdates(pid, [{ opKind: 'stdin', data: 'y=2\r' }]),
+    simulate: async spec => ({ outcomes: spec.updates.map(() => ({ outcome: 'accepted' })), states: { procs: { procs: { [pid]: { ...base, step: 2 } } } } }),
+  });
+  const box = createProcOutbox({
+    scope: 'app', pid, topic: 'procs', storage, key: 'precustody',
+    lookup: async () => null,
+    submit: async () => { throw Object.assign(new Error('FOLD_INTERRUPTED: waiting for content abcd'), { code: 'FOLD_INTERRUPTED' }); },
+  });
+  await assert.rejects(box.send(task), err => err.unsent === true);
+  assert.equal(box.status().unknown, false);
+  assert.equal(box.status().pending, 0);
+});

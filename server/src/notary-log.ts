@@ -527,7 +527,7 @@ export async function handleStatelessLogRoute(
     timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
   };
-  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, Boolean(index.open_readers)) : load();
+  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null) : load();
 }
 
 /** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */

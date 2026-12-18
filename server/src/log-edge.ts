@@ -1,25 +1,19 @@
+import { decodeCompactContentQuery, encodeCompactContentQuery } from '@chronolog/peer-session/log-service';
 import type { CacheContext } from './immutable-cache';
 import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
 const PULL_CACHE = 'tendriller-notary-pulls-v1';
 
-/** The edge cache's key for a page's public pull or immutable content read.
- * On open-read (`publicCas`) pages, immutable `getContent` shares one canonical host-wide
- * cache key (stripped of per-room `pageId`, `pageKey`, and `l=<logId>`) so forked rooms hit
- * 100% of the edge + isolate cache for shared OS images, Wasm binaries, and packages. */
-async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept = '', publicCas = false): Promise<Request> {
+/** Share immutable content across open rooms only after validating the complete query. */
+async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept: string, publicLogId: string | null): Promise<Request | null> {
   const isContent = url.pathname.endsWith('/getContent');
-  const op = isContent
-    ? (/\bapplication\/cbor\b/iu.test(accept) ? 'getContent-cbor' : 'getContent-json')
-    : 'pullAfter';
-  if (isContent && publicCas) {
-    const shared = new URLSearchParams();
-    for (const k of ['h', 'e', 'c'] as const) {
-      const v = url.searchParams.get(k);
-      if (v !== null) shared.set(k, v);
-    }
-    const qs = shared.toString();
-    return new Request(new URL(`/_tendril/_public-cas/v1/${op}${qs ? `?${qs}` : ''}`, base));
+  if (isContent && !accept.includes('application/cbor')) return null;
+  const op = isContent ? 'getContent-cbor' : 'pullAfter';
+  if (isContent && publicLogId !== null) {
+    const args = decodeCompactContentQuery(url);
+    if (!args || args[0] !== publicLogId) return null;
+    const qs = encodeCompactContentQuery('public', args[1], args[2]);
+    return new Request(new URL(`/_tendril/_public-cas/v2/${op}?${qs}`, base));
   }
   return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/${op}${url.search}`, base));
 }
@@ -60,11 +54,12 @@ async function remember(id: string, response: Response) {
 
 export async function readLogPull(
   base: string, pageId: string, pageKey: string, url: URL, accept: string,
-  context: CacheContext | undefined, load: () => Promise<Response>, publicCas = false,
+  context: CacheContext | undefined, load: () => Promise<Response>, publicLogId: string | null = null,
 ): Promise<Response> {
-  let key: Request;
-  try { key = await pullKey(base, pageId, pageKey, url, accept, publicCas); }
+  let key: Request | null;
+  try { key = await pullKey(base, pageId, pageKey, url, accept, publicLogId); }
   catch { return load(); }
+  if (!key) return load();
   const content = url.pathname.endsWith('/getContent');
   if (content) {
     const hit = completed(key.url);

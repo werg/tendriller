@@ -556,6 +556,8 @@ export function describeChange(lens, before, after) {
 
 // App side: join the Desktop bridge. The adapter is
 //   { load(doc), serialize() -> scene, subscribe(onChange(fingerprint?)) }
+// waitForGesture(progress) returns a promise during an edit, or null when idle.
+// The Desktop serializes restores and saves edits made during the wait.
 // `serialize` may return live objects; the lens copies and canonicalises them.
 export function connectLens(lens, app, bridge = globalThis.chronologDesktop) {
   if (!bridge) return null;
@@ -563,6 +565,7 @@ export function connectLens(lens, app, bridge = globalThis.chronologDesktop) {
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let last = null, label = '', seen, settling = false;
   const read = () => lens.document(JSON.parse(JSON.stringify(app.serialize())));
+  let initial = app.waitForGesture ? read() : null;
   app.subscribe(fingerprint => {
     const mark = fingerprint ?? canonicalText(read());
     if (mark === seen) return;
@@ -580,15 +583,26 @@ export function connectLens(lens, app, bridge = globalThis.chronologDesktop) {
     save() {
       const doc = read();
       label = describeChange(lens, last, doc);
+      initial = null;
       last = doc;
       return encoder.encode(canonicalText(doc));
     },
-    async restore(bytes) {
+    async restore(bytes, progress) {
       const doc = lens.parse(decoder.decode(bytes));
+      const pending = app.waitForGesture?.(progress);
+      let scene = doc;
+      if (pending) {
+        const base = last ?? initial;
+        await pending;
+        scene = applyDelta(doc, base, read()).value;
+      }
+      const localChanges = pending && !same(scene, doc);
       settling = true;
+      initial = null;
       last = lens.document(doc);
       label = '';
-      await app.load(JSON.parse(JSON.stringify(doc)));
+      await app.load(scene);
+      if (localChanges) return { localChanges: true };
     },
   });
   return { describe: () => label, current: read };

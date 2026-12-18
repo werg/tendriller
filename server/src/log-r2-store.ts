@@ -2,7 +2,7 @@
  * Cloudflare R2 + account-storage-quota adapter over Chronolog's upstream storage-agnostic
  * `ObjectBytesStore` (`@chronolog/peer-session/log-service`).
  *
- * All B-tree manifest, 12 KiB inline-fact packing, hybrid direct+packed CAS, 2 KiB manifest
+ * All B-tree manifest, 12 KiB inline-fact packing, packed CAS, 4 KiB manifest
  * Bloom filter, isolate TTL caching, 16-way parallel CAS I/O, and reader-grace GC logic lives
  * upstream in Chronolog so any S3/R2/GCS/MinIO Chronolog host benefits automatically.
  */
