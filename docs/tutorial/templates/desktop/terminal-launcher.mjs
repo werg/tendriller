@@ -3,8 +3,7 @@
 // and program capability lookup to `@chronolog/wasm-os/jobs` so EVERY heavy interactive
 // runtime (python, sqlite3, js, etc.) automatically gets O(1) CoW forks on demand.
 import { describeOsProgram } from '@chronolog/wasm-os/jobs';
-import { findWarmProcessTemplate as findUpstreamWarmTemplate } from '@chronolog/wasm-os/proc-templates';
-import { findWarmPythonReplTemplate } from './desktop-store.mjs';
+import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 
 const warn = (error, operation) => console.warn(operation, error);
 
@@ -99,7 +98,6 @@ export async function launchSharedTerminalJob({
   roomProcessPermissions,
   terminalJobUpdates,
   templateForkUpdates,
-  pythonTemplateForkUpdates,
   jobFailure,
   signal,
 }) {
@@ -110,43 +108,35 @@ export async function launchSharedTerminalJob({
   const program = argv[0];
   const profile = describeOsProgram(program);
   const isBareWarmable = argv.length === 1 && Boolean(profile.warmTemplate) && cwd === '/mnt/shared';
-  const buildForkUpdates = templateForkUpdates ?? pythonTemplateForkUpdates;
 
   let warmTpl = null;
   let parent = null;
-  if (isBareWarmable && typeof buildForkUpdates === 'function') {
-    const isPython = program === 'python' || program === 'python3';
-    if (isPython) {
-      warmTpl = findWarmPythonReplTemplate(snapshot, { member, program });
-      parent = warmTpl && snapshot.trees?.[warmTpl.topic]?.[warmTpl.pid];
-    }
-    if (!parent) {
-      const jobEntry = snapshot?.jobs?.find(j => j?.name === program || j === program)
-        ?? snapshot?.jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
-      const descriptorRef = snapshot?.jobDescriptors?.[program]
-        ?? snapshot?.jobDescriptors?.[profile.warmTemplate]
-        ?? jobEntry?.descriptor
-        ?? snapshot?.os?.packages?.[program]?.job
-        ?? null;
-      if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
-        try {
-          const found = await findUpstreamWarmTemplate({
-            program,
-            descriptorRef,
-            argv,
-            cwd,
-            trees: snapshot?.trees,
-            session,
-            member: member ? { role: 'writer' } : { role: 'guest' },
-          });
-          signal?.throwIfAborted();
-          if (found) {
-            warmTpl = { topic: found.topic, pid: found.pid };
-            parent = found.proc;
-          }
-        } catch {
-          // Template not yet provisioned or unreachable; fall back cleanly to normal launch.
+  if (isBareWarmable && typeof templateForkUpdates === 'function') {
+    const jobEntry = snapshot?.jobs?.find(j => j?.name === program || j === program)
+      ?? snapshot?.jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
+    const descriptorRef = snapshot?.jobDescriptors?.[program]
+      ?? snapshot?.jobDescriptors?.[profile.warmTemplate]
+      ?? jobEntry?.descriptor
+      ?? snapshot?.os?.packages?.[program]?.job
+      ?? null;
+    if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
+      try {
+        const found = await findWarmProcessTemplate({
+          program,
+          descriptorRef,
+          argv,
+          cwd,
+          trees: snapshot?.trees,
+          session,
+          member: member ? { role: 'writer' } : { role: 'guest' },
+        });
+        signal?.throwIfAborted();
+        if (found) {
+          warmTpl = { topic: found.topic, pid: found.pid };
+          parent = found.proc;
         }
+      } catch {
+        // Template not yet provisioned or unreachable; fall back cleanly to normal launch.
       }
     }
   }
@@ -165,7 +155,7 @@ export async function launchSharedTerminalJob({
     }
   };
   if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot)) {
-    const forkUpdates = buildForkUpdates({
+    const forkUpdates = templateForkUpdates({
       procTopic: warmTpl.topic,
       templatePid: warmTpl.pid,
       fromStep: parent.step,

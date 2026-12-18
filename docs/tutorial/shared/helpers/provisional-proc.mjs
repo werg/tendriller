@@ -6,7 +6,7 @@
  */
 
 import { interactionUpdates, procBasis, processNotSent, sameProcBasis } from './proc-operation.mjs';
-export { terminalJobUpdates, templateForkUpdates, pythonTemplateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
+export { terminalJobUpdates, templateForkUpdates, roomProcessPermissions, roomTemplatePermissions, submitProcessWindow, createProcOutbox, planProcOperation, procBasis, processRefusal } from './proc-operation.mjs';
 
 export const PROVISIONAL_SIGNAL_FORMAT = 'chronolog-provisional-proc/v1';
 
@@ -230,6 +230,7 @@ export function createProvisionalProcController({
     // Draft keystrokes, including answers to prompts, stay on this device.
     signals = null;
   }
+  const isRebaseLineMode = () => typeof rebaseLineMode === 'function' ? Boolean(rebaseLineMode()) : Boolean(rebaseLineMode);
   const stepMode = staged && stagedEditor ? 'editor' : 'final';
   const signalTopic = provisionalTopicFor(pid);
   const batchKey = (author, id) => JSON.stringify([author, id]);
@@ -394,7 +395,7 @@ export function createProvisionalProcController({
         // Cooked line-mode REPLs (e.g. Python, SQLite, bc) commit signed attested steps on Enter;
         // omit ops from committing signals so passive viewers trust the signed result instead of
         // cold-downloading/executing heavy Wasm runtimes speculatively.
-        const omitRemoteOps = rebaseLineMode && active.status === 'committing';
+        const omitRemoteOps = isRebaseLineMode() && active.status === 'committing';
         sendSignalNow({
           batchId: active.batchId,
           rev: active.rev,
@@ -823,7 +824,7 @@ export function createProvisionalProcController({
     // cooked line-mode REPLs (`rebaseLineMode`, e.g. Python) that stay cleanly
     // waiting on stdin after a peer's resize or completed line.
     const needsReview=orderedInput && ops.some(op=>op.opKind==='stdin' || op.opKind==='interaction' || op.opKind==='signal');
-    const lineModeRebase=needsReview && rebaseLineMode && !holdForBarrier && !staged &&
+    const lineModeRebase=needsReview && isRebaseLineMode() && !holdForBarrier && !staged &&
       committed?.incarnation!=null && committed.incarnation===batch.baseBasis?.incarnation &&
       committed.status==='waiting' && committed.waitReason==='stdin' &&
       committed.tty?.echo && !committed.tty.raw && !committed.httpRequest && !committed.frame?.request &&
@@ -1187,12 +1188,12 @@ export function createProvisionalProcController({
             } else {
               remoteBatches.set(key, { ...prev, ...msg, ops: prev?.ops ?? [], receivedAt: now() });
             }
-          } else if (Array.isArray(msg.ops) && msg.ops.length > 0 && !rebaseLineMode) {
+          } else if (Array.isArray(msg.ops) && msg.ops.length > 0 && !isRebaseLineMode()) {
             remoteBatches.set(key, { ...msg, conflict: false, receivedAt: now() });
           } else {
             remoteBatches.delete(key);
           }
-          if (!rebaseLineMode) {
+          if (!isRebaseLineMode()) {
             lastPreviewSig = '';
             schedulePreview();
           }

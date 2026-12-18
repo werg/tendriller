@@ -1,29 +1,12 @@
-// Scheduling hints for a staged interaction. A barrier submits the ordered draft, never
-// an extra input. The preview still decides which drive effects the operation must include.
-export function terminalInputPolicy({ appName, data, tty, prompt = '' }) {
-  const name = appName?.split('/').pop();
-  if (isNanoEditor(name)) {
-    // Only the current prompt row from the rendered terminal belongs here. The transcript
-    // can still contain an earlier question, even after cancellation. Unknown prompts,
-    // combined keystrokes and clipped translations wait for explicit Done or process exit.
-    const save = ['\r', '\n', '\r\n'].includes(data) && /^(?:File Name to Write|Write to File):[^\r\n]*$/u.test(prompt);
-    const discard = (data === 'n' || data === 'N') && /^Save modified buffer\?[ \t]*$/u.test(prompt);
-    return { barrier: save || discard, flushVfs: save };
-  }
-  // The canonical line discipline cannot deliver this partial line yet.
-  // Only defer if the widget actually succeeded at echoing these bytes.
-  if (tty?.echo === true && !tty.raw && tty.blockingStdin !== false && /^[\x20-\x7f]+$/u.test(data)) {
-    return { barrier: false, flushVfs: false, deferPreview: true };
-  }
-  const submit = /[\r\n]/u.test(data);
-  const interrupt = ['\x03', '\x04', '\x11', '\x1c'].includes(data);
-  return { barrier: submit || interrupt, flushVfs: name === 'pi' && submit };
-}
+import { posixTerminalInputPolicy, terminalPreviewBarrier } from '@chronolog/wasm-os/proc-interactions';
 
-// A clean Ctrl-X exits without prompting. Decide from the current local preview, never
-// from a stale screen, another participant's draft or a historical checkpoint.
-export function terminalPreviewBarrier(proc) {
-  return proc?.status === 'exited' || proc?.status === 'killed';
+export { terminalPreviewBarrier };
+
+// Scheduling hints for a staged interaction. Delegates to upstream POSIX TTY discipline
+// (`posixTerminalInputPolicy`) so every POSIX program automatically flushes VFS writes on submit
+// and canonical cooked REPLs defer per-keystroke Wasm previews without app-specific hardcoding.
+export function terminalInputPolicy({ appName, data, tty, prompt = '' }) {
+  return posixTerminalInputPolicy({ data, tty, prompt, stagedEditor: isNanoEditor(appName) });
 }
 
 export function canvasInputPolicy(action) {

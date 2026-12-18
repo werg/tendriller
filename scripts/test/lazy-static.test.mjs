@@ -76,7 +76,7 @@ export function lazyFindings(sources) {
     found.push('commons/page.mjs: every reader loads the build tools');
   if (/^import .*'@tendriller\/core\/source'/mu.test(sources.get('home/dashboard.mjs') ?? ''))
     found.push('home/dashboard.mjs: every visit loads the source reader');
-  if (!/createLiveView\(whileShown\(session\), derive,/u.test(sources.get('commons/page.mjs') ?? ''))
+  if (!/createLiveView\(session, derive, \{\s*pauseWhenHidden: true,/u.test(sources.get('commons/page.mjs') ?? ''))
     found.push('commons/page.mjs: a background tab re-derives on every change');
   if (!/if \(displayed\) component\.update\(current\);/u.test(sources.get('session/page.mjs') ?? ''))
     found.push('session/page.mjs: hidden panels render on every snapshot');
@@ -112,7 +112,7 @@ const STATIC_MUTATIONS = [
   ['desktop/simulation-view.mjs', 'let parked = !shownHere();', 'let parked = false;', 'desktop/simulation-view.mjs: a spectator engine'],
   ['commons/page.mjs', '// Build, preview and publish', "import { buildPageOnSandbox } from '@tendriller/core/sandbox-build';\n// Build, preview and publish", 'commons/page.mjs: every reader loads the build tools'],
   ['home/dashboard.mjs', "import {openHome} from './home-session.mjs';", "import {openHome} from './home-session.mjs';\nimport { createSourceRepo } from '@tendriller/core/source';", 'home/dashboard.mjs: every visit loads'],
-  ['commons/page.mjs', 'createLiveView(whileShown(session), derive,', 'createLiveView(session, derive,', 'commons/page.mjs: a background tab re-derives'],
+  ['commons/page.mjs', 'pauseWhenHidden: true,', 'pauseWhenHidden: false,', 'commons/page.mjs: a background tab re-derives'],
   ['session/page.mjs', 'if (displayed) component.update(current);', 'component.update(current);', 'session/page.mjs: hidden panels render'],
   ['home/dashboard.mjs', 'if (document.hidden) directoryStale = true;', 'if (false) directoryStale = true;', 'home/dashboard.mjs: a background tab reads'],
   ['notes/page.mjs', "import ", "const counted = new Proxy(WebAssembly.Instance, {}); WebAssembly.Instance = counted;\nimport ", 'notes/page.mjs: counts guests with its own'],
@@ -170,17 +170,6 @@ const BEHAVIOUR_MUTATIONS = [
     file: 'docs/tutorial/templates/desktop/observed-window.mjs',
     from: '      if (shown) ensure();', to: '      ensure();',
     probe: m => { let mounts = 0; m.mountWhenShown(() => (mounts++, {})).visibility(false); return mounts === 0; },
-  },
-  {
-    name: 'a background tab re-derives nothing',
-    file: 'docs/tutorial/shared/helpers/demand.mjs',
-    from: '        if (active()) listener(change);', to: '        if (true) listener(change);',
-    probe: m => {
-      let emit, calls = 0;
-      m.whileShown({ onChange: fn => { emit = fn; return () => {}; } }, { document: { hidden: true, addEventListener() {}, removeEventListener() {} } }).onChange(() => calls++);
-      emit({ kind: 'forward' });
-      return calls === 0;
-    },
   },
   {
     name: 'a hidden summary reads no picture',

@@ -1,3 +1,5 @@
+import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
+import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
 import { processManifestOf } from './app-manifest.mjs';
@@ -174,7 +176,7 @@ export function desktopProcessViews({
     const isRawTui = manifest.isRawTui;
     const isNano = manifest.isNano;
     const sharedNano = isNano && !win.isLocal;
-    const getLineTty = manifest.rebaseLineMode ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
+    const getLineTty = !isNano ? () => (latestDisplayProc ?? procOf(win))?.tty : null;
     let exitChoice, pendingExit = false;
     let displayedTty = sharedNano ? procOf(win)?.tty : null;
     let llmServer = null;
@@ -348,7 +350,7 @@ export function desktopProcessViews({
       previewDebounceMs: isRawTui ? 70 : 0,
       previewMaxWaitMs: 170,
       orderedInput: true,
-      rebaseLineMode: manifest.rebaseLineMode,
+      rebaseLineMode: () => shouldRebaseLineInput(latestDisplayProc ?? procOf(win), { stagedEditor: isNano }),
       holdForBarrier: manifest.holdForBarrier,
       onDisplayProc: (proc, meta) => {
         latestDisplayProc = proc;
@@ -383,11 +385,11 @@ export function desktopProcessViews({
       if (staged || sharedNano || flushing || !cols || !rows) return;
       const state = provisional.getState();
       if (heldLine(state) || state.staleDraft) return;
-      const cur = (latestDisplayProc ?? procOf(win))?.tty;
-      // Cooked line-mode REPLs (e.g. Python, SQLite, bc) wrap locally in each viewer's xterm;
-      // committing shared resize steps on every peer focus/pane change only creates noisy steps
-      // and conflicts with active typists without changing REPL output.
-      if (!win.isLocal && getLineTty && cur?.echo && !cur.raw) return;
+      const curProc = latestDisplayProc ?? procOf(win);
+      const cur = curProc?.tty;
+      // Cooked line-mode REPLs wrap locally in each viewer's xterm; only commit shared
+      // resize steps when POSIX TTY discipline requires it (raw TUIs or local processes).
+      if (!shouldCommitSharedResize(curProc, { isLocal: win.isLocal })) return;
       const narrowerThanRemote = Boolean(cur?.cols && cols < cur.cols);
       if (!force && !isFocused(win.id) && !narrowerThanRemote) return;
       // Focus transfer, layout and ResizeObserver can all request the same
@@ -397,8 +399,8 @@ export function desktopProcessViews({
       const target = pending ?? cur;
       if (target?.cols === cols && target.rows === rows) return;
       const promptPending = isPiAgent && state.localDraft?.ops.some(op => op.opKind === 'stdin');
-      const cooked = getLineTty && cur?.echo && !cur.raw;
-      provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !promptPending && (force || narrowerThanRemote || Boolean(cooked)) });
+      const cooked = isCookedLineTty(cur);
+      provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !promptPending && (force || narrowerThanRemote || cooked) });
     };
 
     const syncTtySize = ({ force = false, fromShell = false } = {}) => {
@@ -413,17 +415,17 @@ export function desktopProcessViews({
       const buffer = xterm?.buffer.active;
       const prompt = (isNano || staged) && buffer ? buffer.getLine(buffer.baseY + xterm.rows - 3)?.translateToString(true) : '';
       const tty = getLineTty?.();
-      const policy = (staged || (tty?.echo && !tty.raw)) && terminalInputPolicy({appName:win.appName, data, prompt, tty});
-      const isPiSubmit = isPiAgent && (data.includes('\r') || data.includes('\n'));
-      const isQuit = data === '\x11';
-      const predicted = isRawTui && (!isNano || editorGrid(win.appName,xterm)) && !isPiSubmit && !isQuit && !policy?.barrier && !prompt?.startsWith('Save modified buffer?') ? term.predictRawInput(data) : false;
+      const policy = terminalInputPolicy({ appName: win.appName, data, prompt, tty });
+      const predicted = isRawTui && (!isNano || editorGrid(win.appName, xterm)) && !policy.barrier && !prompt?.startsWith('Save modified buffer?')
+        ? term.predictRawInput(data)
+        : false;
       provisional.enqueue({
         opKind: 'stdin',
         data,
         predicted,
-        ...(predicted && policy?.deferPreview && { deferPreview: true }),
-        flushVfs: policy?.flushVfs ?? isPiSubmit,
-        barrier: policy?.barrier ?? (isPiSubmit || isQuit),
+        ...(predicted && policy.deferPreview && { deferPreview: true }),
+        flushVfs: policy.flushVfs,
+        barrier: policy.barrier,
       });
     }
     const term = createTerminalWidget(termMount, {
@@ -495,6 +497,54 @@ export function desktopProcessViews({
       }
     });
 
+    let coprocessor = null;
+    const ensureCoprocessor = proc => {
+      if (destroyed || win.isLocal || scrubber?.historical || !canWrite()) return;
+      if (!processLiveStatus(proc).cooperative) return;
+      if (!coprocessor) {
+        coprocessor = createProcessCoprocessor({
+          pid: win.pid,
+          peerId: tabId,
+          by: shortWho(),
+          signals: group?.signals ?? null,
+          getProc: async () => procOf(win),
+          async stepProc(pid, curProc, signal) {
+            if (destroyed || !canWrite() || signal?.aborted) return { stepped: false, yielded: false, proc: curProc };
+            const topic = win.procTopic;
+            const updates = [{
+              topic,
+              command: 'step',
+              input: {
+                command: 'step',
+                arguments: {
+                  pid,
+                  ...(curProc?.stateRoot && curProc?.incarnation != null
+                    ? { expectedProcess: { stateRoot: curProc.stateRoot, incarnation: curProc.incarnation } }
+                    : {}),
+                },
+              },
+            }];
+            const preview = await simulateSubmission('shared', { updates, signal });
+            if (preview?.states?.[topic]?.driveOutput?.commands?.length) {
+              updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
+            }
+            const op = await session.submit({ domain: 'os', updates, attest: true, signal });
+            const outcome = await op.materialized();
+            if (outcome.outcome !== 'accepted') {
+              throw Object.assign(new Error(outcome.rejectionCode ?? 'proc:stale'), { code: outcome.rejectionCode ?? 'proc:stale' });
+            }
+            await refreshFor(win);
+            const next = procOf(win);
+            return { stepped: true, yielded: next?.status === 'yielded', proc: next };
+          },
+          onError: () => {},
+        });
+        coprocessor.start();
+      } else {
+        void coprocessor.tick().catch(() => {});
+      }
+    };
+
     return {
       focusFromShell() {
         term.focus();
@@ -524,9 +574,12 @@ export function desktopProcessViews({
         lastProcSig = sig;
         scrubber.update(proc);
         provisional.onCommittedProc(proc);
+        ensureCoprocessor(proc);
       },
       destroy() {
         destroyed = true;
+        coprocessor?.stop();
+        coprocessor = null;
         exitChoice?.destroy();
         provisional.destroy();
         llmServer?.destroy();

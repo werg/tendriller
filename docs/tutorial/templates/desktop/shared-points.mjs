@@ -33,28 +33,14 @@ export async function putContentBlob(session, blobOrBytes, visibility = null) {
   return JSON.parse(JSON.stringify(ref));
 }
 
-/**
- * Read a CAS-backed shared checkpoint or tape blob as one `Blob`.
- * Accepts either `(os, pointObj, sizeOrSession, session)` or `(pointObj, session)`.
- */
-export async function readChunks(osOrPoint, fileOrPoint, size, session = null) {
-  let point = fileOrPoint;
-  let expectedSize = size;
-  let effectiveSession = session;
-  if (!point || typeof point !== 'object') {
-    point = osOrPoint;
-    expectedSize = point?.size;
-    effectiveSession = fileOrPoint ?? session;
-  } else if (typeof size !== 'number') {
-    expectedSize = point.size;
-    effectiveSession = size ?? session;
-  }
+/** Read a CAS-backed shared checkpoint or tape blob as one `Blob`. */
+export async function readChunks(point, session) {
   const content = point?.content;
-  if (content === undefined || typeof effectiveSession?.content?.get !== 'function') {
+  if (content === undefined || typeof session?.content?.get !== 'function') {
     throw Error('Shared checkpoint is missing CAS content reference.');
   }
-  const bytes = await effectiveSession.content.get(content, { cache: true });
-  if (!bytes || (typeof expectedSize === 'number' && bytes.byteLength !== expectedSize)) {
+  const bytes = await session.content.get(content, { cache: true });
+  if (!bytes || (typeof point?.size === 'number' && bytes.byteLength !== point.size)) {
     throw Error('Shared checkpoint is incomplete.');
   }
   return new Blob([bytes]);
@@ -62,7 +48,7 @@ export async function readChunks(osOrPoint, fileOrPoint, size, session = null) {
 
 export async function readPoint(os, build, branch, point, session = null) {
   if (build !== branch.build) throw Error('Application build mismatch.');
-  return decodePoint(await readChunks(os, point, point.size, session), point);
+  return decodePoint(await readChunks(point, session), point);
 }
 
 /**

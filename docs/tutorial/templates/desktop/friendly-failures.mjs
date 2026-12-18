@@ -11,8 +11,9 @@
 //   friendlyTerminal(block, append, context)  append a terminal block, explained when it needs it
 //   wheelhouseReader(run)           the image's wheel names, read once (`cat /pkg/wheels/wheelhouse.json`)
 
-import * as osFriendly from '@chronolog/wasm-os/friendly-errors';
-const { explainFailure, explainLimit, explainMissingCommand, explainMissingModule, wheelhouseNames } = osFriendly;
+import { explainFailure, explainLimit, explainMissingCommand, explainMissingModule, wheelhouseNames, MISSING_COMMAND_FALLBACK } from '@chronolog/wasm-os/friendly-errors';
+
+export { MISSING_COMMAND_FALLBACK };
 
 /** The shell's own commands (chronolog-shell: shell.rs, coreutils.rs, and chronolog-tools), for "Did you mean". */
 export const SHELL_BUILTINS = Object.freeze(['echo', 'printf', 'pwd', 'true', 'false', 'cat', 'ls', 'll', 'la', 'help', 'mkdir', 'rm', 'rmdir',
@@ -23,7 +24,6 @@ export const SHELL_BUILTINS = Object.freeze(['echo', 'printf', 'pwd', 'true', 'f
   'cd', 'export', 'kill', 'read', 'set', 'unset', 'source', 'xargs', 'chronolog']);
 
 const DIM = '\x1b[2m', RED = '\x1b[31m', CYAN = '\x1b[36m', RESET = '\x1b[0m';
-export const MISSING_COMMAND_FALLBACK = osFriendly.MISSING_COMMAND_FALLBACK ?? 'Run help or ls /pkg to see available commands.';
 
 // Host/authority/session error codes that can wrap or prefix failures before reaching the terminal.
 const EXTRA_CODES = Object.freeze({
@@ -35,55 +35,6 @@ const EXTRA_CODES = Object.freeze({
   do_daily_quota_exceeded: { title: 'Daily page service quota reached.', next: 'Wait until UTC midnight or ask the page owner to check plan limits.', kind: 'unavailable' },
   'wm:job_already_running': { title: 'Another program is already running in this terminal.', next: 'Attaching to the running program, or open a new terminal to run a second one.', kind: 'conflict' },
 });
-
-// Semantic UNIX-to-sandbox command hints (mirrors upstream `@chronolog/wasm-os/friendly-errors`
-// `COMMON_COMMAND_HINTS` so Desktop works consistently before and after a wasm-os bump).
-const FALLBACK_COMMAND_HINTS = osFriendly.COMMON_COMMAND_HINTS ?? Object.freeze({
-  ll: { requires: ['ls'], text: 'Use ls -la to list all files in long format.', run: 'ls -la' },
-  la: { requires: ['ls'], text: 'Use ls -a to list all files including hidden ones.', run: 'ls -a' },
-  l: { requires: ['ls'], text: 'Use ls to list files.', run: 'ls' },
-  dir: { requires: ['ls'], text: 'Use ls to list files.', run: 'ls' },
-  vi: { requires: ['nano'], text: 'Use nano <file> to edit in the terminal, or open File Explorer.', run: 'nano', fallbackText: 'Open File Explorer to edit files.' },
-  vim: { requires: ['nano'], text: 'Use nano <file> to edit in the terminal, or open File Explorer.', run: 'nano', fallbackText: 'Open File Explorer to edit files.' },
-  nvim: { requires: ['nano'], text: 'Use nano <file> to edit in the terminal, or open File Explorer.', run: 'nano', fallbackText: 'Open File Explorer to edit files.' },
-  emacs: { requires: ['nano'], text: 'Use nano <file> to edit in the terminal, or open File Explorer.', run: 'nano', fallbackText: 'Open File Explorer to edit files.' },
-  code: { requires: ['nano'], text: 'Use nano <file> to edit in the terminal, or open File Explorer.', fallbackText: 'Open File Explorer to edit files.' },
-  apt: { packageManager: true },
-  'apt-get': { packageManager: true },
-  brew: { packageManager: true },
-  dnf: { packageManager: true },
-  yum: { packageManager: true },
-  apk: { packageManager: true },
-  pacman: { packageManager: true },
-  ps: { text: 'Open Process Manager from the dock to inspect running processes.' },
-  top: { text: 'Open Process Manager from the dock to inspect running processes.' },
-  htop: { text: 'Open Process Manager from the dock to inspect running processes.' },
-  sudo: { text: 'Commands already run in your sandbox without root — run the command without sudo.' },
-  su: { text: 'Commands already run in your sandbox without root — run the command without su.' },
-  man: { text: 'Try <cmd> --help, or run help to list available commands.', requires: ['help'], run: 'help', fallbackText: 'Try <cmd> --help or ls /pkg to see available commands.' },
-  info: { text: 'Try <cmd> --help, or run help to list available commands.', requires: ['help'], run: 'help', fallbackText: 'Try <cmd> --help or ls /pkg to see available commands.' },
-});
-
-function localCommandHint(command, commands) {
-  if (!command || !Object.hasOwn(FALLBACK_COMMAND_HINTS, command)) return null;
-  const spec = FALLBACK_COMMAND_HINTS[command];
-  const installed = new Set(commands);
-  if (spec.packageManager) {
-    const tools = [];
-    if (installed.has('npm')) tools.push('npm install <pkg>');
-    if (installed.has('pip') || installed.has('pip3')) tools.push('pip install <pkg>');
-    if (installed.has('cargo')) tools.push('cargo add <crate>');
-    if (tools.length) {
-      const list = tools.length === 1 ? tools[0] : `${tools.slice(0, -1).join(', ')} or ${tools.at(-1)}`;
-      return { kind: 'hint', text: `This sandbox runs WebAssembly packages: try ${list}.` };
-    }
-    return { kind: 'hint', text: 'This sandbox runs WebAssembly packages; run ls /pkg to see what is installed.' };
-  }
-  const hasRequired = !spec.requires || spec.requires.every(name => installed.has(name));
-  if (hasRequired) return { kind: 'hint', text: spec.text, ...(spec.run ? { run: spec.run } : {}) };
-  if (spec.fallbackText) return { kind: 'hint', text: spec.fallbackText };
-  return null;
-}
 
 // Messages the Desktop itself throws (os-bridge, page.mjs), with the OS's words where one applies.
 const PAGE_CODES = [
@@ -144,14 +95,7 @@ function syncMissingSuggestions(text, context = {}) {
   const canInstall = context.canInstall?.() ?? true;
   const found = explainMissingCommand(text, { commands, wheels: [], installable, canInstall });
   if (!found) return null;
-  let suggestions = found.suggestions ?? [];
-  if (!osFriendly.COMMON_COMMAND_HINTS) {
-    const hint = localCommandHint(found.command, commands);
-    if (hint) {
-      suggestions = [hint, ...suggestions.filter(s => s.kind !== 'typo')];
-    }
-  }
-  return { command: found.command, suggestions, fallback: found.fallback ?? MISSING_COMMAND_FALLBACK };
+  return { command: found.command, suggestions: found.suggestions ?? [], fallback: found.fallback ?? MISSING_COMMAND_FALLBACK };
 }
 
 function formatCodeReplacement(block, text) {
