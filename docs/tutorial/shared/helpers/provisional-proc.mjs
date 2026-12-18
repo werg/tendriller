@@ -682,6 +682,13 @@ export function createProvisionalProcController({
     }
   };
 
+  const isTransientContentError = err => {
+    const code = err?.code ?? err?.cause?.code;
+    if (code === 'FOLD_INTERRUPTED') return true;
+    const msg = `${err?.message ?? ''} ${err?.cause?.message ?? ''}`;
+    return /FOLD_INTERRUPTED|CONTENT_MISSING/u.test(msg);
+  };
+
   const submitAttempt = async (batch, ops, suffix = '', expected = batch.baseBasis) => {
     const operationId = `proc.${batch.batchId}${suffix}`;
     const updates = buildProcUpdates(pid, ops, { topic, stepMode });
@@ -689,21 +696,34 @@ export function createProvisionalProcController({
       const basis = expected;
       const ordered = orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
       let prepared;
-      try {
-        const result = await prepareOperation({ operationId, updates, expected: basis,
-          includePreview: true,
-          ...(staged ? { conditional:true, expectedReads:batch.expectedReads } : {}),
-          effectFree:suffix==='.r1' && orderedInput && !batch.lineModeRebase,
-          ordered,
-          authorTimeMs: batch.authorTimeMs,
-          dependsOn: operationJournal?.dependencies() ?? [] });
-        prepared = result.task ?? result;
-        if (!suffix && result.preview && committingBatch === batch) {
-          plannedPreview = { proc: result.preview, basis: prepared.basis };
-          if (!localDraft && !remoteBatches.size) schedulePreview();
+      for (let contentRetry = 0; ; contentRetry++) {
+        try {
+          const result = await prepareOperation({ operationId, updates, expected: basis,
+            includePreview: true,
+            ...(staged ? { conditional:true, expectedReads:batch.expectedReads } : {}),
+            effectFree:suffix==='.r1' && orderedInput && !batch.lineModeRebase,
+            ordered,
+            authorTimeMs: batch.authorTimeMs,
+            dependsOn: operationJournal?.dependencies() ?? [] });
+          prepared = result.task ?? result;
+          if (!suffix && result.preview && committingBatch === batch) {
+            plannedPreview = { proc: result.preview, basis: prepared.basis };
+            if (!localDraft && !remoteBatches.size) schedulePreview();
+          }
+          break;
+        } catch (error) {
+          if (error?.outcome === 'rejected') throw error;
+          // Transient missing content from a peer's in-flight background upload: wait briefly and retry
+          // before locking the terminal in `suspendedBatch`.
+          if (!destroyed && contentRetry < 2 && isTransientContentError(error)) {
+            await new Promise(resolve => setTimeout(resolve, contentRetry === 0 ? 400 : 1000));
+            if (!destroyed) {
+              await refreshCommitted?.().catch(() => null);
+              continue;
+            }
+          }
+          throw processNotSent(error);
         }
-      } catch (error) {
-        throw error?.outcome === 'rejected' ? error : processNotSent(error);
       }
       if (suffix.startsWith('.r') && orderedInput && !batch.lineModeRebase && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
         throw Error('Input policy changed.');
@@ -806,14 +826,21 @@ export function createProvisionalProcController({
           interruptDraft(batch, committed);
           return;
         }
-        if (interruptAttempt(batch,fastErr,`proc.${batch.batchId}`)) return;
-        if (staged) {
-          const latest = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
-          interruptDraft(batch, latest);
-          return;
+        if (fastErr?.unsent && isTransientContentError(fastErr) && !destroyed) {
+          // A peer's background content upload may still be in flight; refresh and let the rebase
+          // path retry cleanly instead of locking the terminal in `suspendedBatch`.
+          await new Promise(resolve => setTimeout(resolve, 400));
+          batch.lastError = String(fastErr?.message ?? fastErr);
+        } else {
+          if (interruptAttempt(batch,fastErr,`proc.${batch.batchId}`)) return;
+          if (staged) {
+            const latest = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+            interruptDraft(batch, latest);
+            return;
+          }
+          // Fall through into smart conflict / rebase resolution!
+          batch.lastError = String(fastErr?.message ?? fastErr);
         }
-        // Fall through into smart conflict / rebase resolution!
-        batch.lastError = String(fastErr?.message ?? fastErr);
       }
     }
 

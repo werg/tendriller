@@ -196,7 +196,7 @@ it('stages immutable R2 writes concurrently and drains them before publishing or
     };
   } });
   const write = createPureR2LogStore({ ...env, FILES: files } as Env, tid);
-  const entries = Array.from({ length: 10 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(INLINE_BYTES + 1).fill(n) }));
+  const entries = Array.from({ length: STAGE_WRITE_PARALLEL + 1 }, (_, n) => ({ key: `rows/${n}`, value: new Uint8Array(INLINE_BYTES + 1).fill(n) }));
   await expect(write.putMany!(entries)).rejects.toThrow('injected immutable write failure');
   expect(peak).toBe(STAGE_WRITE_PARALLEL);
   expect((await env.FILES.list({ prefix: `t/${tid}/` })).objects).toEqual([]);
@@ -735,11 +735,20 @@ it('reuses completed small immutable content without another edge lookup and iso
   let loads = 0;
   const pubGet = (roomId: string, logId: string, h: string) =>
     readLogPull(base, roomId, '', new URL(`${base}/getContent?l=${logId}&h=${h}&e=deflate-raw`), 'application/cbor', undefined,
-      async () => { loads += 1; return new Response(`cas:${h}`, { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }); }, true);
+      async () => { loads += 1; return new Response(`cas:${h}`, { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }); }, logId);
   const hashTag = 'shared-' + crypto.randomUUID().slice(0, 8);
   expect(await (await pubGet('room-a', 'log-a', hashTag)).text()).toBe(`cas:${hashTag}`);
   expect(await (await pubGet('room-b', 'log-b', hashTag)).text()).toBe(`cas:${hashTag}`);
   expect(loads).toBe(1);
+  for (const query of [
+    `h=${hashTag}&e=deflate-raw`,
+    `l=log-a&h=${hashTag}&e=deflate-raw&unknown=1`,
+    `l=other&h=${hashTag}&e=deflate-raw`,
+  ]) {
+    const invalid = await readLogPull(base, 'room-a', '', new URL(`${base}/getContent?${query}`),
+      'application/cbor', undefined, async () => new Response(null, { status: 400 }), 'log-a');
+    expect(invalid.status).toBe(400);
+  }
 });
 
 it('appends sparse hash inserts without rewriting the existing leaf payload or chaining patches', async () => {
@@ -796,7 +805,7 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
   expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));
 });
 
-it('stores small CAS batches directly and packs bulk CAS checkpoints without bloating the mutable log manifest', async () => {
+it('packs small CAS batches and bulk CAS checkpoints without bloating the mutable log manifest', async () => {
   const tid = 'hybrid-cas-no-manifest-bloat';
   const cas = createPureR2LogStore(env, tid, 'casStore');
   const smallPages = Array.from({ length: 16 }, (_, i) => ({
@@ -805,12 +814,12 @@ it('stores small CAS batches directly and packs bulk CAS checkpoints without blo
   }));
   await cas.putMany!(smallPages);
   expect(await env.FILES.get(`t/${tid}/log-store/manifest`)).toBeNull();
-  expect((await env.FILES.list({ prefix: `t/${tid}/log-cas-kv/` })).objects).toHaveLength(16);
+  expect((await env.FILES.list({ prefix: `t/${tid}/log-cas-kv/` })).objects).toHaveLength(0);
+  const smallManifest = await env.FILES.get(`t/${tid}/log-cas-store/manifest`);
+  expect(await smallManifest?.json()).toMatchObject({ packedOnly: true });
   expect(await cas.getMany!(smallPages.map(p => p.key))).toEqual(smallPages.map(p => p.value));
 
-  // Bulk checkpoint (> CAS_PACK_THRESHOLD = 320): packs into <= 4 R2 objects under log-cas-store/
-  // with a Bloom filter on its manifest, staying well below Cloudflare Workers' 1,000-subrequest cap
-  // while keeping interactive CoW deltas (< 320 keys) 100% direct with zero pack rewrites.
+  // Both batches fit in a few packs and share one Bloom-filtered CAS manifest.
   const bulkPages = Array.from({ length: 340 }, (_, i) => ({
     key: 'cas/pub/bulk-' + String(i).padStart(4, '0'),
     value: new Uint8Array(1024).fill((i % 250) + 1),
@@ -818,7 +827,9 @@ it('stores small CAS batches directly and packs bulk CAS checkpoints without blo
   await cas.putMany!(bulkPages);
   expect(await env.FILES.get(`t/${tid}/log-store/manifest`)).toBeNull();
   const packObjects = (await env.FILES.list({ prefix: `t/${tid}/log-cas-store/` })).objects;
-  expect(packObjects.length).toBeLessThanOrEqual(4);
+  // Count packs separately from the retirement record for the previous generation.
+  expect(packObjects.filter(o => o.key.includes('/gc/'))).toHaveLength(1);
+  expect(packObjects.filter(o => !o.key.includes('/gc/')).length).toBeLessThanOrEqual(4);
   const casManifest = await (await env.FILES.get(`t/${tid}/log-cas-store/manifest`))!.json<{ bloom?: string }>();
   expect(typeof casManifest.bloom).toBe('string');
   const coldCas = createPureR2LogStore(env, tid, 'casStore');

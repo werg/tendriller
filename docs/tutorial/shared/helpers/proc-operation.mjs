@@ -181,6 +181,13 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
       // order. Only settlement decides it, and the stored reference follows
       // that receipt. Planning it again now could run the input twice.
       if (error?.outcome === 'rejected' && result?.status === 'provisional') return result.inspection.materialized;
+      // A pre-custody fold/content miss (e.g. peer's background upload still in flight)
+      // never stored or signed the operation in the session; remove the unsent journal record
+      // and report `unsent` instead of locking the terminal in `Receipt unknown`.
+      if (!result && (error?.code === 'FOLD_INTERRUPTED' || /FOLD_INTERRUPTED|CONTENT_MISSING/u.test(String(error?.message ?? error)))) {
+        set(task.id, null);
+        throw processNotSent(error);
+      }
       // A local transport exception cannot establish rejection. The retained
       // descriptor and exact operation ID are used for recovery.
       throw Object.assign(new Error('Process receipt is pending. Retry delivery to check the original operation.', { cause: error }), { operationId: task.id });

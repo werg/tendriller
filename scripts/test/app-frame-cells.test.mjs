@@ -78,3 +78,25 @@ test('the app asks for a link to a cell and the Desktop hears only a part a link
   assert.deepEqual(links, ['total', 3]);
   assert.deepEqual([validPart(0), validPart('x_-9'), validPart(1.5), validPart('x'.repeat(65))], [true, true, false, false]);
 });
+
+test('restore progress extends only the active restore deadline', async t => {
+  const { view, connect } = open(t);
+  const { app, got } = connect();
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reply = view.request('restore', new Uint8Array([1]));
+  const save = assert.rejects(view.request('save'), /did not finish/);
+  await turn();
+  await turn();
+  const restore = got.find(m => m.type === 'restore');
+  const write = got.find(m => m.type === 'save');
+  for (let i = 0; i < 5; i++) {
+    t.mock.timers.tick(20000);
+    for (const { id } of [restore, write]) app.postMessage({ type: 'restore-progress', id });
+    await turn();
+    await turn();
+  }
+  app.postMessage({ id: restore.id, restored: true });
+  assert.equal((await reply).restored, true);
+  await save;
+});

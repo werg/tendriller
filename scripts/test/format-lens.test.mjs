@@ -281,3 +281,24 @@ test('a collection without order keys keeps positions and inserts after the near
   assert.deepEqual(mergeKeyedDocument(original, doc(['c', 'a', 'b']), doc(['b', 'a', 'c'])).conflicts,
     ['rows · both changed the order']);
 });
+
+test('a restore waits for the finished gesture and reports pending local changes', async () => {
+  let api, flush, listener, changes = 0;
+  const original = lens.document({ elements: [shape('rectangle', 'a', 'a0'), shape('ellipse', 'b', 'a1')] });
+  let scene = original;
+  connectLens(lens, {
+    serialize: () => scene,
+    subscribe(fn) { listener = fn; },
+    waitForGesture() { return new Promise(resolve => { flush = resolve; }); },
+    load(doc) { scene = doc; listener('loaded'); },
+  }, { register(fn) { api = fn; }, changed() { changes++; } });
+  api.save();
+  const remote = lens.document({ elements: [shape('rectangle', 'a', 'a0', { y: 80 })] });
+  const restored = api.restore(new TextEncoder().encode(canonicalText(remote)));
+  assert.equal(scene, original);
+  scene = edit(original, 'a', { x: 55 });
+  flush();
+  assert.deepEqual(await restored, { localChanges: true });
+  assert.deepEqual(scene.elements.map(e => [e.id, e.x, e.y]), [['a', 55, 80]]);
+  assert.equal(changes, 1);
+});
