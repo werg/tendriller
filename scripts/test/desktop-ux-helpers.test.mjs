@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { iconKey, paintIcon } from '../../docs/tutorial/templates/desktop/desktop-icons.mjs';
+import { pullPublicCasFromParent } from '../../session/log-forks.mjs';
 import {
   clearSavedPrivateWindows,
   loadSavedPrivateWindows,
@@ -131,4 +132,34 @@ test('desktop template includes customize trigger, standby quick-start card, con
   assert.match(html, /id="widget-shared-rooms"/u);
   assert.match(html, /data-icon="rooms"/u);
   assert.match(page, /dataset\.action = 'minimize'/u);
+});
+
+test('pullPublicCasFromParent skips shared image roots already held by target host without fetching parent', async () => {
+  const heldHash = 'a'.repeat(64);
+  const parentLogId = 'b'.repeat(64);
+  let fetchCalls = 0;
+  let holdsCalls = 0;
+  const fakeApp = {
+    logId: 'c'.repeat(64),
+    session: {
+      host: {
+        async holdsContent(_logId, hashes) {
+          holdsCalls += 1;
+          return { held: hashes.filter(h => h === heldHash) };
+        },
+      },
+    },
+    cas: {
+      async getTransferBody() { return null; },
+    },
+  };
+  const out = await pullPublicCasFromParent(fakeApp, {
+    parentUrl: 'https://example.test/',
+    parentLogId,
+    roots: [heldHash],
+    fetch: async () => { fetchCalls += 1; throw new Error('Should not fetch held root from parent'); },
+  });
+  assert.equal(holdsCalls, 1);
+  assert.equal(fetchCalls, 0);
+  assert.deepEqual(out, { pulledRoots: [] });
 });
