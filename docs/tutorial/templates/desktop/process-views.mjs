@@ -370,7 +370,7 @@ export function desktopProcessViews({
         inputControl.hidden = !st.hasDraft;
         onSyncStatus?.(st);
       },
-      onError: err => { exitChoice?.reset(); console.error('[tui provisional failed]', win.pid, err); },
+      onError: err => { exitChoice?.reset(); console.error('[tui provisional failed]', win.pid, err, err?.cause ?? ''); },
     });
 
     discardInput.onclick = () => { exitChoice?.reset(); provisional.discardDraft(); };
