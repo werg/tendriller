@@ -31,7 +31,7 @@ import { endSfuSession, loadSfuSessions, nextSfuDeadline, sweepSfuSessions } fro
 import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, versionFiles, type VersionFile } from './files';
+import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, takeHeldContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
@@ -74,7 +74,16 @@ export interface Link {
 
 type ForkFile = VersionFile & { risk: number };
 
-async function copyForkAssets(t: Tendril, sourceId: string, files: readonly ForkFile[], options: { pageLimit?: number | null } = {}) {
+const releaseBlobRefCache = new Map<string, string>();
+function cacheReleaseBlobRef(hash: string, ref: string): void {
+  if (releaseBlobRefCache.size >= 512) {
+    const oldest = releaseBlobRefCache.keys().next().value;
+    if (oldest !== undefined) releaseBlobRefCache.delete(oldest);
+  }
+  releaseBlobRefCache.set(hash, ref);
+}
+
+async function copyForkAssets(t: Tendril, sourceId: string, files: readonly ForkFile[], options: { pageLimit?: number | null; adoptPublic?: boolean } = {}) {
   const versionMap = new Map<string, VersionFile>();
   const entries: Record<string, string> = Object.create(null);
   const assets = new Map<string, ForkFile>();
@@ -87,12 +96,26 @@ async function copyForkAssets(t: Tendril, sourceId: string, files: readonly Fork
     versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
   }
 
+  // Batch-adopt public shared files in one D1 round trip before copying any unshared leftovers.
+  const lacking = options.adoptPublic
+    ? new Set(await takeHeldContent(t, [...assets.keys()], { pageLimit: options.pageLimit, principal: null }))
+    : null;
+
   const refs = new Map<string, string>();
   async function copy(file: ForkFile) {
-    await copyContent(t, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, options);
+    if (!lacking || lacking.has(file.hash)) {
+      await copyContent(t, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk }, options);
+    }
+    const cachedRef = releaseBlobRefCache.get(file.hash);
+    if (cachedRef) {
+      refs.set(file.hash, cachedRef);
+      return;
+    }
     const object = await storedFileObject(t.env, t.tid, file.hash);
     if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
-    refs.set(file.hash, releaseBlobRef(new Uint8Array(await object.arrayBuffer())));
+    const ref = releaseBlobRef(new Uint8Array(await object.arrayBuffer()));
+    cacheReleaseBlobRef(file.hash, ref);
+    refs.set(file.hash, ref);
   }
 
   // Computing release refs buffers complete bodies. Give a large file its own
@@ -1029,7 +1052,7 @@ export class Tendril extends DurableObject<Env> {
     const copied = (files ?? []) as ForkFile[];
     if (copyFrom && copied.length > 0) {
       const sourceId = copyFrom.sourceId as string;
-      const { versionMap, entries, configs } = await copyForkAssets(this, sourceId, copied);
+      const { versionMap, entries, configs } = await copyForkAssets(this, sourceId, copied, { adoptPublic: true });
       for (const file of configs) {
         const appConfig = await readForkConfiguration(this, sourceId, file);
         const existingParams = appConfig.params && typeof appConfig.params === "object" && !Array.isArray(appConfig.params)

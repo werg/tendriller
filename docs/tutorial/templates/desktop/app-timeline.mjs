@@ -107,7 +107,7 @@ export function mountLocalApp(body, win, focus) {
     queue.push({record, entry});
     verifyNext();
   }
-  let mode = '';
+  let mode = '', frameMode = '';
   function render() {
     const count = branch.entries.length;
     const position = previewIndex < 0 ? selected : previewIndex;
@@ -187,7 +187,26 @@ export function mountLocalApp(body, win, focus) {
     refresh();
     if (result.reopen && !disposed) {
       advice = result.notice;
-      start(next, next.entries.at(-1), new Uint8Array(result.reopen));
+      const headEntry = next.entries.at(-1);
+      if (current && ready && !candidate && frameMode === 'project' && headEntry && current.path === headEntry.path) {
+        busy = true;
+        render();
+        void current.request('restore', new Uint8Array(result.reopen), headEntry.action?.observed)
+          .then(() => {
+            if (!disposed) {
+              selected = next.entries.length - 1;
+              unsaved = false;
+            }
+          }, () => {
+            if (!disposed) start(next, headEntry, new Uint8Array(result.reopen));
+          })
+          .finally(() => {
+            busy = false;
+            if (!disposed) render();
+          });
+      } else {
+        start(next, headEntry, new Uint8Array(result.reopen));
+      }
     }
   }
   async function capture(explicit = false, snapshot, publish = false, coalesced = false) {
@@ -335,6 +354,7 @@ export function mountLocalApp(body, win, focus) {
           notice.hidden = true;
           warning = '';
           ready = true;
+          frameMode = info.mode ?? '';
           manual = !!info.manual;
           mode = info.mode === 'controls' ? 'Control history' : info.mode === 'replay' ? 'Control replay' : info.mode === 'text' ? 'GTK text' : manual ? (win.shared ? 'Shares after an idle turn' : 'Manual save') :
             info.mode === 'wasm' ? 'Wasm checkpoint' : win.shared ? 'Shared history' : 'Local history';
@@ -373,6 +393,17 @@ export function mountLocalApp(body, win, focus) {
     render();
     try {
       const bytes = await saves.load(record, entry, app);
+      if (disposed) return;
+      if (current && ready && !candidate && frameMode === 'project' && record.id === branch.id && entry.path === current.path) {
+        try {
+          await current.request('restore', bytes, entry.action?.observed);
+          if (!disposed) {
+            selected = index;
+            unsaved = false;
+          }
+          return;
+        } catch { /* Fall back to clean remount below. */ }
+      }
       if (!disposed) start(record, entry, bytes);
     } catch (error) {
       warning = error.message;
@@ -610,17 +641,33 @@ export function mountLocalApp(body, win, focus) {
       if (manual && unsaved) return null;
       if (unsaved ||
           selected !== branch.entries.length-1 || next.id !== branch.id || next.build !== branch.build ||
-          next.app !== branch.app || point?.path !== current.path || point?.parent !== branch.head) return false;
-      const replay = guiReplayPlan(branch.entries[selected], point);
-      if (!replay) return false;
+          next.app !== branch.app || point?.path !== current.path) return false;
+      const replay = point?.parent === branch.head ? guiReplayPlan(branch.entries[selected], point) : null;
+      // Format-lens / project document apps (Excalidraw, Notebook, etc.) support live in-place
+      // snapshot restore without tearing down & re-parsing the iframe or losing local viewport/tool state.
+      const inPlaceSnapshot = !replay && frameMode === 'project';
+      if (!replay && !inPlaceSnapshot) return false;
       // Offscreen frames can indefinitely suspend animation callbacks.
       // Use the saved drawing surfaces and status text in that case.
       const bounds = current.frame.getBoundingClientRect();
       // Off screen or in a background tab: wait until shown, never remount for a point nobody sees.
       if (!bounds.height || bounds.top >= innerHeight || bounds.bottom <= 0 || document.hidden) return 'later';
       busy = true;
-      current.frame.inert = true;
+      if (!inPlaceSnapshot) current.frame.inert = true;
       try {
+        if (inPlaceSnapshot) {
+          const bytes = await saves.load(next, point, app);
+          if (disposed) return false;
+          guiRestoreReply(await current.request('restore', bytes, action?.observed), action?.observed);
+          if (disposed) return false;
+          for (const entry of next.entries) {
+            const prior = branch.entries.find(p => p.id === entry.id);
+            if (prior) entry.action = prior.action;
+          }
+          branch = next;
+          selected = next.entries.length - 1;
+          return true;
+        }
         // Checkpoint-first: show the point its author saved and signed. Replaying the step (an
         // engine's search, say) here is Verify's work, or a sampled audit's.
         const here = executes(point);

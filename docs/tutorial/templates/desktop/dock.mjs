@@ -17,10 +17,10 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
   openConnectAgent = () => {}, openTerminal,
   openCustomize = null, openSharedRooms = null, toggleTheme = null, showDesktop = null,
   getTour, setTour, setFocused, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
-  // One Terminal: shared when new windows open in the shared workspace (page.mjs openTerminal).
+  // "New Terminal" always opens a fresh terminal in the active scope (private or shared).
   $('open-local-shell').onclick = () => {
     setTour(false);
-    void openTerminal().catch(reportError);
+    void openTerminal({ forceNew: true }).catch(reportError);
   };
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'File Explorer', 'file-explorer'); };
