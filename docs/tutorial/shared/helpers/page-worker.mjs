@@ -18,10 +18,9 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { serveBrowserOwner } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
-import { forkExtensions } from '@tendriller/core/log-forks';
+import { forkExtensions, receiveForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
-import { receiveForkSeed } from '@tendriller/core/browser-forks';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { builtinExtensions } from '@tendriller/core/log-builtins';
 import { logPeerExtensions } from '@tendriller/core/log-peers';

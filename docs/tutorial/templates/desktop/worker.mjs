@@ -26,7 +26,7 @@ servePageWorker({
     mode: 'focused',
     always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs', 'agent/message'],
   },
-  idlePrefetch: { budget: { totalBytes: 16 * 1024 * 1024 } },
+  idlePrefetch: { budget: { totalBytes: 64 * 1024 * 1024 } },
   // "Check the proof again" needs the process-proof verifier; it is fetched (and its digest
   // checked) only when a proof is first checked, never when the Desktop opens.
   processProofs: {

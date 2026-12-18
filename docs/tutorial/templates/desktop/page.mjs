@@ -758,8 +758,8 @@ const boot = async () => {
     else setTimeout(run, 800);
   }
 
-  const prefetchedWarmTemplates = new Set();
-  function scheduleWarmTemplatePrefetch() {
+  const prefetchedWarmTemplates = new Map();
+  function scheduleWarmTemplatePrefetch(priority = 'idle') {
     if (document.hidden || savesData() || !prefetchProcess) return;
     // Collect all installed interpreted/interactive runtimes that declare a warm CoW template
     // (python3, js, sqlite3, or any future language registered in the OS image).
@@ -778,12 +778,13 @@ const boot = async () => {
     }
     for (const [name, desc] of Object.entries(snapshot.jobDescriptors ?? {})) record(name, desc);
     for (const [name, pkg] of Object.entries(snapshot.os?.packages ?? {})) record(name, pkg?.job);
-    const pending = [...candidates.entries()].filter(([key]) => !prefetchedWarmTemplates.has(key));
+    const rank = priority === 'high' ? 2 : 1;
+    const pending = [...candidates.entries()].filter(([key]) => (prefetchedWarmTemplates.get(key) ?? 0) < rank);
     if (pending.length === 0) return;
-    for (const [key] of pending) prefetchedWarmTemplates.add(key);
+    for (const [key] of pending) prefetchedWarmTemplates.set(key, rank);
     const warm = () => {
       if (document.hidden || savesData()) {
-        for (const [key] of pending) prefetchedWarmTemplates.delete(key);
+        for (const [key] of pending) if (prefetchedWarmTemplates.get(key) === rank) prefetchedWarmTemplates.delete(key);
         return;
       }
       for (const [, { program, desc }] of pending) {
@@ -793,12 +794,13 @@ const boot = async () => {
           trees: snapshot.trees,
           session,
         })
-          .then(found => { if (found?.proc) prefetchProcess(found.proc, { priority: 'idle' }); })
+          .then(found => { if (found?.proc) prefetchProcess(found.proc, { priority }); })
           .catch(() => {});
       }
     };
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 2_000 });
-    else setTimeout(warm, 500);
+    if (priority === 'high') warm();
+    else if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 600 });
+    else setTimeout(warm, 150);
   }
 
   function mountShellBody(win, body, onSyncStatus) {
@@ -806,7 +808,7 @@ const boot = async () => {
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
-    if (!win.isLocal) scheduleWarmTemplatePrefetch();
+    if (!win.isLocal) scheduleWarmTemplatePrefetch('high');
     // Each run already has a signed operation ID and a bounded result in the
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.
@@ -3192,6 +3194,7 @@ const boot = async () => {
             scheduleIdle(() => {
               void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(warnOn('Sandbox warm-up'));
               shellWarmer?.(null, { prefetchOnly: false });
+              if (!privateFirstMode) scheduleWarmTemplatePrefetch('idle');
             });
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))

@@ -867,3 +867,53 @@ export function parentFollower(app, { handoff, store, fetch: doFetch = globalThi
     async close() { const opened = await reader?.catch(() => null); reader = null; await opened?.close(); },
   };
 }
+
+const HANDOFF_PROTOCOL = 'tendriller/page-fork/v2';
+const HANDOFF_HEX = /^[0-9a-f]{64}$/u;
+const handoffRequestId = value => typeof value === 'string' && /^[A-Za-z0-9-]{8,96}$/u.test(value);
+const handoffChannel = (applicationId, id) => `${HANDOFF_PROTOCOL}:${applicationId}:${id}`;
+function handoffOf(configuration) {
+  const value = configuration?.forkHandoff;
+  if (!value) return null;
+  if (!handoffRequestId(value.requestId) || !HANDOFF_HEX.test(value.parentLogId ?? '') || !['closed', 'open'].includes(value.mode) ||
+      typeof value.label !== 'string' || value.label.length > 100 || !['clean', 'state', 'follow'].includes(value.starter) ||
+      new URL(value.sourceOrigin).origin !== value.sourceOrigin) throw refused('PAGE_FORK_HANDOFF_INVALID', 'PAGE_FORK_HANDOFF_INVALID');
+  return value;
+}
+
+/**
+ * The target page's Worker: send this device's keys to the source page and open the copy it
+ * seals to them (`openLogPage`'s `forkSeed`). Lives in `log-forks.mjs` (worker-only) so the
+ * main-thread `browser-forks.mjs` stays free of Chronolog engine imports.
+ */
+export async function receiveForkSeed({ configuration, identity, signal, timeoutMs = 110_000 }) {
+  const handoff = handoffOf(configuration);
+  if (!handoff) throw refused('PAGE_FORK_HANDOFF_INVALID', 'PAGE_FORK_HANDOFF_INVALID');
+  if (configuration.forkReceiverPresent !== true) throw refused('PAGE_FORK_SOURCE_REQUIRED', 'Return to the source page’s Forks panel and retry this copy. Keep that page open until the copy is ready.');
+  const channel = new BroadcastChannel(handoffChannel(configuration.applicationId, handoff.requestId));
+  const keys = { protocol: HANDOFF_PROTOCOL, type: 'keys', requestId: handoff.requestId, applicationId: configuration.applicationId,
+    publicKey: identity.publicKeyHex, wrapKey: bytesToHex(identity.wrapPublicKey), parentLogId: handoff.parentLogId };
+  try {
+    return await new Promise((resolve, reject) => {
+      let opening = false, settled = false;
+      const finish = (error, seed) => {
+        if (settled) return; settled = true; clearTimeout(deadline); signal?.removeEventListener('abort', aborted);
+        if (error) reject(error); else resolve(seed);
+      };
+      const aborted = () => finish(signal.reason ?? refused('PAGE_FORK_CANCELLED', 'PAGE_FORK_CANCELLED'));
+      const deadline = setTimeout(() => finish(refused('PAGE_FORK_SOURCE_REQUIRED', 'The source page did not send the copy. Return there and retry this same copy.')), timeoutMs);
+      channel.onmessage = async ({ data }) => {
+        if (opening || data?.protocol !== HANDOFF_PROTOCOL || data.type !== 'package' || data.requestId !== handoff.requestId || data.applicationId !== configuration.applicationId) return;
+        opening = true;
+        try {
+          const seed = await openForkSeed(data.sealed, identity, `${handoff.requestId}/${identity.publicKeyHex}`);
+          const expectedStarter = handoff.starter === 'follow' ? 'state' : handoff.starter;
+          if (seed.parentLogId !== handoff.parentLogId || seed.starter !== expectedStarter) throw refused('PAGE_FORK_IDENTITY_MISMATCH', 'The copy does not match this page’s request.');
+          finish(null, seed);
+        } catch (error) { finish(error); }
+      };
+      signal?.addEventListener('abort', aborted, { once: true });
+      if (signal?.aborted) aborted(); else channel.postMessage(keys);
+    });
+  } finally { channel.close(); }
+}

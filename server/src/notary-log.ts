@@ -290,7 +290,7 @@ import { json } from './http';
 import type { PageRoute } from './urls';
 import type { CacheContext } from './immutable-cache';
 import { LOG_SERVICE_READ_ONLY, logServiceCapabilities } from './log-service';
-import { readLogPull } from './log-edge';
+import { invalidateLogBoot, readLogPull } from './log-edge';
 import { admitPageTraffic } from './traffic-budget';
 import { requireWritesOpen } from './service-state';
 import { sha256Hex } from './ids';
@@ -420,7 +420,7 @@ export async function handleStatelessLogRoute(
     return req.method === 'GET' ? json(logServiceCapabilities()) : json({ error: 'LOG_METHOD_NOT_ALLOWED' }, 405);
   if (!LOG_SERVICE_READ_ONLY.has(method)) await requireWritesOpen(env);
   const url = new URL(req.url),
-    cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent');
+    cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent' || (method === 'boot' && Boolean(index.open_readers)));
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
     const tStart = performance.now();
@@ -565,6 +565,11 @@ export async function handleStatelessLogRoute(
       };
       if (context) context.waitUntil(deliverNotice());
       else await deliverNotice();
+    }
+    if (!LOG_SERVICE_READ_ONLY.has(method) && res.ok && index.open_readers) {
+      const clearBoot = invalidateLogBoot(env.PUBLIC_BASE, tid, page.key, effectiveLogId);
+      if (context) context.waitUntil(clearBoot);
+      else await clearBoot;
     }
     const tTotal = performance.now() - tStart;
     const timedHeaders = new Headers(answer.headers);

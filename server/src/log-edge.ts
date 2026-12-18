@@ -1,4 +1,4 @@
-import { decodeCompactContentQuery, encodeCompactContentQuery } from '@chronolog/peer-session/log-service';
+import { decodeCompactContentQuery, encodeCompactContentQuery, encodeLogWire } from '@chronolog/peer-session/log-service';
 import type { CacheContext } from './immutable-cache';
 import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
@@ -7,8 +7,9 @@ const PULL_CACHE = 'tendriller-notary-pulls-v1';
 /** Share immutable content across open rooms only after validating the complete query. */
 async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept: string, publicLogId: string | null): Promise<Request | null> {
   const isContent = url.pathname.endsWith('/getContent');
+  const isBoot = url.pathname.endsWith('/boot');
   if (isContent && !accept.includes('application/cbor')) return null;
-  const op = isContent ? 'getContent-cbor' : 'pullAfter';
+  const op = isContent ? 'getContent-cbor' : isBoot ? 'boot' : 'pullAfter';
   if (isContent && publicLogId !== null) {
     const args = decodeCompactContentQuery(url);
     if (!args || args[0] !== publicLogId) return null;
@@ -16,6 +17,21 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
     return new Request(new URL(`/_tendril/_public-cas/v2/${op}?${qs}`, base));
   }
   return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/${op}${url.search}`, base));
+}
+
+/** Drop the edge-cached public cold-start `boot` entry for this page after a write lands. */
+export async function invalidateLogBoot(base: string, pageId: string, pageKey: string, logId: string | null): Promise<void> {
+  if (!logId) return;
+  try {
+    const cache = await caches.open(PULL_CACHE);
+    const keyHash = await sha256Hex(pageKey);
+    const basePath = `/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${keyHash}/boot`;
+    const variants = [
+      encodeLogWire([{ logId }]),
+      encodeLogWire([{ logId, cursors: {} }]),
+    ];
+    await Promise.all(variants.map(a => cache.delete(new Request(new URL(`${basePath}?a=${encodeURIComponent(a)}`, base))).catch(() => false)));
+  } catch { /* best-effort edge invalidation */ }
 }
 
 // Wait only on this request's own timers. A Worker cannot safely await a
@@ -61,6 +77,7 @@ export async function readLogPull(
   catch { return load(); }
   if (!key) return load();
   const content = url.pathname.endsWith('/getContent');
+  const boot = url.pathname.endsWith('/boot');
   if (content) {
     const hit = completed(key.url);
     if (hit) return hit;
@@ -68,7 +85,7 @@ export async function readLogPull(
 
   // Unmarked tail reads can be no-store. Never hold them behind another
   // request. For public reads the full cursor and notice stay in the key.
-  const share = content || url.searchParams.has('s');
+  const share = content || boot || url.searchParams.has('s');
   const id = key.url;
   const stamp = Date.now();
   // A disconnected leader may disappear without running finally.
