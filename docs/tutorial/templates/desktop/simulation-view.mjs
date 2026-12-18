@@ -459,7 +459,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   }
   async function readTape(record) {
     if (!tapes.has(record.file)) tapes.set(record.file, (async () => {
-      const bytes = new Uint8Array(await (await readChunks(os, record, record.size, session)).arrayBuffer());
+      const bytes = new Uint8Array(await (await readChunks(record, session)).arrayBuffer());
       if ((await fingerprint(bytes)) !== record.digest) throw Error('A tape file does not match its digest');
       const [kind, from, segments] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (kind !== 'chronolog-sim-tape/v1' || from !== record.from || segments.length !== record.to - record.from)
@@ -488,7 +488,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     return out.filter(([k]) => k >= from && k * S < until);
   }
   async function snapshotBytes(snap) {
-    return decodePoint(await readChunks(os, snap, snap.size, session), snap);
+    return decodePoint(await readChunks(snap, session), snap);
   }
   // A replay worker: builds the state at `until` from the best base, reporting final digests
   let replayer = null, replayerLoaded = false;

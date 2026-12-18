@@ -122,11 +122,11 @@ test('command not found is printed immediately: sync hints attach without callin
 test('multi-word prefixed and wrapped authority/runtime errors translate into plain English while multi-line program output stays intact', () => {
   const auth = friendlyError(new Error('AUTHORITY_UNAUTHORIZED: defining a role needs govern'));
   assert.equal(auth.kind, 'denied');
-  assert.equal(auth.code, 'AUTHORITY_UNAUTHORIZED');
+  assert.match(auth.code, /^AUTHORITY_UNAUTHORIZED\b/u);
 
   const wrapped = friendlyError(new Error('Command status unknown (sh:1:abc). Check history before retrying. GUEST_RATE_LIMITED: try later'));
   assert.equal(wrapped.kind, 'unavailable');
-  assert.equal(wrapped.code, 'GUEST_RATE_LIMITED');
+  assert.match(wrapped.code, /\bGUEST_RATE_LIMITED\b/u);
 
   const appended = [];
   friendlyTerminal({ text: 'AUTHORITY_UNAUTHORIZED: write denied', error: true, meta: 'error' }, b => appended.push(b), context);

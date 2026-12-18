@@ -14,7 +14,7 @@ export function simTape(os, S, session = null) {
   const tapes = new Map();
   async function readTape(record) {
     if (!tapes.has(record.file)) tapes.set(record.file, (async () => {
-      const bytes = new Uint8Array(await (await readChunks(os, record, record.size, session)).arrayBuffer());
+      const bytes = new Uint8Array(await (await readChunks(record, session)).arrayBuffer());
       if ((await fingerprint(bytes)) !== record.digest) throw Error('A tape file does not match its digest');
       const [kind, from, segments] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       if (kind !== 'chronolog-sim-tape/v1' || from !== record.from || segments.length !== record.to - record.from)
@@ -36,7 +36,7 @@ export function simTape(os, S, session = null) {
     out.push(...foldSegments(sim));
     return out.filter(([k]) => k >= from && k * S < until);
   }
-  const snapshotBytes = async snap => decodePoint(await readChunks(os, snap, snap.size, session), snap);
+  const snapshotBytes = async snap => decodePoint(await readChunks(snap, session), snap);
   /**
    * Where a complete copy of the match starts: its own start, or the snapshot it was taken over
    * from (the ledger keeps every tape record, and a fork keeps its source's parts).

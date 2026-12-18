@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { demandExtensions } from '../../docs/tutorial/shared/helpers/demand-worker.mjs';
 import { trustBadge } from '../../docs/tutorial/shared/helpers/trust.mjs';
-import { canPrefetch, costsSince, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy, whileShown } from '../../docs/tutorial/shared/helpers/demand.mjs';
+import { createLiveView } from '@chronolog/peer-session/browser';
+import { canPrefetch, costsSince, createDemand, factCounts, parseVerifyPolicy, policyPicks, prefetchOnIntent, savesData, sessionDemand, setVerifyPolicy, verifyPolicy } from '../../docs/tutorial/shared/helpers/demand.mjs';
 
 const memoryStorage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
 const fakeDocument = () => {
@@ -162,23 +163,31 @@ test('a prefetch needs intent, a known size within the bound, and no data saver'
   assert.equal(loads, 1, 'data saver skips the prefetch');
 });
 
-test('a live view source paused in a background tab re-derives nothing there and catches up once when shown', () => {
+test('a live view with pauseWhenHidden re-derives nothing in a background tab and catches up once when shown', async () => {
   const doc = { hidden: false, listeners: new Set(), addEventListener(_, fn) { this.listeners.add(fn); }, removeEventListener(_, fn) { this.listeners.delete(fn); } };
   let emit;
-  const session = { readView: async () => 'view', onStatus: () => () => {}, onChange: fn => { emit = fn; return () => { emit = null; }; } };
-  const seen = [];
-  const stop = whileShown(session, { document: doc }).onChange(change => seen.push(change.kind));
-  emit({ kind: 'forward' });
-  assert.deepEqual(seen, ['forward']);
+  let derives = 0;
+  const session = {
+    readView: async () => ({ stateRoot: 'r' + derives, close() {} }),
+    onStatus: () => () => {},
+    onChange: fn => { emit = fn; return () => { emit = null; }; },
+  };
+  const live = createLiveView(session, async () => ++derives, { pauseWhenHidden: true, visibilityDocument: doc });
+  await live.ready();
+  assert.equal(derives, 1);
   doc.hidden = true;
+  for (const fn of doc.listeners) fn();
   emit({ kind: 'forward' }); emit({ kind: 'forward' }); emit({ kind: 'forward' });
-  assert.deepEqual(seen, ['forward'], 'hidden: no re-derivation');
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(derives, 1, 'hidden: no re-derivation');
   doc.hidden = false;
   for (const fn of doc.listeners) fn();
-  assert.deepEqual(seen, ['forward', 'resume'], 'shown: one catch-up for all of them');
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(derives, 2, 'shown: one catch-up for all of them');
   for (const fn of doc.listeners) fn();
-  assert.equal(seen.length, 2, 'and only once');
-  stop();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(derives, 2, 'and only once');
+  live.close();
   assert.equal(emit, null);
   assert.equal(doc.listeners.size, 0);
 });

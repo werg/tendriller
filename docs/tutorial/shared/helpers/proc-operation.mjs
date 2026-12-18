@@ -286,8 +286,3 @@ export function templateForkUpdates({ procTopic, templatePid, childPid, permissi
     extraUpdates,
   });
 }
-
-/** Compat alias for Python REPL template forks. */
-export function pythonTemplateForkUpdates(args) {
-  return templateForkUpdates({ appName: 'python', ...args });
-}

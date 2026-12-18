@@ -20,7 +20,7 @@ function fakeDesktop({ drive = false } = {}) {
     const next = structuredClone(state);
     for (const { command, input: { arguments: args } } of updates) {
       if (command === 'spawn') {
-        next[args.pid] = { pid: args.pid, status: 'waiting', waitReason: 'stdin', step: 1, incarnation: 0, stepHistory: [],
+        next[args.pid] = { pid: args.pid, descriptorRef: args.descriptorRef, status: 'waiting', waitReason: 'stdin', step: 1, incarnation: 0, stepHistory: [],
           checkpointRoot: root(args.pid, 1), stdout: frame({ type: 'ready', implementation: 'python', python: '3.13', execution_count: 0 }) };
         kept(next[args.pid]);
       } else if (command === 'fork') {

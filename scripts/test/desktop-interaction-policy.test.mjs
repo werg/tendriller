@@ -34,14 +34,13 @@ test('preview exit closes the draft even when Ctrl-X never asked a question', ()
   assert.equal(terminalPreviewBarrier({ status: 'killed' }), true);
 });
 
-test('REPL input batches through newline or interrupt and Pi keeps its submit flush', () => {
-  for (const appName of ['bc', 'python', 'sqlite3', 'unknown', undefined]) {
+test('POSIX REPL input flushes VFS on submit for all programs and commits without flush on interrupts', () => {
+  for (const appName of ['bc', 'python', 'sqlite3', 'pi', 'unknown', undefined]) {
     const input = data => terminalInputPolicy({ appName, data });
     for (const chunk of ['1+1', 'n', '\x1b[A', '\x7f']) assert.deepEqual(input(chunk), draft);
-    for (const chunk of ['\r', '\n', '1+1\r', '\x03', '\x04', '\x11', '\x1c']) assert.deepEqual(input(chunk), commit);
+    for (const chunk of ['\r', '\n', '1+1\r']) assert.deepEqual(input(chunk), write);
+    for (const chunk of ['\x03', '\x04', '\x11', '\x1c']) assert.deepEqual(input(chunk), commit);
   }
-  assert.deepEqual(terminalInputPolicy({ appName: 'pi', data: 'prompt\n' }), write);
-  assert.deepEqual(terminalInputPolicy({ appName: 'pi', data: 'prompt' }), draft);
 });
 
 test('canvas shapes and view edits remain drafts until clear, reset, export or explicit Done', () => {
@@ -76,7 +75,8 @@ test('only echo-enabled canonical editing can postpone running a terminal previe
   }
   for (const tty of [{echo:false},{raw:true,echo:true},{echo:true,blockingStdin:false},{}]) assert.deepEqual(input('x',tty),draft);
   for (const data of ['\x1b[A','\x15','\t','Ω']) assert.deepEqual(input(data),draft);
-  for (const data of ['\x03','\x04','\r','x\n']) assert.deepEqual(input(data),commit);
+  for (const data of ['\x03', '\x04']) assert.deepEqual(input(data), commit);
+  for (const data of ['\r', 'x\n']) assert.deepEqual(input(data), write);
   assert.deepEqual(input('x',{echo:true},'nano'),draft);
 });
 

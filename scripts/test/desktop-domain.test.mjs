@@ -1151,7 +1151,7 @@ test('CAS-backed GUI saves put immutable bytes with background publish and never
       content: {
         unpublished: 0,
         async put(bytes, opts) {
-          assert.equal(opts.visibility, 'public');
+          assert.equal(opts.domain, 'os');
           assert.equal(opts.publish, 'background');
           calls.push('content.put');
           return { visibility: 'public', hash: 'a'.repeat(64), bytes: bytes.byteLength };
@@ -1334,7 +1334,7 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
     content: {
       unpublished: 0,
       async put(bytes, opts) {
-        assert.equal(opts.visibility, 'public');
+        assert.equal(opts.domain, 'os');
         assert.equal(opts.deduplicate, true);
         assert.equal(opts.publish, 'background');
         const hash = 'a'.repeat(64);
@@ -1363,7 +1363,7 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   assert.equal(submitted[0].updates[0].topic, 'wm');
   const storedPoint = submitted[0].updates[0].input.arguments.point;
   assert.deepEqual(storedPoint.content, { visibility: 'public', hash: 'a'.repeat(64) });
-  const roundTripped = new Uint8Array(await (await readChunks(os, storedPoint, storedPoint.size, session)).arrayBuffer());
+  const roundTripped = new Uint8Array(await (await readChunks(storedPoint, session)).arrayBuffer());
   assert.deepEqual(roundTripped, payload);
   // Browser RPC session proxies omit `.genesis`: explicit visibility:'public' (and default on non-private pages) never throws CONTENT_KEY_MISSING.
   let seenVis = null;
@@ -1378,7 +1378,7 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   });
   assert.equal(seenVis, 'public');
   // Points without a CAS content reference are rejected outright (no legacy VFS chunk fallback).
-  await assert.rejects(readChunks(os, { file: 'legacy', size: 4 }, 4, session), /missing CAS/);
+  await assert.rejects(readChunks({ file: 'legacy', size: 4 }, session), /missing CAS/);
 });
 
 test('wm.openWindow rejects clobbering a running terminal job and prefers evicting idle windows', async () => {

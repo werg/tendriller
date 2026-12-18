@@ -272,18 +272,3 @@ export function findWarmProcessTemplate(trees, topicPrefix, { descriptorRef = nu
   }
   return null;
 }
-
-/** Locate a clean, warmed shared Python REPL template ready for O(1) CoW fork. */
-export function findWarmPythonReplTemplate(snapshot, { member = false, program = 'python3' } = {}) {
-  const pyJob = snapshot?.jobs?.find(j => j?.name === program || j === program);
-  if (!pyJob) return null;
-  const descriptorRef = snapshot?.jobDescriptors?.[program] ?? pyJob.descriptor ?? snapshot?.os?.packages?.[program]?.job ?? null;
-  // A legacy name-only image cannot disambiguate templates left by an upgrade.
-  if (!descriptorRef && Object.keys(snapshot.trees ?? {}).filter(t => t.startsWith('proc-tree/tpl-python-repl-')).length > 1) return null;
-  return findWarmProcessTemplate(snapshot?.trees, 'proc-tree/tpl-python-repl-', {
-    descriptorRef,
-    member,
-    readyCheck: (proc, topic) => topic === 'proc-tree/' + proc.pid && proc.tty?.raw !== true &&
-      (proc.cwd == null || proc.cwd === '/mnt/shared') && typeof proc.stdout === 'string' && proc.stdout.endsWith('>>> '),
-  });
-}

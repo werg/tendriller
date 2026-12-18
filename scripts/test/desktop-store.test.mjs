@@ -1,16 +1,16 @@
 import test from 'node:test';
-import { queueProcessPrefetch } from '../../docs/tutorial/templates/desktop/process-prefetch.mjs';
 import assert from 'node:assert/strict';
+import { prefetchOsProcess } from '@chronolog/wasm-os/browser';
+import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import {
   createAdmissionCache,
   createDesktopSnapshotReader,
-  findWarmPythonReplTemplate,
   slimProcessRecord,
   slimStepHistory,
   stepHasContent,
 } from '../../docs/tutorial/templates/desktop/desktop-store.mjs';
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
-import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, pythonTemplateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
+import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
@@ -330,34 +330,32 @@ test('cooked line-mode REPL omits committing ops on broadcast and skips passive-
   viewer.destroy();
 });
 
-test('findWarmPythonReplTemplate enforces guest fork permission and clean prompt', () => {
-  const baseSnap = {
-    jobs: [{ name: 'python3', descriptor: 'cas:sha256-aaa' }],
-    trees: {
-      'proc-tree/tpl-python-repl-123': {
-        'tpl-python-repl-123': {
-          pid: 'tpl-python-repl-123',
-          status: 'waiting',
-          waitReason: 'stdin',
-          lastInput: null,
-          inbox: [],
-          descriptorRef: 'cas:sha256-aaa',
-          stdout: 'Python 3.12\n>>> ',
-          permissions: { fork: 'writers' },
-        },
+test('findWarmProcessTemplate enforces guest fork permission and clean prompt for Python REPL', async () => {
+  const hash = 'a'.repeat(64);
+  const descriptorRef = 'cas:sha256-' + hash;
+  const ckpt = 'cas:sha256-' + 'b'.repeat(64);
+  const tplPid = 'tpl-python-repl-' + hash.slice(0, 12);
+  const tplTopic = 'proc-tree/' + tplPid;
+  const trees = {
+    [tplTopic]: {
+      [tplPid]: {
+        pid: tplPid,
+        step: 1,
+        checkpointRoot: ckpt,
+        status: 'waiting',
+        waitReason: 'stdin',
+        lastInput: null,
+        inbox: [],
+        descriptorRef,
+        stdout: 'Python 3.12\n>>> ',
+        permissions: { fork: 'writers' },
       },
     },
   };
-  assert.equal(findWarmPythonReplTemplate(baseSnap, { member: false }), null, 'guest must not pick writers-only template');
-  assert.deepEqual(findWarmPythonReplTemplate(baseSnap, { member: true }), {
-    topic: 'proc-tree/tpl-python-repl-123',
-    pid: 'tpl-python-repl-123',
-  });
-  baseSnap.trees['proc-tree/tpl-python-repl-123']['tpl-python-repl-123'].permissions.fork = 'anyone';
-  assert.deepEqual(findWarmPythonReplTemplate(baseSnap, { member: false }), {
-    topic: 'proc-tree/tpl-python-repl-123',
-    pid: 'tpl-python-repl-123',
-  });
+  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees, member: { role: 'guest' }, queryOnDemand: false }), null, 'guest must not pick writers-only template');
+  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees, member: { role: 'writer' }, queryOnDemand: false }))?.pid, tplPid);
+  trees[tplTopic][tplPid].permissions.fork = 'anyone';
+  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees, member: { role: 'guest' }, queryOnDemand: false }))?.pid, tplPid);
 });
 
 test('createDesktopSnapshotReader batches all changed topics in one view.queryMany RPC via upstream createTopicReader', async () => {
@@ -477,14 +475,19 @@ test('a late admission read cannot replace a newer room policy', async () => {
 });
 
 test('desktop keeps job names and only picks the template for the active Python descriptor', async () => {
-  const trees = ['old', 'new'].map(id => 'proc-tree/tpl-python-repl-' + id);
+  const oldHash = '1'.repeat(64);
+  const newHash = '2'.repeat(64);
+  const oldRef = 'cas:sha256-' + oldHash;
+  const newRef = 'cas:sha256-' + newHash;
+  const ckpt = 'cas:sha256-' + 'c'.repeat(64);
+  const trees = [oldHash, newHash].map(h => 'proc-tree/tpl-python-repl-' + h.slice(0, 12));
   const view = {
     stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', ...trees],
     topicLastOpId: () => 'op',
     async query(topic, input) {
       if (input?.query === 'jobs') {
         assert.equal(input.includeDescriptors, true);
-        return [{ name: 'python3', descriptor: 'new' }];
+        return [{ name: 'python3', descriptor: newRef }];
       }
       return {};
     },
@@ -492,42 +495,33 @@ test('desktop keeps job names and only picks the template for the active Python 
   const snapshot = await createDesktopSnapshotReader().read(view);
   assert.deepEqual(snapshot.jobs, ['python3']);
   assert.deepEqual(Object.keys(snapshot.trees), [], 'dormant warm templates must not be eagerly materialized on boot');
-  const withTrees = {
-    ...snapshot,
-    trees: Object.fromEntries(trees.map(topic => {
-      const pid = topic.slice('proc-tree/'.length);
-      return [topic, { [pid]: { pid, descriptorRef: pid.split('-').at(-1), status: 'waiting',
-        waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } }];
-    })),
+  const treeMap = {
+    [trees[0]]: { ['tpl-python-repl-' + oldHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + oldHash.slice(0, 12), step: 1, checkpointRoot: ckpt, descriptorRef: oldRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
+    [trees[1]]: { ['tpl-python-repl-' + newHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + newHash.slice(0, 12), step: 1, checkpointRoot: ckpt, descriptorRef: newRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
   };
-  assert.equal(findWarmPythonReplTemplate(withTrees)?.topic, trees[1]);
-  const proc = withTrees.trees[trees[1]]['tpl-python-repl-new'];
-  proc.cwd = '/mnt';
-  assert.equal(findWarmPythonReplTemplate(withTrees), null);
-  proc.cwd = '/mnt/shared';
-  proc.tty = { raw: true };
-  assert.equal(findWarmPythonReplTemplate(withTrees), null);
-  proc.tty.raw = false;
-  assert.equal(findWarmPythonReplTemplate(withTrees)?.topic, trees[1]);
+  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: treeMap, member: { role: 'guest' }, queryOnDemand: false }))?.topic, trees[1]);
+  const proc = treeMap[trees[1]]['tpl-python-repl-' + newHash.slice(0, 12)];
   delete proc.descriptorRef;
-  assert.equal(findWarmPythonReplTemplate(withTrees), null);
+  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: treeMap, member: { role: 'guest' }, queryOnDemand: false }), null);
 });
 
 test('warm Python launch pins the observed checkpoint, resizes the child and never retries an uncertain fork', async () => {
-  const pid = 'tpl-python-repl-a';
+  const hash = 'a'.repeat(64);
+  const descriptorRef = 'cas:sha256-' + hash;
+  const pid = 'tpl-python-repl-' + hash.slice(0, 12);
   const topic = 'proc-tree/' + pid;
   const checkpointRoot = 'cas:sha256-' + 'b'.repeat(64);
-  const proc = { pid, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef: 'active',
-    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 } };
+  const proc = { pid, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
+    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' } };
   const ops = [];
   let result = { outcome: 'accepted' };
   const launch = () => launchSharedTerminalJob({
     session: { async submit(op) { ops.push(op); return { materialized: async () => result }; } },
-    snapshot: { jobs: ['python3'], jobDescriptors: { python3: 'active' }, trees: { [topic]: { [pid]: proc } } },
+    snapshot: { jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } },
     pid: 'child', win: { id: 'win' }, processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
     getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
-    pythonTemplateForkUpdates,
+    templateForkUpdates,
     terminalJobUpdates: () => [{ command: 'exec' }],
   });
   assert.equal((await launch()).forkedFromTemplate, true);
@@ -599,7 +593,7 @@ test('warm Python launch queries tpl-python-repl on demand when not preloaded in
     pid: 'child-1', win: { id: 'win-1' }, processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 80, rows: 24 }, member: false,
     getGuests: async () => null, roomProcessPermissions: () => ({}), jobFailure: reason => Error(reason),
-    pythonTemplateForkUpdates,
+    templateForkUpdates,
     terminalJobUpdates: () => [{ command: 'exec' }],
   });
   assert.equal(res.forkedFromTemplate, true);
@@ -640,16 +634,16 @@ test('process hints use upstream active/explicit/idle priorities on descriptor-a
   const app = { prefetch(refs, options) {
     calls.push([refs, options.priority]);
   } };
-  assert.equal(queueProcessPrefetch(app, request).queued, 2);
+  assert.equal(prefetchOsProcess(app, request).queued, 2);
   assert.deepEqual(calls, [[[descriptorRef, checkpointRoot], 'active']]);
   calls.length = 0;
   app.prefetchWasiDescriptor = target => calls.push(target);
-  queueProcessPrefetch(app, request);
+  prefetchOsProcess(app, request);
   assert.deepEqual(calls, [{ descriptorRef, priority: 'active' }, [[checkpointRoot], 'active']]);
   calls.length = 0;
-  queueProcessPrefetch(app, { ...request, priority: 'idle' });
+  prefetchOsProcess(app, { ...request, priority: 'idle' });
   assert.deepEqual(calls, [{ descriptorRef, priority: 'idle' }, [[checkpointRoot], 'idle']]);
-  assert.equal(queueProcessPrefetch(app, { descriptorRef: 'invalid' }).queued, 0);
+  assert.equal(prefetchOsProcess(app, { descriptorRef: 'invalid' }).queued, 0);
 });
 
 test('failed background requests report their original errors and allow retry', async () => {

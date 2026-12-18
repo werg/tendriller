@@ -418,10 +418,10 @@ test('shared checkpoint reads verify CAS content presence and exact length', asy
   const payload = new Uint8Array(256).map((_, i) => i & 0xff);
   const cas = new Map([['h1', payload], ['bad', payload.slice(0, 10)]]);
   const session = { content: { get: async ref => cas.get(ref.hash) ?? null } };
-  const data = new Uint8Array(await (await readChunks(null, { file: 'test', size: 256, content: { hash: 'h1' } }, 256, session)).arrayBuffer());
+  const data = new Uint8Array(await (await readChunks({ file: 'test', size: 256, content: { hash: 'h1' } }, session)).arrayBuffer());
   assert.deepEqual(data, payload);
-  await assert.rejects(readChunks(null, { file: 'test', size: 256, content: { hash: 'bad' } }, 256, session), /incomplete/);
-  await assert.rejects(readChunks(null, { file: 'test', size: 256 }, 256, session), /missing CAS/);
+  await assert.rejects(readChunks({ file: 'test', size: 256, content: { hash: 'bad' } }, session), /incomplete/);
+  await assert.rejects(readChunks({ file: 'test', size: 256 }, session), /missing CAS/);
 });
 
 test('explicit app links share one checked download with the window and can retry damaged data',async t=>{

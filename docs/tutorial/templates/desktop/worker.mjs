@@ -32,7 +32,7 @@ servePageWorker({
   processProofs: {
     loadVerifier: zkVerifierLoader({ url: new URL(sequenceVerifierUrl, self.location.href), sha256: SEQUENCE_VERIFIER_SHA256 }),
   },
-  extensions: ({ app, warmRunLane }) => {
+  extensions: ({ app }) => {
    return {
     methods: {
       'compute.grant': (bytes) => grantStep(app, bytes),
@@ -43,19 +43,12 @@ servePageWorker({
           app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
           build
         ),
-      'os.prefetchShell': async ({ warmWorker = false } = {}) => {
-        const res = await prefetchOsShell(app, {
-          osTopic: 'os/desktop',
-          vfsTopic: 'vfs',
-          driveDirs: ['/', '/shared', '/shared/app', '/shared/demo'],
-          warmCompute: warmWorker,
-        });
-        if (warmWorker && !res.workerWarmed && warmRunLane) {
-          await warmRunLane();
-          return { ...res, workerWarmed: true };
-        }
-        return res;
-      },
+      'os.prefetchShell': ({ warmWorker = false } = {}) => prefetchOsShell(app, {
+        osTopic: 'os/desktop',
+        vfsTopic: 'vfs',
+        driveDirs: ['/', '/shared', '/shared/app', '/shared/demo'],
+        warmCompute: warmWorker,
+      }),
       'os.prefetchProcess': request => prefetchOsProcess(app, request),
       'os.installWasiTool': request => installWasiToolPackage(app, { osTopic: 'os/desktop', domain: 'os', ...request }),
     },
