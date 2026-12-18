@@ -546,8 +546,17 @@ export function mountLocalApp(body, win, focus) {
   if (source) void seek(source.branch, source.index);
   else if (selected >= 0) void seek(branch, selected);
   else start(null, null, null);
-  function validateCheckpoint(bytes, path, expectedObservation) {
-      if (disposed) return Promise.reject(Error('The shared window closed.'));
+  async function validateCheckpoint(bytes, path, expectedObservation) {
+      if (disposed) throw Error('The shared window closed.');
+      // Canonical format-lens documents (Excalidraw, Notebook, etc.) are already parsed, merged,
+      // and validated structurally by reconcileGuiCheckpoint; verifying them directly avoids
+      // spawning a redundant multi-megabyte hidden iframe on every concurrent merge or undo.
+      if (!expectedObservation && frameMode === 'project' && guiCheckpointFormat(bytes) === 'json') {
+        const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+        if (parsed && typeof parsed === 'object' && parsed.keyed && typeof parsed.keyed === 'object') {
+          return undefined;
+        }
+      }
       const proxy = document.createElement('div');
       proxy.style.cssText = 'position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
       proxy.style.width = Math.max(640,stage.clientWidth) + 'px';
