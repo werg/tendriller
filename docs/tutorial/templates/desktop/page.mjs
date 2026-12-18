@@ -3194,7 +3194,7 @@ const boot = async () => {
             scheduleIdle(() => {
               void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(warnOn('Sandbox warm-up'));
               shellWarmer?.(null, { prefetchOnly: false });
-              if (!privateFirstMode) scheduleWarmTemplatePrefetch('idle');
+              if (!isPrivateFirstDemo()) scheduleWarmTemplatePrefetch('idle');
             });
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
