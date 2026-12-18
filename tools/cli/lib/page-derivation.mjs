@@ -243,7 +243,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     await Promise.all([...vfs].map(async ([path, bytes]) => {
       if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
       const source = new TextDecoder().decode(bytes);
-      if (!source.includes('import(') || /\bimport\(\s*['"](?:node:|https?:|data:|binaryen['"])/u.test(source)) return;
+      if (!source.includes('import(') || /\bimport\(\s*['"](?:node:|https?:|data:|binaryen['"]|\.\/sandbox-build\.mjs['"]|\.\/page-compute\.mjs['"]|@tendriller\/core\/sandbox-build['"])/u.test(source)) return;
       const { code } = await esbuild.transform(source, {
         format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
         legalComments: 'none', charset: 'utf8',
