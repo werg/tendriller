@@ -802,20 +802,24 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       const here = new Set([session.identity.publicKey, ...(group?.viewers().map(v => v.device) ?? [])]);
       return current.seats.findIndex(s => s && here.has(s.author)) === seat;
     };
+    let inFlightCommits = 0;
     const commit = k => {
       const vectors = Array.from({ length: S }, (_, i) => own.get(k * S + i) ?? profile.neutral);
       for (let i = 0; i < S; i++) own.delete(k * S + i);
       const mark = [...finals].filter(([t]) => t > lastMark).at(-1);
       if (mark) lastMark = mark[0];
       const args = { id: current.id, seat, k, runs: encodeRuns(vectors), ...(mark && { mark }) };
+      inFlightCommits++;
       void (async () => {
-        const op = await session.command('simInput', args,
-          { operationId: `sim.${current.id}.${seat}.${k}.${session.identity.publicKey.slice(0, 12)}` });
-        const done = await op.materialized();
-        if (done.outcome !== 'accepted' && valid())
-          status.textContent = done.rejectionCode === 'wm:sim_sealed'
-            ? 'Your inputs reached the log after the segment sealed; the others see you idle there.'
-            : 'Input refused · ' + (done.rejectionCode ?? 'refused');
+        try {
+          const op = await session.command('simInput', args,
+            { operationId: `sim.${current.id}.${seat}.${k}.${session.identity.publicKey.slice(0, 12)}` });
+          const done = await op.materialized();
+          if (done.outcome !== 'accepted' && valid())
+            status.textContent = done.rejectionCode === 'wm:sim_sealed'
+              ? 'Your inputs reached the log after the segment sealed; the others see you idle there.'
+              : 'Input refused · ' + (done.rejectionCode ?? 'refused');
+        } finally { inFlightCommits--; }
       })().catch(e => { if (valid()) report(e); });
     };
     const snapshot = async tick => {
@@ -936,7 +940,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         }
         if (seat >= 0) {
           committed = Math.max(committed, current.sim.sealed);
-          while ((committed + 1) * S <= step.tick && committed <= current.sim.sealed + profile.lag) commit(committed++);
+          while (inFlightCommits < 2 && (committed + 1) * S <= step.tick && committed <= current.sim.sealed + profile.lag) commit(committed++);
         }
         const sim = current.sim, interval = (app.snapshotSeconds ?? 60) * profile.hz;
         const latest = [...finals.keys()].at(-1) ?? 0;

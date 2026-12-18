@@ -13,7 +13,7 @@ import {
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import type { Env } from './env';
 import { HttpError } from './http';
-import { transact, createPureR2LogStore } from './log-r2-store';
+import { transact, createPureR2LogStore, type R2TransactStats } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
 // The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
 export type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
@@ -156,6 +156,7 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'cas
   pageRpc?: boolean;
   /** A write reached a log this host signs anchors for (log-anchors.ts): its duty is due. */
   onAnchorDue?: (genesis: DomainLogGenesis) => void;
+  onR2Stats?: (stats: R2TransactStats) => void;
 };
 /** Calls that add facts to a log, after which a host that anchors the log owes a statement. */
 const WRITES = new Set(['openLog', 'submitEntry', 'submitEntries', 'submitAuthorityFact', 'selfAdmit', 'completeRestore']);
@@ -164,7 +165,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
   // its own outlives it, so anchoring runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
-  const { onAnchorDue, pageRpc: _pageRpc, ...serviceOpts } = opts;
+  const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, ...serviceOpts } = opts;
   // Every page's service reads through to the host's one copy of its admitted OS images and kit
   // content (shared-content.ts); content a page takes under a kit root keeps that root for it
   const sharedContent = sharedContentSource(env, Date.now, tid);
@@ -224,7 +225,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         if (method === 'publishCheckpoint' && !state.sweep) await writeState(store, { ...state, sweep: true });
       }
       return { value, notify };
-    });
+    }, onR2Stats);
     rememberSignedRead(method, args, tid, opts.now ?? Date.now);
     for (const send of notify) send();
     if (wrote) onAnchorDue?.(wrote);
@@ -373,9 +374,11 @@ export async function handleStatelessLogRoute(
       : await grantedNotaryAccounts(env, tid);
     const tD1 = performance.now() - tStart;
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
+    let r2: R2TransactStats | null = null;
     const host = openStatelessLogHost(env, tid, {
       suspendedAccount,
       pageRpc: true,
+      onR2Stats: (s) => { r2 = s; },
       // A page whose log the host anchors (host finality): its object runs the duty, debounced
       onAnchorDue: (genesis) => anchorDutyAfterWrite(env, tid, genesis, serviceKey, context ? (p) => context.waitUntil(p) : undefined),
     });
@@ -486,26 +489,28 @@ export async function handleStatelessLogRoute(
     // every push, names the authority mark committed above (`relayAuthorityMark`): after a change (a
     // member removed, a role changed) the object reads the log's head again before it relays, answers
     // or pushes anything more. Nothing else is sent to it: an ordinary log RPC never wakes it
-    const row =
-      notify === null
-        ? null
-        : await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
-            .bind(tid)
-            .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
-    const listening = (row?.signal_listeners_until ?? 0) > Date.now();
-    if (listening && notify !== null) {
-      const mark = authorityMark ?? row?.authority_mark ?? null;
-      const push = room(env, tid, 'push-signal', {
-        method: 'POST',
-        headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
-        body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
-      });
-      if (context) context.waitUntil(push);
-      else await push;
+    if (notify !== null) {
+      const deliverNotice = async () => {
+        const row = await env.ACCOUNTS.prepare('SELECT signal_listeners_until,authority_mark FROM tendrils WHERE id=?')
+          .bind(tid)
+          .first<{ signal_listeners_until: number | null; authority_mark: string | null }>();
+        if ((row?.signal_listeners_until ?? 0) <= Date.now()) return;
+        const mark = authorityMark ?? row?.authority_mark ?? null;
+        await room(env, tid, 'push-signal', {
+          method: 'POST',
+          headers: { 'x-tendril-id': tid, ...(mark !== null ? { 'x-tendril-authority': mark } : {}) },
+          body: encodeLogWire({ logId: effectiveLogId, signal: notify }),
+        });
+      };
+      if (context) context.waitUntil(deliverNotice());
+      else await deliverNotice();
     }
     const tTotal = performance.now() - tStart;
     const timedHeaders = new Headers(answer.headers);
-    timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}, total;dur=${tTotal.toFixed(1)}`);
+    const r2Parts = r2
+      ? `, mget;dur=${(r2 as R2TransactStats).mgetMs.toFixed(1)}, lget;dur=${(r2 as R2TransactStats).lgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).lgetN}", cget;dur=${(r2 as R2TransactStats).cgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).cgetN}", cput;dur=${(r2 as R2TransactStats).cputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).cputN}", sput;dur=${(r2 as R2TransactStats).sputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).sputN}", mput;dur=${(r2 as R2TransactStats).mputMs.toFixed(1)};desc="t=${(r2 as R2TransactStats).tries}"`
+      : '';
+    timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
   };
   return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load) : load();

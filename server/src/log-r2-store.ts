@@ -4,24 +4,27 @@ import { TtlCache } from './isolate-cache';
 import { HttpError } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 
-// A reader pins one manifest. The manifest contains only range boundaries and immutable leaf
-// references; leaves contain small values or references to immutable bodies. All mutations of
-// both Chronolog stores become visible together, after (and only after) a successful head CAS.
+// A reader pins one manifest for the mutable log store (`l:`). The manifest contains only range
+// boundaries and immutable leaf references; leaves contain small values or references to immutable
+// bodies. Mutable log mutations become visible together after (and only after) a successful head CAS.
+//
+// Immutable content-addressed CAS nodes and per-log markers (`casStore`) live directly in R2 under
+// `t/<tid>/log-cas-kv/<key>` with an isolate-scoped positive cache. Decoupling CAS from the log
+// manifest keeps the manifest small (~25 KiB instead of 500+ KiB), eliminates random-hash leaf
+// read/write amplification on `putContent`, and removes ETag contention between `putContent` and
+// `submitEntry`. Legacy `c:` leaves in existing manifests remain readable transparently as a fallback.
 type Value = { data: string } | { object: string; size: number };
 type Leaf = [string, Value][];
 type Garbage = { name: string; key?: string };
-// Pack small records together, including 4 KiB WASI RAM pages with CBOR/CAS framing
-// (~4.2 KiB), so sparse process checkpoints stage into one index pack instead of dozens of R2 puts.
+// Pack small records together, including 4 KiB WASI RAM pages with CBOR/CAS framing (~4.2 KiB).
 export const INLINE_BYTES = 4608;
 const LEAF_PAYLOAD = 48 * 1024;
 export const STAGE_WRITE_PARALLEL = 6;
 export const PAGE_READ_PARALLEL = 6;
+export const CAS_IO_PARALLEL = 16;
 const READER_GRACE_MS = 10 * 60_000;
-// A sparse CAS upload can touch hundreds of disjoint ranges. Keep small
-// ordered leaves for scans, but stage many of them in one immutable R2 put.
 const INDEX_PACK_BYTES = 384 * 1024;
-// Each range has a base and at most one small set of new keys. Neither
-// points at another layer. Replacing a base key consolidates the range.
+
 type Part = [pack: string, offset: number];
 type Boundary = [first: string, pack: string, offset: number, additions?: Part];
 function referencedPacks(leaves: Boundary[]) {
@@ -38,26 +41,80 @@ const equal = (a: Uint8Array | null, b: Uint8Array | null) =>
   a === null || b === null ? a === b : a.length === b.length && a.every((v, i) => v === b[i]);
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-// Only immutable UUID objects reached from the freshly read manifest. A new
-// head never reuses a replaced body's name, even after a lost CAS. Keep
-// completed reads scoped to their bucket and give callers private byte copies.
-const indexes = new TtlCache<Leaf[]>(60_000, 0, 512);
-const bodies = new TtlCache<Uint8Array>(60_000, 0, 512);
+function decodeBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 8192)));
+  }
+  return btoa(bin);
+}
+
+function findInLeaf(rows: Leaf, key: string): Value | undefined {
+  let lo = 0, hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const k = rows[mid]![0];
+    if (k === key) return rows[mid]![1];
+    if (k < key) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return undefined;
+}
+
+export interface R2TransactStats {
+  mgetMs: number;
+  lgetMs: number;
+  lgetN: number;
+  bgetMs: number;
+  bgetN: number;
+  cgetMs: number;
+  cgetN: number;
+  cputMs: number;
+  cputN: number;
+  sputMs: number;
+  sputN: number;
+  mputMs: number;
+  tries: number;
+}
+
+function emptyStats(): R2TransactStats {
+  return { mgetMs: 0, lgetMs: 0, lgetN: 0, bgetMs: 0, bgetN: 0, cgetMs: 0, cgetN: 0, cputMs: 0, cputN: 0, sputMs: 0, sputN: 0, mputMs: 0, tries: 0 };
+}
+
+// Only immutable objects reached from committed state. Scoped to their R2 bucket; callers get private byte copies.
+const indexes = new TtlCache<Leaf[]>(60_000, 0, 4096);
+const bodies = new TtlCache<Uint8Array>(60_000, 0, 2048);
+const casValues = new TtlCache<Uint8Array>(60_000, 0, 4096);
 const MAX_CACHED_BODY = 64 * 1024;
 
-async function snapshot(env: Env, tid: string) {
+async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenCas?: Set<string>) {
   const files = env.FILES,
     base = `t/${tid}/log-store/`,
+    casBase = `t/${tid}/log-cas-kv/`,
     head = base + 'manifest';
+  const tMget = performance.now();
   const object = await files.get(head);
   const { leaves, bytes }: Manifest = object ? await object.json() : { leaves: [], bytes: 0 };
+  if (stats) stats.mgetMs += performance.now() - tMget;
+  const hasLegacyCas = leaves.length > 0 && leaves[0]![0].startsWith('c:');
   const dirty = new Map<string, Uint8Array | null>();
+  const casDirty = new Map<string, Uint8Array | null>();
   const cached = new Map<string, Promise<Leaf[]>>();
+
   const part = async (id: string, offset: number) => {
     let p = cached.get(id);
     if (!p) {
       p = indexes.get(base + id, async () => {
+        const t0 = performance.now();
         const obj = await files.get(base + id);
+        if (stats) { stats.lgetN += 1; stats.lgetMs += performance.now() - t0; }
         if (!obj) throw new Error('Missing notary index leaf');
         return obj.json<Leaf[]>();
       }, files);
@@ -70,12 +127,12 @@ async function snapshot(env: Env, tid: string) {
   async function leaf([, id, offset, extra]: Boundary): Promise<Leaf> {
     if (!extra) return part(id, offset);
     const [existing, additions] = await Promise.all([part(id, offset), part(...extra)]);
-    return existing.concat(additions).sort(([a],[b]) => cmp(a,b));
+    return existing.concat(additions).sort(([a], [b]) => cmp(a, b));
   }
   async function lookup([, id, offset, extra]: Boundary, key: string) {
     // Readers awakened by a new fact usually want its freshly inserted nodes.
-    const added = extra && (await part(...extra)).find(([k]) => k === key);
-    return added?.[1] ?? (await part(id, offset)).find(([k]) => k === key)?.[1];
+    const added = extra ? findInLeaf(await part(...extra), key) : undefined;
+    return added ?? findInLeaf(await part(id, offset), key);
   }
   // The manifest is sorted by the first key in each immutable leaf.
   function slot(key: string) {
@@ -87,25 +144,30 @@ async function snapshot(env: Env, tid: string) {
     }
     return Math.max(0, lo - 1);
   }
-  async function get(key: string) {
-    if (dirty.has(key)) return dirty.get(key)?.slice() ?? null;
-    const b = leaves[slot(key)];
-    if (!b) return null;
-    const v = await lookup(b, key);
-    if (!v) return null;
-    if ('data' in v) return Uint8Array.from(atob(v.data), (c) => c.charCodeAt(0));
+  async function readValue(v: Value): Promise<Uint8Array> {
+    if ('data' in v) return decodeBase64(v.data);
     const load = async () => {
+      const t0 = performance.now();
       const body = await files.get(v.object);
+      if (stats) { stats.bgetN += 1; stats.bgetMs += performance.now() - t0; }
       if (!body) throw new Error('Missing notary value');
       return new Uint8Array(await body.arrayBuffer());
     };
     if (v.size > MAX_CACHED_BODY) return load();
     return (await bodies.get(v.object, load, files)).slice();
   }
-  function store(ns: string): BytesStore {
-    // A paged pull often stops after a single row. Read later leaves only
-    // on demand, merging transaction-local changes into their owning leaf.
-    async function* range(prefix = '', after?: string, before?: string, limit = Infinity, width = 1) {
+  async function get(key: string) {
+    if (dirty.has(key)) return dirty.get(key)?.slice() ?? null;
+    const b = leaves[slot(key)];
+    if (!b) return null;
+    const v = await lookup(b, key);
+    if (!v) return null;
+    return readValue(v);
+  }
+  function btreeStore(ns: string): BytesStore {
+    // A paged pull often stops after a single row. Read later leaves only on demand when
+    // open-ended; for bounded ranges (`before !== undefined`), prefetch overlapping leaves in parallel.
+    async function* rangeEntries(prefix = '', after?: string, before?: string, limit = Infinity, width = 1) {
       const p = ns + prefix;
       const first = slot(after !== undefined && ns + after > p ? ns + after : p);
       const staged = new Map<number, string[]>();
@@ -116,12 +178,34 @@ async function snapshot(env: Env, tid: string) {
         if (keys) keys.push(k);
         else staged.set(i, [k]);
       }
-      for (let i = first; i < Math.max(1, leaves.length) && limit > 0; i++) {
-        if (i > first && !leaves[i]![0].startsWith(p)) break;
-        const existing = leaves[i] ? await leaf(leaves[i]!) : [];
+      const totalLeaves = Math.max(1, leaves.length);
+      let endLeaf = totalLeaves - 1;
+      if (before !== undefined && leaves.length > 0) {
+        endLeaf = Math.min(endLeaf, slot(ns + before));
+      }
+      // Bounded range scans (e.g. guest-quota window) know their exact leaf span upfront:
+      // prefetch leaves in parallel batches instead of reading them strictly 1-by-1.
+      const prefetched = new Map<number, Promise<Leaf>>();
+      const getLeaf = (idx: number): Promise<Leaf> => {
+        if (!leaves[idx]) return Promise.resolve([]);
+        const hit = prefetched.get(idx);
+        if (hit) return hit;
+        if (before !== undefined && endLeaf > first) {
+          const upto = Math.min(endLeaf, idx + PAGE_READ_PARALLEL - 1);
+          for (let j = idx; j <= upto; j++) {
+            if (j > first && !leaves[j]![0].startsWith(p)) break;
+            if (!prefetched.has(j)) prefetched.set(j, leaf(leaves[j]!));
+          }
+          return prefetched.get(idx) ?? leaf(leaves[idx]!);
+        }
+        return leaf(leaves[idx]!);
+      };
+      for (let i = first; i <= endLeaf && limit > 0; i++) {
+        if (i > first && leaves[i] && !leaves[i]![0].startsWith(p)) break;
+        const existing = await getLeaf(i);
         const values = new Map(existing);
         const keys = [...values.keys()];
-        let batch: string[] = [];
+        let batch: { name: string; fullKey: string; value?: Value }[] = [];
         const changes = staged.get(i);
         for (const k of changes ? [...new Set([...keys, ...changes])].sort() : keys) {
           if (!k.startsWith(p)) continue;
@@ -131,12 +215,10 @@ async function snapshot(env: Env, tid: string) {
             return;
           }
           if ((after !== undefined && name <= after) || dirty.get(k) === null) continue;
-          // A bounded service page may overlap small body reads within this leaf.
-          // Keep large objects and open-ended scans strictly demand driven.
-          const value = values.get(k);
-          const large = value && 'size' in value && value.size > MAX_CACHED_BODY;
+          const value = dirty.has(k) ? undefined : values.get(k);
+          const large = value !== undefined && 'size' in value && value.size > MAX_CACHED_BODY;
           if (large && batch.length) { yield batch; batch = []; }
-          batch.push(name);
+          batch.push({ name, fullKey: k, value });
           limit--;
           if (large || batch.length >= width || limit <= 0) { yield batch; batch = []; }
           if (limit <= 0) return;
@@ -146,7 +228,9 @@ async function snapshot(env: Env, tid: string) {
     }
     async function keys(prefix = '') {
       const result: string[] = [];
-      for await (const batch of range(prefix)) result.push(...batch);
+      for await (const batch of rangeEntries(prefix)) {
+        for (const item of batch) result.push(item.name);
+      }
       return result;
     }
     const read = (k: string) => get(ns + k);
@@ -179,22 +263,135 @@ async function snapshot(env: Env, tid: string) {
         return true;
       },
       async *iteratePrefix(p, opts) {
-        const width = Number.isFinite(opts?.limit) ? PAGE_READ_PARALLEL : 1;
-        for await (const batch of range(p, opts?.after, opts?.before, opts?.limit, width)) {
+        // Bounded scans (explicit limit or before) overlap external reads; open-ended scans stay
+        // demand-driven (width 1) while still decoding inline values directly without O(N^2) lookup.
+        const width = (Number.isFinite(opts?.limit) || opts?.before !== undefined) ? PAGE_READ_PARALLEL : 1;
+        for await (const batch of rangeEntries(p, opts?.after, opts?.before, opts?.limit, width)) {
           // A later failure matters only if that row is consumed. Drain all reads
           // before yielding so an early return cannot leave outstanding storage I/O.
-          const results = await Promise.allSettled(batch.map(read));
+          const results = await Promise.allSettled(batch.map(async (item) => {
+            if (dirty.has(item.fullKey)) return dirty.get(item.fullKey)!.slice();
+            if (item.value !== undefined) return readValue(item.value);
+            return get(item.fullKey);
+          }));
           for (const [index, result] of results.entries()) {
             if (result.status === 'rejected') throw result.reason;
-            yield { key: batch[index]!, value: result.value! };
+            yield { key: batch[index]!.name, value: result.value! };
           }
         }
       },
     };
   }
+
+  const legacyCas = hasLegacyCas ? btreeStore('c:') : null;
+  async function casGet(k: string): Promise<Uint8Array | null> {
+    if (casDirty.has(k)) return casDirty.get(k)?.slice() ?? null;
+    const hit = casValues.peek(casBase + k, files);
+    if (hit !== undefined) return hit.slice();
+    const t0 = performance.now();
+    const obj = await files.get(casBase + k);
+    if (stats) { stats.cgetN += 1; stats.cgetMs += performance.now() - t0; }
+    if (obj) {
+      const value = new Uint8Array(await obj.arrayBuffer());
+      if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + k, value, files);
+      return value.slice();
+    }
+    if (legacyCas !== null) return legacyCas.get(k);
+    return null;
+  }
+  async function casGetMany(ks: readonly string[]): Promise<(Uint8Array | null)[]> {
+    const out = new Array<Uint8Array | null>(ks.length);
+    for (let i = 0; i < ks.length; i += CAS_IO_PARALLEL) {
+      const slice = ks.slice(i, i + CAS_IO_PARALLEL);
+      const batch = await Promise.all(slice.map(casGet));
+      for (let j = 0; j < batch.length; j++) out[i + j] = batch[j]!;
+    }
+    return out;
+  }
+  async function casKeys(prefix = '', after?: string, before?: string, limit = Infinity): Promise<string[]> {
+    const found = new Set<string>();
+    const fullPrefix = casBase + prefix;
+    let cursor: string | undefined;
+    do {
+      const page: R2Objects = await files.list({ prefix: fullPrefix, cursor });
+      for (const obj of page.objects) {
+        const name = obj.key.slice(casBase.length);
+        if (after !== undefined && name <= after) continue;
+        if (before !== undefined && name >= before) continue;
+        if (casDirty.get(name) === null) continue;
+        found.add(name);
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    if (legacyCas !== null) {
+      for (const name of await legacyCas.keys!(prefix)) {
+        if (after !== undefined && name <= after) continue;
+        if (before !== undefined && name >= before) continue;
+        if (casDirty.get(name) === null) continue;
+        found.add(name);
+      }
+    }
+    for (const [name, val] of casDirty) {
+      if (!name.startsWith(prefix)) continue;
+      if (after !== undefined && name <= after) continue;
+      if (before !== undefined && name >= before) continue;
+      if (val === null) found.delete(name);
+      else found.add(name);
+    }
+    const sorted = [...found].sort(cmp);
+    return Number.isFinite(limit) ? sorted.slice(0, Math.max(0, limit)) : sorted;
+  }
+  const casStore: BytesStore = {
+    get: casGet,
+    getMany: casGetMany,
+    keys: (p = '') => casKeys(p),
+    async put(k, v) {
+      casDirty.set(k, v.slice());
+    },
+    async putMany(es) {
+      for (const e of es) casDirty.set(e.key, e.value.slice());
+    },
+    async delete(k) {
+      casDirty.set(k, null);
+      if (legacyCas !== null) dirty.set('c:' + k, null);
+    },
+    async deleteMany(ks) {
+      for (const k of ks) {
+        casDirty.set(k, null);
+        if (legacyCas !== null) dirty.set('c:' + k, null);
+      }
+    },
+    async compareAndSwap(k, expected, v) {
+      if (!equal(await casGet(k), expected)) return false;
+      casDirty.set(k, v.slice());
+      return true;
+    },
+    async conditionalBatch(cond, changes) {
+      if (changes.length > 128 || new Set(changes.map((c) => c.key)).size !== changes.length)
+        throw new Error('Invalid conditional batch');
+      if (!equal(await casGet(cond.key), cond.expected)) return false;
+      for (const c of changes) {
+        casDirty.set(c.key, c.value?.slice() ?? null);
+        if (c.value === null && legacyCas !== null) dirty.set('c:' + c.key, null);
+      }
+      return true;
+    },
+    async *iteratePrefix(p, opts) {
+      const ks = await casKeys(p, opts?.after, opts?.before, opts?.limit);
+      for (let i = 0; i < ks.length; i += PAGE_READ_PARALLEL) {
+        const slice = ks.slice(i, i + PAGE_READ_PARALLEL);
+        const results = await Promise.allSettled(slice.map(casGet));
+        for (const [idx, r] of results.entries()) {
+          if (r.status === 'rejected') throw r.reason;
+          if (r.value !== null) yield { key: slice[idx]!, value: r.value };
+        }
+      }
+    },
+  };
+
   return {
-    store: store('l:'),
-    casStore: store('c:'),
+    store: btreeStore('l:'),
+    casStore,
     bytes,
     dirty,
     async referenced(candidate: Garbage) {
@@ -212,6 +409,43 @@ async function snapshot(env: Env, tid: string) {
       return null;
     },
     async commit() {
+      // 1. Flush direct CAS mutations first (immutable content-addressed objects + per-log markers).
+      if (casDirty.size > 0) {
+        const puts: { key: string; value: Uint8Array }[] = [];
+        const deletes: string[] = [];
+        let casAddedBytes = 0;
+        for (const [k, v] of casDirty) {
+          if (v === null) {
+            deletes.push(k);
+          } else if (!writtenCas?.has(k) && !equal(casValues.peek(casBase + k, files) ?? null, v)) {
+            puts.push({ key: k, value: v });
+            casAddedBytes += v.length;
+          }
+        }
+        if (bytes + casAddedBytes > ACCOUNT_STORAGE_LIMIT && casAddedBytes > 0)
+          throw new HttpError(413, 'quota', 'Page log storage limit reached');
+        for (let i = 0; i < puts.length; i += CAS_IO_PARALLEL) {
+          const batch = puts.slice(i, i + CAS_IO_PARALLEL);
+          const t0 = performance.now();
+          const results = await Promise.allSettled(batch.map(({ key, value }) => files.put(casBase + key, value)));
+          if (stats) { stats.cputN += batch.length; stats.cputMs += performance.now() - t0; }
+          const failed = results.find((r) => r.status === 'rejected');
+          if (failed) throw failed.reason;
+          for (const { key, value } of batch) {
+            writtenCas?.add(key);
+            if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + key, value.slice(), files);
+          }
+        }
+        if (deletes.length > 0) {
+          for (let i = 0; i < deletes.length; i += 1000) {
+            await files.delete(deletes.slice(i, i + 1000).map((k) => casBase + k));
+          }
+          for (const k of deletes) {
+            writtenCas?.delete(k);
+            casValues.delete(casBase + k);
+          }
+        }
+      }
       if (!dirty.size) return true;
       let total = bytes;
       const garbage: Garbage[] = [];
@@ -226,7 +460,7 @@ async function snapshot(env: Env, tid: string) {
       try {
         // Pin only affected ranges. The per-snapshot cache shares each
         // physical read, even when many dirty keys fall in the same pack.
-        const touched = [...new Set([...dirty.keys()].map(slot))].sort((a,b) => a-b);
+        const touched = [...new Set([...dirty.keys()].map(slot))].sort((a, b) => a - b);
         for (let at = 0; at < touched.length; at += PAGE_READ_PARALLEL) {
           const batch = touched.slice(at, at + PAGE_READ_PARALLEL);
           const rows = await Promise.all(batch.map(i => leaves[i] ? leaf(leaves[i]!) : []));
@@ -239,7 +473,7 @@ async function snapshot(env: Env, tid: string) {
           if (old && 'object' in old) garbage.push({ name: old.object, key: k });
           total += (v?.length ?? 0) - length(old);
           if (!v) rows.delete(k);
-          else if (v.length <= INLINE_BYTES) rows.set(k, { data: btoa(String.fromCharCode(...v)) });
+          else if (v.length <= INLINE_BYTES) rows.set(k, { data: encodeBase64(v) });
           else {
             const name = (k.startsWith('c:') ? `t/${tid}/log-cas/` : base) + crypto.randomUUID();
             pending.push({ name, value: v });
@@ -275,11 +509,11 @@ async function snapshot(env: Env, tid: string) {
             // The maps above retain the exact Value objects for untouched keys.
             // Only pure insertions may reuse the base. Fold previous additions
             // into this batch so a cold read always needs at most two parts.
-            const substantial = existing.length >= 8 || existing.some(([,v]) => 'data' in v && v.data.length >= 1024);
+            const substantial = existing.length >= 8 || existing.some(([, v]) => 'data' in v && v.data.length >= 1024);
             if (substantial && rows.size <= existing.length + 32 &&
                 existing.every(([key, value]) => rows.get(key) === value)) {
               const keys = new Set(existing.map(([key]) => key));
-              const extra = [...rows].filter(([key]) => !keys.has(key)).sort(([a],[b]) => cmp(a,b));
+              const extra = [...rows].filter(([key]) => !keys.has(key)).sort(([a], [b]) => cmp(a, b));
               if (!extra.length) {
                 replacement.set(i, [[existing[0]![0], original, offset]]);
                 continue;
@@ -326,7 +560,9 @@ async function snapshot(env: Env, tid: string) {
         for (let i = 0; i < pending.length; i += STAGE_WRITE_PARALLEL) {
           const batch = pending.slice(i, i + STAGE_WRITE_PARALLEL);
           staged.push(...batch.map(({ name }) => name));
+          const t0 = performance.now();
           const results = await Promise.allSettled(batch.map(async ({ name, value }) => files.put(name, value)));
+          if (stats) { stats.sputN += batch.length; stats.sputMs += performance.now() - t0; }
           const failed = results.find((result) => result.status === 'rejected');
           if (failed) throw failed.reason;
         }
@@ -335,9 +571,11 @@ async function snapshot(env: Env, tid: string) {
         throw e;
       }
       // Never delete staged values on an ambiguous transport failure: the manifest may be live.
+      const tMput = performance.now();
       const won = await files.put(head, JSON.stringify({ bytes: total, leaves: next }), {
         onlyIf: object ? { etagMatches: object.etag } : { etagDoesNotMatch: '*' },
       });
+      if (stats) stats.mputMs += performance.now() - tMput;
       if (!won) {
         await cleanup();
         return false;
@@ -359,13 +597,25 @@ export async function lastNotaryKey(env: Env, tid: string, prefix: string) {
 }
 
 type Snapshot = Awaited<ReturnType<typeof snapshot>>;
-export async function transact<T>(env: Env, tid: string, fn: (s: Snapshot) => Promise<T>) {
+export async function transact<T>(
+  env: Env,
+  tid: string,
+  fn: (s: Snapshot) => Promise<T>,
+  onStats?: (stats: R2TransactStats) => void,
+) {
+  const stats = onStats ? emptyStats() : undefined;
+  const writtenCas = new Set<string>();
   for (let attempt = 0; attempt < 8; attempt++) {
-    const s = await snapshot(env, tid),
+    if (stats) stats.tries = attempt + 1;
+    const s = await snapshot(env, tid, stats, writtenCas),
       out = await fn(s);
-    if (await s.commit()) return out;
+    if (await s.commit()) {
+      onStats?.(stats!);
+      return out;
+    }
     await new Promise((resolve) => setTimeout(resolve, (1 + Math.random()) * (1 << attempt)));
   }
+  onStats?.(stats!);
   throw new HttpError(503, 'notary_busy', 'Concurrent log writes; retry');
 }
 

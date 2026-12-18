@@ -787,17 +787,19 @@ it('consolidates sparse additions and keeps quotas, ordering, and cold reads aft
   expect(await notaryLogBytes(cold, tid)).toBe([...known.values()].reduce((sum,v)=>sum+v.length,0));
 });
 
-it('packs framed 4 KiB WASI RAM pages inline into index packs instead of per-page R2 objects', async () => {
-  const tid = 'packed-4k-ram-pages';
+it('stores CAS blobs directly without bloating or rewriting the mutable log manifest', async () => {
+  const tid = 'direct-cas-no-manifest-bloat';
   const cas = createPureR2LogStore(env, tid, 'casStore');
   const pages = Array.from({ length: 32 }, (_, i) => ({
-    key: 'pub/' + String(i).padStart(4, '0'),
+    key: 'cas/pub/' + String(i).padStart(4, '0'),
     value: new Uint8Array(4220).fill(i + 1),
   }));
   await cas.putMany!(pages);
-  const separateBodies = (await env.FILES.list({ prefix: `t/${tid}/log-cas/` })).objects;
-  const indexPacks = (await env.FILES.list({ prefix: `t/${tid}/log-store/index/` })).objects;
-  expect(separateBodies).toHaveLength(0);
-  expect(indexPacks.length).toBeLessThanOrEqual(2);
+  const manifestObj = await env.FILES.get(`t/${tid}/log-store/manifest`);
+  const casObjects = (await env.FILES.list({ prefix: `t/${tid}/log-cas-kv/` })).objects;
+  expect(manifestObj).toBeNull();
+  expect(casObjects).toHaveLength(32);
   expect(await cas.getMany!(pages.map(p => p.key))).toEqual(pages.map(p => p.value));
+  await cas.delete!(pages[0]!.key);
+  expect(await cas.get(pages[0]!.key)).toBeNull();
 });
