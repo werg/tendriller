@@ -316,4 +316,11 @@ test('in-place project restore avoids iframe remounts and New Terminal opens a f
   assert.match(timelineSrc, /if \(inPlaceSnapshot\) \{\s*const bytes = await saves\.load\(next, point, app\);/u);
   assert.match(pageSrc, /window\.tendril\?\.application\?\.install\?\.\(createApplicationBackend\(session\)\)/u);
   assert.match(pageSrc, /renderStatus\(\);\s*syncRoomChat\(\);/u);
+
+  // Shared notebook template kernel discovery + non-blocking recovery overlap
+  const startupSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/startup.mjs', import.meta.url), 'utf8');
+  const sharedGuiSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-gui.mjs', import.meta.url), 'utf8');
+  assert.match(startupSrc, /proc-tree\\\/\(\?:nb-\|tpl-python-kernel-\)/u, 'startup includes tpl-python-kernel-* trees for shared notebooks');
+  assert.match(pageSrc, /notebookKernel\?\.templatePidFor\?\.\(kernelDesc\)/u, 'notebook read falls back to template process tree topic');
+  assert.match(sharedGuiSrc, /heldPromise = keepCopy\(/u, 'shared-gui overlaps keepCopy with savePoint');
 });

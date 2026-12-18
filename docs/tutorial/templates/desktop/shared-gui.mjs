@@ -137,22 +137,32 @@ export function sharedGui({
         // through all local steps. A retry after submission gets a separate copy.
         const prior = stage || done ? draft : null;
         const id = prior ? prior.id : crypto.randomUUID();
-        let held, captured, failure, format;
+        let held, heldPromise = null, captured, failure, format;
+        const recoverable = Boolean(app && app.runtime !== 'fixed' && !win.pkg);
         const savePoint = (record, payload, title, ancestor, proposal, pointId, packed) => writePoint({
           os, session, win, branch:record, bytes:payload, label:title, parent:ancestor,
           route, action:proposal, tabId, term, closed:() => closed, id:pointId, packed, preview: pictures ? preview : null,
           visibility: contentVisibility,
-          onSettled: held ? final => void marked.then(copy => settledHeld(copy, final)) : null,
+          onSettled: recoverable ? final => void marked.then(copy => copy && settledHeld(copy, final)) : null,
         });
-        // The copy names the shared save once the session folds it, until that save settles
+        // The copy names the shared save once the session folds it, until that save settles.
+        // IndexedDB persistence runs in parallel with submission so normal edits never wait on disk.
         let markCopy;
         const marked = new Promise(resolve => { markCopy = resolve; });
         async function accepted(record, point) {
-          // Nothing new was written: the device copy has nothing left to cover
-          if (held && !point) await deviceSaves.remove(held).catch(() => {});
+          if (heldPromise || held) {
+            const copyReady = held ? Promise.resolve(held) : heldPromise.catch(() => null);
+            void copyReady.then(copy => {
+              if (!copy) return null;
+              // Nothing new was written: the device copy has nothing left to cover
+              if (!point) return deviceSaves.remove(copy).then(() => null, () => null);
+              return deviceSaves.pending(copy, 'gui.' + point.id).then(next => next ?? copy, () => copy);
+            }).then(markCopy);
+          } else {
+            markCopy(null);
+          }
           error = false;
           if (!point) return record;
-          if (held) markCopy(await deviceSaves.pending(held, 'gui.' + point.id).then(copy => copy ?? held, () => held));
           applied = point.id;
           awaitingBase = record.head;
           authored.add(point.id);
@@ -175,11 +185,12 @@ export function sharedGui({
             draft = null;
             return branch;
           }
-          const recoverable = app && app.runtime !== 'fixed' && !win.pkg;
           if (recoverable) {
             format = guiCheckpointFormat(bytes);
             if (format) action = {...action,reconcile:format};
-            held = await keepCopy(bytes,label,action,captured,format,prior?.copy.head,id);
+            heldPromise = keepCopy(bytes,label,action,captured,format,prior?.copy.head,id);
+            if (stage) held = await heldPromise;
+            else heldPromise.catch(() => {});
           }
           if (stage) {
             draft = { id, copy:held };
@@ -187,16 +198,19 @@ export function sharedGui({
           }
           if (done) draft = null;
           if (!canWrite()) throw Error('Shared writing is unavailable.');
-          if (held && ((parent ?? null) !== branch.head || (done && (latest.points.at(-1)?.id ?? null) !== branch.head)))
+          if (recoverable && ((parent ?? null) !== branch.head || (done && (latest.points.at(-1)?.id ?? null) !== branch.head)))
             throw Object.assign(Error('The edit was made at an earlier checkpoint.'), {code:'wm:gui_stale',rejected:true});
           const point = await savePoint(branch,bytes,label,parent,action,id,captured);
           const saved = await accepted(branch,point);
           return inverse ? {saved,reopen:bytes,notice:'Your edit was undone.'} : saved;
         } catch (cause) {
           failure = cause;
+          if (!held && heldPromise) {
+            held = await heldPromise.catch(() => null);
+          }
           if (!held) {
             // The iframe is the remaining copy if the browser could not persist it.
-            hold = !!app && app.runtime !== 'fixed' && !win.pkg;
+            hold = recoverable;
             throw cause;
           }
           await refresh().catch(() => {});
