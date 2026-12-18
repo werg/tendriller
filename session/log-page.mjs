@@ -579,7 +579,7 @@ export async function openLogPage({
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })));
   // Public pulls go as GETs the page's router answers from its edge cache (server/src/log-edge.ts)
-  const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, pullByGet: true, ...(signals !== undefined ? { signals } : {}) });
+  const host = connectLogService(new URL('_tendril/log', base).href, { fetch: pageFetch, ...(signals !== undefined ? { signals } : {}) });
   // Offline, the page opens from what its last open kept, and syncs once the host is back
   // (read once, while the host is asked for the page: a warm device opens from it)
   // (a record this device cannot read counts as none)

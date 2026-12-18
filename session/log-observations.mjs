@@ -139,7 +139,6 @@ export function observationExtensions(app, { declared = null, store = null, fetc
     const host = connectLogService(new URL('_tendril/log', page).href, {
       fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
       signals: false,
-      pullByGet: true,
     });
     const genesis = await host.genesisOf(connection.source);
     // The reader checks the genesis against the log id again; this names the failure for the page

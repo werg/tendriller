@@ -242,13 +242,21 @@ export async function handleGuardianAccountRequest(t: Tendril, req: Request, sub
   }
   const proxy = /^account\/guarding\/([a-z2-7]{12})\/log\/([a-zA-Z]{1,40})$/u.exec(sub);
   if (proxy) {
-    if (m !== 'POST') throw new HttpError(405, 'method_not_allowed');
+    const isGet = m === 'GET' && (proxy[2] === 'getContent' || proxy[2] === 'pullAfter');
+    if (!isGet && m !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const owner = await env.ACCOUNTS.prepare("SELECT scope_id FROM home_tendrils WHERE scope_kind = 'account' AND tendril_id = ?").bind(proxy[1]).first<string>('scope_id');
     if (!owner || !(await acceptedContact(env, owner, accountId))) throw new HttpError(403, 'guardian_not_contact', 'You are not a trusted contact of that Home.');
-    const body = await req.arrayBuffer();
-    if (body.byteLength > GUARDIAN_PROXY_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
-    const res = await env.TENDRIL.get(env.TENDRIL.idFromName(proxy[1]!)).fetch(new Request(`https://tendril.internal/home-guardian/log/${proxy[2]}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-account-id': accountId, ...(req.headers.get('accept') ? { Accept: req.headers.get('accept')! } : {}) }, body,
+    const body = isGet ? undefined : await req.arrayBuffer();
+    if (body && body.byteLength > GUARDIAN_PROXY_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
+    const reqUrl = new URL(req.url);
+    const res = await env.TENDRIL.get(env.TENDRIL.idFromName(proxy[1]!)).fetch(new Request(`https://tendril.internal/home-guardian/log/${proxy[2]}${reqUrl.search}`, {
+      method: m,
+      headers: {
+        ...(!isGet ? { 'Content-Type': req.headers.get('Content-Type') ?? 'application/json' } : {}),
+        'x-account-id': accountId,
+        ...(req.headers.get('accept') ? { Accept: req.headers.get('accept')! } : {}),
+      },
+      ...(body ? { body } : {}),
     }));
     return new Response(res.body, { status: res.status, headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/json', ...HEADERS } });
   }
@@ -262,7 +270,7 @@ export async function handleGuardianAccountRequest(t: Tendril, req: Request, sub
  * guardian key. A submitted fact must be signed by that key and assert only `recovery_share`.
  */
 export async function handleGuardianInternal(t: Tendril, req: Request, url: URL): Promise<Response> {
-  if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+  if (req.method !== 'POST' && req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
   const guardian = req.headers.get('x-account-id') ?? '';
   const owner = t.db.get<string | null>('owner_account', null);
   const contact = owner && guardian && await isCanonicalPersonalHome(t.env, owner, t.tid) ? await acceptedContact(t.env, owner, guardian) : null;
@@ -272,6 +280,7 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
   // The log decides who guards it: the contact's key must be one of its guardians now
   const key = contact.key;
   if (sub === 'info') {
+    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     const regs = logId === null ? null : await pageLogRegisters(t);
     const listed = !!key && !!regs?.guardians?.guardians.some(g => g.principalHex === key);
     return json({ logId, listed, pending: listed ? regs?.recoveryRequests?.size ?? 0 : 0 }, 200, HEADERS);
@@ -279,15 +288,26 @@ export async function handleGuardianInternal(t: Tendril, req: Request, url: URL)
   if (!sub.startsWith('log/')) throw new HttpError(404, 'not_found');
   const method = sub.slice('log/'.length) as LogServiceMethod;
   if (!GUARDIAN_LOG_METHODS.includes(method)) return logWire.response(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+  if (method === 'getContent' && req.method !== 'GET') return logWire.response(405, { error: 'LOG_METHOD_NOT_ALLOWED: getContent uses GET' });
+  if (req.method === 'GET' && method !== 'getContent' && method !== 'pullAfter') return logWire.response(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   if (logId === null) return logWire.response(404, { error: 'LOG_NOT_FOUND: this Home has no log yet' });
   const regs = await pageLogRegisters(t);
   if (!key || !regs?.guardians?.guardians.some(g => g.principalHex === key)) {
     throw new HttpError(403, 'guardian_not_listed', "This Home's log does not name you as a trusted contact.");
   }
-  const text = await req.text();
-  if (text.length > GUARDIAN_PROXY_MAX_BODY_BYTES) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
   let args: unknown;
-  try { args = text === '' ? [] : logWire.decode(text); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+  if (req.method === 'GET' && method === 'getContent') {
+    args = logWire.decodeCompactContentQuery(url);
+    if (args === null) return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: GET getContent requires compact query parameters l and h' });
+  } else if (req.method === 'GET' && method === 'pullAfter') {
+    const raw = url.searchParams.get('a');
+    if (raw === null || raw.length > 4096) return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: a GET pull carries its arguments in a' });
+    try { args = logWire.decode(raw); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the query is not wire JSON' }); }
+  } else {
+    const text = await req.text();
+    if (text.length > GUARDIAN_PROXY_MAX_BODY_BYTES) return logWire.response(413, { error: 'LOG_BODY_TOO_LARGE' });
+    try { args = text === '' ? [] : logWire.decode(text); } catch { return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
+  }
   if (!Array.isArray(args)) return logWire.response(400, { error: 'LOG_WIRE_MALFORMED: the body must be an argument list' });
   const target = method === 'boot' ? (args[0] as { logId?: unknown } | null)?.logId : args[0];
   if (method !== 'info' && target !== logId) return logWire.response(403, { error: "FORBIDDEN: a trusted contact reaches only this Home's log" });

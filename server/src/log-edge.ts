@@ -3,11 +3,24 @@ import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
 const PULL_CACHE = 'tendriller-notary-pulls-v1';
 
-/** The edge cache's key for a page's public pull, immutable content read. */
-async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept = ''): Promise<Request> {
-  const op = url.pathname.endsWith('/getContent')
+/** The edge cache's key for a page's public pull or immutable content read.
+ * On open-read (`publicCas`) pages, immutable `getContent` shares one canonical host-wide
+ * cache key (stripped of per-room `pageId`, `pageKey`, and `l=<logId>`) so forked rooms hit
+ * 100% of the edge + isolate cache for shared OS images, Wasm binaries, and packages. */
+async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept = '', publicCas = false): Promise<Request> {
+  const isContent = url.pathname.endsWith('/getContent');
+  const op = isContent
     ? (/\bapplication\/cbor\b/iu.test(accept) ? 'getContent-cbor' : 'getContent-json')
     : 'pullAfter';
+  if (isContent && publicCas) {
+    const shared = new URLSearchParams();
+    for (const k of ['h', 'e', 'c'] as const) {
+      const v = url.searchParams.get(k);
+      if (v !== null) shared.set(k, v);
+    }
+    const qs = shared.toString();
+    return new Request(new URL(`/_tendril/_public-cas/v1/${op}${qs ? `?${qs}` : ''}`, base));
+  }
   return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/${op}${url.search}`, base));
 }
 
@@ -47,10 +60,10 @@ async function remember(id: string, response: Response) {
 
 export async function readLogPull(
   base: string, pageId: string, pageKey: string, url: URL, accept: string,
-  context: CacheContext | undefined, load: () => Promise<Response>,
+  context: CacheContext | undefined, load: () => Promise<Response>, publicCas = false,
 ): Promise<Response> {
   let key: Request;
-  try { key = await pullKey(base, pageId, pageKey, url, accept); }
+  try { key = await pullKey(base, pageId, pageKey, url, accept, publicCas); }
   catch { return load(); }
   const content = url.pathname.endsWith('/getContent');
   if (content) {
