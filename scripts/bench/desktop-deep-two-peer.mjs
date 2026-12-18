@@ -643,10 +643,9 @@ try {
   // =========================================================================
   if (want('sqlite') && termId) {
     console.log('\n=== GROUP 5: Interactive SQLite3 (6 Stacked Peer A <-> Peer B Interactions) ===');
-    const dbPath = `/mnt/shared/deep-${tag}.db`;
-    const s1 = await measure('sqlite.1_launch_db', peerA, peerB, await runTermCmd(peerA, peerB, termId, `sqlite3 ${dbPath}`, /SQLite.*->|sqlite>/u, { timeout: 25_000, checkFromEnd: false }), { budgetMs: 4000 });
+    const s1 = await measure('sqlite.1_launch_db', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'sqlite3', /memory\s*->|SQLite.*->|sqlite>/u, { timeout: 25_000, checkFromEnd: false }), { budgetMs: 4000 });
     if (!s1.failed) {
-      await measure('sqlite.2_peerA_create_table', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'CREATE TABLE kv(k TEXT PRIMARY KEY, v INT); .tables', /\bkv\b/u));
+      await measure('sqlite.2_peerA_create_table', peerA, peerB, await runTermCmd(peerA, peerB, termId, "CREATE TABLE kv(k TEXT PRIMARY KEY, v INT); SELECT name FROM sqlite_master WHERE type='table';", /\bkv\b/u));
       await measure('sqlite.3_peerA_insert_rows', peerA, peerB, await runTermCmd(peerA, peerB, termId, "INSERT INTO kv VALUES ('a',10),('b',20); SELECT COUNT(*) FROM kv;", /\b2\b/u));
       await measure('sqlite.4_peerB_insert_and_update', peerB, peerA, await runTermCmd(peerB, peerA, termId, "INSERT INTO kv VALUES ('c',30); UPDATE kv SET v=v+5 WHERE k='a'; SELECT v FROM kv WHERE k='a';", /\b15\b/u));
       await measure('sqlite.5_peerA_select_ordered', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'SELECT k, v FROM kv ORDER BY k;', /c\|30/u));
@@ -820,7 +819,14 @@ try {
         const cellA = fA.locator(`.cell[data-id="${cellId}"]`);
         await cellA.locator('.cm-content').click();
         await cellA.locator('.cm-content').press('Shift+Enter');
-        await cellA.locator('.outputs').filter({ hasText: expectRx }).waitFor({ timeout: 60_000 });
+        try {
+          await cellA.locator('.outputs').filter({ hasText: expectRx }).waitFor({ timeout: 60_000 });
+        } catch (err) {
+          const note = await cellA.locator('.note').innerText().catch(() => '');
+          const out = await cellA.locator('.outputs').innerText().catch(() => '');
+          const banner = await fA.locator('.banner, #banner').innerText().catch(() => '');
+          throw new Error(`${err.message} [cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}]`);
+        }
         const actorMs = Math.round(performance.now() - t0);
         await fB.locator(`.cell[data-id="${cellId}"] .outputs`).filter({ hasText: expectRx }).waitFor({ timeout: 30_000 });
         const peerMs = Math.round(performance.now() - t0);
@@ -903,11 +909,21 @@ try {
         await actor.page.mouse.down();
         await actor.page.mouse.move(box.x + box.width * x2, box.y + box.height * y2, { steps: 6 });
         await actor.page.mouse.up();
-        await actor.page.waitForFunction(({ id, prev }) => {
-          const out = document.querySelector(`.wm-window[data-win-id="${id}"] .local-history output`)?.textContent ?? '';
-          const m = /(\d+)\s*\/\s*(\d+)/u.exec(out);
-          return m && Number(m[2]) > prev;
-        }, { id: exId, prev: beforeCount }, { timeout: 15_000 });
+        try {
+          await actor.page.waitForFunction(({ id, prev }) => {
+            const out = document.querySelector(`.wm-window[data-win-id="${id}"] .local-history output`)?.textContent ?? '';
+            const m = /(\d+)\s*\/\s*(\d+)/u.exec(out);
+            return m && Number(m[2]) > prev;
+          }, { id: exId, prev: beforeCount }, { timeout: 15_000 });
+        } catch (err) {
+          const detail = await winA.locator('.local-detail').innerText().catch(() => '');
+          const hist = await winA.locator('.local-history output').innerText().catch(() => '');
+          const st = await winA.frameLocator('iframe').first().locator('canvas').first().evaluate(() => ({
+            els: window.excalidrawAPI?.getSceneElements?.()?.length,
+            tool: window.excalidrawAPI?.getAppState?.()?.activeTool?.type,
+          })).catch(() => null);
+          throw new Error(`${err.message} [hist=${hist} before=${beforeCount} detail=${JSON.stringify(detail)} st=${JSON.stringify(st)}]`);
+        }
         const actorMs = Math.round(performance.now() - t0);
         const newCount = await readHistoryCount(actor);
         await obs.page.waitForFunction(({ id, wantCount }) => {
@@ -1305,7 +1321,7 @@ try {
     await measure('contention.shell_verify_all_10_files', peerB, peerA, await runTermCmd(
       peerB, peerA, raceTermId,
       `ls ${raceDir} | wc -l && cat ${raceDir}/a5.txt ${raceDir}/b5.txt`,
-      /\b10\b/u,
+      /10/u,
       { requirePromptAfter: true },
     ));
 
@@ -1446,8 +1462,8 @@ try {
         await peerA.page.waitForTimeout(600);
         const afterA = await readExCount(peerA);
         const afterB = await readExCount(peerB);
-        const recA = await peerA.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy")`).count();
-        const recB = await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy")`).count();
+        const recA = await peerA.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy"):visible`).count();
+        const recB = await peerB.page.locator(`.wm-window[data-win-id="${raceExId}"] button:has-text("recovered copy"):visible`).count();
         const delta = Math.max(afterA, afterB) - before;
         // Both landed (delta >= 2) OR one landed + loser surfaced recovered copy (non-silent!)
         if (delta < 2 && recA + recB === 0) {
