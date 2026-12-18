@@ -219,3 +219,89 @@ test('desktop-shell people count includes local tab plus remote presence pills a
   const wsSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');
   assert.match(wsSrc, /nextOpId && nextOpId !== lastVfsOpId/u, 'File Explorer must auto-refresh when vfsLastOpId changes');
 });
+
+test('localVfsAdapter tree.list handles array readdir responses and tree.walk scopes to prefix', async () => {
+  const { localVfsAdapter } = await import('../../docs/tutorial/shared/helpers/local-sandbox.mjs');
+  const branch = {
+    async query(_topic, req) {
+      if (req.query === 'readdir') {
+        return [
+          { path: '/shared/app/index.html', kind: 'file', size: 262 },
+          { path: '/shared/app/page.mjs', kind: 'file', size: 814 },
+        ];
+      }
+      if (req.query === 'tree') {
+        return {
+          entries: [
+            { path: '/', kind: 'dir', size: 0 },
+            { path: '/shared/notes.txt', kind: 'file', size: 12 },
+            { path: '/pkg/python', kind: 'file', size: 99 },
+          ],
+        };
+      }
+      return null;
+    },
+  };
+  const vfs = localVfsAdapter(branch, 'vfs');
+  const listed = await vfs.tree('/shared/app').list();
+  assert.deepEqual(listed.map(e => e.name), ['index.html', 'page.mjs']);
+  assert.deepEqual(listed.map(e => e.path), ['/shared/app/index.html', '/shared/app/page.mjs']);
+
+  const walkedShared = await vfs.tree('/shared').walk();
+  assert.deepEqual(walkedShared.map(e => e.path), ['/shared/notes.txt']);
+});
+
+test('desktop UX polish regressions: minimize glyph, topbar pill specificity, mobile widget hide, pluralization', () => {
+  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
+  const ttSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/time-travel.mjs', import.meta.url), 'utf8');
+
+  assert.match(html, /id="welcome-minimize"[^>]*data-ctl="minimize"/u, 'welcome minimize uses data-ctl=minimize SVG glyph');
+  assert.match(html, /\.wm-ctl\[data-ctl=minimize\]\s*\{[^}]*--glyph:/u, 'minimize glyph rule is defined');
+  assert.match(html, /#topbar #open-shared-rooms\s*\{/u, 'Shared Rooms button beats #topbar button specificity');
+  assert.match(html, /data-kbd="mod-k"/u, 'OS-aware keyboard hint markers present');
+  const widgetGridIdx = html.lastIndexOf('.desk-widget { display: grid;');
+  const mobileHideIdx = html.lastIndexOf('@media (max-width: 860px) { .desk-widget { display: none; } }');
+  assert.ok(mobileHideIdx > widgetGridIdx, 'mobile .desk-widget hide rule must come after .desk-widget display: grid');
+  assert.match(ttSrc, /count === 1 \? '1 moment' : `\$\{count\} moments`/u, 'time-travel pluralizes 1 moment properly');
+});
+
+test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Settings tabs, fork magic, instant shared room, Freedoom solo/co-op', () => {
+  const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
+  const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
+  const timelineSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-timeline.mjs', import.meta.url), 'utf8');
+  const roomsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-rooms.mjs', import.meta.url), 'utf8');
+  const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
+
+  // 1. Tight 2-CTA Welcome hero (Option A) with secondary cards preserved in #featured-apps
+  const heroActions = html.slice(html.indexOf('<div class="tour-actions">'), html.indexOf('</div>', html.indexOf('<div class="tour-actions">')));
+  assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
+  assert.match(heroActions, /id="launch-demo"[^>]*btn-hero-primary/u);
+  assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-sec/u);
+  assert.match(html, /id="hero-shared-rooms"/u);
+  assert.match(html, /id="hero-agent"/u);
+  assert.match(html, /data-quick-exp="pi"/u);
+
+  // 2. Private/Shared splits & Customize vs Settings tabs
+  assert.match(html, /id="welcome-start-shared"[^>]*data-private-only/u);
+  assert.match(html, /id="welcome-second-tab"[^>]*data-shared-only/u);
+  assert.match(html, /id="welcome-copy-link"[^>]*data-shared-only/u);
+  assert.match(html, /data-pop-tab="customize"/u);
+  assert.match(html, /data-pop-tab="settings"/u);
+  assert.match(html, /id="private-sync-note"[^>]*data-panel-only="settings"[^>]*data-private-only/u);
+
+  // 3. Magical Fork banners & waiting-process highlight
+  assert.match(timelineSrc, /fork-magic-banner/u);
+  assert.match(timelineSrc, /Two live futures!/u);
+  assert.match(pageSrc, /highlight: Boolean\(step \|\| proc\?\.status === 'waiting'\)/u);
+  assert.match(pageSrc, /Forked live process/u);
+
+  // 4. Instant Shared Sandbox & 2nd peer tab in Shared Rooms
+  assert.match(roomsSrc, /Instant Shared Sandbox/u);
+  assert.match(roomsSrc, /Start Instant Room/u);
+  assert.match(roomsSrc, /Open 2nd peer tab/u);
+
+  // 5. Freedoom solo/co-op framing & Chess desktop shortcut
+  assert.match(simSrc, /Solo · Local Wasm/u);
+  assert.match(simSrc, /Play 4-player co-op/u);
+  assert.match(html, /class="desk-icon" data-launch="open-chess"/u);
+});

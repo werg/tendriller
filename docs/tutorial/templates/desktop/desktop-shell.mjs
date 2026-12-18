@@ -4,6 +4,7 @@
 import { parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { parseRouteHash } from '@tendriller/kit/helpers/router';
 import { hydrateIcons } from './desktop-icons.mjs';
+import { keyLabel } from './desktop-keys.mjs';
 import { WELCOME_ANCHORS as ANCHORS, arrivalPlan, desktopLink } from './desktop-links.mjs';
 
 const $ = id => document.getElementById(id);
@@ -248,8 +249,16 @@ function mountStatusBar() {
   }
 }
 
+function hydrateKeyHints() {
+  const modK = keyLabel('Mod+K');
+  for (const el of document.querySelectorAll('[data-kbd="mod-k"]')) el.textContent = modK;
+  const pal = $('open-palette');
+  if (pal) pal.title = `Search apps, windows and files (${modK})`;
+}
+
 export function mountDesktopShell() {
   hydrateIcons();
+  hydrateKeyHints();
   mountClock();
   mountShortcuts();
   mountWelcome();

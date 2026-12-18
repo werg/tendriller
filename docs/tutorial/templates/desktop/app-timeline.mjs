@@ -22,6 +22,11 @@ export function mountLocalApp(body, win, focus) {
   const panel = document.createElement('div');
   panel.className = 'local-surface';
   panel.innerHTML = `
+    <div class="fork-magic-banner" hidden>
+      <span class="fork-magic-pill"></span>
+      <span></span>
+      <button type="button" aria-label="Dismiss fork banner">×</button>
+    </div>
     <div class="local-main"><div class="local-viewport">
       <div class="local-notice" role="status">Opening…</div>
     </div></div>
@@ -38,6 +43,12 @@ export function mountLocalApp(body, win, focus) {
     <div class="local-detail" role="status"></div>`;
   body.replaceChildren(panel);
   const el = selector => panel.querySelector(selector);
+  const forkBanner = el('.fork-magic-banner');
+  const forkBannerPill = forkBanner.querySelector('.fork-magic-pill');
+  const forkBannerText = forkBanner.querySelector('span:nth-child(2)');
+  let forkBannerDismissed = false;
+  const forkedFromStep = source ? (source.index + 1) : null;
+  forkBanner.querySelector('button').onclick = () => { forkBannerDismissed = true; forkBanner.hidden = true; };
   const stage = el('.local-viewport'), notice = el('.local-notice');
   const bar = el('.local-history'), detail = el('.local-detail');
   const range = el('input'), counter = el('output');
@@ -118,8 +129,28 @@ export function mountLocalApp(body, win, focus) {
       label: forkEntry && selected < count - 1 ? 'Fork step ' + (selected + 1) : 'Fork',
       title: forkEntry ? 'Open a separate copy at ' + (forkEntry.action?.summary || forkEntry.label) : '',
       enabled: !locked && !!forkEntry && !readOnly,
-      run: () => fork(branch, selected),
+      highlight: Boolean(forkEntry && selected < count - 1),
+      run: () => {
+        const wasEarlier = !win.shared && selected < count - 1;
+        const launched = fork(branch, selected);
+        if (wasEarlier) {
+          setTimeout(() => { if (!disposed && selected < branch.entries.length - 1) void seek(branch, branch.entries.length - 1); }, 350);
+        }
+        return launched;
+      },
     });
+    if (forkedFromStep && !forkBannerDismissed) {
+      const divergedMoves = Math.max(0, count - 1);
+      forkBanner.hidden = false;
+      forkBanner.dataset.diverged = String(divergedMoves > 0);
+      if (divergedMoves > 0) {
+        forkBannerPill.textContent = `✓ Diverged (+${divergedMoves})`;
+        forkBannerText.textContent = `Two live futures! This fork branched from step ${forkedFromStep} while the original kept its own timeline.`;
+      } else {
+        forkBannerPill.textContent = `⑂ Forked at step ${forkedFromStep}`;
+        forkBannerText.textContent = 'Try a different move here — the original window stays untouched on its own timeline.';
+      }
+    }
     const recovery = win.recovery?.();
     action('recover').hidden = !recovery;
     action('undo').hidden = !saves.undoTarget?.(branch);

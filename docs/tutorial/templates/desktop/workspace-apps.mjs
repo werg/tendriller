@@ -5,6 +5,7 @@
  */
 
 import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
+import { keyLabel } from './desktop-keys.mjs';
 
 // Lazy-load CodeMirror 6 (~620 KiB) only when a visitor opens a text file to edit,
 // keeping the File Explorer directory tree instant (< 200 ms) on first open.
@@ -574,10 +575,11 @@ export function createFileExplorer(container, {
       value: text ?? '',
       language: path,
       readOnly: !canWrite(),
+      lineWrapping: true,
       onChange: () => {
         if (!dirty) {
           dirty = true;
-          fileSubEl.textContent = 'Unsaved edits (⌘S to save)';
+          fileSubEl.textContent = `Unsaved edits (${keyLabel('Mod+S')} to save)`;
           syncWriteButtons();
         }
       },
