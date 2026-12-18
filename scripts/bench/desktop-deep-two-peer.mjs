@@ -825,7 +825,7 @@ try {
           const note = await cellA.locator('.note').innerText().catch(() => '');
           const out = await cellA.locator('.outputs').innerText().catch(() => '');
           const banner = await fA.locator('.banner, #banner').innerText().catch(() => '');
-          throw new Error(`${err.message} [cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}]`);
+          throw new Error(`[cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}] ${String(err.message ?? err).split('\n')[0]}`);
         }
         const actorMs = Math.round(performance.now() - t0);
         await fB.locator(`.cell[data-id="${cellId}"] .outputs`).filter({ hasText: expectRx }).waitFor({ timeout: 30_000 });
