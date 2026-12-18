@@ -327,18 +327,7 @@ async function ensureSharedTerminal(peerA, peerB, { forceNew = false } = {}) {
     return id;
   }
   if (forceNew && prevIds.length > 0) {
-    const termTab = peerA.page.locator('#window-tabs button').filter({ hasText: /Terminal/i }).first();
-    if (await termTab.isVisible().catch(() => false)) {
-      await termTab.click();
-      const newBtn = peerA.page.locator('#window-stack [data-new-terminal]').first();
-      if (await newBtn.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false)) {
-        await newBtn.click();
-      } else {
-        await clickDock(peerA, '#open-local-shell');
-      }
-    } else {
-      await clickDock(peerA, '#open-local-shell');
-    }
+    await clickDock(peerA, '#open-local-shell');
   } else {
     await clickDock(peerA, '#open-local-shell');
   }

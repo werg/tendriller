@@ -300,8 +300,17 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(roomsSrc, /Start Instant Room/u);
   assert.match(roomsSrc, /Open 2nd peer tab/u);
 
-  // 5. Freedoom solo/co-op framing & Chess desktop shortcut
+  // 5. Freedoom solo/co-op framing & Chess/Excalidraw desktop shortcuts
   assert.match(simSrc, /Solo · Local Wasm/u);
   assert.match(simSrc, /Play 4-player co-op/u);
   assert.match(html, /class="desk-icon" data-launch="open-chess"/u);
+  assert.match(html, /class="desk-icon" data-launch="open-excalidraw"/u);
+});
+
+test('in-place project restore avoids iframe remounts and New Terminal opens a fresh shared terminal', () => {
+  const dockSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/dock.mjs', import.meta.url), 'utf8');
+  const timelineSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/app-timeline.mjs', import.meta.url), 'utf8');
+  assert.match(dockSrc, /openTerminal\(\{\s*forceNew:\s*true\s*\}\)/u);
+  assert.match(timelineSrc, /const inPlaceSnapshot = !replay && frameMode === 'project';/u);
+  assert.match(timelineSrc, /if \(inPlaceSnapshot\) \{\s*const bytes = await saves\.load\(next, point, app\);/u);
 });
