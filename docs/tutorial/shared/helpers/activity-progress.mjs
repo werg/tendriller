@@ -1,0 +1,469 @@
+// Unified >1s progress indication for Chronolog OS and Tendriller pages.
+//
+// Fast operations (< delayMs, default 1000 ms) complete silently with zero DOM
+// churn or visual flicker. Any operation that stays in flight past `delayMs`
+// surfaces cleanly with its stage label, elapsed time, and an honest progress
+// bar (determinate whenever exact byte totals or fractions are known; smooth
+// indeterminate otherwise).
+//
+// `attachContentProgress` wires Chronolog's `session.onContentProgress` stream
+// so cold CAS fetches automatically enrich active user tasks with live bytes
+// and percentages — or surface an automatic "Loading workspace data" bar when
+// an untracked cold read runs past 1 second.
+
+const KB = 1_000;
+const MB = 1_000_000;
+
+/** Format byte counts cleanly for progress readouts ("48 KB", "6.4 MB", "14 MB"). */
+export function formatActivityBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < MB) return `${Math.max(1, Math.round(n / KB)).toLocaleString('en')} KB`;
+  return `${(n / MB).toFixed(n < 10 * MB ? 1 : 0)} MB`;
+}
+
+function normalizeProgress(detailOrOpts, progressOpts) {
+  const patch = {};
+  if (typeof detailOrOpts === 'string') {
+    patch.detail = detailOrOpts;
+  } else if (detailOrOpts && typeof detailOrOpts === 'object') {
+    if (typeof detailOrOpts.title === 'string') patch.title = detailOrOpts.title;
+    if (typeof detailOrOpts.detail === 'string') patch.detail = detailOrOpts.detail;
+    if (detailOrOpts.received !== undefined) patch.received = detailOrOpts.received;
+    if (detailOrOpts.total !== undefined) patch.total = detailOrOpts.total;
+    if (detailOrOpts.fraction !== undefined) patch.fraction = detailOrOpts.fraction;
+  }
+  if (progressOpts && typeof progressOpts === 'object') {
+    if (progressOpts.received !== undefined) patch.received = progressOpts.received;
+    if (progressOpts.total !== undefined) patch.total = progressOpts.total;
+    if (progressOpts.fraction !== undefined) patch.fraction = progressOpts.fraction;
+  }
+  return patch;
+}
+
+function clampFraction(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(1, n));
+}
+
+function formatTransferText({ received, total, fraction }) {
+  if (fraction !== null && total !== null && total > 0) {
+    const pct = Math.floor(fraction * 100);
+    return `${formatActivityBytes(received)} / ${formatActivityBytes(total)} · ${pct}%`;
+  }
+  if (fraction !== null) return `${Math.floor(fraction * 100)}%`;
+  if (received > 0) return formatActivityBytes(received);
+  return '';
+}
+
+/**
+ * Create a delayed-reveal activity tracker.
+ *
+ * @param {{
+ *   delayMs?: number,
+ *   tickMs?: number,
+ *   throttleMs?: number,
+ *   now?: () => number,
+ *   setTimeoutFn?: typeof setTimeout,
+ *   clearTimeoutFn?: typeof clearTimeout,
+ *   setIntervalFn?: typeof setInterval,
+ *   clearIntervalFn?: typeof clearInterval,
+ *   onChange?: (snapshot: ReturnType<ReturnType<typeof createActivityTracker>['snapshot']>) => void,
+ * }} [options]
+ */
+export function createActivityTracker({
+  delayMs: defaultDelayMs = 1000,
+  tickMs = 250,
+  throttleMs = 80,
+  now = () => Date.now(),
+  setTimeoutFn = (...args) => globalThis.setTimeout(...args),
+  clearTimeoutFn = id => globalThis.clearTimeout(id),
+  setIntervalFn = (...args) => globalThis.setInterval(...args),
+  clearIntervalFn = id => globalThis.clearInterval(id),
+  onChange = null,
+} = {}) {
+  let seq = 0;
+  let destroyed = false;
+  let tickTimer = null;
+  let lastTransferNotifyAt = 0;
+  const tasks = new Map();
+  const listeners = new Set();
+  if (typeof onChange === 'function') listeners.add(onChange);
+
+  // Aggregate live cold-read transfer state from Chronolog `onContentProgress`.
+  const transfers = new Map();
+  let transferState = null;
+  let implicitTransferHandle = null;
+
+  function hasExplicitTask() {
+    for (const task of tasks.values()) {
+      if (!task.implicit) return true;
+    }
+    return false;
+  }
+
+  function hasRevealedTask() {
+    for (const task of tasks.values()) {
+      if (task.revealed) return true;
+    }
+    return false;
+  }
+
+  function ensureTicker() {
+    if (destroyed || tickTimer !== null || !hasRevealedTask()) return;
+    tickTimer = setIntervalFn(() => {
+      if (destroyed || !hasRevealedTask()) {
+        stopTicker();
+        return;
+      }
+      emit();
+    }, tickMs);
+  }
+
+  function stopTicker() {
+    if (tickTimer !== null) {
+      clearIntervalFn(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  function computeTransferState() {
+    if (transfers.size === 0) return null;
+    let received = 0;
+    let total = 0;
+    let allTotalsKnown = true;
+    for (const entry of transfers.values()) {
+      received += entry.received;
+      if (entry.total === null || entry.received > entry.total) {
+        allTotalsKnown = false;
+      } else {
+        total += entry.total;
+      }
+    }
+    const fraction = allTotalsKnown && total > 0 ? Math.min(1, received / total) : null;
+    return { received, total: allTotalsKnown && total > 0 ? total : null, fraction };
+  }
+
+  function snapshot() {
+    const t = now();
+    const visible = [];
+    for (const task of tasks.values()) {
+      const elapsedMs = Math.max(0, t - task.startedAt);
+      if (!task.revealed && elapsedMs < task.delayMs) continue;
+      if (!task.revealed) task.revealed = true;
+      const hasOwnProgress = task.fraction !== null || task.received > 0 || task.total !== null;
+      const effReceived = hasOwnProgress ? task.received : (transferState?.received ?? 0);
+      const effTotal = hasOwnProgress ? task.total : (transferState?.total ?? null);
+      const effFraction = hasOwnProgress
+        ? (task.fraction !== null
+          ? task.fraction
+          : (effTotal !== null && effTotal > 0 && effReceived <= effTotal ? Math.min(1, effReceived / effTotal) : null))
+        : (transferState?.fraction ?? null);
+      const transferText = formatTransferText({ received: effReceived, total: effTotal, fraction: effFraction });
+      visible.push(Object.freeze({
+        id: task.id,
+        title: task.title,
+        detail: task.detail,
+        implicit: task.implicit,
+        elapsedMs,
+        elapsedSec: Math.floor(elapsedMs / 1000),
+        received: effReceived,
+        total: effTotal,
+        fraction: effFraction,
+        transferText,
+        indeterminate: effFraction === null,
+      }));
+    }
+    // Prefer explicit user actions over implicit background download indicators.
+    visible.sort((a, b) => Number(a.implicit) - Number(b.implicit));
+    return Object.freeze({
+      visible: Object.freeze(visible),
+      activeCount: tasks.size,
+      primary: visible[0] ?? null,
+      extraCount: Math.max(0, visible.length - 1),
+    });
+  }
+
+  function emit() {
+    if (destroyed || listeners.size === 0) return;
+    const snap = snapshot();
+    for (const listener of [...listeners]) {
+      try { listener(snap); } catch { /* listener errors stay isolated */ }
+    }
+  }
+
+  function finishTask(id) {
+    const task = tasks.get(id);
+    if (!task) return;
+    if (task.revealTimer !== null) {
+      clearTimeoutFn(task.revealTimer);
+      task.revealTimer = null;
+    }
+    const wasRevealed = task.revealed;
+    tasks.delete(id);
+    if (implicitTransferHandle && implicitTransferHandle.id === id) {
+      implicitTransferHandle = null;
+    }
+    if (!hasRevealedTask()) stopTicker();
+    if (wasRevealed) emit();
+  }
+
+  function start(title, options = {}) {
+    const label = String(title ?? '').trim() || 'Working';
+    if (destroyed) {
+      return { id: 'noop', get active() { return false; }, update() {}, done() {}, fail() {} };
+    }
+    const id = `act-${++seq}`;
+    const taskDelay = Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : defaultDelayMs;
+    const implicit = Boolean(options.implicit);
+    if (!implicit && implicitTransferHandle) {
+      // An explicit user operation takes over the progress bar from an implicit download task.
+      implicitTransferHandle.done();
+    }
+    const task = {
+      id,
+      title: label,
+      detail: typeof options.detail === 'string' ? options.detail : '',
+      startedAt: now(),
+      delayMs: taskDelay,
+      implicit,
+      received: Math.max(0, Number(options.received) || 0),
+      total: Number.isFinite(options.total) && Number(options.total) > 0 ? Number(options.total) : null,
+      fraction: options.fraction !== undefined && options.fraction !== null ? clampFraction(options.fraction) : null,
+      revealed: taskDelay <= 0,
+      revealTimer: null,
+    };
+    tasks.set(id, task);
+    if (task.revealed) {
+      ensureTicker();
+      emit();
+    } else {
+      task.revealTimer = setTimeoutFn(() => {
+        task.revealTimer = null;
+        if (destroyed || !tasks.has(id)) return;
+        task.revealed = true;
+        ensureTicker();
+        emit();
+      }, taskDelay);
+    }
+    return {
+      id,
+      get active() { return tasks.has(id); },
+      update(detailOrOpts, progressOpts) {
+        const cur = tasks.get(id);
+        if (!cur || destroyed) return;
+        const patch = normalizeProgress(detailOrOpts, progressOpts);
+        if (patch.title !== undefined) cur.title = String(patch.title || cur.title);
+        if (patch.detail !== undefined) cur.detail = patch.detail;
+        if (patch.received !== undefined) cur.received = Math.max(0, Number(patch.received) || 0);
+        if (patch.total !== undefined) {
+          cur.total = Number.isFinite(patch.total) && Number(patch.total) > 0 ? Number(patch.total) : null;
+        }
+        if (patch.fraction !== undefined) {
+          cur.fraction = patch.fraction === null ? null : clampFraction(patch.fraction);
+        } else if (patch.received !== undefined || patch.total !== undefined) {
+          cur.fraction = null;
+        }
+        if (cur.revealed) emit();
+      },
+      done() { finishTask(id); },
+      fail() { finishTask(id); },
+    };
+  }
+
+  async function track(title, taskFn, options = {}) {
+    const handle = start(title, options);
+    const report = (detailOrOpts, progressOpts) => handle.update(detailOrOpts, progressOpts);
+    try {
+      const result = await taskFn(report, handle);
+      handle.done();
+      return result;
+    } catch (error) {
+      handle.fail(error);
+      throw error;
+    }
+  }
+
+  function attachContentProgress(subscribeFn, { label = 'Loading workspace data', delayMs = defaultDelayMs } = {}) {
+    if (typeof subscribeFn !== 'function') return () => {};
+    const off = subscribeFn(event => {
+      if (destroyed || !event || typeof event !== 'object') return;
+      const ref = String(event.ref ?? 'cas');
+      if (event.done) {
+        transfers.delete(ref);
+      } else {
+        const received = Math.max(0, Number(event.received) || 0);
+        const total = Number.isFinite(event.total) && Number(event.total) > 0 ? Number(event.total) : null;
+        transfers.set(ref, { received, total });
+      }
+      transferState = computeTransferState();
+      if (transfers.size === 0) {
+        if (implicitTransferHandle) implicitTransferHandle.done();
+        if (hasRevealedTask()) emit();
+        return;
+      }
+      if (!hasExplicitTask() && !implicitTransferHandle) {
+        implicitTransferHandle = start(label, { detail: 'Downloading…', implicit: true, delayMs });
+      }
+      if (hasRevealedTask()) {
+        const t = now();
+        if (event.done || t - lastTransferNotifyAt >= throttleMs) {
+          lastTransferNotifyAt = t;
+          emit();
+        }
+      }
+    });
+    return () => {
+      try { off?.(); } catch { /* ignore unsubscribe errors */ }
+      transfers.clear();
+      transferState = null;
+      if (implicitTransferHandle) implicitTransferHandle.done();
+    };
+  }
+
+  function subscribe(listener) {
+    if (typeof listener !== 'function') return () => {};
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }
+
+  function destroy() {
+    destroyed = true;
+    stopTicker();
+    for (const task of tasks.values()) {
+      if (task.revealTimer !== null) clearTimeoutFn(task.revealTimer);
+    }
+    tasks.clear();
+    transfers.clear();
+    transferState = null;
+    implicitTransferHandle = null;
+    listeners.clear();
+  }
+
+  return { start, track, attachContentProgress, snapshot, subscribe, destroy };
+}
+
+/**
+ * Mount a polished, non-blocking floating progress HUD bound to an ActivityTracker.
+ *
+ * Uses vanilla DOM (`textContent` only), stays hidden whenever no task has
+ * crossed the reveal threshold, moves cleanly into fullscreen elements, and
+ * uses `pointer-events: none` so it never intercepts clicks or typing.
+ */
+export function mountActivityHud(tracker, {
+  getRoot = () => document.fullscreenElement ?? document.body,
+  className = 'os-progress-hud',
+} = {}) {
+  const hud = document.createElement('div');
+  hud.className = className;
+  hud.setAttribute('role', 'status');
+  hud.setAttribute('aria-live', 'polite');
+  hud.setAttribute('aria-atomic', 'false');
+  hud.hidden = true;
+
+  const row = document.createElement('div');
+  row.className = 'os-progress-row';
+
+  const spinner = document.createElement('span');
+  spinner.className = 'os-progress-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+
+  const copy = document.createElement('div');
+  copy.className = 'os-progress-copy';
+
+  const titleEl = document.createElement('strong');
+  titleEl.className = 'os-progress-title';
+
+  const detailEl = document.createElement('span');
+  detailEl.className = 'os-progress-detail';
+
+  copy.append(titleEl, detailEl);
+
+  const meta = document.createElement('div');
+  meta.className = 'os-progress-meta';
+
+  const moreEl = document.createElement('span');
+  moreEl.className = 'os-progress-more';
+  moreEl.hidden = true;
+
+  const statsEl = document.createElement('span');
+  statsEl.className = 'os-progress-stats';
+
+  meta.append(moreEl, statsEl);
+  row.append(spinner, copy, meta);
+
+  const track = document.createElement('div');
+  track.className = 'os-progress-track';
+  track.setAttribute('role', 'progressbar');
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', '100');
+
+  const fill = document.createElement('div');
+  fill.className = 'os-progress-fill';
+  track.append(fill);
+
+  hud.append(row, track);
+
+  function ensureMounted() {
+    const root = getRoot?.();
+    if (!root) return;
+    if (hud.parentNode !== root) root.append(hud);
+  }
+
+  function render(snap) {
+    const primary = snap?.primary ?? null;
+    if (!primary) {
+      hud.hidden = true;
+      hud.dataset.active = 'false';
+      return;
+    }
+    ensureMounted();
+    hud.hidden = false;
+    hud.dataset.active = 'true';
+    titleEl.textContent = primary.title;
+    detailEl.textContent = primary.detail || '';
+    detailEl.hidden = !primary.detail;
+    if (snap.extraCount > 0) {
+      moreEl.hidden = false;
+      moreEl.textContent = `+${snap.extraCount} more`;
+    } else {
+      moreEl.hidden = true;
+      moreEl.textContent = '';
+    }
+    const detailMentionsBytes = Boolean(primary.detail && /\b(?:KB|MB|GB|%)\b/u.test(primary.detail));
+    const parts = [];
+    if (primary.transferText && !detailMentionsBytes) parts.push(primary.transferText);
+    if (primary.elapsedSec >= 1) parts.push(`${primary.elapsedSec}s`);
+    statsEl.textContent = parts.join(' · ');
+
+    if (primary.fraction !== null) {
+      const pct = Math.max(0, Math.min(100, Math.round(primary.fraction * 100)));
+      track.dataset.indeterminate = 'false';
+      track.setAttribute('aria-valuenow', String(pct));
+      fill.style.width = `${pct}%`;
+    } else {
+      track.dataset.indeterminate = 'true';
+      track.removeAttribute('aria-valuenow');
+      fill.style.width = '';
+    }
+    track.setAttribute('aria-label', primary.detail ? `${primary.title}: ${primary.detail}` : primary.title);
+  }
+
+  const onFullscreenChange = () => {
+    if (!hud.hidden) ensureMounted();
+  };
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  const unsubscribe = tracker.subscribe(render);
+  render(tracker.snapshot());
+
+  return {
+    element: hud,
+    render,
+    destroy() {
+      unsubscribe();
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      hud.remove();
+    },
+  };
+}

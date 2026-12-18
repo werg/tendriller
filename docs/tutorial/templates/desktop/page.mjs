@@ -56,7 +56,8 @@ import { buildEnv, compileNote, desktopBuildClaims, pipNote, readBranchBytes } f
 import { desktopEgress } from './egress-approval.mjs';
 import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar, registerTerminal } from './key-bar.mjs';
-import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, jobFailure, procFailureReason, receivedSince, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, jobFailure, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { createActivityTracker, mountActivityHud } from '@tendriller/kit/helpers/activity-progress';
 import { clearSavedPrivateWindows, loadSavedPrivateWindows, savePrivateWindows } from './private-windows.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
@@ -73,7 +74,7 @@ const loadInlineCopy = () => (_inlineCopyPromise ??= import('@tendriller/kit/hel
 let _forksViewPromise = null;
 const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
 
-function mountLazyController(body, loader, label = 'Loading…') {
+function mountLazyController(body, loader, label = 'Loading…', activity = null) {
   let destroyed = false;
   let inner = null;
   let pendingTab = null;
@@ -83,7 +84,9 @@ function mountLazyController(body, loader, label = 'Loading…') {
   placeholder.className = 'pane-pad';
   placeholder.textContent = label;
   body.replaceChildren(placeholder);
+  const loadHandle = activity?.start(label.replace(/^Loading\s+/u, '').replace(/…$/u, '') || 'Loading', { detail: label }) ?? null;
   void loader().then(ctrl => {
+    loadHandle?.done();
     if (destroyed) {
       ctrl?.destroy?.();
       return;
@@ -93,6 +96,7 @@ function mountLazyController(body, loader, label = 'Loading…') {
     if (pendingPath !== null) void inner?.openPath?.(pendingPath);
     if (pendingUpdateArgs !== null) inner?.update?.(...pendingUpdateArgs);
   }).catch(err => {
+    loadHandle?.done();
     if (!destroyed) placeholder.textContent = `Load error: ${err?.message ?? err}`;
   });
   return {
@@ -112,6 +116,7 @@ function mountLazyController(body, loader, label = 'Loading…') {
     flush(options) { return inner?.flush?.(options) ?? Promise.resolve(); },
     destroy() {
       destroyed = true;
+      loadHandle?.done();
       inner?.destroy?.();
     },
   };
@@ -138,6 +143,9 @@ const boot = async () => {
   if (!engineSupport.ok) return; // engine-support.mjs shows what this browser lacks
   await untilLocalOpen();
   const status = $('status');
+  const activity = createActivityTracker({ delayMs: 1000 });
+  mountActivityHud(activity);
+  const bootActivity = activity.start('Chronolog OS', { detail: 'Connecting to workspace…' });
   let session, os, configuration, signInUrl, processStorage;
   let terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand, mountTuiBody, mountCanvasBody, mountViewBody;
   let gui, live, roomAgent, launchRoomPackage, syncRoomChat = () => {};
@@ -166,6 +174,7 @@ const boot = async () => {
     const queued = startup.size ? ` · ${startup.size} queued` : '';
     status.textContent = 'Private desktop · ' + opening + queued;
     $('room-pill').textContent = (failed ? 'Workspace unavailable' : 'Connecting…') + queued;
+    if (!workspaceReady && !failed) bootActivity.update(opening + queued);
   }
   function queueLaunch(event) {
     const button = event.target.closest?.('button');
@@ -378,10 +387,12 @@ const boot = async () => {
   const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
   async function submitShared(updates) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
-    const op = await session.submit({ domain: 'os', attest: true, updates });
-    const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Shared update refused.');
-    await live.refresh();
+    return activity.track('Workspace', async () => {
+      const op = await session.submit({ domain: 'os', attest: true, updates });
+      const done = await op.materialized();
+      if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Shared update refused.');
+      await live.refresh();
+    }, { detail: 'Syncing change…' });
   }
 
   async function submitProcAndWindow(procCmd, windowArgs) {
@@ -392,32 +403,36 @@ const boot = async () => {
 
   async function wmCommand(name, args) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
-    const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
-    const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'wm_refused');
-    await live.refresh();
+    return activity.track('Workspace', async () => {
+      const op = await session.command(name, args, { operationId: `wm.${name}.${crypto.randomUUID()}` });
+      const done = await op.materialized();
+      if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'wm_refused');
+      await live.refresh();
+    }, { detail: 'Updating desktop…' });
   }
 
   async function forkProcWindow(win, step = null) {
     if (!win.pid || (!win.isLocal && !canWrite())) return;
-    await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
-    const childPid = `${win.pid.slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
-    const args = { pid: win.pid, childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
-    const window = {
-      id: `${win.isLocal ? 'local' : 'win'}-${childPid}`,
-      title: `${win.appName || win.kind} · fork${step ? ` at step ${step.step}` : ''}`,
-      kind: win.kind, appName: win.appName, pid: childPid,
-    };
-    const forkedInfo = { fromStep: step?.step ?? null, fromTitle: win.title };
-    forkedWindows.set(window.id, forkedInfo);
-    if (win.isLocal) {
-      await submitLocalProc('fork', args, win.procTopic);
-      openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
-    } else {
-      localFocusedId = window.id;
-      await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(win.pid), 'fork', args), window);
-    }
-    toast(step ? `Forked from step ${step.step} — both copies run independently!` : 'Forked live process — try two different answers side-by-side!', { tone: 'ok' });
+    return activity.track(win.title || win.appName || 'Process', async () => {
+      await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
+      const childPid = `${win.pid.slice(0, 40)}-f${crypto.randomUUID().slice(0, 5)}`;
+      const args = { pid: win.pid, childPid, ...(step ? { fromStep: step.step, fromCheckpointRoot: step.checkpointRoot } : {}) };
+      const window = {
+        id: `${win.isLocal ? 'local' : 'win'}-${childPid}`,
+        title: `${win.appName || win.kind} · fork${step ? ` at step ${step.step}` : ''}`,
+        kind: win.kind, appName: win.appName, pid: childPid,
+      };
+      const forkedInfo = { fromStep: step?.step ?? null, fromTitle: win.title };
+      forkedWindows.set(window.id, forkedInfo);
+      if (win.isLocal) {
+        await submitLocalProc('fork', args, win.procTopic);
+        openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
+      } else {
+        localFocusedId = window.id;
+        await submitProcAndWindow(command(win.procTopic ?? processTreeTopic(win.pid), 'fork', args), window);
+      }
+      toast(step ? `Forked from step ${step.step} — both copies run independently!` : 'Forked live process — try two different answers side-by-side!', { tone: 'ok' });
+    }, { detail: 'Forking live process…' });
   }
 
   // Check the current record again after saves. A terminal may have started a
@@ -881,10 +896,12 @@ const boot = async () => {
       placeholder: win.isLocal ? 'Type a command (private to this browser)…' : 'Type a command (everyone here sees it)…',
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onOpenPath: path => void openFileInWorkspace(path),
-      onDropFiles: async files => {
-        for (const f of files) {
+      onDropFiles: files => activity.track('Upload', async report => {
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
           const safe = f.name.replace(/[^A-Za-z0-9._-]/gu, '_');
           const dest = `/shared/assets/${safe}`;
+          report(`Uploading ${safe}…`, files.length > 1 ? { fraction: i / files.length } : undefined);
           if (branch) {
             const base64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
             const result = await branch.submit({ updates: [command('vfs', 'writeFile', { path: dest, base64, mediaType: f.type })] });
@@ -893,7 +910,7 @@ const boot = async () => {
           term.appendBlock({ text: `\x1b[32m✓ Uploaded ${f.name} -> /mnt${dest} (${f.size} B)\x1b[0m` });
         }
         await live.refresh();
-      },
+      }, { detail: `Uploading ${files.length} file${files.length === 1 ? '' : 's'}…` }),
       onComplete: async prefix => {
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
@@ -1833,7 +1850,7 @@ const boot = async () => {
           pad.append(guide.element);
           body.replaceChildren(pad);
           return { update: () => guide.update(), destroy: () => guide.destroy() };
-        }, 'Loading…');
+        }, 'Loading…', activity);
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
           const onPreview = () => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview');
@@ -1844,11 +1861,11 @@ const boot = async () => {
               applicationId: configuration?.applicationId ?? 'private-os',
               query: (topic, input) => branch.query(topic, input),
             };
-            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true, onPreview });
+            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true, onPreview, activity });
           }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
-            copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview });
-        }, 'Loading File Explorer…');
+            copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview, activity });
+        }, 'Loading File Explorer…', activity);
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
           const { createLivePreview } = await loadLivePreview();
           if (isPrivateMode()) {
@@ -1856,7 +1873,7 @@ const boot = async () => {
             return createLivePreview(body, { os: localOs, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
           }
           return createLivePreview(body, { os, canWrite, onOpenFile: path => openFileInWorkspace(path) });
-        }, 'Loading Live Preview…');
+        }, 'Loading Live Preview…', activity);
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
 
@@ -2115,37 +2132,8 @@ const boot = async () => {
     renderScenes();
   }
 
-  async function progress(title, task) {
-    const note = document.createElement('div');
-    note.setAttribute('role','status');
-    note.style.cssText = 'position:fixed;bottom:1.6rem;left:50%;transform:translateX(-50%);z-index:9999;background:var(--deck-surface);color:var(--deck-text,inherit);padding:.8rem 1rem;border:1px solid var(--deck-line);border-radius:10px;box-shadow:0 6px 24px #0003;max-width:85vw;font:13px var(--mono)';
-    const bar = document.createElement('progress'), label = document.createElement('span');
-    bar.style.cssText='max-width:80px;margin-right:10px;accent-color:var(--accent)';
-    note.append(bar,label);
-    (document.fullscreenElement ?? document.body).append(note);
-    let status = 'Opening…';
-    const start = Date.now();
-    // Cold content shows what has arrived so far (friendly-failures.mjs: receivedSince).
-    let loaded = '';
-    const received = receivedSince(() => session?.extensions?.call?.('lazy.counters', []));
-    void received();
-    const update = () => { label.textContent = title + ' · ' + status + loaded + ' · ' + Math.floor((Date.now()-start)/1000) + 's'; };
-    update();
-    const timer = setInterval(() => {
-      update();
-      void received().then(bytes => { loaded = bytes ? ` (${formatBytes(bytes)} loaded)` : ''; });
-    },1000);
-    try {
-      const result = await task(text=>{ status=text; update(); });
-      note.remove();
-      return result;
-    } catch (e) {
-      bar.remove();
-      const plain = friendlyError(e);
-      label.textContent = title + ' · ' + (plain ? `${plain.title} ${plain.next}` : e.message);
-      setTimeout(()=>note.remove(),12000);
-      throw e;
-    } finally { clearInterval(timer); }
+  function progress(title, task) {
+    return activity.track(title, task, { detail: 'Opening…' });
   }
   function launchProcApp(name,options) {
     return progress(name, report=>startProcApp(name,options,report)).catch(error=>{ reportError(error); return null; });
@@ -2700,6 +2688,7 @@ const boot = async () => {
     await untilLocalOpen();
     // A write the log refuses, at once or after this device showed it, is told and kept in the tray
     session = followRefusals(timeTravel.guard(attachment.session), { explain: friendlyError, onRefused: refusals.add });
+    activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, createTerminalWidget, createChronologView, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
@@ -2772,7 +2761,7 @@ const boot = async () => {
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
       allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads,
       session, pageId: configuration.pageId, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
-      procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage,
+      procOf, jobFor, refreshFor, scrubberFor, previewProvisional, resolveConflict, simulateSubmission, processStorage, activity,
     }));
     const kernelTopics = new Map();
     const kernelTopic = (mode, pid) => mode === 'private' ? localTopicFor(pid) :
@@ -2784,8 +2773,8 @@ const boot = async () => {
       rootPidFor: pid => processGroupRoot(pid, snapshot.trees?.[kernelTopic('shared', pid)], kernelTopic('shared', pid)),
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
-      simulate: simulateSubmission,
-      submit: (mode, updates, options) => mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options),
+      simulate: (mode, submission) => activity.track('Notebook', () => simulateSubmission(mode, submission), { detail: 'Running cell…' }),
+      submit: (mode, updates, options) => activity.track('Notebook', () => (mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }),
       permissions: async () => roomProcessPermissions(await admissionCache.guests()),
       // Plots: files on the shared or private persisted drive, read when a cell shows them.
       writeFiles: (mode, files) => mode === 'private'
@@ -2841,7 +2830,7 @@ const boot = async () => {
       onError: error => console.warn('Network access:', error) });
     window.addEventListener('pagehide', () => egress.stop());
     egressList.hidden = false;
-    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       contentVisibility: configuration.privateLog === true ? 'private' : 'public',
@@ -3075,7 +3064,7 @@ const boot = async () => {
         if (!confirm('Reset your Private OS? This clears your local persisted files, terminal state, and customizations in this browser.')) return;
         resetPrivateBtn.disabled = true;
         try {
-          await ensureLocalSandboxBranch().reset();
+          await activity.track('Private OS', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting local workspace…' });
           saveCachedPrivateMeta(null);
           clearSavedPrivateWindows();
           metaFormDirty = false;
@@ -3097,10 +3086,10 @@ const boot = async () => {
     const openSharedRoomsHub = async () => {
       closeDesktopDock();
       if (!sharedRoomsHub) {
-        const [{ mountSharedRooms }, { createBrowserPageForkProvider }] = await Promise.all([
+        const [{ mountSharedRooms }, { createBrowserPageForkProvider }] = await activity.track('Shared Rooms', () => Promise.all([
           loadSharedRooms(),
           import('@tendriller/core/browser-forks'),
-        ]);
+        ]), { detail: 'Opening rooms hub…' });
         const forkProvider = createBrowserPageForkProvider({ session, configuration });
         sharedRoomsHub = mountSharedRooms({
           getDirectoryUrl: () => {
@@ -3113,6 +3102,7 @@ const boot = async () => {
           currentName: () => $('title')?.textContent ?? configuration?.params?.title ?? 'Chronolog OS',
           isInSharedRoom: () => isTransitoryRoom(),
           getRoomMeta: () => roomMeta,
+          activity,
         });
       }
       sharedRoomsHub.open();
@@ -3187,6 +3177,7 @@ const boot = async () => {
         }
         if (!workspaceReady) {
           workspaceReady = true;
+          bootActivity.done();
           // Warm the OS shell reducer, WASI shell descriptor, VFS /shared dentries & run-lane Worker
           // during browser idle time so the very first cold `ls` runs with 0 cold-download latency.
           if (!savesData()) {
@@ -3374,6 +3365,7 @@ const boot = async () => {
     await initialDesktopSnapshot(live, session);
     if (resolveInitialSnapshot) { resolveInitialSnapshot(); resolveInitialSnapshot = null; }
   } catch (error) {
+    bootActivity.done();
     if (workspaceReady) { reportError(error); return; }
     failed = true;
     const discarded = startup.size;

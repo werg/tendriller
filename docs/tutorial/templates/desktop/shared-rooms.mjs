@@ -25,6 +25,7 @@ export function mountSharedRooms({
   currentName,
   isInSharedRoom = () => false,
   getRoomMeta = () => null,
+  activity = null,
 }) {
   let dialog = null;
   let listEl = null;
@@ -206,13 +207,18 @@ export function mountSharedRooms({
     createStatusEl = document.createElement('span');
     createStatusEl.className = 'sr-create-status';
     createStatusEl.setAttribute('role', 'status');
+    const createProgressEl = document.createElement('div');
+    createProgressEl.className = 'sr-create-progress';
+    createProgressEl.setAttribute('role', 'progressbar');
+    createProgressEl.setAttribute('aria-label', 'Creating shared room');
+    createProgressEl.hidden = true;
     actions.append(createBtn, createStatusEl);
 
     inviteResultEl = document.createElement('div');
     inviteResultEl.className = 'sr-invite-result';
     inviteResultEl.hidden = true;
 
-    form.append(nameRow, descRow, visField, actions);
+    form.append(nameRow, descRow, visField, actions, createProgressEl);
     async function launchRoom({ name, description, visibility, triggerBtn }) {
       const style = currentStyle?.() ?? undefined;
       createBtn.disabled = true;
@@ -220,13 +226,17 @@ export function mountSharedRooms({
       const prevLabel = triggerBtn?.textContent;
       if (triggerBtn === instantBtn) instantBtn.textContent = 'Creating room…';
       createStatusEl.textContent = 'Allocating shared OS room…';
+      createProgressEl.hidden = false;
       inviteResultEl.hidden = true;
       const startedAt = Date.now();
+      const roomActivity = activity?.start(name || 'Shared Room', { detail: 'Allocating shared OS room…' }) ?? null;
       const progressTimer = setInterval(() => {
         const secs = Math.round((Date.now() - startedAt) / 1000);
-        createStatusEl.textContent = secs < 6
+        const stage = secs < 6
           ? `Allocating shared OS room (${secs}s)…`
           : `Initializing live shared OS room (${secs}s)…`;
+        createStatusEl.textContent = stage;
+        roomActivity?.update(secs < 6 ? 'Allocating shared OS room…' : 'Initializing live shared OS room…');
       }, 1000);
       try {
         const result = await createSharedFork({
@@ -288,6 +298,8 @@ export function mountSharedRooms({
         createStatusEl.textContent = err?.message ?? 'Could not create shared room.';
       } finally {
         clearInterval(progressTimer);
+        roomActivity?.done();
+        createProgressEl.hidden = true;
         createBtn.disabled = false;
         instantBtn.disabled = false;
         if (triggerBtn === instantBtn && prevLabel) instantBtn.textContent = prevLabel;
