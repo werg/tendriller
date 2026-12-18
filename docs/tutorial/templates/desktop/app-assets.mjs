@@ -122,8 +122,13 @@ export async function builtin(id = 'fifteen', report = () => {}) {
       .then(app => {
         job.done = true;
         performance.mark('desktop.app-cached', {detail: {id}});
-        const ready = [...loading].filter(([,v])=>v.done);
-        if (ready.length > 3) loading.delete(ready[0][0]);
+        // Bound unpacked document strings in JS RAM (the compressed bundles remain immutable-cached
+        // in the browser HTTP cache). Evict heavy-external bundles first once more than 2 are cached.
+        const ready = [...loading].filter(([, v]) => v.done);
+        if (ready.length > 2) {
+          const victim = ready.find(([k]) => k !== id && catalog.find(c => c.id === k)?.bundleCost === 'heavy-external') ?? ready[0];
+          if (victim) loading.delete(victim[0]);
+        }
         return app;
       }, error => { loading.delete(id); throw error; });
   }

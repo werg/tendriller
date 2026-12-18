@@ -219,8 +219,15 @@ export function mountSharedRooms({
       instantBtn.disabled = true;
       const prevLabel = triggerBtn?.textContent;
       if (triggerBtn === instantBtn) instantBtn.textContent = 'Creating room…';
-      createStatusEl.textContent = 'Creating shared OS room…';
+      createStatusEl.textContent = 'Allocating shared OS room…';
       inviteResultEl.hidden = true;
+      const startedAt = Date.now();
+      const progressTimer = setInterval(() => {
+        const secs = Math.round((Date.now() - startedAt) / 1000);
+        createStatusEl.textContent = secs < 6
+          ? `Allocating shared OS room (${secs}s)…`
+          : `Initializing live shared OS room (${secs}s)…`;
+      }, 1000);
       try {
         const result = await createSharedFork({
           requestId: `room-${crypto.randomUUID()}`,
@@ -238,6 +245,7 @@ export function mountSharedRooms({
           participantCap: DEFAULT_CAP,
           ...(style ? { style } : {}),
         });
+        clearInterval(progressTimer);
         const shareUrl = visibility === 'closed'
           ? (result.invite_url ?? result.page_url)
           : (result.bare_url ?? result.page_url);
@@ -279,6 +287,7 @@ export function mountSharedRooms({
       } catch (err) {
         createStatusEl.textContent = err?.message ?? 'Could not create shared room.';
       } finally {
+        clearInterval(progressTimer);
         createBtn.disabled = false;
         instantBtn.disabled = false;
         if (triggerBtn === instantBtn && prevLabel) instantBtn.textContent = prevLabel;

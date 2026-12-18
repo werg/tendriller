@@ -328,6 +328,9 @@ test('in-place project restore avoids iframe remounts and New Terminal opens a f
   const sharedPointsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-points.mjs', import.meta.url), 'utf8');
   assert.match(sharedPointsSrc, /onSubmitted\?\.\(op, point\);/u, 'shared-points hands submitted op to shared-gui for supersession tracking');
   assert.match(timelineSrc, /applySave,\s*render\(\)/u, 'app-timeline exposes applySave and render for live in-place supersession merge');
+  assert.match(sharedGuiSrc, /pendingSaves\.clear\(\);/u, 'shared-gui releases retained checkpoint buffers on window destroy');
+  assert.match(pageSrc, /worker\.trimIdle/u, 'desktop trims idle worker Wasm memory when tab stays hidden');
+  assert.match(pageSrc, /resolvedAppName\s*=\s*extra\.appName\s*\?\?\s*extra\.app\?\.id/u, 'private GUI windows set consistent data-app-name');
 });
 
 test('provisional-proc cooked line-mode REPL rebases mid-typing echoOnly draft when a peer commits', async () => {

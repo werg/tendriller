@@ -10,6 +10,7 @@
 //     [--room-url URL] [--rtt 0] [--target-ms 2000] [--only room,cli,python,nano,sqlite,bc,files,notebook,excalidraw,life,chess,freedoom,puzzles,nethack,chat]
 //     [--out /tmp/deep-report.json]
 import { chromium } from '@playwright/test';
+import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
@@ -21,6 +22,7 @@ const { values } = parseArgs({
     'room-url': { type: 'string' },
     rtt: { type: 'string', default: '0' },
     'target-ms': { type: 'string', default: '2000' },
+    'max-rss-mib': { type: 'string', default: '4096' },
     seed: { type: 'string' },
     only: { type: 'string' },
     out: { type: 'string' },
@@ -36,6 +38,7 @@ if (values.help) {
 const baseUrl = new URL(values.url);
 const rttMs = Math.max(0, Number(values.rtt) || 0);
 const targetMs = Math.max(250, Number(values['target-ms']) || 2000);
+const maxRssMiB = Math.max(0, Number(values['max-rss-mib']) || 4096);
 const seed = values.seed !== undefined ? (Number(values.seed) >>> 0) : (Date.now() >>> 0);
 let rngState = seed || 0x9e3779b9;
 const nextRand = () => {
@@ -418,6 +421,46 @@ const [browserA, browserB] = await Promise.all([
 const peerA = await openPeer(browserA, 'peerA');
 const peerB = await openPeer(browserB, 'peerB');
 const tag = randomUUID().slice(0, 8);
+
+// Monitor total Chromium child-tree RSS so heavy runs report peak memory and abort cleanly
+// before risking host OOM.
+let peakRssMiB = 0;
+function sampleChildRssMiB() {
+  try {
+    const out = execSync('ps -eo pid,ppid,rss --no-headers', { encoding: 'utf8' });
+    const byParent = new Map();
+    const rssByPid = new Map();
+    for (const line of out.trim().split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)$/.exec(line);
+      if (!m) continue;
+      const pid = +m[1], ppid = +m[2], rss = +m[3];
+      rssByPid.set(pid, rss);
+      if (!byParent.has(ppid)) byParent.set(ppid, []);
+      byParent.get(ppid).push(pid);
+    }
+    let totalKiB = 0;
+    const stack = [process.pid];
+    const seen = new Set();
+    while (stack.length) {
+      const p = stack.pop();
+      if (seen.has(p)) continue;
+      seen.add(p);
+      if (p !== process.pid) totalKiB += rssByPid.get(p) ?? 0;
+      for (const c of byParent.get(p) ?? []) stack.push(c);
+    }
+    return Math.round(totalKiB / 1024);
+  } catch { return 0; }
+}
+const rssTimer = maxRssMiB > 0 ? setInterval(() => {
+  const cur = sampleChildRssMiB();
+  if (cur > peakRssMiB) peakRssMiB = cur;
+  if (cur > maxRssMiB) {
+    console.error(`[RSS GUARD] Child Chromium tree reached ${cur} MiB (> ${maxRssMiB} MiB limit); aborting safely.`);
+    clearInterval(rssTimer);
+    void Promise.all([browserA.close().catch(() => {}), browserB.close().catch(() => {})]).finally(() => process.exit(2));
+  }
+}, 1000) : null;
+rssTimer?.unref?.();
 
 try {
   let sharedRoomUrl = values['room-url'] ?? null;
@@ -1492,7 +1535,8 @@ try {
   const passed = report.results.filter(r => r.pass).length;
   const over = report.results.filter(r => !r.pass && !r.failed);
   const failed = report.results.filter(r => r.failed);
-  console.log(`\n=== DEEP 2-PEER SCORECARD: ${passed}/${total} PASS | ${over.length} OVER budget | ${failed.length} FAILED | ${report.errors.length} runtime errors ===`);
+  report.peakRssMiB = Math.max(peakRssMiB, sampleChildRssMiB());
+  console.log(`\n=== DEEP 2-PEER SCORECARD: ${passed}/${total} PASS | ${over.length} OVER budget | ${failed.length} FAILED | ${report.errors.length} runtime errors | peakRSS=${report.peakRssMiB}MiB ===`);
   if (failed.length) {
     console.log('FAILED:');
     for (const f of failed) console.log(`  - ${f.name}: ${f.error}`);
@@ -1513,6 +1557,7 @@ try {
   }
   if (failed.length > 0) process.exitCode = 1;
 } finally {
+  if (rssTimer) clearInterval(rssTimer);
   await Promise.all([peerA.context.close().catch(() => {}), peerB.context.close().catch(() => {})]);
   await Promise.all([browserA.close().catch(() => {}), browserB.close().catch(() => {})]);
 }
