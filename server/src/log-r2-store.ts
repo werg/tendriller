@@ -500,6 +500,7 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
 
   let packedPromise: Promise<Awaited<ReturnType<typeof openBtree>> | null> | null = null;
   const loadPacked = () => {
+    if (packedCasHint.peek(tid, files) === false) return Promise.resolve(null);
     packedPromise ??= openBtree(files, {
       base: casPackBase,
       bodyBase: `t/${tid}/log-cas/`,
@@ -509,11 +510,8 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       stats,
       isCas: true,
     }).then((b) => {
-      if (b.exists) {
-        packedCasHint.set(tid, true, files);
-        return b;
-      }
-      return null;
+      packedCasHint.set(tid, b.exists, files);
+      return b.exists ? b : null;
     });
     return packedPromise;
   };
@@ -522,16 +520,14 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
     if (casDirty.has(k)) return casDirty.get(k)?.slice() ?? null;
     const hit = casValues.peek(casBase + k, files);
     if (hit !== undefined) return hit.slice();
-    // If bulk-packed CAS is known to exist on this page, check its cached B-tree first so cold
-    // template reads hit isolate index caches with zero 404 R2 probes on `log-cas-kv/`.
-    if (packedCasHint.peek(tid, files)) {
-      const packed = await loadPacked();
-      if (packed) {
-        const fromPack = await packed.view('c:').get(k);
-        if (fromPack !== null) {
-          if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
-          return fromPack;
-        }
+    // Check bulk-packed CAS manifest first (memoized once per snapshot; skipped in O(1) when
+    // `packedCasHint === false`) so cold reads of packed checkpoints never issue 100+ 404 R2 GETs.
+    const packed = await loadPacked();
+    if (packed) {
+      const fromPack = await packed.view('c:').get(k);
+      if (fromPack !== null) {
+        if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
+        return fromPack;
       }
     }
     const t0 = performance.now();
@@ -542,10 +538,11 @@ async function snapshot(env: Env, tid: string, stats?: R2TransactStats, writtenC
       if (value.length <= MAX_CACHED_BODY) casValues.set(casBase + k, value, files);
       return value.slice();
     }
-    if (!packedCasHint.peek(tid, files)) {
-      const packed = await loadPacked();
-      if (packed) {
-        const fromPack = await packed.view('c:').get(k);
+    if (packed === null && packedCasHint.peek(tid, files) === false) {
+      packedCasHint.delete(tid);
+      const freshPacked = await loadPacked();
+      if (freshPacked) {
+        const fromPack = await freshPacked.view('c:').get(k);
         if (fromPack !== null) {
           if (fromPack.length <= MAX_CACHED_BODY) casValues.set(casBase + k, fromPack.slice(), files);
           return fromPack;
