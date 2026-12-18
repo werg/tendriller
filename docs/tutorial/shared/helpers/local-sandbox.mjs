@@ -8,6 +8,7 @@ export function guestsOf(app) {
   return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
 }
 import { isProcessTreeTopic, processTreeTopic } from '@chronolog/wasm-os/jobs';
+import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { roomProcessPermissions, submitProcessWindow } from './proc-operation.mjs';
 
 const command = (topic, name, args) => ({ topic, command: name, input: { command: name, arguments: args } });
@@ -73,16 +74,15 @@ function processRows(procs, previous) {
  * Each concurrent preview decodes against the baseline its own request named. */
 export function localProcessBranch(session, domain = 'os') {
   let baseline = null;
-  let nextAbort = 1;
   const call = (name, args) => session.extensions.call(name, [{ domain, ...args }]);
   async function request(name, submission) {
     const { signal, ...wireSubmission } = submission ?? {};
     if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
     const topic = processTopicOf(wireSubmission);
     const prior = baseline?.topic === topic ? baseline : null;
-    const abortToken = signal ? nextAbort++ : undefined;
+    const abortToken = signal ? crypto.randomUUID() : undefined;
     const onAbort = abortToken !== undefined
-      ? () => { void Promise.resolve().then(() => session.extensions.call('sandbox.abort', [{ abortToken }])).catch(() => {}); }
+      ? () => { void Promise.resolve().then(() => session.extensions.call('sandbox.abort', [{ abortToken }])).catch(error => console.warn('Cancelling sandbox request failed', error)); }
       : null;
     if (onAbort) signal.addEventListener('abort', onAbort, { once: true });
     let result;
@@ -110,9 +110,7 @@ export function localProcessBranch(session, domain = 'os') {
     if (processToken) baseline = { topic, token: processToken, procs };
     return { ...reply, states: { [topic]: { ...reply.states?.[topic], procs } } };
   }
-  // Branch.apply clones before awaiting the fold. Two overlapping writes
-  // would both start from the same head and the last one would erase its
-  // sibling. Order writes per scratchpad. A failed reply never stalls it.
+  // Keep the tab’s delta baseline in reply order across writes and resets.
   let writes = Promise.resolve();
   return {
     submit(submission) {
@@ -123,10 +121,12 @@ export function localProcessBranch(session, domain = 'os') {
     simulate: submission => writes.then(() => request('sandbox.simulate', submission)),
     query: (topic, input) => writes.then(() => call('sandbox.query', { topic, input })),
     topicState: topic => writes.then(() => call('sandbox.topicState', { topic })),
-    info: () => call('sandbox.info', {}),
+    info: () => writes.then(() => call('sandbox.info', {})),
     reset: () => {
-      baseline = null;
-      const result = writes.then(() => call('sandbox.reset', {}));
+      const result = writes.then(() => {
+        baseline = null;
+        return call('sandbox.reset', {});
+      });
       writes = result.then(() => {}, () => {});
       return result;
     },
@@ -282,7 +282,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     const prior = processBases.get(branch);
     return prior && prior.token === token ? prior.procs : null;
   };
+  const resets = new Map();
   const get = domain => {
+    const reset = resets.get(domain);
+    if (reset) return reset.then(() => get(domain));
     let pending = sandboxes.get(domain);
     if (!pending) {
       const branchId = domain === 'os' ? persistId : `${persistId}-${domain}`;
@@ -297,23 +300,8 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
   const closeDomain = async domain => {
     const pending = sandboxes.get(domain);
     sandboxes.delete(domain);
-    const branch = await pending?.catch(() => null);
+    const branch = await pending;
     await branch?.close();
-  };
-  const slimSharedProc = proc => {
-    if (!proc || typeof proc !== 'object' || !Array.isArray(proc.stepHistory) || proc.stepHistory.length === 0) return proc;
-    return {
-      ...proc,
-      stepHistory: proc.stepHistory.map(item => (item && typeof item === 'object'
-        ? {
-          step: item.step,
-          ...(item.stepId !== undefined ? { stepId: item.stepId } : {}),
-          ...(item.checkpointRoot !== undefined ? { checkpointRoot: item.checkpointRoot } : {}),
-          ...(item.ramRoot !== undefined ? { ramRoot: item.ramRoot } : {}),
-          ...(item.timeMs !== undefined ? { timeMs: item.timeMs } : {}),
-        }
-        : item)),
-    };
   };
   const canAuthorShared = async (targetTopics = ['procs']) => {
     if (app.can('write')) return true;
@@ -335,11 +323,12 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     'sandbox.warm': async ({ domain = 'os', casRefs = [] } = {}) => {
       await get(domain);
       if (Array.isArray(casRefs) && casRefs.length && typeof app.cas?.get === 'function') {
-        const hashes = casRefs
-          .filter(ref => typeof ref === 'string' && ref.startsWith('cas:sha256-'))
-          .map(ref => ref.slice('cas:sha256-'.length))
-          .slice(0, 8);
-        await Promise.all(hashes.map(hash => app.cas.get(hash).catch(() => null)));
+        const hashes = new Set();
+        for (const ref of casRefs) {
+          if (typeof ref === 'string' && /^cas:sha256-[a-f0-9]{64}$/u.test(ref)) hashes.add(ref.slice(11));
+          if (hashes.size === 8) break;
+        }
+        await Promise.all([...hashes].map(hash => app.cas.get(hash)));
       }
       return { ok: true };
     },
@@ -382,7 +371,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
           const { topic, pid } = selectProcess;
           const state = result.states?.[topic];
           const rawProc = state?.procs?.[pid];
-          const proc = slimHistory ? slimSharedProc(rawProc) : rawProc;
+          const proc = slimHistory ? slimProcessRecord(rawProc) : rawProc;
           return { outcomes: result.outcomes, states: { [topic]: {
             procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
           } } };
@@ -407,7 +396,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         try {
           return reply(await probe.simulate({ updates, authorTimeMs, assumes, ...(signal ? { signal } : {}) }), { slimHistory: true });
         } finally {
-          await probe.close().catch(() => {});
+          await probe.close();
         }
       });
     },
@@ -418,71 +407,51 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
      * Chronolog caches the exact Wasm derivation answer for the upcoming debounced commit.
      */
     'sandbox.previewProvisional': async ({ domain = 'os', mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
-      if (!Array.isArray(batches) || batches.length === 0) {
-        const proc = mode === 'private'
-          ? await (await get(domain)).query(topic, { query: 'get', arguments: { pid } }).catch(() => null)
-          : await app.query(topic, { query: 'get', arguments: { pid } }).catch(() => null);
-        return { proc, batchResults: [] };
+      const local = mode === 'private' ? await get(domain) : null;
+      const source = local ?? app;
+      const readProc = target => target.query(topic, { query: 'get', arguments: { pid } });
+      if (!Array.isArray(batches) || !batches.length) return { proc: await readProc(source), batchResults: [] };
+
+      // One intent can reuse the exact simulation at commit. A sequence needs
+      // an isolated head so later intents see the preceding accepted state.
+      const canWrite = Boolean(local) || await canAuthorShared([topic]);
+      const single = batches.length === 1 && canWrite;
+      if (!single && local && !local.openPreview) {
+        throw Object.assign(new Error('Private multi-batch previews require a newer Chronolog runtime.'), {
+          code: 'BRANCH_PREVIEW_UNSUPPORTED',
+        });
       }
-      if (mode === 'private') {
-        const branch = await get(domain);
-        const b = batches[0];
-        const res = await branch.simulate({ updates: b.updates, authorTimeMs: b.authorTimeMs });
-        const reason = firstRejection(res.outcomes);
-        return {
-          proc: reason ? null : (res.states?.[topic]?.procs?.[pid] ?? null),
-          batchResults: [{ batchId: b.batchId, accepted: !reason, conflict: Boolean(reason), reason, outcomes: res.outcomes }],
-        };
-      }
-      const canWriteShared = await canAuthorShared([topic]);
-      if (batches.length === 1 && canWriteShared) {
-        const b = batches[0];
-        try {
-          const res = await app.simulate({
-            updates: b.updates,
-            ...(b.operationId !== undefined ? { operationId: b.operationId } : {}),
-            ...(b.authorTimeMs !== undefined ? { authorTimeMs: b.authorTimeMs } : {}),
-          });
-          const reason = firstRejection(res.outcomes);
-          return {
-            proc: reason ? null : slimSharedProc(res.states?.[topic]?.procs?.[pid] ?? null),
-            batchResults: [{ batchId: b.batchId, accepted: !reason, conflict: Boolean(reason), reason, outcomes: res.outcomes }],
-          };
-        } catch (err) {
-          return {
-            proc: null,
-            batchResults: [{ batchId: b.batchId, accepted: false, conflict: true, reason: String(err?.message ?? err), outcomes: [] }],
-          };
-        }
-      }
-      const probe = await app.branch({ domain, follow: false, scratchpad: !canWriteShared });
+      const probe = single ? null : local
+        ? await local.openPreview()
+        : await app.branch({ domain, follow: false, scratchpad: !canWrite });
       try {
         const batchResults = [];
         const accepted = new Set();
-        let lastProc = null;
-        for (const b of batches) {
-          if (b.dependsOn?.some(id => !accepted.has(id))) {
-            batchResults.push({ batchId: b.batchId, accepted: false, conflict: true, reason: 'proc:predecessor_refused', outcomes: [] });
+        let proc = null;
+        for (const batch of batches) {
+          const { batchId, authorTimeMs, operationId } = batch;
+          if (batch.dependsOn?.some(id => !accepted.has(id))) {
+            batchResults.push({ batchId, accepted: false, conflict: true, reason: 'proc:predecessor_refused', outcomes: [] });
             continue;
           }
-          try {
-            const res = await probe.submit({ updates: b.updates, ...(b.authorTimeMs !== undefined ? { authorTimeMs: b.authorTimeMs } : {}) });
-            const reason = res.accepted ? null : (firstRejection(res.outcomes) ?? 'rejected');
-            if (res.accepted) {
-              accepted.add(b.batchId);
-              lastProc = res.states?.[topic]?.procs?.[pid] ?? lastProc;
-            }
-            batchResults.push({ batchId: b.batchId, accepted: res.accepted, conflict: !res.accepted, reason, outcomes: res.outcomes });
-          } catch (err) {
-            batchResults.push({ batchId: b.batchId, accepted: false, conflict: true, reason: String(err?.message ?? err), outcomes: [] });
+          const submission = {
+            updates: local ? scratchpadUpdates(batch.updates) : batch.updates,
+            ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
+            ...(single && !local && operationId !== undefined ? { operationId } : {}),
+          };
+          const result = probe ? await probe.submit(submission) : await source.simulate(submission);
+          const reason = firstRejection(result.outcomes) ?? (result.accepted === false ? 'rejected' : null);
+          if (!reason) {
+            accepted.add(batchId);
+            const tree = result.states?.[topic]?.procs;
+            if (tree) proc = tree[pid] ?? null;
           }
+          batchResults.push({ batchId, accepted: !reason, conflict: Boolean(reason), reason, outcomes: result.outcomes });
         }
-        if (!lastProc) {
-          lastProc = await probe.query(topic, { query: 'get', arguments: { pid } }).catch(() => null);
-        }
-        return { proc: lastProc, batchResults };
+        if (!local && probe && !proc) proc = await readProc(probe);
+        return { proc: single && !local ? slimProcessRecord(proc) : proc, batchResults };
       } finally {
-        await probe.close().catch(() => {});
+        await probe?.close();
       }
     },
     /** Probe the exact cumulative batch with a single continuation quantum. */
@@ -500,29 +469,27 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
             rejected.push({ index, reason: 'proc:predecessor_refused' });
             continue;
           }
-          try {
-            const all = [...acceptedUpdates, ...single];
-            const updates = all.map((update, i) => {
-              const args = update.input.arguments;
-              if (!Object.hasOwn(args, 'step')) return update;
-              return { ...update, input: { ...update.input, arguments: { ...args, step: i === all.length - 1 } } };
-            });
-            const result = await probe.simulate({ updates, authorTimeMs });
-            const reason = firstRejection(result.outcomes);
-            if (reason) {
-              rejected.push({ index, reason });
-            } else {
-              acceptedIndices.push(index);
-              acceptedUpdates.push(...single);
-              proc = result.states?.[topic]?.procs?.[pid] ?? proc;
-            }
-          } catch (error) {
-            rejected.push({ index, reason: String(error?.message ?? error) });
+          const all = [...acceptedUpdates, ...single];
+          const updates = all.map((update, i) => {
+            const args = update.input.arguments;
+            if (!Object.hasOwn(args, 'step')) return update;
+            return { ...update, input: { ...update.input, arguments: { ...args, step: i === all.length - 1 } } };
+          });
+          const result = await probe.simulate({
+            updates: mode === 'private' ? scratchpadUpdates(updates) : updates, authorTimeMs,
+          });
+          const reason = firstRejection(result.outcomes);
+          if (reason) {
+            rejected.push({ index, reason });
+          } else {
+            acceptedIndices.push(index);
+            acceptedUpdates.push(...single);
+            proc = result.states?.[topic]?.procs?.[pid] ?? proc;
           }
         }
         return { acceptedIndices, rejected, proc };
       } finally {
-        if (mode !== 'private') await probe.close().catch(() => {});
+        if (mode !== 'private') await probe.close();
       }
     },
     'sandbox.query': async ({ domain = 'os', topic, input } = {}) => (await get(domain)).query(topic, input),
@@ -535,14 +502,21 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         pending: Array.isArray(branch.pending) ? branch.pending.length : 0,
       };
     },
-    'sandbox.reset': async ({ domain = 'os' } = {}) => {
-      const pending = sandboxes.get(domain);
-      sandboxes.delete(domain);
-      const branch = await pending?.catch(() => null);
-      if (branch) processBases.delete(branch);
-      if (branch?.destroy) await branch.destroy();
-      else await branch?.close?.();
-      return { ok: true };
+    'sandbox.reset': ({ domain = 'os' } = {}) => {
+      const current = resets.get(domain);
+      if (current) return current;
+      // A reopened worker can have a durable workspace before its first query.
+      const pending = get(domain);
+      const reset = pending.then(async branch => {
+        processBases.delete(branch);
+        await branch.destroy();
+        return { ok: true };
+      }).finally(() => {
+        if (sandboxes.get(domain) === pending) sandboxes.delete(domain);
+        resets.delete(domain);
+      });
+      resets.set(domain, reset);
+      return reset;
     },
     'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic, window, control = 'source' } = {}) => {
       const domain = 'os';
@@ -592,6 +566,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     methods,
     // Shared promotion additionally checks the signer and is committed through normal admission.
     access: Object.fromEntries(Object.keys(methods).map(name => [name, 'read'])),
-    async close() { await Promise.all([...sandboxes.keys()].map(closeDomain)); },
+    async close() {
+      for (const controller of aborts.values()) controller.abort();
+      await Promise.all(resets.values());
+      await Promise.all([...sandboxes.keys()].map(closeDomain));
+    },
   };
 }

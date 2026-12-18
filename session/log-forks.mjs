@@ -148,16 +148,18 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
           for (const h of probe?.held ?? []) {
             if (typeof h === 'string') heldByTarget.add(h);
           }
-        } catch {}
+        } catch (error) {
+          console.warn('Target content probe failed. Fetching unconfirmed roots from the parent.', error);
+        }
       }
       const todo = new Set();
       for (const hash of batch) {
         if (heldByTarget.has(hash)) continue;
-        const existing = await app.cas.getTransferBody(hash, 'none');
+        const existing = await app.cas.getTransferBody(hash, 'none', { links: true });
         if (existing === null) todo.add(hash);
         else {
           count(existing.plainByteLength);
-          enqueue((await app.cas.get(hash, 'public'))?.links ?? []);
+          enqueue(existing.links);
         }
       }
       while (todo.size > 0) {
@@ -357,24 +359,27 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
   if (parentUrl && publicCasRoots.length > 0 && app.cas && typeof app.session?.host?.holdsContent === 'function') {
     const queue = [...publicCasRoots];
     const visited = new Set(queue);
-    const parentHeld = new Set();
     let inlineBytes = 0;
-    while (queue.length > 0) {
-      const batch = queue.splice(0, 256);
-      try {
-        const probe = await app.session.host.holdsContent(app.logId, batch);
-        for (const h of probe?.held ?? []) if (typeof h === 'string') parentHeld.add(h);
-      } catch { break; }
-      for (const hash of batch) {
-        if (parentHeld.has(hash)) continue;
-        const transfer = await app.cas.getTransferBody(hash, 'deflate-raw').catch(() => null);
-        if (!transfer?.body) continue;
-        inlineBytes += transfer.body.byteLength;
-        if (total + inlineBytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
-        inlineCas.push({ hash, bytes: transfer.body });
-        const node = await app.cas.get(hash, 'public').catch(() => null);
-        for (const link of node?.links ?? []) {
-          if (HEX64.test(link) && !visited.has(link) && visited.size < FORK_MAX_CAS_NODES) {
+    for (let cursor = 0; cursor < queue.length;) {
+      const batch = queue.slice(cursor, cursor + 256);
+      cursor += batch.length;
+      const probe = await app.session.host.holdsContent(app.logId, batch);
+      const held = new Set(probe.held);
+      const local = batch.filter(hash => !held.has(hash));
+      for (let i = 0; i < local.length; i += 8) {
+        const part = local.slice(i, i + 8);
+        const transfers = await app.cas.getTransferBodies(part, 'deflate-raw', { links: true });
+        for (const [j, transfer] of transfers.entries()) {
+          if (!transfer.ok) throw transfer.error;
+          // A nonresident node may still be served individually by the parent.
+          if (transfer.value === null) continue;
+          const { body, links } = transfer.value;
+          inlineBytes += body.byteLength;
+          if (total + inlineBytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
+          inlineCas.push({ hash: part[j], bytes: body });
+          for (const link of links) {
+            if (visited.has(link)) continue;
+            if (visited.size >= FORK_MAX_CAS_NODES) throw refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
             visited.add(link);
             queue.push(link);
           }

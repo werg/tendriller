@@ -1208,6 +1208,7 @@ test('private process replies transfer changed rows and new scrubber frames with
     simulate: async () => result(),
     topicState: topic => topic === 'procs' ? { procs } : null,
     close() {},
+    destroy() {},
   };
   const { methods } = localSandboxExtensions({ app: { branch: async () => ({ ...branch }) } });
   const sizes = [];
@@ -1522,4 +1523,46 @@ test('localSandboxExtensions persists private customization and private VFS acro
   const restoredStat = await sb2.methods['sandbox.query']({ topic: 'vfs', input: { query: 'stat', arguments: { path: '/shared/private-note.txt' } } });
   assert.equal(restoredStat?.kind, 'file');
   assert.equal(restoredStat?.size, 'persisted locally!'.length);
+});
+
+test('private reset opens the saved workspace once and surfaces deletion failures', async () => {
+  const opened = [];
+  let attempts = 0;
+  const { methods } = localSandboxExtensions({ app: {
+    async branch(options) {
+      opened.push(options);
+      return { async destroy() { if (++attempts === 1) throw new Error('storage offline'); } };
+    },
+  } });
+  const reset = methods['sandbox.reset'];
+  const first = reset();
+  assert.equal(first, reset());
+  await assert.rejects(first, /storage offline/);
+  assert.deepEqual(opened, [{ domain: 'os', follow: false, persist: 'private-os' }]);
+  assert.deepEqual(await reset(), { ok: true });
+  assert.equal(attempts, 2);
+});
+
+test('private previews retain independent edits and skip dependents after a refusal', async () => {
+  const calls = [];
+  let released = false;
+  const { methods } = localSandboxExtensions({ app: { async branch() {
+    return { async openPreview() {
+      return { async close() { released = true; }, async submit({ authorTimeMs }) {
+        calls.push(authorTimeMs);
+        if (authorTimeMs === 2) return { accepted: false, outcomes: [{ outcome: 'rejected', reason: 'denied' }] };
+        return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { procs: { procs: { p: { step: authorTimeMs } } } } };
+      } };
+    } };
+  } } });
+  const result = await methods['sandbox.previewProvisional']({
+    mode: 'private', pid: 'p',
+    batches: [1, 2, 3, 4].map(id => ({
+      batchId: id, authorTimeMs: id, dependsOn: id === 3 ? [2] : [], updates: [],
+    })),
+  });
+  assert.equal(released, true);
+  assert.deepEqual(calls, [1, 2, 4]);
+  assert.deepEqual(result.batchResults.map(row => row.reason), [null, 'denied', 'proc:predecessor_refused', null]);
+  assert.deepEqual(result.proc, { step: 4 });
 });
