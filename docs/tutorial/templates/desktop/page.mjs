@@ -2785,6 +2785,10 @@ const boot = async () => {
     // --- Instance Customization (Private Persisted & Shared Rooms) + Shared Rooms Hub ---
     const linkPrefixMatch = /^\/s\/([A-Za-z0-9_-]+)\//u.exec(window.location.pathname);
     const tendrilBase = linkPrefixMatch ? `/s/${linkPrefixMatch[1]}/_tendril/` : '/_tendril/';
+    let metaFormDirty = false;
+    for (const fieldId of ['instance-name', 'instance-description']) {
+      $(fieldId)?.addEventListener('input', () => { metaFormDirty = true; });
+    }
     const applyDesktopMeta = meta => {
       if (!meta || typeof meta !== 'object') return;
       appearance.applyMeta(meta);
@@ -2802,9 +2806,9 @@ const boot = async () => {
           : 'Live multiplayer Shared OS room—everyone here collaborates in real time.');
       }
       const nameEl = $('instance-name');
-      if (nameEl && document.activeElement !== nameEl && name) nameEl.value = name;
+      if (nameEl && !metaFormDirty && document.activeElement !== nameEl && name) nameEl.value = name;
       const descEl = $('instance-description');
-      if (descEl && document.activeElement !== descEl) descEl.value = desc;
+      if (descEl && !metaFormDirty && document.activeElement !== descEl) descEl.value = desc;
     };
     const updateRoomMetaControls = () => {
       const visBtn = $('instance-vis-toggle');
@@ -2840,11 +2844,14 @@ const boot = async () => {
     const persistDesktopMeta = async partial => {
       const statusEl = $('instance-meta-status');
       const cur = appearance.currentMeta();
+      const draftName = metaFormDirty ? $('instance-name')?.value : undefined;
+      const draftDesc = metaFormDirty ? $('instance-description')?.value : undefined;
       const next = {
-        name: (partial.name ?? cur.name ?? $('title')?.textContent ?? 'Chronolog OS').trim().slice(0, 100) || 'Chronolog OS',
-        description: (partial.description ?? cur.description ?? '').trim().slice(0, 240),
+        name: (partial.name ?? draftName ?? cur.name ?? $('title')?.textContent ?? 'Chronolog OS').trim().slice(0, 100) || 'Chronolog OS',
+        description: (partial.description ?? draftDesc ?? cur.description ?? '').trim().slice(0, 240),
         style: { ...(cur.style ?? {}), ...(partial.style ?? {}) },
       };
+      if (partial.name !== undefined || partial.description !== undefined || metaFormDirty) metaFormDirty = false;
       applyDesktopMeta(next);
       if (isPrivateMode()) {
         saveCachedPrivateMeta(next);
@@ -2917,6 +2924,7 @@ const boot = async () => {
           await ensureLocalSandboxBranch().reset();
           saveCachedPrivateMeta(null);
           clearSavedPrivateWindows();
+          metaFormDirty = false;
           localTrees.clear();
           for (const id of [...localWindows.keys()]) localWindows.delete(id);
           appearance.applyMeta({ name: configuration?.params?.title ?? 'Chronolog OS Demo', description: '', style: { wallpaper: 'default', accent: 'emerald', theme: 'system', chrome: 'glass' } });

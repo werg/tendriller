@@ -117,9 +117,9 @@ function collectPublicCasHashes(value, out = new Set()) {
 }
 
 export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roots, fetch: doFetch = globalThis.fetch }) {
-  if (!parentUrl || !HEX64.test(parentLogId ?? '') || !Array.isArray(roots) || roots.length === 0) return;
+  if (!parentUrl || !HEX64.test(parentLogId ?? '') || !Array.isArray(roots) || roots.length === 0) return { pulledRoots: [] };
   const tooLarge = () => refused('PAGE_FORK_TOO_LARGE', 'This page has too much content to copy. Start a clean copy instead.');
-  const want = [], seen = new Set();
+  const want = [], seen = new Set(), heldByTarget = new Set();
   const enqueue = hashes => {
     for (const hash of hashes) {
       if (!HEX64.test(hash) || seen.has(hash)) continue;
@@ -134,15 +134,25 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
     bytes += size;
     if (bytes > FORK_MAX_CAS_BYTES) throw tooLarge();
   };
-  const host = connectLogService(new URL('_tendril/log', parentUrl).href, {
-    fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
-    signals: false,
-    pullByGet: true,
-  });
+  const targetHost = app.session?.host ?? null;
+  const canProbeHeld = typeof targetHost?.holdsContent === 'function';
+  let host = null;
   try {
     while (want.length > 0) {
+      const batch = want.splice(0, 256);
+      // Skip any CAS root/node already held whole by the child log's host (e.g. shared OS images
+      // and kit content in shared-content.ts) — zero downloads, zero child walks, zero re-uploads.
+      if (canProbeHeld && batch.length > 0) {
+        try {
+          const probe = await targetHost.holdsContent(app.logId, batch);
+          for (const h of probe?.held ?? []) {
+            if (typeof h === 'string') heldByTarget.add(h);
+          }
+        } catch {}
+      }
       const todo = new Set();
-      for (const hash of want.splice(0, 512)) {
+      for (const hash of batch) {
+        if (heldByTarget.has(hash)) continue;
         const existing = await app.cas.getTransferBody(hash, 'none');
         if (existing === null) todo.add(hash);
         else {
@@ -151,6 +161,11 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
         }
       }
       while (todo.size > 0) {
+        host ??= connectLogService(new URL('_tendril/log', parentUrl).href, {
+          fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
+          signals: false,
+          pullByGet: true,
+        });
         const got = await host.getContent(parentLogId, [...todo]);
         if (got.absent?.length || !got.nodes?.length) throw refused('PAGE_FORK_DATA_MISSING', `Parent page lacked public content ${(got.absent?.[0] ?? todo.values().next().value).slice(0, 12)}.`);
         const nodes = got.nodes.map(n => {
@@ -164,8 +179,9 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
         for (const n of nodes) enqueue((await app.cas.get(n.hash, 'public'))?.links ?? []);
       }
     }
+    return { pulledRoots: roots.filter(h => HEX64.test(h) && !heldByTarget.has(h)) };
   } finally {
-    host.close?.();
+    host?.close?.();
   }
 }
 
@@ -426,13 +442,13 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   const pending = decodeLogWire(new TextDecoder().decode(kept));
   const casSourceUrl = pending.parentUrl ?? parentUrl;
   if (Array.isArray(pending.publicCasRoots) && pending.publicCasRoots.length > 0 && casSourceUrl) {
-    await pullPublicCasFromParent(app, {
+    const { pulledRoots } = await pullPublicCasFromParent(app, {
       parentUrl: casSourceUrl,
       parentLogId: pending.parentLogId,
       roots: pending.publicCasRoots,
       ...(doFetch ? { fetch: doFetch } : {}),
     });
-    await app.session.publishContent(pending.publicCasRoots);
+    if (pulledRoots.length > 0) await app.session.publishContent(pulledRoots);
   }
   const map = await contentImports(app.cas, { [FORK_SEED_MODULE]: FORK_SEED_SOURCE });
   const module = map[FORK_SEED_MODULE];
