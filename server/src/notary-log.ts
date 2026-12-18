@@ -15,7 +15,7 @@ import {
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import type { Env } from './env';
 import { HttpError } from './http';
-import { transact, createPureR2LogStore, type R2TransactStats } from './log-r2-store';
+import { transact, createPureR2LogStore, createReadOnlyR2LogStore, type R2TransactStats } from './log-r2-store';
 export { createPureR2LogStore } from './log-r2-store';
 // The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
 export type { AnchorStatement, DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
@@ -179,7 +179,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         baseShared,
         ...publicParents.map(parent => parentLogSharedContentSource({
           logId: parent.logId,
-          casStore: createPureR2LogStore(env, parent.tid, 'casStore'),
+          casStore: createReadOnlyR2LogStore(env, parent.tid, 'casStore'),
         })),
       ])
     : baseShared;
@@ -345,7 +345,7 @@ async function resolvePublicParents(env: Env, tid: string, firstParentId: string
   const out: PublicParentRef[] = [];
   const seen = new Set<string>([tid]);
   let cur = firstParentId;
-  while (cur && out.length < 4 && /^[a-z2-7]{12}$/u.test(cur) && !seen.has(cur)) {
+  while (cur && out.length < 4 && /^[a-z0-9][a-z0-9-]{0,62}$/u.test(cur) && !seen.has(cur)) {
     seen.add(cur);
     const parent = await loadPageIndex(env, cur);
     if (!parent || !parent.open_readers || !parent.log_id) break;
@@ -384,6 +384,9 @@ const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'ch
 const onObject = new Set(['openLog']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));
 const restores = new Set(['beginRestore', 'restoreRecords', 'completeRestore', 'abortRestore']);
+const CONTENT_AWARE_METHODS = new Set<LogServiceMethod>([
+  'getContent', 'holdsContent', 'putContent', 'submitEntries', 'submitEntry', 'submitAuthorityFact', 'publishCheckpoint', 'hasCasNode',
+]);
 
 /** Null means a page-owner/control route (or the ephemeral room), not a public log RPC. */
 export async function handleStatelessLogRoute(
@@ -425,7 +428,7 @@ export async function handleStatelessLogRoute(
       method === 'getContent' || method === 'holdsContent'
         ? Promise.resolve(() => false)
         : grantedNotaryAccounts(env, tid),
-      index.parent_id && (method === 'getContent' || method === 'holdsContent' || method === 'putContent' || method === 'submitEntries')
+      index.parent_id && CONTENT_AWARE_METHODS.has(method)
         ? resolvePublicParents(env, tid, index.parent_id)
         : Promise.resolve([] as PublicParentRef[]),
     ]);
