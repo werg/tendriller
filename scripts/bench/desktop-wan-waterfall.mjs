@@ -1005,7 +1005,10 @@ try {
       await clickDockButton(peerA, '#open-room-chat');
       const chatPanel = peerA.page.locator('[data-tendril-chat], .tendril-chat, [aria-label*="Room Chat" i], [role="dialog"]:has-text("Room Chat")').first();
       await chatPanel.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
-      return { actorMs: Math.round(performance.now() - t0) };
+      const actorMs = Math.round(performance.now() - t0);
+      await peerA.page.keyboard.press('Escape').catch(() => {});
+      await peerA.page.locator('#open-room-chat').click({ force: true }).catch(() => {});
+      return { actorMs };
     }));
   }
 
