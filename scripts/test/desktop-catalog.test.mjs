@@ -23,6 +23,7 @@ test('the Puzzles picker lists 40 games, each its own lazily loaded app', async 
 
 test('the catalog drops the removed studios and holds one entry per app', () => {
   assert.equal(new Set(ids(catalog)).size, catalog.length);
+  assert.ok(ids(catalog).includes('excalidraw'));
   assert.ok(ids(catalog).includes('nethack'));
   for (const removed of ['vector', 'art', 'cad', 'qt', 'puzzles']) assert.ok(!ids(catalog).includes(removed), removed);
 });

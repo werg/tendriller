@@ -12,6 +12,7 @@ export const puzzleGames = puzzles.map(({ id, title, description }) => id === 'p
 // once its id has an entry here.
 export const catalog = [
   ...simulations,
+  { id: 'excalidraw', title: 'Excalidraw', bundleCost: 'heavy-external' },
   { id: 'nethack', title: 'NetHack', bundleCost: 'heavy-external' },
   // White and Black are seats: only a side's holder moves it (turn-seats.mjs)
   { id: 'chess', title: 'Chess', seats: 2, bundleCost: 'heavy-external' },
