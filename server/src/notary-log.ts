@@ -1,5 +1,6 @@
 import { sharedContentSource } from './shared-content';
 import {
+  createLogAuthorityCache,
   guestLimitsOf,
   opensWrites,
   deriveLogPrincipal,
@@ -21,6 +22,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 
 const encoder = new TextEncoder();
 const identities = new Map<string, LogPrincipalIdentity>();
+// Isolate-scoped cache of immutable `(logId, authorityRoot)` register + Datalog evaluation snapshots.
+const authorityCache = createLogAuthorityCache(64);
 /**
  * The page's service key: it signs the host's sign-in (join) attestations, which a page log trusts
  * (`trustedIssuers`), and anchor statements only for a log whose settlement names it (a page that
@@ -165,7 +168,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // Every page's service reads through to the host's one copy of its admitted OS images and kit
   // content (shared-content.ts); content a page takes under a kit root keeps that root for it
   const sharedContent = sharedContentSource(env, Date.now, tid);
-  const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false, sharedContent });
+  const open = (store: BytesStore, casStore: BytesStore) => openLogServiceHost({ ...serviceOpts, identity, store, casStore, autoAnchor: false, sharedContent, authorityCache });
   const front = open(createPureR2LogStore(env, tid), createPureR2LogStore(env, tid, 'casStore'));
   const listeners = front.service;
   const run = async (method: keyof typeof front.service, args: unknown[]): Promise<unknown> => {
@@ -364,9 +367,11 @@ export async function handleStatelessLogRoute(
     cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent');
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
+    const tStart = performance.now();
     const suspendedAccount = method === 'getContent' || method === 'holdsContent'
       ? () => false
       : await grantedNotaryAccounts(env, tid);
+    const tD1 = performance.now() - tStart;
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
     const host = openStatelessLogHost(env, tid, {
       suspendedAccount,
@@ -440,7 +445,9 @@ export async function handleStatelessLogRoute(
       },
       { methods: notaryMethods },
     );
+    const tRpcStart = performance.now();
     const res = await handler(new Request(`https://notary.internal/log/${method}${url.search}`, req));
+    const tRpc = performance.now() - tRpcStart;
     if (denied) return denied;
     if (!res) throw new HttpError(404, 'not_found');
     let authorityMark: string | null = null;
@@ -496,7 +503,10 @@ export async function handleStatelessLogRoute(
       if (context) context.waitUntil(push);
       else await push;
     }
-    return answer;
+    const tTotal = performance.now() - tStart;
+    const timedHeaders = new Headers(answer.headers);
+    timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}, total;dur=${tTotal.toFixed(1)}`);
+    return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
   };
   return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load) : load();
 }

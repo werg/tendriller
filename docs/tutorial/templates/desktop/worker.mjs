@@ -73,7 +73,7 @@ servePageWorker({
           app.prefetchWasiDescriptor({
             descriptorRef: shellDesc.startsWith('cas:sha256-') ? shellDesc : 'cas:sha256-' + shellDesc,
             driveRoot,
-            driveDirs: ['/', '/shared'],
+            driveDirs: ['/', '/shared', '/shared/app', '/shared/demo'],
             priority: 'explicit',
           });
           queued += 1;
