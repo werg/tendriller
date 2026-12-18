@@ -533,9 +533,14 @@ export async function handleHomeAccountRequest(
     if (!owned) throw new HttpError(404, 'not_found', 'Page not found.');
     const body = m === 'GET' || m === 'HEAD' ? undefined : await req.arrayBuffer();
     if (body && body.byteLength > HOME_PROXY_MAX_BODY_BYTES) throw new HttpError(413, 'too_large', 'Request too large');
-    const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(logMatch[1])).fetch(new Request(`https://tendril.internal/account/log/${logMatch[2]}`, {
+    const reqUrl = new URL(req.url);
+    const res = await t.env.TENDRIL.get(t.env.TENDRIL.idFromName(logMatch[1])).fetch(new Request(`https://tendril.internal/account/log/${logMatch[2]}${reqUrl.search}`, {
       method: m,
-      headers: { 'Content-Type': req.headers.get('Content-Type') ?? 'application/json', 'x-account-id': accountId },
+      headers: {
+        ...(req.headers.get('Content-Type') ? { 'Content-Type': req.headers.get('Content-Type')! } : {}),
+        ...(req.headers.get('Accept') ? { Accept: req.headers.get('Accept')! } : {}),
+        'x-account-id': accountId,
+      },
       ...(body ? { body } : {}),
     }));
     return new Response(res.body, { status: res.status, headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/json', ...HEADERS } });

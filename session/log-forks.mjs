@@ -166,7 +166,6 @@ export async function pullPublicCasFromParent(app, { parentUrl, parentLogId, roo
         host ??= connectLogService(new URL('_tendril/log', parentUrl).href, {
           fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }),
           signals: false,
-          pullByGet: true,
         });
         const got = await host.getContent(parentLogId, [...todo]);
         if (got.absent?.length || !got.nodes?.length) throw refused('PAGE_FORK_DATA_MISSING', `Parent page lacked public content ${(got.absent?.[0] ?? todo.values().next().value).slice(0, 12)}.`);

@@ -720,7 +720,7 @@ it('packs scattered updates and retires an index object only after its last leaf
 
 it('reuses completed small immutable content without another edge lookup and isolates the page link', async () => {
   const page = crypto.randomUUID(), base = 'https://service.test';
-  const get = (link:string) => readLogPull(base,page,link,new URL(base+'/getContent?a=one'),'application/cbor',undefined,
+  const get = (link:string) => readLogPull(base,page,link,new URL(base+'/getContent?l=log1&h=one'),'application/cbor',undefined,
     async () => new Response(link,{headers:{'cache-control':'public, max-age=60, immutable','server-timing':'private'}}));
   expect(await (await get('a')).text()).toBe('a');
   const open = vi.spyOn(caches, 'open');
@@ -731,6 +731,15 @@ it('reuses completed small immutable content without another edge lookup and iso
     expect(open).not.toHaveBeenCalled();
     expect(await (await get('b')).text()).toBe('b');
   } finally { open.mockRestore(); }
+  // Public open-read pages share one canonical edge/isolate cache key across rooms and logIds!
+  let loads = 0;
+  const pubGet = (roomId: string, logId: string, h: string) =>
+    readLogPull(base, roomId, '', new URL(`${base}/getContent?l=${logId}&h=${h}&e=deflate-raw`), 'application/cbor', undefined,
+      async () => { loads += 1; return new Response(`cas:${h}`, { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }); }, true);
+  const hashTag = 'shared-' + crypto.randomUUID().slice(0, 8);
+  expect(await (await pubGet('room-a', 'log-a', hashTag)).text()).toBe(`cas:${hashTag}`);
+  expect(await (await pubGet('room-b', 'log-b', hashTag)).text()).toBe(`cas:${hashTag}`);
+  expect(loads).toBe(1);
 });
 
 it('appends sparse hash inserts without rewriting the existing leaf payload or chaining patches', async () => {

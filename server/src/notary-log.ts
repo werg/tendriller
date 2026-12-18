@@ -206,8 +206,9 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
       const invoke = () =>
         Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, args);
       let value: unknown;
-      const meter = id && method === 'putContent' ? await guestUploadMeter(env, tid, service, id, opts.now?.() ?? Date.now()) : null;
-      if (meter) {
+      const meter = id && (method === 'putContent' || (method === 'submitEntries' && (args[1] as { content?: unknown } | undefined)?.content !== undefined))
+        ? await guestUploadMeter(env, tid, service, id, opts.now?.() ?? Date.now()) : null;
+      if (meter && method === 'putContent') {
         const req = args[0] as Upload;
         value = await invoke(); // validate request, including credentials, before accounting
         if (req.body.roots.length || req.body.nodes.length)
@@ -216,6 +217,11 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         const input = args[1] as FactInput & Parameters<Service['submitEntries']>[1];
         if (method === 'submitEntries' && input.items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
         value = await invoke();
+        if (meter && method === 'submitEntries' && input.content !== undefined) {
+          if (input.content.body.roots.length || input.content.body.nodes.length) {
+            if (await meter(input.content.signer, input.content.body.credential)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
+          }
+        }
         await finishSubmits(service, store, id, (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>);
       } else {
         value = await invoke();
@@ -521,7 +527,7 @@ export async function handleStatelessLogRoute(
     timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
   };
-  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load) : load();
+  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, Boolean(index.open_readers)) : load();
 }
 
 /** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */

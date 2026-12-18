@@ -100,12 +100,23 @@ function accountDirectory() {
       if (!key || !regs.guardians?.guardians.some(g => g.principalHex === key)) return error(403, 'guardian_not_listed');
       if (!LOG_METHODS.has(proxy[2])) return error(404, 'not_found');
       proxied += 1;
-      const text = await request.text();
+      const reqUrl = new URL(request.url);
+      if (request.method === 'GET') {
+        return home.host.handler(new Request(new URL(`/_tendril/log/${proxy[2]}${reqUrl.search}`, PAGE), {
+          method: 'GET',
+          headers: request.headers.get('accept') ? { accept: request.headers.get('accept') } : {},
+        }));
+      }
+      const bodyBytes = await request.arrayBuffer();
       if (proxy[2] === 'submitAuthorityFact') {
-        const fact = decodeLogWire(text)[1];
+        const fact = decodeLogWire(new TextDecoder().decode(bodyBytes))[1];
         if (bytesToHex(fact.author) !== key || fact.parts.some(p => p.relation !== 'recovery_share')) return error(403, 'forbidden');
       }
-      return home.host.handler(new Request(new URL(`/_tendril/log/${proxy[2]}`, PAGE), { method: 'POST', headers: { 'content-type': 'application/json', ...(request.headers.get('accept') ? { accept: request.headers.get('accept') } : {}) }, body: text }));
+      return home.host.handler(new Request(new URL(`/_tendril/log/${proxy[2]}`, PAGE), {
+        method: 'POST',
+        headers: { 'content-type': request.headers.get('content-type') ?? 'application/json', ...(request.headers.get('accept') ? { accept: request.headers.get('accept') } : {}) },
+        body: bodyBytes,
+      }));
     }
     return error(404, 'not_found');
   }

@@ -139,7 +139,10 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       function settle(event) {
         if (!event.isTrusted) return;
         clearTimeout(timer);
-        timer = setTimeout(() => parent.postMessage({protocol,token,type:'idle'},origin),650);
+        // Pointer gestures (drawing, dragging, clicking) are already finished on pointerup;
+        // save after a brief frame settle instead of a long typing quiet window.
+        const delay = event.type === 'pointerup' ? 80 : 450;
+        timer = setTimeout(() => parent.postMessage({protocol,token,type:'idle'},origin), delay);
       }
       for (const type of ['keyup','pointerup','compositionend']) addEventListener(type,settle,true);
       for (const type of ['keydown','pointerdown','compositionstart']) addEventListener(type,()=>clearTimeout(timer),true);

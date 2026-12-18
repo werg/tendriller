@@ -10,6 +10,8 @@ import {
   createLog,
   createLogIdentity,
   createLogServiceHandler,
+  decodeCompactContentQuery,
+  encodeCompactContentQuery,
   groupAdmits,
   LogSession,
   sealGroupLockbox,
@@ -265,13 +267,24 @@ function wire(status: number, body: unknown): Response {
 }
 
 /** The log service's wire codec and answers, for host code that relays log calls (home-delegation.ts). */
-export const logWire = { encode: encodeLogWire, decode: decodeLogWire, response: wire };
+export const logWire = { encode: encodeLogWire, decode: decodeLogWire, decodeCompactContentQuery, response: wire };
 export type { LogServiceMethod };
 
 /** One log service call on this page's log, among `methods` only (a trusted contact's route, home-guardians.ts). */
 export async function servePageLogCall(tendril: Tendril, method: LogServiceMethod, args: readonly unknown[], methods: readonly LogServiceMethod[], accept: string | null = null): Promise<Response> {
   const handler = createLogServiceHandler(logServiceHost(tendril), { prefix: '/log', methods: [...methods] });
-  // The caller's Accept goes through: content answers in CBOR only (`getContent`)
+  if (method === 'getContent') {
+    const qs = encodeCompactContentQuery(
+      String(args[0] ?? ''),
+      Array.isArray(args[1]) ? (args[1] as string[]) : [],
+      args[2] as { encodings?: readonly string[]; closure?: boolean } | undefined,
+    );
+    const res = await handler(new Request(`https://tendril.internal/log/getContent?${qs}`, {
+      method: 'GET',
+      headers: accept ? { accept } : {},
+    }));
+    return res ?? wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+  }
   const headers = { 'content-type': 'application/json', ...(accept ? { accept } : {}) };
   const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers, body: encodeLogWire(args) }));
   return res ?? wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
@@ -943,28 +956,6 @@ async function guardDelegationRead(tendril: Tendril, req: Request): Promise<Requ
   return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
 }
 
-/**
- * On a team's Home: refuse any call of the generic log routes that names the team roster log (its
- * view is the team's membership; home-delegation.ts serves it to the team's members, the pages
- * that follow it and managing agents). Returns the request to serve, or a refusal.
- */
-async function guardRosterLog(tendril: Tendril, req: Request): Promise<Request | Response> {
-  if (req.method === 'GET') {
-    // A GET pull names its log in its query (`?a=`)
-    let first: unknown;
-    try { first = (decodeLogWire(new URL(req.url).searchParams.get('a') ?? '[]') as unknown[])[0]; } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED' }); }
-    return first === teamRosterLogId(tendril) ? wire(403, { error: "FORBIDDEN: the team's roster is read through _tendril/log/roster" }) : req;
-  }
-  const text = await readBoundedText(req, LOG_SERVICE_MAX_BODY_BYTES);
-  if (text === null) return wire(413, { error: 'LOG_BODY_TOO_LARGE' });
-  let args: unknown;
-  try { args = decodeLogWire(text); } catch { return wire(400, { error: 'LOG_WIRE_MALFORMED: the body is not wire JSON' }); }
-  const first = Array.isArray(args) ? args[0] : undefined;
-  const named = typeof first === 'string' ? first : (first as { logId?: unknown } | null | undefined)?.logId;
-  if (named === teamRosterLogId(tendril)) return wire(403, { error: "FORBIDDEN: the team's roster is read through _tendril/log/roster" });
-  return new Request(req.url, { method: 'POST', headers: req.headers, body: text });
-}
-
 /** The cutTimeMs of the page log's latest cut of Home's list (`HOME_DELEGATION_VIEW`), or null without one. */
 async function delegationCutTime(tendril: Tendril): Promise<number | null> {
   const logId = pageLogId(tendril);
@@ -1570,8 +1561,11 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   const method = subPath.slice(1) as LogServiceMethod;
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
   if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  // A public domain's pull, immutable statement, or immutable content read may be a GET (`pullByGet`)
-  if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  if (method === 'getContent') {
+    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: getContent uses GET' });
+  } else if (req.method !== 'POST' && !(req.method === 'GET' && method === 'pullAfter')) {
+    return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  }
 
   if (OWNER_METHODS.has(method)) {
     // A page has one log, which its signed-in owner opens (or the first visitor on an unowned
@@ -1598,7 +1592,20 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   const host = logServiceHost(tendril);
   // The boot answer names the builtins the page's current bindings use (scanned once per change)
   if (method === 'boot') await pageBuiltins(tendril).catch(() => {});
-  const handler = createLogServiceHandler(host, {
+  const rosterId = teamRosterLogId(tendril);
+  let rosterDenied: Response | null = null;
+  const guardedHost = rosterId === null ? host : {
+    async call(m: LogServiceMethod, args: readonly unknown[]) {
+      const first = args[0] as { logId?: unknown; genesis?: { logId?: unknown } } | string | undefined;
+      const named = typeof first === 'string' ? first : (first?.logId ?? first?.genesis?.logId);
+      if (named === rosterId) {
+        rosterDenied = wire(403, { error: "FORBIDDEN: the team's roster is read through _tendril/log/roster" });
+        return null;
+      }
+      return host.call(m, args);
+    },
+  };
+  const handler = createLogServiceHandler(guardedHost, {
     prefix: '/log',
     methods: LOG_SERVICE_METHODS.filter(m => !OWNER_METHODS.has(m)),
   });
@@ -1608,12 +1615,6 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     if (checked instanceof Response) return checked;
     ({ request, logId: restoring } = checked);
   }
-  // The team roster log next to a team Home's own log is read only through `/roster/<method>`
-  if (teamRosterLogId(tendril) !== null) {
-    const guarded = await guardRosterLog(tendril, request);
-    if (guarded instanceof Response) return guarded;
-    request = guarded;
-  }
   if (method === 'readExportedView' || method === 'proveExportedViewLookup' || method === 'proveExportedViewRange') {
     const guarded = await guardDelegationRead(tendril, request);
     if (guarded instanceof Response) return guarded;
@@ -1622,6 +1623,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   // The cut of Home's list a publish changes: its push carries what changed since (home-delegation.ts)
   const changedFrom = method === 'publishExportedView' ? await delegationCutTime(tendril) : null;
   const res = await handler(request);
+  if (rosterDenied !== null) return rosterDenied;
   if (res === null) throw new HttpError(404, 'not_found');
   // A new cut of Home's list: the pages that follow it move to it
   if (method === 'publishExportedView' && res.ok) scheduleHomeDelegationPush(tendril, changedFrom);
@@ -1761,14 +1763,24 @@ export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: s
   if (sub === 'central-access') return handleCentralAccess(tendril, req);
   const method = sub as LogServiceMethod;
   if (!HOME_PROXY_METHODS.includes(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  if (req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
+  const isGet = req.method === 'GET' && (method === 'getContent' || method === 'pullAfter');
+  if (method === 'getContent' && req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: getContent uses GET' });
+  if (!isGet && req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   await admitPageTraffic(tendril.env, tendril.tid, null);
   if (!LOG_SERVICE_READ_ONLY.has(method)) {
     await requireWritesOpen(tendril.env);
     await checkLogStorageBudget(tendril);
   }
   const handler = createLogServiceHandler(logServiceHost(tendril), { prefix: '/log', methods: HOME_PROXY_METHODS });
-  const res = await handler(new Request(`https://tendril.internal/log/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await req.text() }));
+  const reqUrl = new URL(req.url);
+  const proxyHeaders: Record<string, string> = {};
+  if (req.headers.get('accept')) proxyHeaders.accept = req.headers.get('accept')!;
+  if (!isGet) proxyHeaders['content-type'] = req.headers.get('content-type') ?? 'application/json';
+  const res = await handler(new Request(`https://tendril.internal/log/${method}${reqUrl.search}`, {
+    method: req.method,
+    headers: proxyHeaders,
+    ...(!isGet ? { body: await req.arrayBuffer() } : {}),
+  }));
   if (res === null) throw new HttpError(404, 'not_found');
   await serveSettledReleases(tendril);
   return res;
