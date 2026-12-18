@@ -12,7 +12,8 @@
 import { createTopicReader } from '@chronolog/peer-session/browser';
 import { fileVersions } from './startup.mjs';
 
-const BACKGROUND_PROC_TOPIC_RE = /^proc-tree\/(?:tpl-python-kernel-|tpl-python-repl-|nb-)/u;
+const WARM_TEMPLATE_TOPIC_RE = /^proc-tree\/tpl-/u;
+const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/nb-/u;
 const PROC_TOPIC_RE = /^proc-tree\//u;
 const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
 const MAX_BATCH = 128;
@@ -159,19 +160,22 @@ function snapshotState(osTopic, draftCache, session, onError) {
           return null;
         } });
       }
-      // When the window list can change, batch all candidates with wm. Otherwise
-      // only visible windows and background kernels need live process data.
+      // When the window list can change, batch non-template proc-tree candidates with wm so
+      // open windows stay 1-RPC batched and cached by createTopicReader. Dormant warm templates
+      // (`proc-tree/tpl-*`) are never materialized on cold boot — they are queried on demand
+      // when launching Python or Notebook.
       const stableWindows = prevWmKey !== null && safeTopicKey(view, 'wm') === prevWmKey;
+      const hasOpenNotebook = (prevValues.get('wm')?.list ?? []).some(win => win.appName === 'notebook');
       for (const topic of view.topics ?? []) {
-        if (PROC_TOPIC_RE.test(topic)) {
-          if (stableWindows && !prevValues.has(`tree:${topic}`) && !BACKGROUND_PROC_TOPIC_RE.test(topic)) continue;
-          specs.push({
-            topic,
-            key: `tree:${topic}`,
-            input: TREE_QUERY,
-            project: res => slimProcessTree(res?.procs ?? {}),
-          });
-        }
+        if (!PROC_TOPIC_RE.test(topic) || WARM_TEMPLATE_TOPIC_RE.test(topic)) continue;
+        if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic) && !hasOpenNotebook && !prevValues.has(`tree:${topic}`)) continue;
+        if (stableWindows && !prevValues.has(`tree:${topic}`) && !NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) continue;
+        specs.push({
+          topic,
+          key: `tree:${topic}`,
+          input: TREE_QUERY,
+          project: res => slimProcessTree(res?.procs ?? {}),
+        });
       }
       return specs;
     },
@@ -184,8 +188,11 @@ function snapshotState(osTopic, draftCache, session, onError) {
       const dbRoot = activeInspect ? (db?.dbRoot ?? null) : null;
 
       const wantedTreeTopics = new Set((wm.list ?? []).map(win => win.procTopic).filter(Boolean));
-      for (const topic of view.topics ?? []) {
-        if (BACKGROUND_PROC_TOPIC_RE.test(topic)) wantedTreeTopics.add(topic);
+      const hasNotebookWindow = (wm.list ?? []).some(win => win.appName === 'notebook');
+      if (hasNotebookWindow) {
+        for (const topic of view.topics ?? []) {
+          if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) wantedTreeTopics.add(topic);
+        }
       }
 
       const trees = Object.create(null);
