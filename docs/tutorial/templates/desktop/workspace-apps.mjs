@@ -149,6 +149,8 @@ export function createFileExplorer(container, {
   whereFrom = null,
   // "Copy link": a link that opens the selected file (time-travel.mjs, deep-link.mjs)
   copyLink = null,
+  // "Live Preview": open web app files right in the Live Preview window
+  onPreview = null,
 } = {}) {
   const root = document.createElement('div');
   root.className = 'fe-wrap';
@@ -251,7 +253,10 @@ export function createFileExplorer(container, {
   const linkBtn = makeBtn('Copy link', 'Copy a link that opens this file', 'copy-link');
   linkBtn.hidden = true;
   if (copyLink) linkBtn.onclick = () => { if (selectedPath) void copyLink(selectedPath); };
-  fileBtns.append(whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
+  const previewBtn = makeBtn('Live Preview', 'Open this app in Live Preview', 'live-preview');
+  previewBtn.hidden = true;
+  if (onPreview) previewBtn.onclick = () => { if (selectedPath) void onPreview(selectedPath); };
+  fileBtns.append(previewBtn, whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
 
   const viewerBody = document.createElement('div');
@@ -505,6 +510,7 @@ export function createFileExplorer(container, {
     delBtn.hidden = false;
     whereBtn.hidden = !whereFrom;
     linkBtn.hidden = !copyLink;
+    previewBtn.hidden = !onPreview || !(/^\/shared\/app(?:\/|$)/u.test(path) || /\.(?:html?|tsx|jsx|css)$/iu.test(path));
 
     if (isImg && (!isSvg || !svgSourceMode)) {
       saveBtn.hidden = true;

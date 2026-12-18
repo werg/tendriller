@@ -1782,6 +1782,37 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sr-invite-result code { font: 600 12px/1.4 var(--os-font-mono); word-break: break-all; color: var(--os-ink); }
 .sr-invite-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 540px) { .sr-vis { grid-template-columns: minmax(0, 1fr); } .swatch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Delight polish: titlebar minimize, standby quick-start card, desktop right-click menu, micro-interactions */
+.wm-titlebar > button[data-action=minimize] { flex-shrink: 0; font-size: 14px; font-weight: 700; line-height: 1; }
+.desk-icon { transition: transform var(--os-motion-fast) var(--os-motion-ease), background var(--os-motion-fast), border-color var(--os-motion-fast); }
+.desk-icon:hover:not(:disabled) { transform: translateY(-2px); }
+.desk-icon:active:not(:disabled) { transform: translateY(0) scale(.97); }
+.desk-widget { display: grid; gap: 10px; min-width: 248px; max-width: 320px; }
+.widget-clock { display: grid; gap: 2px; }
+.widget-meta { display: grid; gap: 3px; padding-top: 8px; border-top: 1px solid var(--os-line); }
+.widget-title { font: 700 13.5px/1.25 var(--os-font-sans); color: var(--os-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.widget-desc { margin: 0; font: 500 12px/1.35 var(--os-font-sans); color: var(--os-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.widget-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+.widget-chip { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 99px;
+  border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink);
+  font: 600 12px/1 var(--os-font-sans); cursor: pointer; transition: background var(--os-motion-fast), border-color var(--os-motion-fast), transform var(--os-motion-fast); }
+.widget-chip:hover { background: var(--os-surface-3); border-color: var(--os-accent); transform: translateY(-1px); }
+.widget-chip.primary { background: var(--os-accent); border-color: transparent; color: var(--os-on-accent); }
+.widget-chip.primary:hover { background: color-mix(in srgb, var(--os-accent) 88%, var(--os-ink)); }
+.widget-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 500 11.5px/1.2 var(--os-font-sans); color: var(--os-muted); }
+.widget-hint kbd { font: 650 10.5px/1 var(--os-font-mono); padding: 2px 5px; border-radius: 5px; border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink); }
+.desk-context-menu { position: fixed; z-index: 950; min-width: 214px; padding: 5px; border-radius: var(--os-r-md);
+  background: var(--os-glass-strong); backdrop-filter: blur(16px) saturate(1.2); border: 1px solid var(--os-line-strong);
+  box-shadow: var(--os-shadow-lg); display: grid; gap: 2px; animation: os-window-in var(--os-motion-fast) var(--os-motion-ease); }
+.desk-context-menu[hidden] { display: none; }
+.desk-context-menu button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  padding: 7px 10px; border: 0; border-radius: var(--os-r-sm); background: transparent; color: var(--os-ink);
+  font: 560 13px/1.2 var(--os-font-sans); text-align: left; cursor: pointer; }
+.desk-context-menu button:hover, .desk-context-menu button:focus-visible { background: var(--os-accent-soft); color: var(--os-ink); outline: none; }
+.desk-context-menu button kbd { font: 600 11px/1 var(--os-font-mono); color: var(--os-muted); }
+.desk-context-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--os-line); }
+@media (max-width: 720px) { #room-pill { display: none; } #open-shared-rooms { padding: 0 7px; font-size: 11px; } }
   </style>
 <style>
 </style></head>
@@ -1799,7 +1830,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <button type="button" id="copy-room-invite" hidden title="Copy invite link to this shared OS room">Copy Invite</button>
           <button type="button" class="sb-icon sb-refused" id="sb-refused" popovertarget="refused-pop" aria-label="Refused changes" hidden><svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"/></svg><b id="refused-count">0</b></button>
           <button type="button" class="sb-icon" id="sb-people" data-shared-only popovertarget="people-pop" title="People in this workspace" aria-label="People"><svg viewBox="0 0 24 24"><path d="M9 4.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.2 3.2 0 0 1 0 6.2M21 20c0-2.6-1.6-4.8-4-5.6"/></svg><b id="people-count">1</b></button>
-          <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+          <button type="button" class="sb-icon" id="sb-customize" popovertarget="settings-pop" title="Customize wallpaper, theme & name" aria-label="Customize OS"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 1.4-3.4 1.8 1.8 0 0 1 1.3-3.1H18a3 3 0 0 0 3-3A8.5 8.5 0 0 0 12 3z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.2" cy="8" r="1"/><circle cx="14.2" cy="8" r="1"/><circle cx="16.8" cy="11" r="1"/></svg></button>
+          <button type="button" class="sb-icon" id="sb-settings" popovertarget="settings-pop" title="Settings & Inspector" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
           <button type="button" class="sb-icon" id="expand-deck" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
           <time class="sb-clock" id="sb-clock"></time>
         </div>
@@ -1886,10 +1918,33 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
             </nav>
-            <section class="desk-widget deck-standby" aria-label="Clock">
-              <time class="widget-time" id="widget-time"></time>
-              <span class="widget-date" id="widget-date"></span>
+            <section class="desk-widget deck-standby" aria-label="Desktop quick start">
+              <div class="widget-clock">
+                <time class="widget-time" id="widget-time"></time>
+                <span class="widget-date" id="widget-date"></span>
+              </div>
+              <div class="widget-meta">
+                <strong class="widget-title" id="widget-title">Chronolog OS</strong>
+                <p class="widget-desc" id="widget-desc">Your private browser OS—files &amp; theme persist locally. Start or join a Shared Room anytime.</p>
+              </div>
+              <div class="widget-actions">
+                <button type="button" class="widget-chip primary" data-launch="open-local-shell">Terminal</button>
+                <button type="button" class="widget-chip" id="widget-customize">Customize</button>
+                <button type="button" class="widget-chip" id="widget-shared-rooms">Shared Rooms</button>
+              </div>
+              <div class="widget-hint"><span>Right-click desktop for menu</span><kbd>⌘K</kbd></div>
             </section>
+          </div>
+          <div id="desk-context-menu" class="desk-context-menu" role="menu" aria-label="Desktop menu" hidden>
+            <button type="button" role="menuitem" data-ctx="terminal"><span>New Terminal</span><kbd>Shell</kbd></button>
+            <button type="button" role="menuitem" data-ctx="files"><span>Open Files</span><kbd>VFS</kbd></button>
+            <button type="button" role="menuitem" data-ctx="preview"><span>Live Preview</span><kbd>App</kbd></button>
+            <hr>
+            <button type="button" role="menuitem" data-ctx="customize"><span>Customize Wallpaper &amp; Theme…</span></button>
+            <button type="button" role="menuitem" data-ctx="rooms"><span>Join or Start Shared Room…</span></button>
+            <button type="button" role="menuitem" data-ctx="palette"><span>Command Palette</span><kbd>⌘K</kbd></button>
+            <hr>
+            <button type="button" role="menuitem" data-ctx="welcome"><span>Welcome Guide</span></button>
           </div>
         </main>
 
@@ -1937,7 +1992,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
                 <button type="button" id="open-preview"><span class="app-icon" data-icon="globe"></span><span class="app-name">Live Preview</span></button>
                 <button type="button" id="open-room-chat" data-shared-only disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Room Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
-                <button type="button" id="open-shared-rooms-drawer"><span class="app-icon" data-icon="remix"></span><span class="app-name">Shared Rooms</span></button>
+                <button type="button" id="open-shared-rooms-drawer"><span class="app-icon" data-icon="rooms"></span><span class="app-name">Shared Rooms</span></button>
                 <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an agent</span></button>
                 <button type="button" id="open-procs"><span class="app-icon" data-icon="activity"></span><span class="app-name">Process Manager</span></button>
                 <button type="button" id="open-forks"><span class="app-icon" data-icon="remix"></span><span class="app-name">Remix workspace</span></button>
@@ -1993,13 +2048,13 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <section class="project-hero">
                 <div class="tour-hero">
                   <div class="hero-copy">
-                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Peer-to-peer · Eventually consistent · WebAssembly</span></span>
-                    <h2 data-copy="welcome.hero.title">A P2P shared UNIX runtime on Wasm.</h2>
-                    <p class="tour-lead"><span data-copy="welcome.hero.lead">An eventually consistent, peer-to-peer UNIX runtime running directly on WebAssembly—no central server. Everyone on this page shares the same live machine: its POSIX terminals, files and apps. Each browser executes programs locally, merges signed history as a CRDT, and can rewind or fork any running process.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
+                    <span class="hero-pill"><span class="live-dot" aria-hidden="true"></span><span data-copy="welcome.hero.pill">Private by default · Instant P2P Shared Rooms · WebAssembly</span></span>
+                    <h2 data-copy="welcome.hero.title">A rewindable UNIX OS in your browser.</h2>
+                    <p class="tour-lead"><span data-copy="welcome.hero.lead">Run real POSIX terminals, Python, SQLite, notebooks, Freedoom and creative apps directly on WebAssembly—no cloud VM. Your private desktop persists right in this browser, and you can jump into a live multiplayer Shared Room with friends or agents in one click.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
                       <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter Private OS</span></button>
                       <button type="button" id="hero-shared-rooms" class="btn-hero-sec"><span data-copy="welcome.hero.cta.shared">Join or start Shared OS</span></button>
-                      <button type="button" id="launch-demo" class="btn-hero-sec"><span data-copy="welcome.hero.cta.fork">Fork a running program</span></button>
+                      <button type="button" id="launch-demo" class="btn-hero-sec"><span data-copy="welcome.hero.cta.fork">Try Process Fork Demo</span></button>
                       <button type="button" data-quick-exp="pi" disabled class="btn-hero-sec" title="Open Pi, the coding agent running inside this Wasm sandbox"><span data-copy="welcome.hero.cta.pi">Ask Pi</span></button>
                       <button type="button" id="hero-agent" data-quick-exp="connect" class="btn-hero-sec"><span data-copy="welcome.hero.cta.agent">Pair your coding agent</span></button>
                     </div>

@@ -21,6 +21,9 @@ const ICONS = {
   whiteboard: ['M4 5h16v11H4zM8 20l4-4 4 4M7.5 12.5l3-4 2.5 3 1.5-2 2 3', '#8f8cf2', '#5046c8'],
   chess: ['M9 20h6M8 17h8M10 17l-.5-5h5L14 17M9.5 12h5M10 9.5h4M12 4v2.5M10.8 5.2h2.4', '#c9a26b', '#7a5530'],
   gamepad: ['M6 8h12a4 4 0 0 1 4 4v1a4 4 0 0 1-7 2.6L14 14h-4l-1 1.6A4 4 0 0 1 2 13v-1a4 4 0 0 1 4-4zM7 11v3M5.5 12.5h3M16 12h.01M18 13.5h.01', '#8f7cf0', '#4b3bb0'],
+  globe: ['M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18', '#38bdf8', '#0284c7'],
+  rooms: ['M9 6a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM3.5 19c0-2.8 2.5-5 5.5-5s5.5 2.2 5.5 5M16.5 6.5a2.5 2.5 0 1 1 0 5M20.5 19c0-2.2-1.5-4.1-3.8-4.7', '#6ed39f', '#15803d'],
+  palette: ['M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 1.4-3.4 1.8 1.8 0 0 1 1.3-3.1H18a3 3 0 0 0 3-3A8.5 8.5 0 0 0 12 3zM7.5 11.5h.01M10 8h.01M14 8h.01M16.5 11h.01', '#f472b6', '#be185d'],
   app: ['', '#7f9a8c', '#3d5a4c'],
 };
 
@@ -31,7 +34,7 @@ const BY_APP = {
   excalidraw: 'whiteboard', notebook: 'chart', chess: 'chess', puzzles: 'puzzle',
 };
 const BY_KIND = {
-  terminal: 'terminal', 'file-explorer': 'folder', 'connect-agent': 'link', 'forks-gallery': 'remix',
+  terminal: 'terminal', 'file-explorer': 'folder', 'live-preview': 'globe', 'connect-agent': 'link', 'forks-gallery': 'remix',
   procs: 'activity', puzzles: 'puzzle', view: 'chart', canvas: 'paint', tui: 'repl',
 };
 
