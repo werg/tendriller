@@ -32,6 +32,8 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
 import { accountActive, authenticateLocalPage, currentPrincipal } from './access';
+import { ephemeralExpiry } from './lifetime';
+import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
 import { ACCOUNT_STORAGE_LIMIT } from './limits';
 import { requireWritesOpen } from './service-state';
@@ -383,12 +385,95 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
   }
 }
 
+const ROOM_REJOIN_GRACE_MS = 30 * 60_000;
+const ROOM_RECENT_SIGNERS_KEY = 'room_recent_signers';
+const ROOM_RECENT_SIGNERS_MAX = 64;
+
+/** Whether this page is an unowned ephemeral transitory shared room. */
+export function isTransitoryRoom(tendril: Tendril): boolean {
+  return tendril.db.get<string | null>('owner_account', null) === null
+    && tendril.db.get<string>('lifetime', 'ad_hoc') === 'ephemeral';
+}
+
+/** Unique active signal participants and soft cap for a room page. */
+export function roomParticipantInfo(tendril: Tendril, exclude?: WebSocket): {
+  participants: number;
+  participantCap: number | null;
+  activeSigners: Set<string>;
+} {
+  const activeSigners = new Set<string>();
+  for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
+    if (ws === exclude || ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+    const state = signalSocketState(tendril, ws);
+    if (state?.signerId) activeSigners.add(state.signerId);
+  }
+  const participantCap = tendril.db.get<number | null>('participant_cap', null);
+  return { participants: activeSigners.size, participantCap, activeSigners };
+}
+
+/** Push this transitory room's live metadata and participant count to its parent page directory. */
+export async function syncForkStatusToParent(
+  tendril: Tendril,
+  overrides: Partial<{
+    name: string;
+    description: string | null;
+    style: RoomStyle | null;
+    visibility: RoomVisibility;
+    participants: number;
+    deleted: boolean;
+  }> = {},
+): Promise<void> {
+  const parentId = tendril.db.get<string | null>('parent_id', null);
+  if (!parentId || !tendril.tid) return;
+  const visibility: RoomVisibility = overrides.visibility
+    ?? (tendril.db.get<string | null>('room_visibility', null) === 'closed' ? 'closed' : 'open');
+  const { participants, participantCap } = roomParticipantInfo(tendril);
+  const name = overrides.name ?? tendril.db.get<string>('name', 'Shared Room');
+  const description = overrides.description !== undefined
+    ? overrides.description
+    : tendril.db.get<string | null>('description', null);
+  const style = overrides.style !== undefined
+    ? overrides.style
+    : tendril.db.get<RoomStyle | null>('room_style', null);
+  const payload: Record<string, unknown> = {
+    id: tendril.tid,
+    ...(overrides.deleted ? { deleted: true } : {
+      name,
+      description: description ?? '',
+      ...(style ? { style } : { style: null }),
+      visibility,
+      publicRead: visibility === 'open',
+      participants: overrides.participants ?? participants,
+      ...(participantCap !== null ? { participantCap } : {}),
+      expiresAt: ephemeralExpiry(tendril),
+      transitory: isTransitoryRoom(tendril),
+    }),
+  };
+  try {
+    const res = await tendril.env.TENDRIL.get(tendril.env.TENDRIL.idFromName(parentId)).fetch(
+      new Request('https://tendril.internal/fork-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    );
+    await res.body?.cancel();
+  } catch { /* parent notification is best-effort and must not disrupt room traffic */ }
+}
+
 export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 1000, reason = 'closed'): void {
+  const prev = signalSocketState(tendril, ws);
   ws.serializeAttachment(null);
   const room = signalRoom(tendril);
   if (!tendril.ctx.getWebSockets(SIGNAL_TAG).some(other => other !== ws && other.readyState === WebSocket.READY_STATE_OPEN)) {
     room.leaseUntil = 0;
     tendril.ctx.waitUntil(setSignalLease(tendril.env,tendril.tid,null));
+  }
+  if (prev?.signerId && tendril.db.get<string | null>('parent_id', null)) {
+    const { activeSigners } = roomParticipantInfo(tendril, ws);
+    if (!activeSigners.has(prev.signerId)) {
+      tendril.ctx.waitUntil(syncForkStatusToParent(tendril, { participants: activeSigners.size }));
+    }
   }
   try { ws.close(code, reason); } catch { /* gone */ }
 }
@@ -405,9 +490,33 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
     if (request.logId!==pageLogId(tendril)) throw Error('SIGNAL_UNAUTHORIZED');
     const { service } = signalHost(tendril).host;
     const { signerHex, signerId } = await service.authorizeSignalWatch(request);
+    // Soft simultaneous participant cap: returning signers within the rejoin grace window
+    // and additional tabs of an already-connected signer are always admitted.
+    const { activeSigners, participantCap } = roomParticipantInfo(tendril, ws);
+    const alreadyActive = activeSigners.has(signerId);
+    if (participantCap !== null && participantCap > 0) {
+      const now = tendril.now();
+      const rawRecent = tendril.db.get<Record<string, number>>(ROOM_RECENT_SIGNERS_KEY, {});
+      const recent: Record<string, number> = {};
+      for (const [id, ts] of Object.entries(rawRecent)) {
+        if (typeof ts === 'number' && now - ts <= ROOM_REJOIN_GRACE_MS) recent[id] = ts;
+      }
+      const returning = Object.prototype.hasOwnProperty.call(recent, signerId);
+      if (!alreadyActive && !returning && activeSigners.size >= participantCap) {
+        try { ws.send(encodeLogWire({ error: 'ROOM_FULL', participants: activeSigners.size, cap: participantCap })); } catch { /* gone */ }
+        closeLogSignalSocket(tendril, ws, 4009, 'Room is full');
+        return;
+      }
+      recent[signerId] = now;
+      const entries = Object.entries(recent).sort((a, b) => b[1] - a[1]).slice(0, ROOM_RECENT_SIGNERS_MAX);
+      tendril.db.set(ROOM_RECENT_SIGNERS_KEY, Object.fromEntries(entries));
+    }
     const answer = await signalRoom(tendril).read(signerId, request.body, item => service.signalFor(request.logId, signerHex, item));
     ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex, signerId, ring: answer.ring } satisfies SignalSocketState);
     ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals }));
+    if (!alreadyActive && tendril.db.get<string | null>('parent_id', null)) {
+      tendril.ctx.waitUntil(syncForkStatusToParent(tendril, { participants: activeSigners.size + 1 }));
+    }
   } catch (err) {
     try { ws.send(encodeLogWire({ error: err instanceof Error ? err.message : String(err) })); } catch { /* gone */ }
     closeLogSignalSocket(tendril, ws, 1008, 'Signal watch refused');
@@ -1289,6 +1398,10 @@ async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
 export async function handleLogService(tendril: Tendril, req: Request, url: URL): Promise<Response> {
   // Validate the page link before touching storage or servicing any log method (expired/revoked links get 404).
   await requirePageLink(tendril, req);
+  // Closed (invite-only) transitory room: bare-URL log access is denied; visitors must use the /s/<key>/ invite link.
+  if (isTransitoryRoom(tendril) && !tendril.db.get<boolean>('open_readers', false) && req.headers.get('x-tendril-bare') === '1') {
+    await pagePrincipal(tendril, req);
+  }
   const subPath = url.pathname.replace(/^\/log/, '') || '/';
   if (subPath === '/signals') return acceptLogSignalSocket(tendril, req);
   if (subPath === '/capabilities') {
@@ -1315,6 +1428,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       try { genesisWire = encodeLogWire(await logServiceHost(tendril).service.genesisOf(logId)); } catch { /* restoreLogId / missing store handled downstream */ }
     }
     const owner = principal?.role === 'owner';
+    const transitory = isTransitoryRoom(tendril);
+    const roomInfo = roomParticipantInfo(tendril);
     const [name, homeInbox, home, rosterLogId, centralAccess] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
       owner ? ownerHomeInbox(tendril) : null,
@@ -1325,7 +1440,15 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     return json({
       logId,
       ...(genesisWire !== null ? { genesisWire } : {}),
-      ...(owner && logId === null ? { creatorProfile:true, nowMs:Date.now() } : {}),
+      ...((owner || transitory) && logId === null ? { creatorProfile: true, nowMs: Date.now(), ...(transitory ? { mayCreate: true } : {}) } : {}),
+      ...(roomInfo.participantCap !== null || transitory ? {
+        room: {
+          participants: roomInfo.participants,
+          participantCap: roomInfo.participantCap,
+          visibility: tendril.db.get<string | null>('room_visibility', null) === 'closed' ? 'closed' : 'open',
+          transitory,
+        },
+      } : {}),
       // The log the host lost: a device that holds its history restores it (session/log-page.mjs)
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
       // The log its administrators deleted last: a device that kept it does not bring it back
@@ -1451,11 +1574,15 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   if (req.method !== 'POST' && !(req.method === 'GET' && (method === 'pullAfter' || method === 'getContent'))) return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
 
   if (OWNER_METHODS.has(method)) {
-    // A page has one log, which its signed-in owner opens.
+    // A page has one log, which its signed-in owner opens (or the first visitor on an unowned
+    // transitory shared room when its log does not exist yet).
     const principal = await pagePrincipal(tendril, req);
-    if (principal.role !== 'owner' || !principal.accountId) throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
+    const transitoryOpen = method === 'openLog' && isTransitoryRoom(tendril) && pageLogId(tendril) === null;
+    if (!transitoryOpen && (principal.role !== 'owner' || !principal.accountId)) {
+      throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
+    }
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    return ownerLogCall(tendril, req, method, principal.accountId);
+    return ownerLogCall(tendril, req, method, principal.accountId ?? '');
   }
   // On private bare-URL pages, block unauthenticated CAS existence probing (`hasCasNode`) while
   // keeping signature-carrying Chronolog device flows (`boot`, `submitEntry`, `pullAfter`, etc.) working.

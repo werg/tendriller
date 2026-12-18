@@ -25,12 +25,23 @@ interface CopySource {
   upstream?: Record<string, unknown> | null;
 }
 
+export type RoomVisibility = 'open' | 'closed';
+
+export interface RoomStyle {
+  readonly wallpaper?: string;
+  readonly accent?: string;
+  readonly theme?: 'system' | 'light' | 'dark';
+  readonly chrome?: 'glass' | 'crisp' | 'retro';
+}
+
 export interface AllocatedOwnerPage {
   id: string;
   name: string;
   page_url: string;
   /** First-open link (`openPageUrl`). */
   open_url?: string;
+  bare_url?: string;
+  invite_url?: string;
   version: number;
   application: { id: string };
   lifetime: 'ephemeral' | 'ad_hoc';
@@ -216,6 +227,123 @@ export async function allocateFork(env: Env, sourceId: string, request: ForkAllo
     copyFrom: source,
     activitySummary: request.handoff ? `Prepared a page fork from ${source.id}` : `Forked the app of page ${source.id} (fresh isolated log)`,
   });
+}
+
+export interface TransitoryForkAllocation {
+  name: string;
+  description?: string;
+  style?: RoomStyle;
+  visibility: RoomVisibility;
+  participantCap: number;
+  applicationId: string;
+  parentId: string;
+  parentOrigin: string;
+  handoff?: Record<string, unknown>;
+  creatorIp?: string | null;
+}
+
+/**
+ * Allocate an unowned 24h ephemeral shared room forked from a public (`open_readers`) page.
+ * Gated by `anonymous_creations` (no account sign-in required). Open rooms are publicly readable
+ * and listed on their parent; closed rooms are unlisted and joinable via their invite link `/s/<key>/`.
+ */
+export async function allocateTransitoryFork(env: Env, sourceId: string, request: TransitoryForkAllocation): Promise<AllocatedOwnerPage> {
+  if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
+  if (!/^[a-z2-7]{12}$/.test(sourceId)) throw new HttpError(400, 'invalid_fork_source', 'Expected a 12-character page id.');
+  if (!/^[0-9a-f]{64}$/.test(request.applicationId)) throw new HttpError(400, 'application_id_invalid');
+
+  const srcRes = await pageStub(env, sourceId).fetch(new Request('https://tendril.internal/remix-source', {
+    method: 'GET',
+    headers: { 'x-transitory-fork': '1', ...(request.handoff ? { 'x-fork-handoff': '1' } : {}) },
+  }));
+  if (!srcRes.ok) {
+    const body = await srcRes.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new HttpError(srcRes.status, body?.error?.code ?? 'fork_unavailable', body?.error?.message ?? 'Page cannot be forked');
+  }
+  const source = await srcRes.json() as CopySource;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const id = newTendrilId();
+    const collidesSub = await env.ACCOUNTS.prepare('SELECT 1 FROM page_subdomains WHERE subdomain = ?').bind(id).first().catch(() => null);
+    if (collidesSub) continue;
+    const now = Date.now();
+    const expiresAt = now + EPHEMERAL_TTL;
+
+    const allowed = await reserveAnonymousCreation(env, id);
+    if (!allowed.ok) {
+      const body = await allowed.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+      throw new HttpError(allowed.status, body?.error?.code ?? 'admission_denied', body?.error?.message ?? 'Creation temporarily unavailable');
+    }
+    await allowed.body?.cancel();
+
+    let indexed = false;
+    let settled = false;
+    const cancel = async () => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (indexed) await env.ACCOUNTS.prepare('DELETE FROM tendrils WHERE id = ?').bind(id).run();
+      } finally {
+        const cancelled = await cancelAnonymousCreation(env, id);
+        await cancelled.body?.cancel();
+      }
+    };
+
+    try {
+      await env.ACCOUNTS.prepare(
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, expires_at, open_readers, open_writers)
+          VALUES (?, NULL, NULL, ?, ?, NULL, 'ad_hoc', ?, ?, ?, ?, ?, 1)`,
+      ).bind(
+        id,
+        request.creatorIp ?? null,
+        now,
+        request.name.slice(0, 100),
+        now,
+        request.applicationId,
+        expiresAt,
+        request.visibility === 'open' ? 1 : 0,
+      ).run();
+      indexed = true;
+
+      const res = await pageStub(env, id).fetch(new Request('https://tendril.internal/create-transitory', {
+        method: 'POST',
+        headers: { 'x-tendril-id': id, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: request.name,
+          ...(request.description ? { description: request.description } : {}),
+          ...(request.style ? { style: request.style } : {}),
+          visibility: request.visibility,
+          participantCap: request.participantCap,
+          parentId: request.parentId,
+          parentOrigin: request.parentOrigin,
+          applicationId: request.applicationId,
+          ...(request.handoff ? { forkHandoff: request.handoff } : {}),
+          expiresAt,
+          icon: source.icon ?? null,
+          theme_color: source.theme_color ?? null,
+          copyFrom: { sourceId: source.id, entry: source.entry, files: source.files, ...(source.upstream ? { upstream: source.upstream } : {}) },
+        }),
+      }));
+
+      if (res.status === 409) {
+        const body = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+        await cancel();
+        if (body?.error?.code === 'exists') continue;
+        throw new HttpError(409, body?.error?.code ?? 'create_failed', body?.error?.message ?? 'Could not create shared room');
+      }
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+        await cancel();
+        throw new HttpError(res.status, errBody?.error?.code ?? 'create_failed', errBody?.error?.message ?? 'Could not create shared room');
+      }
+      settled = true;
+      return await res.json() as AllocatedOwnerPage;
+    } catch (err) {
+      await cancel();
+      throw err;
+    }
+  }
+  throw new HttpError(503, 'id_collision', 'Could not allocate a unique room ID; please try again.');
 }
 
 /** The page an earlier allocation with this retained application id created, if any. */

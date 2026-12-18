@@ -177,7 +177,11 @@ function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "
   if (identity.role === "display") {
     if (link.created_by_agent || !t.db.get("owner_account", null)) return null;
   } else if (identity.openPublic === true) {
-    if (identity.role !== "guest" || !t.db.get<boolean>("open_readers", false)) return null;
+    const isTransitoryClosedInvite =
+      t.db.get<string | null>("owner_account", null) === null &&
+      t.db.get<string>("lifetime", "ad_hoc") === "ephemeral" &&
+      (key === undefined || link.key === key);
+    if (identity.role !== "guest" || (!t.db.get<boolean>("open_readers", false) && !isTransitoryClosedInvite)) return null;
     if (identity.accountId !== null) {
       const session = identity.sessionHash && localSession(t, identity.sessionHash);
       if (!session || session.role !== "guest" || session.account_id !== identity.accountId || session.expires_at <= t.now()) return null;
@@ -213,7 +217,7 @@ export async function freshPrincipal(t: Tendril, principal: Principal, pageKey?:
 export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string; openPublic?: boolean } {
   const current = currentPrincipal(t, principal);
   if (!current) throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
-  if (current.kind === 'page' && current.openPublic === true && t.db.get<boolean>('open_readers', false)) {
+  if (current.kind === 'page' && current.openPublic === true && (t.db.get<boolean>('open_readers', false) || (t.db.get<string | null>('owner_account', null) === null && t.db.get<string>('lifetime', 'ad_hoc') === 'ephemeral'))) {
     // Anonymous visitors share one budget of their own: never the owner account's, whose
     // allowance grows with its admitted devices (`capacity.ts`).
     return { route: `public:${current.linkId}`, budget: `public:${t.tid}`, openPublic: true };
@@ -254,10 +258,11 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
   const principal = localPagePrincipal(t, { role, accountId: session?.account_id ?? null,
     linkId: link.id, sessionHash: session?.hash ?? null });
   if (principal) return { principal, session };
-  if (link.role !== "display" && t.db.get<boolean>("open_readers", false)) {
+  const isTransitoryInvite = link.role !== "display" && t.db.get<string | null>("owner_account", null) === null && t.db.get<string>("lifetime", "ad_hoc") === "ephemeral";
+  if (link.role !== "display" && (t.db.get<boolean>("open_readers", false) || isTransitoryInvite)) {
     const guest = options?.keepPublicSession && session?.role === "guest" ? session : null;
     const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: guest?.account_id ?? null,
-      linkId: link.id, sessionHash: guest?.hash ?? null, openPublic: true });
+      linkId: link.id, sessionHash: guest?.hash ?? null, openPublic: true }, link.key);
     if (openPrincipal) return { principal: openPrincipal, session: guest };
   }
   throw new HttpError(401, "unauthorized", "Page sign-in required");

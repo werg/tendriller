@@ -3,7 +3,7 @@ import { PEER_ROUTE, handlePeers } from "./peers";
 import { selectedApplication } from "./application";
 // Page routes under P (PROTOCOL section 2.1), executed inside the Tendril Durable Object.
 import type { Tendril } from "./tendril";
-import { validOptionalEmail } from "./tendril";
+import { validName, validOptionalEmail } from "./tendril";
 import { tendrilMeta } from "./agent";
 import { servePageFile, servedVersion, versionFiles, publicationManifest } from "./files";
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
@@ -11,9 +11,10 @@ import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./
 import { serviceDescriptor } from "./descriptor";
 import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole, type PageAgentRole, type Principal } from "./access";
 import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
-import { logBranchState } from "./log-service";
+import { isTransitoryRoom, logBranchState, roomParticipantInfo, syncForkStatusToParent } from "./log-service";
 import { handleManagement } from "./management";
-import { handlePageForks } from './page-forks';
+import { handlePageForks, parseRoomStyle } from './page-forks';
+import type { RoomStyle, RoomVisibility } from "./owner-pages";
 import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
@@ -186,6 +187,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (sub === 'forks') return handlePageForks(t, req, principal);
+  if (sub === 'room-meta') return handleRoomMeta(t, req, principal);
   // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
   if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {
     if (!allows(principal, 'page.owner') || !principal.accountId) throw new HttpError(403, 'owner_required', 'Only the page owner can change its lifetime.');
@@ -719,4 +721,89 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
 
   throw new HttpError(404, "not_found", `No route _tendril/${sub}`);
+}
+
+/**
+ * Live room metadata (`GET`/`PATCH _tendril/room-meta`) for transitory shared forks and
+ * customized rooms: name, description, visual style, open/closed visibility, soft participant cap,
+ * invite link, and live propagation back to the parent page's room directory.
+ */
+async function handleRoomMeta(t: Tendril, req: Request, principal: Principal): Promise<Response> {
+  const transitory = isTransitoryRoom(t);
+  const isOwner = allows(principal, "page.owner");
+  const snapshot = () => {
+    const { participants, participantCap } = roomParticipantInfo(t);
+    const visibility: RoomVisibility = t.db.get<string | null>("room_visibility", null) === "closed"
+      || !t.db.get<boolean>("open_readers", false)
+      ? "closed"
+      : "open";
+    return {
+      id: t.tid,
+      name: t.db.get<string>("name", "Tendril"),
+      description: t.db.get<string | null>("description", null) ?? "",
+      style: t.db.get<RoomStyle | null>("room_style", null),
+      visibility,
+      participants,
+      participantCap,
+      expiresAt: ephemeralExpiry(t),
+      transitory,
+      parentOrigin: t.db.get<string | null>("parent_origin", null),
+      bareUrl: t.barePageUrl(),
+      inviteUrl: transitory || isOwner ? t.mainPageUrl() : null,
+    };
+  };
+  if (req.method === "GET") {
+    return json(snapshot(), 200, { "Cache-Control": "no-store" });
+  }
+  if (req.method !== "PATCH") throw new HttpError(405, "method_not_allowed");
+  const canEdit = isOwner || transitory || t.db.get<boolean>("open_writers", false);
+  if (!canEdit) throw new HttpError(403, "forbidden", "You cannot edit this room's metadata.");
+  const body = await readJson<Record<string, unknown>>(req, 16 * 1024);
+  let nameUpdated: string | undefined;
+  let visibilityUpdated: RoomVisibility | undefined;
+  t.transaction(() => {
+    if (body.name !== undefined) {
+      nameUpdated = validName(body.name);
+      t.db.set("name", nameUpdated);
+    }
+    if (body.description !== undefined) {
+      if (body.description === null || body.description === "") {
+        t.db.del("description");
+      } else if (typeof body.description === "string") {
+        t.db.set("description", body.description.trim().slice(0, 240));
+      } else {
+        throw new HttpError(400, "bad_request", "description must be a string");
+      }
+    }
+    if (body.style !== undefined) {
+      if (body.style === null) {
+        t.db.del("room_style");
+      } else {
+        const parsed = parseRoomStyle(body.style);
+        if (parsed) t.db.set("room_style", parsed);
+        else t.db.del("room_style");
+      }
+    }
+    if (body.visibility !== undefined) {
+      if (body.visibility !== "open" && body.visibility !== "closed") {
+        throw new HttpError(400, "bad_request", "visibility must be 'open' or 'closed'");
+      }
+      if (!transitory && !isOwner) {
+        throw new HttpError(403, "forbidden", "Only the room owner or a transitory room participant may toggle visibility.");
+      }
+      visibilityUpdated = body.visibility;
+      t.db.set("room_visibility", visibilityUpdated);
+      t.db.set("open_readers", visibilityUpdated === "open");
+    }
+  });
+  if (nameUpdated !== undefined || visibilityUpdated !== undefined) {
+    const sets: string[] = [];
+    const binds: unknown[] = [];
+    if (nameUpdated !== undefined) { sets.push("name = ?"); binds.push(nameUpdated); }
+    if (visibilityUpdated !== undefined) { sets.push("open_readers = ?"); binds.push(visibilityUpdated === "open" ? 1 : 0); }
+    binds.push(t.tid);
+    await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET ${sets.join(", ")} WHERE id = ?`).bind(...binds).run().catch(() => {});
+  }
+  await syncForkStatusToParent(t);
+  return json(snapshot(), 200, { "Cache-Control": "no-store" });
 }

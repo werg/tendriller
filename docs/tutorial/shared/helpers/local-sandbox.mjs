@@ -122,11 +122,125 @@ export function localProcessBranch(session, domain = 'os') {
     },
     simulate: submission => writes.then(() => request('sandbox.simulate', submission)),
     query: (topic, input) => writes.then(() => call('sandbox.query', { topic, input })),
+    topicState: topic => writes.then(() => call('sandbox.topicState', { topic })),
+    info: () => call('sandbox.info', {}),
+    reset: () => {
+      baseline = null;
+      const result = writes.then(() => call('sandbox.reset', {}));
+      writes = result.then(() => {}, () => {});
+      return result;
+    },
   };
 }
 
-/** A browser's disposable scratchpads. Only an explicit process share exports checkpoint bytes. */
-export function localSandboxExtensions({ app, names }) {
+/**
+ * Private persisted VFS adapter matching the `@tendriller/core/os-bridge` surface used by
+ * File Explorer (`workspace-apps.mjs`), backed directly by the private persisted `os` branch.
+ */
+export function localVfsAdapter(branch, vfsTopic = 'vfs') {
+  const utf8Dec = new TextDecoder();
+  const utf8Enc = new TextEncoder();
+  const b64ToBytes = b64 => {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  const bytesToB64 = bytes => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  };
+  const runVfs = async (cmd, args) => {
+    const res = await branch.submit({
+      updates: [{ topic: vfsTopic, command: cmd, input: { command: cmd, arguments: args } }],
+    });
+    if (!res?.accepted) {
+      const reason = res?.outcomes?.find?.(o => o?.outcome !== 'accepted')?.reason ?? 'rejected';
+      throw new Error(`Private file operation failed: ${reason}`);
+    }
+    return res;
+  };
+  const statPath = path => branch.query(vfsTopic, { query: 'stat', arguments: { path } });
+  const readBytes = async path => {
+    const stat = await statPath(path);
+    const size = Number(stat?.size ?? 0);
+    if (!size) return new Uint8Array(0);
+    const chunks = [];
+    let offset = 0;
+    while (offset < size) {
+      const part = await branch.query(vfsTopic, { query: 'readRange', arguments: { path, offset, length: Math.min(262144, size - offset) } });
+      const data = part?.bytes instanceof Uint8Array
+        ? part.bytes
+        : typeof part?.base64 === 'string'
+          ? b64ToBytes(part.base64)
+          : typeof part?.text === 'string'
+            ? utf8Enc.encode(part.text)
+            : new Uint8Array(0);
+      if (!data.byteLength) break;
+      chunks.push(data);
+      offset += data.byteLength;
+    }
+    const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+    let pos = 0;
+    for (const c of chunks) { out.set(c, pos); pos += c.byteLength; }
+    return out;
+  };
+  const file = path => ({
+    stat: () => statPath(path),
+    async readText() { return utf8Dec.decode(await readBytes(path)); },
+    async readBytes() { return readBytes(path); },
+    async readSnapshot() {
+      const [stat, bytes] = await Promise.all([statPath(path), readBytes(path)]);
+      return {
+        text: utf8Dec.decode(bytes),
+        expectedVersion: stat?.version,
+        expectedPageRoot: stat?.pageRoot,
+        expectedOpId: stat?.opId,
+      };
+    },
+    async writeText(text, opts = {}) {
+      await runVfs('writeFile', { path, text, ...(opts.mediaType ? { mediaType: opts.mediaType } : {}) });
+      const stat = await statPath(path);
+      return { version: stat?.version ?? 1, opId: stat?.opId ?? 'local', pageRoot: stat?.pageRoot ?? null, local: true };
+    },
+    async writeBytes(bytes, opts = {}) {
+      const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      await runVfs('writeFile', { path, base64: bytesToB64(arr), ...(opts.mediaType ? { mediaType: opts.mediaType } : {}) });
+      const stat = await statPath(path);
+      return { version: stat?.version ?? 1, opId: stat?.opId ?? 'local', pageRoot: stat?.pageRoot ?? null, local: true };
+    },
+    delete: () => runVfs('delete', { path }),
+  });
+  return {
+    vfsTopic,
+    isLocal: true,
+    file,
+    mkdir: path => runVfs('mkdir', { path }),
+    delete: path => runVfs('delete', { path }),
+    async blobUrl(path) {
+      const [stat, bytes] = await Promise.all([statPath(path), readBytes(path)]);
+      return URL.createObjectURL(new Blob([bytes], { type: stat?.mediaType || 'application/octet-stream' }));
+    },
+    tree: () => ({
+      async walk() {
+        const tree = await branch.query(vfsTopic, { query: 'tree', arguments: {} });
+        return (tree?.entries ?? []).filter(e => e.path !== '/').map(e => ({
+          name: e.path.slice(e.path.lastIndexOf('/') + 1),
+          path: e.path,
+          kind: e.kind,
+          size: e.size ?? 0,
+          hash: e.pageRoot ?? e.ref ?? null,
+        }));
+      },
+    }),
+  };
+}
+
+/** A browser's private persisted workspace branches (stored locally in IndexedDB, never synced). */
+export function localSandboxExtensions({ app, names, persistId = 'private-os' }) {
   const sandboxes = new Map();
   const processBases = new WeakMap();
   const aborts = new Map();
@@ -144,7 +258,8 @@ export function localSandboxExtensions({ app, names }) {
   const get = domain => {
     let pending = sandboxes.get(domain);
     if (!pending) {
-      pending = app.branch({ domain, follow: false, scratchpad: true }).catch(error => {
+      const branchId = domain === 'os' ? persistId : `${persistId}-${domain}`;
+      pending = app.branch({ domain, follow: false, persist: branchId }).catch(error => {
         if (sandboxes.get(domain) === pending) sandboxes.delete(domain);
         throw error;
       });
@@ -384,8 +499,22 @@ export function localSandboxExtensions({ app, names }) {
       }
     },
     'sandbox.query': async ({ domain = 'os', topic, input } = {}) => (await get(domain)).query(topic, input),
+    'sandbox.topicState': async ({ domain = 'os', topic } = {}) => (await get(domain)).topicState?.(topic) ?? null,
+    'sandbox.info': async ({ domain = 'os' } = {}) => {
+      const branch = await get(domain);
+      return {
+        persisted: Boolean(branch.persisted),
+        persistId: branch.persistId ?? null,
+        pending: Array.isArray(branch.pending) ? branch.pending.length : 0,
+      };
+    },
     'sandbox.reset': async ({ domain = 'os' } = {}) => {
-      await closeDomain(domain);
+      const pending = sandboxes.get(domain);
+      sandboxes.delete(domain);
+      const branch = await pending?.catch(() => null);
+      if (branch) processBases.delete(branch);
+      if (branch?.destroy) await branch.destroy();
+      else await branch?.close?.();
       return { ok: true };
     },
     'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic, window, control = 'source' } = {}) => {

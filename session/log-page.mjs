@@ -29,7 +29,7 @@ import { retireInviteKeyrings } from './log-invite-keyring.mjs';
 import { pageNames, pageNameTarget } from './log-names.mjs';
 import { createIcePolicy, pageIceFetch } from './ice-policy.mjs';
 import { mark } from './timeline.mjs';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf } from './log-grants.mjs';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, orgGroupRolesOf, registersOf, setGuestDeciders } from './log-grants.mjs';
 
 const IDENTITY_KEY = 'tendriller/log-identity';
 const PAGE_GROUP_KEY = 'tendriller/log-page-group';
@@ -886,6 +886,18 @@ export async function openLogPage({
       ? await pageTopicBindings(app, { cas: app.cas, imports, topics }) : undefined;
     if (!initialBindings) await bindTopics();
     await seeding?.finish?.();
+    // An unowned transitory shared room opened without a fork seed (e.g. direct navigation on a
+    // clean room) still needs open guest reads & writes on its public domains.
+    if (created && !seed && page.room?.transitory === true && app.can?.('admin')) {
+      if (app.openRole === null) await app.setOpenRole('reader');
+      await setGuestDeciders(app, 'anyone');
+      const held = new Set(app.grants().filter(g => g.subject === '@anyone' && g.role === 'writer').map(g => g.target));
+      for (const d of app.genesis.domains) {
+        if (domainLabel(d) === 'public' && !held.has(`domain:${d.domain}`)) {
+          await app.grant({ subject: '@anyone', role: 'writer', target: `domain:${d.domain}` });
+        }
+      }
+    }
     // Link a private page to the owner's Home, so a new device of the account opens it through Home.
     // The host's `log/page` answer names the stored seal's keyring and inbox (`homeSeal`): when the
     // log agrees with it, linking needs no request of its own

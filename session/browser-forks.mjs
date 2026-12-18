@@ -124,7 +124,15 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
             if (data.parentLogId !== allocated.forkHandoff.parentLogId) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
             preparing ??= session.extensions.call('page.branch.prepare', [{ requestId: request.requestId, publicKey: data.publicKey,
               wrapKey: data.wrapKey, starter: request.starter, mode: request.mode, ...(request.publicWrite === true ? { publicWrite: true } : {}),
-              ...(request.publicRead === true ? { publicRead: true } : {}) }], { timeoutMs: 120_000 });
+              ...(request.publicRead === true ? { publicRead: true } : {}),
+              ...(request.transitory === true ? { cleanWindows: true } : {}),
+              ...(request.transitory === true || request.style || request.description ? {
+                desktopMeta: {
+                  name: request.name,
+                  ...(request.description ? { description: request.description } : {}),
+                  ...(request.style ? { style: request.style } : {}),
+                },
+              } : {}) }], { timeoutMs: 120_000 });
             let prepared;
             try { prepared = await preparing; }
             catch (error) {
@@ -135,13 +143,22 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
             if (!settled) popup.postMessage({ ...expected, type: 'package', sealed: prepared.sealed }, targetOrigin);
           } else if (data.type === 'ready') {
             if (data.parentLogId !== allocated.forkHandoff.parentLogId || !HEX.test(data.logId ?? '')) throw failure('PAGE_FORK_IDENTITY_MISMATCH');
-            finish(null, { page_url: allocated.page_url, logId: data.logId, notice: { status: 'not-requested' } });
+            finish(null, {
+              page_url: allocated.page_url,
+              ...(allocated.bare_url ? { bare_url: allocated.bare_url } : {}),
+              ...(allocated.invite_url ? { invite_url: allocated.invite_url } : {}),
+              ...(allocated.visibility ? { visibility: allocated.visibility } : {}),
+              logId: data.logId,
+              notice: { status: 'not-requested' },
+            });
           }
         } catch (error) { finish(error); }
       };
       const deadline = setTimeout(() => finish(failure('PAGE_FORK_TRANSFER_INCOMPLETE', 'Keep both pages open and retry this same copy. The new page was kept.')), 120_000);
       window.addEventListener('message', receive);
-      popup.location.href = allocated.open_url ?? allocated.page_url;
+      popup.location.href = allocated.visibility === 'closed'
+        ? allocated.page_url
+        : (allocated.open_url ?? allocated.bare_url ?? allocated.page_url);
     });
   };
 }

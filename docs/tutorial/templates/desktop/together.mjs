@@ -71,7 +71,7 @@ const toneOf = state => ({ offline: 'warn', paused: 'warn', 'host-off': 'warn', 
  * Returns { changed(), attachWindow(win, parts), renderAvatars(host, viewers, id), startTour(), destroy() }.
  * Call `changed()` whenever presence or the workspace changes.
  */
-export function mountTogether({ session, tabId, shortWho, people, tray, before = null, pageUrl, inviteNote, hostCanRead = () => null, tour, networkExtras = [] }) {
+export function mountTogether({ session, tabId, shortWho, people, tray, before = null, pageUrl, inviteNote, hostCanRead = () => null, isPrivateMode = () => false, tour, networkExtras = [] }) {
   installStyle();
   const stop = new AbortController();
   const listeners = new Set();
@@ -102,6 +102,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     if (aloneCard) aloneCard.hidden = true;
   }
   function renderAlone() {
+    if (isPrivateMode()) { if (aloneCard) aloneCard.hidden = true; return; }
     const alone = people().length === 0;
     const show = alone && !dismissed() && !tourRun?.active;
     if (!show) { if (aloneCard) aloneCard.hidden = true; return; }
@@ -137,6 +138,7 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   const known = new Map(); // device -> label
   let primed = false;
   function greet() {
+    if (isPrivateMode()) return new Set();
     const now = people();
     const current = new Set(now.map(person => person.device));
     if (primed) {
@@ -194,6 +196,8 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   }
   const linksNow = () => { try { return session.peers?.list?.() ?? []; } catch { return []; } };
   function renderNetwork() {
+    if (isPrivateMode()) { pill.hidden = true; return; }
+    pill.hidden = false;
     const status = session.status ?? {};
     const browserOnline = globalThis.navigator?.onLine !== false;
     const hostOnline = status.online !== false;
@@ -235,13 +239,14 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   // --- Windows ------------------------------------------------------------------------------
   const windows = new Map(); // win.id -> presence ui
   function attachWindow(win, { body, group }) {
-    if (!group) return null;
+    if (!group || isPrivateMode()) return null;
     const ui = mountWindowPresence(body, { group, tabId, label: shortWho, kind: win.kind });
     windows.set(win.id, ui);
     return { ...ui, destroy() { windows.delete(win.id); ui.destroy(); } };
   }
   /** Title-bar avatars of window `id`: who has it open, ringed when it is their focused window. */
   function renderAvatars(host, viewers, id) {
+    if (isPrivateMode()) { host.replaceChildren(); host.dataset.count = '0'; host.dataset.viewers = ''; return; }
     const focused = new Set(people().filter(p => p.phase === 'focused' && p.path === id).map(p => p.device));
     const prevSet = new Set((host.dataset.viewers ?? '').split(',').filter(Boolean));
     renderWindowAvatars(host, viewers, focused);
