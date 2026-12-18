@@ -24,7 +24,7 @@ servePageWorker({
   prefetch: [],
   topicAffinity: {
     mode: 'focused',
-    always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs'],
+    always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'accounts', 'runs', 'agent/message'],
   },
   idlePrefetch: { budget: { totalBytes: 16 * 1024 * 1024 } },
   // "Check the proof again" needs the process-proof verifier; it is fetched (and its digest

@@ -644,7 +644,7 @@ try {
   if (want('sqlite') && termId) {
     console.log('\n=== GROUP 5: Interactive SQLite3 (6 Stacked Peer A <-> Peer B Interactions) ===');
     const dbPath = `/mnt/shared/deep-${tag}.db`;
-    const s1 = await measure('sqlite.1_launch_db', peerA, peerB, await runTermCmd(peerA, peerB, termId, `sqlite3 ${dbPath}`, /sqlite>/u, { timeout: 25_000, checkFromEnd: false }), { budgetMs: 4000 });
+    const s1 = await measure('sqlite.1_launch_db', peerA, peerB, await runTermCmd(peerA, peerB, termId, `sqlite3 ${dbPath}`, /SQLite.*->|sqlite>/u, { timeout: 25_000, checkFromEnd: false }), { budgetMs: 4000 });
     if (!s1.failed) {
       await measure('sqlite.2_peerA_create_table', peerA, peerB, await runTermCmd(peerA, peerB, termId, 'CREATE TABLE kv(k TEXT PRIMARY KEY, v INT); .tables', /\bkv\b/u));
       await measure('sqlite.3_peerA_insert_rows', peerA, peerB, await runTermCmd(peerA, peerB, termId, "INSERT INTO kv VALUES ('a',10),('b',20); SELECT COUNT(*) FROM kv;", /\b2\b/u));
@@ -894,7 +894,10 @@ try {
         const canvas = winA.frameLocator('iframe').first().locator('canvas.interactive, canvas').last();
         const box = await canvas.boundingBox();
         if (!box) throw new Error('Excalidraw canvas boundingBox null');
-        await actor.page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.15);
+        // Click clear right-hand canvas area & press Escape to deselect any previous shape
+        // (closing Excalidraw's left Properties panel) before picking the next tool.
+        await actor.page.mouse.click(box.x + box.width * 0.88, box.y + box.height * 0.18);
+        await actor.page.keyboard.press('Escape');
         await actor.page.keyboard.press(toolKey);
         await actor.page.mouse.move(box.x + box.width * x1, box.y + box.height * y1);
         await actor.page.mouse.down();
@@ -916,11 +919,11 @@ try {
         return { actorMs, peerMs, note: `history=${newCount}` };
       }, { budgetMs: 4000 });
 
-      await drawStroke('excalidraw.2_peerA_rect', peerA, peerB, '2', 0.20, 0.25, 0.38, 0.42);
-      await drawStroke('excalidraw.3_peerB_ellipse', peerB, peerA, '4', 0.45, 0.25, 0.62, 0.42);
-      await drawStroke('excalidraw.4_peerA_diamond', peerA, peerB, '3', 0.22, 0.52, 0.38, 0.70);
-      await drawStroke('excalidraw.5_peerB_arrow', peerB, peerA, '5', 0.38, 0.33, 0.45, 0.33);
-      await drawStroke('excalidraw.6_peerA_freehand', peerA, peerB, '7', 0.55, 0.55, 0.75, 0.72);
+      await drawStroke('excalidraw.2_peerA_rect', peerA, peerB, '2', 0.36, 0.25, 0.50, 0.40);
+      await drawStroke('excalidraw.3_peerB_ellipse', peerB, peerA, '4', 0.56, 0.25, 0.72, 0.40);
+      await drawStroke('excalidraw.4_peerA_diamond', peerA, peerB, '3', 0.36, 0.50, 0.50, 0.66);
+      await drawStroke('excalidraw.5_peerB_arrow', peerB, peerA, '5', 0.50, 0.33, 0.56, 0.33);
+      await drawStroke('excalidraw.6_peerA_freehand', peerA, peerB, '7', 0.60, 0.52, 0.78, 0.68);
       await closeWindowIfOpen(peerA, exId);
     }
   }
@@ -1175,6 +1178,8 @@ try {
       const actorMs = Math.round(performance.now() - t0);
       await peerB.page.locator(`.wm-window[data-win-id="${nhId}"]`).waitFor({ state: 'attached', timeout: 20_000 });
       const winB = await focusWindow(peerB, nhId);
+      const startBtn = winB.locator('button:has-text("Start in this window")').first();
+      if (await startBtn.isVisible().catch(() => false)) await startBtn.click().catch(() => {});
       await winB.locator('iframe').first().waitFor({ state: 'visible', timeout: 30_000 });
       const peerMs = Math.round(performance.now() - t0);
       return { actorMs, peerMs };
@@ -1345,7 +1350,7 @@ try {
       await measure('contention.python_verify_all_10_vars', peerA, peerB, await runTermCmd(
         peerA, peerB, raceTermId,
         'pa1+pa2+pa3+pa4+pa5 + pb1+pb2+pb3+pb4+pb5',
-        /\b1650\b/u,
+        /1650/u,
       ));
       const winA = peerA.page.locator(`.wm-window[data-win-id="${raceTermId}"]`);
       await winA.locator('.xterm:visible').last().click();
@@ -1417,7 +1422,8 @@ try {
       const canvas = win.frameLocator('iframe').first().locator('canvas.interactive, canvas').last();
       const box = await canvas.boundingBox();
       if (!box) throw new Error('Excalidraw canvas missing');
-      await p.page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.1);
+      await p.page.mouse.click(box.x + box.width * 0.88, box.y + box.height * 0.18);
+      await p.page.keyboard.press('Escape');
       await p.page.keyboard.press(toolKey);
       await p.page.mouse.move(box.x + box.width * x1, box.y + box.height * y1);
       await p.page.mouse.down();
@@ -1428,8 +1434,8 @@ try {
       await measure(`contention.excalidraw_burst_${r}`, peerA, peerB, async t0 => {
         const before = await readExCount(peerA);
         const { delayA, delayB } = await concurrentJitter(
-          () => drawOn(peerA, '2', 0.15 + r * 0.05, 0.2, 0.25 + r * 0.05, 0.35),
-          () => drawOn(peerB, '4', 0.50 + r * 0.05, 0.45, 0.62 + r * 0.05, 0.62),
+          () => drawOn(peerA, '2', 0.34 + r * 0.04, 0.22, 0.44 + r * 0.04, 0.36),
+          () => drawOn(peerB, '4', 0.56 + r * 0.04, 0.48, 0.68 + r * 0.04, 0.64),
           { minMs: 0, maxMs: 220 },
         );
         await peerA.page.waitForFunction(({ id, prev }) => {

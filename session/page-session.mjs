@@ -31,7 +31,7 @@ export function pageStatus(session, status = session.status) {
   // Chronolog names one it misses (`missingKeys`, so `awaitingKeys`): a fact it stopped reading at,
   // the current key of a group it holds, or the key a write of its own waits for. A member that is
   // admitted is not yet one that can read and write. A remote session's status says the same
-  const ready = member && !status.awaitingKeys;
+  const ready = (member || status.canAuthor) && !status.awaitingKeys;
   return Object.freeze({
     ...status,
     keyState: ready ? 'ready' : 'missing-keys',
