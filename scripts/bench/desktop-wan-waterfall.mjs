@@ -228,6 +228,8 @@ function classifyPath(rawUrl) {
     const p = new URL(rawUrl).pathname;
     if (p.includes('/getContent')) return 'cas:getContent';
     if (p.includes('/putContent')) return 'cas:putContent';
+    if (p.includes('/holdsContent')) return 'cas:holdsContent';
+    if (p.includes('/submitEntry') || p.includes('/submitEntries')) return 'log:submit';
     if (p.includes('/pull')) return 'log:pull';
     if (p.includes('/push')) return 'log:push';
     if (p.includes('/_tendril/log/')) return 'log:other';
@@ -284,17 +286,38 @@ async function openInstrumentedPeer(browser, label) {
     reqStart.delete(req);
     const ms = performance.now() - started;
     const kind = classifyPath(res.url());
-    let bytes = Number(res.headers()['content-length'] ?? 0);
+    const hdrs = res.headers();
+    let bytes = Number(hdrs['content-length'] ?? 0);
     if (!Number.isFinite(bytes) || bytes <= 0) {
       try { bytes = (await res.body()).byteLength; } catch { bytes = 0; }
     }
+    const st = hdrs['server-timing'] ?? '';
+    const stMetric = name => Number(new RegExp(`${name};dur=([0-9.]+)`).exec(st)?.[1] ?? 0);
+    const stD1 = stMetric('d1');
+    const stRpc = stMetric('rpc');
+    const stTotal = stMetric('total');
+    const stMget = stMetric('mget');
+    const stLget = stMetric('lget');
+    const stCget = stMetric('cget');
+    const stCput = stMetric('cput');
+    const stSput = stMetric('sput');
+    const stMput = stMetric('mput');
     net.httpCount += 1;
     net.httpBytes += bytes;
     net.httpMs += ms;
-    const b = (net.byKind[kind] ??= { count: 0, bytes: 0, ms: 0 });
+    const b = (net.byKind[kind] ??= { count: 0, bytes: 0, ms: 0, stD1Ms: 0, stRpcMs: 0, stTotalMs: 0, stMget: 0, stLget: 0, stCget: 0, stCput: 0, stSput: 0, stMput: 0 });
     b.count += 1;
     b.bytes += bytes;
     b.ms += ms;
+    b.stD1Ms += stD1;
+    b.stRpcMs += stRpc;
+    b.stTotalMs += stTotal;
+    b.stMget += stMget;
+    b.stLget += stLget;
+    b.stCget += stCget;
+    b.stCput += stCput;
+    b.stSput += stSput;
+    b.stMput += stMput;
   });
 
   cdp.on('Network.webSocketFrameSent', ({ response }) => {
@@ -310,7 +333,20 @@ async function openInstrumentedPeer(browser, label) {
     const worker = await page.evaluate(() => window.__WAN_WATERFALL__?.snapshot?.() ?? null).catch(() => null);
     const byKind = {};
     for (const [k, v] of Object.entries(net.byKind)) {
-      byKind[k] = { count: v.count, bytes: v.bytes, ms: Math.round(v.ms) };
+      byKind[k] = {
+        count: v.count,
+        bytes: v.bytes,
+        ms: Math.round(v.ms),
+        stD1Ms: Math.round(v.stD1Ms),
+        stRpcMs: Math.round(v.stRpcMs),
+        stTotalMs: Math.round(v.stTotalMs),
+        stMget: Math.round(v.stMget),
+        stLget: Math.round(v.stLget),
+        stCget: Math.round(v.stCget),
+        stCput: Math.round(v.stCput),
+        stSput: Math.round(v.stSput),
+        stMput: Math.round(v.stMput),
+      };
     }
     return {
       httpCount: net.httpCount,
@@ -332,9 +368,24 @@ function diffCounters(before, after) {
   const byKind = {};
   const kinds = new Set([...Object.keys(before.byKind ?? {}), ...Object.keys(after.byKind ?? {})]);
   for (const k of kinds) {
-    const b = before.byKind?.[k] ?? { count: 0, bytes: 0, ms: 0 };
-    const a = after.byKind?.[k] ?? { count: 0, bytes: 0, ms: 0 };
-    if (a.count > b.count) byKind[k] = { count: a.count - b.count, bytes: a.bytes - b.bytes, ms: a.ms - b.ms };
+    const b = before.byKind?.[k] ?? { count: 0, bytes: 0, ms: 0, stD1Ms: 0, stRpcMs: 0, stTotalMs: 0, stMget: 0, stLget: 0, stCget: 0, stCput: 0, stSput: 0, stMput: 0 };
+    const a = after.byKind?.[k] ?? { count: 0, bytes: 0, ms: 0, stD1Ms: 0, stRpcMs: 0, stTotalMs: 0, stMget: 0, stLget: 0, stCget: 0, stCput: 0, stSput: 0, stMput: 0 };
+    if (a.count > b.count) {
+      byKind[k] = {
+        count: a.count - b.count,
+        bytes: a.bytes - b.bytes,
+        ms: a.ms - b.ms,
+        stD1Ms: a.stD1Ms - b.stD1Ms,
+        stRpcMs: a.stRpcMs - b.stRpcMs,
+        stTotalMs: a.stTotalMs - b.stTotalMs,
+        stMget: a.stMget - b.stMget,
+        stLget: a.stLget - b.stLget,
+        stCget: a.stCget - b.stCget,
+        stCput: a.stCput - b.stCput,
+        stSput: a.stSput - b.stSput,
+        stMput: a.stMput - b.stMput,
+      };
+    }
   }
   const methods = {};
   if (before.worker && after.worker) {
