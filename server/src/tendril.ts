@@ -41,6 +41,7 @@ import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, AD_HOC_IDLE, DAY, HOUR, A
 import { accountLimits } from './service-state';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { handlePage, pageAccessDenied } from './page';
+import { DEFAULT_TRANSITORY_PARTICIPANT_CAP, handleForkStatusUpdate, parseRoomStyle } from './page-forks';
 import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
@@ -281,6 +282,7 @@ export class Tendril extends DurableObject<Env> {
     try {
       if (kind === "create") return await this.create(req);
       if (kind === "create-owned") return await this.createOwned(req);
+      if (kind === "create-transitory") return await this.createTransitory(req);
       if (!this.exists()) {
         if (kind === "page") return pageAccessDenied(401);
         throw new HttpError(404, "not_found", "No such tendril");
@@ -322,6 +324,7 @@ export class Tendril extends DurableObject<Env> {
         return await handleUpstreamNotify(this, req);
       }
       if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
+      if (kind === "fork-status" && req.method === "POST") return json(handleForkStatusUpdate(this, await readJson(req, 16 * 1024)));
       if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
         if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
         const parts = url.pathname.split("/");
@@ -914,17 +917,181 @@ export class Tendril extends DurableObject<Env> {
       lifetime: expiresAt !== null ? "ephemeral" : "ad_hoc", expires_at: expiresAt }, 201);
   }
 
+  /**
+   * Anonymous transitory shared room creation (`allocateTransitoryFork` in owner-pages.ts):
+   * unowned ephemeral (24h) fork of a public page with open or invite-only (closed) access,
+   * soft simultaneous participant cap, immediately in shared mode, reporting live metadata
+   * and participant count back to its parent page.
+   */
+  private async createTransitory(req: Request): Promise<Response> {
+    if (this.exists()) throw new HttpError(409, "exists");
+    const id = req.headers.get("x-tendril-id") ?? "";
+    if (!id) throw new HttpError(400, "bad_request", "Missing page ID");
+    const body = await readJson(req, 512 * 1024);
+    const name = body.name === undefined ? "Shared Room" : validName(body.name);
+    const description = typeof body.description === "string" && body.description.trim()
+      ? body.description.trim().slice(0, 240)
+      : null;
+    const style = parseRoomStyle(body.style) ?? null;
+    const visibility = body.visibility === "closed" ? "closed" : "open";
+    const participantCap = typeof body.participantCap === "number" && Number.isSafeInteger(body.participantCap)
+      && body.participantCap >= 2 && body.participantCap <= 64
+      ? body.participantCap
+      : DEFAULT_TRANSITORY_PARTICIPANT_CAP;
+    const parentId = typeof body.parentId === "string" && /^[a-z2-7]{12}$/u.test(body.parentId) ? body.parentId : null;
+    const parentOrigin = typeof body.parentOrigin === "string" && /^https?:\/\/\S+$/u.test(body.parentOrigin) ? body.parentOrigin.slice(0, 256) : null;
+    const copyFrom = body.copyFrom as { sourceId?: unknown; entry?: unknown; files?: unknown; upstream?: unknown } | undefined;
+    const files = copyFrom ? copyFrom.files : [];
+    if (copyFrom !== undefined && (typeof copyFrom.sourceId !== "string" || !/^[a-z2-7]{12}$/.test(copyFrom.sourceId) || !Array.isArray(files) ||
+        (files as Array<Record<string, unknown>>).some(f => !f || typeof f.path !== "string" || typeof f.type !== "string" ||
+          typeof f.hash !== "string" || !/^[0-9a-f]{64}$/.test(f.hash) || typeof f.size !== "number" || typeof f.risk !== "number")))
+      throw new HttpError(400, "invalid_copy_source");
+    const entry = typeof copyFrom?.entry === "string" && copyFrom.entry ? copyFrom.entry : "index.html";
+    const now = this.now();
+    const expiresAt = typeof body.expiresAt === "number" && Number.isFinite(body.expiresAt) && body.expiresAt > now
+      ? body.expiresAt
+      : now + DAY;
+    const key = newPageKey(), keyHash = await sha256Hex(key);
+    if (body.applicationId !== undefined && (typeof body.applicationId !== "string" || !/^[0-9a-f]{64}$/.test(body.applicationId))) {
+      throw new HttpError(400, "application_id_invalid");
+    }
+    const appId = typeof body.applicationId === "string"
+      ? body.applicationId
+      : Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const iconVal = typeof body.icon === "string" && body.icon.length <= 512 && (/^https:\/\/\S+$/.test(body.icon) || isEmojiIcon(body.icon))
+      ? body.icon : null;
+    const themeColorVal = typeof body.theme_color === "string" && /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30})$/.test(body.theme_color)
+      ? body.theme_color : null;
+
+    this.transaction(() => {
+      this.db.set("id", id);
+      this.db.set("log_cas_r2_only", true);
+      this.db.set("name", name);
+      if (description !== null) this.db.set("description", description);
+      if (style !== null) this.db.set("room_style", style);
+      this.db.set("room_visibility", visibility);
+      this.db.set("participant_cap", participantCap);
+      if (parentId !== null) this.db.set("parent_id", parentId);
+      if (parentOrigin !== null) this.db.set("parent_origin", parentOrigin);
+      if (iconVal !== null) this.db.set("icon", iconVal);
+      if (themeColorVal !== null) this.db.set("theme_color", themeColorVal);
+      this.db.set("owner_account", null);
+      this.db.set("open_readers", visibility === "open");
+      this.db.set("open_writers", true);
+      this.db.set("lifetime", "ephemeral");
+      this.db.set(LIFETIME_EXPIRES, expiresAt);
+      this.db.set("application", applicationSelection({ id: appId }));
+      this.db.set("created_at", now);
+      this.db.set("next_cleanup", now + DAY);
+      this.db.run(
+        "INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', ?, ?, 'owner', 'main', ?, NULL)",
+        key, keyHash, now,
+      );
+      addActivity(this, { kind: "created", summary: `Transitory shared room "${name}" created`, by: "anonymous" });
+    });
+
+    const pageUrlValue = this.mainPageUrl();
+    const bareUrlValue = this.barePageUrl();
+    let version = 0;
+    const copied = (files ?? []) as Array<{ path: string; hash: string; type: string; size: number; risk: number }>;
+    if (copyFrom && copied.length > 0) {
+      const sourceId = copyFrom.sourceId as string;
+      const versionMap = new Map<string, VersionFile>();
+      const entries: Record<string, string> = Object.create(null);
+      const blobRefs = new Map<string, string>();
+      for (const file of copied) {
+        if (file.path !== "configuration.json") {
+          await copyContent(this, { sourceId, hash: file.hash, size: file.size, type: file.type, riskScore: file.risk });
+          versionMap.set(file.path, { path: file.path, hash: file.hash, type: file.type, size: file.size });
+          let ref = blobRefs.get(file.hash);
+          if (ref === undefined) {
+            const object = await storedFileObject(this.env, this.tid, file.hash);
+            if (!object) throw new HttpError(409, "fork_asset_missing", `The copied file ${file.path} is no longer stored.`);
+            ref = releaseBlobRef(new Uint8Array(await object.arrayBuffer()));
+            blobRefs.set(file.hash, ref);
+          }
+          entries[file.path] = ref;
+          continue;
+        }
+        const object = file.size <= 256 * 1024 ? await storedFileObject(this.env, sourceId, file.hash) : null;
+        let appConfig: Record<string, unknown>;
+        try {
+          const decoded = JSON.parse(await object!.text()) as Record<string, unknown>;
+          if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) throw Error();
+          const { applicationId: _a, page_url: _p, pageId: _i, authority: _au, blueprint: _b, forkHandoff: _f, expiresAt: _e, ...rest } = decoded;
+          appConfig = rest;
+        } catch {
+          throw new HttpError(409, "fork_configuration_invalid", "The published configuration cannot be copied into a new room.");
+        }
+        const existingParams = appConfig.params && typeof appConfig.params === "object" && !Array.isArray(appConfig.params)
+          ? appConfig.params as Record<string, unknown>
+          : {};
+        const bytes = new TextEncoder().encode(JSON.stringify({
+          ...appConfig,
+          applicationId: appId,
+          page_url: pageUrlValue,
+          privateLog: false,
+          transitoryRoom: true,
+          expiresAt,
+          params: {
+            ...existingParams,
+            title: name,
+            ...(description ? { description } : {}),
+            ...(style ? { roomStyle: style } : {}),
+            roomVisibility: visibility,
+            initialScope: "shared",
+            demoMode: true,
+            transitoryRoom: true,
+            participantCap,
+            ...(parentOrigin ? { parentOrigin } : {}),
+          },
+          ...(body.forkHandoff ? { forkHandoff: body.forkHandoff } : {}),
+        }, null, 2) + "\n");
+        const stored = await storeContent(this, bytes.slice().buffer, file.type);
+        versionMap.set(file.path, { path: file.path, hash: stored.hash, type: file.type, size: stored.size });
+        entries[file.path] = releaseBlobRef(bytes);
+      }
+      if (!versionMap.has(entry)) throw new HttpError(400, "entry_missing", `Entry file ${entry} missing from copied files`);
+      await createVersion(this, versionMap, null, "anonymous", {
+        entry,
+        beforeCommit: async () => {},
+        commit: v => { version = v; setVersionTreeRoot(this, v, releaseTreeRoot(entries)); },
+      });
+    }
+    this.recordAccess();
+    this.scheduleAlarm();
+    return json({
+      id,
+      name,
+      page_url: pageUrlValue,
+      bare_url: bareUrlValue,
+      invite_url: pageUrlValue,
+      open_url: visibility === "open" ? bareUrlValue : pageUrlValue,
+      version,
+      application: { id: appId },
+      lifetime: "ephemeral",
+      expires_at: expiresAt,
+    }, 201);
+  }
+
   /** Public publication metadata for a copy (never private ops, keys, or envelopes). */
   private async remixSource(req: Request): Promise<Response> {
     const requester = req.headers.get("x-account-id") ?? "";
     const hasHandoff = req.headers.get("x-fork-handoff") === "1";
+    const transitoryFork = req.headers.get("x-transitory-fork") === "1";
     const owner = this.db.get<string | null>("owner_account", null);
     const openReaders = this.db.get<boolean>("open_readers", false);
     if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This page is unavailable");
-    if (!requester || (requester !== owner && !openReaders)) {
+    if (transitoryFork) {
+      if (!openReaders) {
+        throw new HttpError(403, "forbidden", "Transitory shared rooms can only be created from a public page.");
+      }
+    } else if (!requester || (requester !== owner && !openReaders)) {
       throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can copy this page.");
     }
-    const delivery = resolveBranchDeliveryForAccount(this, await logBranchState(this), requester, null);
+    const delivery = transitoryFork
+      ? { allowed: true as const, branch: "main" }
+      : resolveBranchDeliveryForAccount(this, await logBranchState(this), requester, null);
     if (!delivery.allowed) {
       throw new HttpError(delivery.status, delivery.code, delivery.message);
     }
@@ -1692,10 +1859,20 @@ export class Tendril extends DurableObject<Env> {
 
   async destroy(): Promise<void> {
     const id = this.tid;
+    const parentId = this.db.get<string | null>("parent_id", null);
     if (id) await cleanupPageCustomDomain(this.env, id);
     const releaseAdmission = !!id && !this.db.get<string | null>("owner_account", null);
     // Granted agents learn of deletion; D1 grant rows cascade with the page index.
-    const notified = id ? Promise.all(mirroredAgents(this).map(agentId => notifyAgentHub(this, agentId, "page-deleted", {}, id))) : null;
+    const notified = id ? Promise.all([
+      ...mirroredAgents(this).map(agentId => notifyAgentHub(this, agentId, "page-deleted", {}, id)),
+      ...(parentId ? [
+        this.env.TENDRIL.get(this.env.TENDRIL.idFromName(parentId)).fetch(new Request("https://tendril.internal/fork-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, deleted: true }),
+        })).then(r => r.body?.cancel()).catch(() => {}),
+      ] : []),
+    ]) : null;
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.close(4004, "tendril deleted");

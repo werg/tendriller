@@ -5,9 +5,9 @@ import { createAdmissionCache, createDesktopSnapshotReader, slimProcessRecord } 
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
-import { localProcessBranch } from '@tendriller/kit/helpers/local-sandbox';
+import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
-import { mountAppearance } from './appearance.mjs';
+import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
 import { windowClosePlan } from './window-close.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
@@ -63,6 +63,8 @@ let _workspaceAppsPromise = null;
 const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
 let _livePreviewPromise = null;
 const loadLivePreview = () => (_livePreviewPromise ??= import('./live-preview.mjs'));
+let _sharedRoomsPromise = null;
+const loadSharedRooms = () => (_sharedRoomsPromise ??= import('./shared-rooms.mjs'));
 let _inlineCopyPromise = null;
 const loadInlineCopy = () => (_inlineCopyPromise ??= import('@tendriller/kit/helpers/inline-copy'));
 let _forksViewPromise = null;
@@ -123,7 +125,7 @@ const bytesToBase64 = bytes => {
 
 // Tokens and accent for the kit parts inside the desktop; the desktop keeps its own chrome.
 adoptTokens(document, { page: false });
-mountAppearance();
+const appearance = mountAppearance();
 mountDesktopShell();
 // A first visitor chooses a scene in Welcome. Don't start a second scene
 // behind it, even if an empty room arrives after they dismiss the guide.
@@ -183,6 +185,9 @@ const boot = async () => {
   let syncHttpEgress = () => {};
   let administrator = false;
   let welcomeCopy = null;
+  let roomMeta = null;
+  let sharedRoomsHub = null;
+  let roomFullNotified = false;
   // An administrator sees when the log's OS is older than the image this page ships.
   let osUpdate = false;
   let publicWorkspace = false;
@@ -198,12 +203,19 @@ const boot = async () => {
     mail: [],
     sudo: [],
   };
+  const isTransitoryRoom = () => Boolean(
+    configuration?.transitoryRoom === true
+    || configuration?.params?.transitoryRoom === true
+    || configuration?.params?.initialScope === 'shared',
+  );
+  const isPrivateFirstDemo = () => configuration?.params?.demoMode === true && !isTransitoryRoom();
   const signedIn = () => member || Boolean(names?.signedIn);
   const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
   // A visitor without a name shows a name from its device key, like "Calm Otter 3f", on every visit
   const shortWho = () => (names?.name || names?.account)?.slice(0, 14) || guestName(names?.alias) || 'Visitor';
   // Queued pre-connect launches honor the user's selected scope once the workspace opens.
   const sharedScope = () => canWrite() && $('app-scope').value === 'shared';
+  const isPrivateMode = () => !sharedScope();
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
   const localWindows = new Map();
@@ -644,6 +656,7 @@ const boot = async () => {
       networkExtras: [egressList],
       // A public log is readable by its host; otherwise nothing is claimed either way
       hostCanRead: () => configuration?.privateLog === false ? true : null,
+      isPrivateMode,
       tour: {
         openScene: id => { closeWelcome(); return startScene(id); },
         openApp: id => { closeWelcome(); return openAppById(id); },
@@ -1314,7 +1327,7 @@ const boot = async () => {
   }
 
   const allWindows = () => [
-    ...(snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false })),
+    ...(isPrivateFirstDemo() && !sharedScope() ? [] : (snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false }))),
     ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
   ];
   let mruWindowIds = [];
@@ -1739,6 +1752,15 @@ const boot = async () => {
         }, 'Loading…');
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
+          if (isPrivateMode()) {
+            const branch = ensureLocalSandboxBranch();
+            const localOs = localVfsAdapter(branch, 'vfs');
+            const localSession = {
+              applicationId: configuration?.applicationId ?? 'private-os',
+              query: (topic, input) => branch.query(topic, input),
+            };
+            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true });
+          }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
             copyLink: path => timeTravel.copyLink({ file: path }, path) });
         }, 'Loading File Explorer…');
@@ -1847,34 +1869,43 @@ const boot = async () => {
     const scope = $('app-scope');
     renderPackages?.();
     const isShared = scope.value === 'shared';
+    document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
     const scopeNote = $('welcome-scope');
     const note = isShared ? 'Shared windows open for everyone on this page. Choose Private to work on your own.' :
-      'Private windows open only in this browser.';
+      'Your private OS is saved locally in this browser. Open Shared Rooms anytime to collaborate live.';
     if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
     const privBtn = $('scope-btn-private');
     const sharedBtn = $('scope-btn-shared');
     if (privBtn) {
       privBtn.classList.toggle('active', !isShared);
       privBtn.setAttribute('aria-pressed', String(!isShared));
-      privBtn.title = 'New windows stay in this browser';
+      privBtn.title = 'Windows stay private and saved in this browser';
     }
     if (sharedBtn) {
       sharedBtn.disabled = !canWrite();
       sharedBtn.classList.toggle('active', isShared);
       sharedBtn.setAttribute('aria-pressed', String(isShared));
-      sharedBtn.title = canWrite() ? 'Everyone on this page sees new windows and can use them with you'
+      sharedBtn.title = canWrite() ? 'Everyone in this room sees shared windows and can collaborate live'
         : !workspaceReady ? 'Shared windows open once the workspace connects'
           : signInUrl && !signedIn() ? 'Sign in to open shared windows here'
             : 'You can watch this workspace, but not change it';
     }
+    const resetPrivateBtn = $('instance-reset-private');
+    if (resetPrivateBtn) resetPrivateBtn.hidden = isShared;
+    const visBtn = $('instance-vis-toggle');
+    if (visBtn) visBtn.hidden = !isShared || !isTransitoryRoom();
+    const copyInvBtn = $('instance-copy-invite');
+    if (copyInvBtn) copyInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
+    const topInvBtn = $('copy-room-invite');
+    if (topInvBtn) topInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
   };
-  $('app-scope').onchange = () => { scopeChosen = true; syncScopeButtons(); };
+  $('app-scope').onchange = () => { scopeChosen = true; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills(); };
   if ($('scope-btn-private')) $('scope-btn-private').onclick = () => {
-    scopeChosen = true; $('app-scope').value = 'private'; syncScopeButtons();
+    scopeChosen = true; $('app-scope').value = 'private'; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills();
   };
   if ($('scope-btn-shared')) $('scope-btn-shared').onclick = () => {
     if (!canWrite()) return;
-    scopeChosen = true; $('app-scope').value = 'shared'; syncScopeButtons();
+    scopeChosen = true; $('app-scope').value = 'shared'; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills();
   };
 
   function updateRoomPills() {
@@ -1888,14 +1919,20 @@ const boot = async () => {
     }
     const roomPill = $('room-pill');
     if (roomPill) {
-      if (canWrite()) {
+      if (sharedScope()) {
+        const online = remotePeerCount + 1;
+        const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
         roomPill.className = '';
-        roomPill.textContent = `● Shared · ${remotePeerCount + 1} online`;
-        roomPill.title = 'You can open shared windows in this workspace';
+        roomPill.textContent = cap
+          ? `● Shared · ${online} / ${cap}`
+          : `● Shared · ${online} online`;
+        roomPill.title = cap
+          ? `Shared OS room (${online} of ${cap} soft cap · returning participants can rejoin)`
+          : 'You can open shared windows in this workspace';
       } else {
         roomPill.className = 'local';
-        roomPill.textContent = '● Private sandbox';
-        roomPill.title = 'Windows you open stay in this browser';
+        roomPill.textContent = '● Private · Saved locally';
+        roomPill.title = 'Your private OS is saved locally in this browser and never shared';
       }
     }
   }
@@ -1932,7 +1969,15 @@ const boot = async () => {
 
     const scope = $('app-scope');
     scope.querySelector('[value=shared]').disabled = !canWrite();
-    if (!scopeChosen || !canWrite()) scope.value = canWrite() ? 'shared' : 'private';
+    if (!scopeChosen || !canWrite()) {
+      scope.value = !canWrite()
+        ? 'private'
+        : isTransitoryRoom()
+          ? 'shared'
+          : isPrivateFirstDemo()
+            ? 'private'
+            : 'shared';
+    }
     syncScopeButtons();
     updateRoomPills();
     renderScenes();
@@ -2509,9 +2554,14 @@ const boot = async () => {
       simulate: simulateSubmission,
       submit: (mode, updates, options) => mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options),
       permissions: async () => roomProcessPermissions(await admissionCache.guests()),
-      // Plots: files on the shared drive named by their sha256, read when a cell shows them.
-      writeFiles: (mode, files) => os.writeFiles(files.map(({path, bytes, mediaType}) => ({path, bytes, mediaType})), {settle:true}),
-      readFile: async (mode, path) => mode === 'shared' ? os.file(path).readBytes() : null,
+      // Plots: files on the shared or private persisted drive, read when a cell shows them.
+      writeFiles: (mode, files) => mode === 'private'
+        ? Promise.all(files.map(({ path, bytes, mediaType }) =>
+            localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).writeBytes(bytes, { mediaType })))
+        : os.writeFiles(files.map(({ path, bytes, mediaType }) => ({ path, bytes, mediaType })), { settle: true }),
+      readFile: async (mode, path) => mode === 'private'
+        ? localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).readBytes().catch(() => null)
+        : os.file(path).readBytes(),
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses() : sharedProcesses()).map(p => [p.pid, p])),
@@ -2601,7 +2651,15 @@ const boot = async () => {
     });
     let roomNotice;
     syncRoomChat = () => {
-      const next = !workspaceReady ? 'loading' : signedIn() ? 'open' : 'signin';
+      if (!sharedScope()) {
+        if (roomNotice !== 'private') {
+          roomNotice = 'private';
+          chat?.close?.();
+          chat?.configure({ notice: { message: 'Room chat is available in Shared OS rooms.', disableComposer: true } });
+        }
+        return;
+      }
+      const next = !workspaceReady ? 'loading' : (signedIn() || anonymousWrite) ? 'open' : 'signin';
       if (next === roomNotice) return;
       roomNotice = next;
       chat?.configure({ notice: next === 'loading' ? { message: 'Loading room…', disableComposer: true }
@@ -2609,11 +2667,11 @@ const boot = async () => {
           : null });
     };
     syncRoomChat();
-    const roomPageTitle = document.title;
-    const showRoomPings = ({ pingIds, group }) => {
-      const count = pingIds?.length ?? 0;
+    let customPageTitle = document.title;
+    const showRoomPings = ({ pingIds }) => {
+      const count = sharedScope() ? (pingIds?.length ?? 0) : 0;
       const label = count === 1 ? '1 ping' : count + ' pings';
-      const title = count ? '(' + label + ') ' + roomPageTitle : roomPageTitle;
+      const title = count ? '(' + label + ') ' + customPageTitle : customPageTitle;
       if (document.title !== title) document.title = title;
       $('room-chat-tag').textContent = count ? String(count) : '';
     };
@@ -2621,7 +2679,194 @@ const boot = async () => {
       showRoomPings(window.tendril.chat.snapshot());
       window.tendril.chat.onChange(showRoomPings);
     }
-    $('open-room-chat').onclick = () => { closeDesktopDock(); window.tendril?.chat?.open(); };
+    $('open-room-chat').onclick = () => { if (!sharedScope()) return; closeDesktopDock(); window.tendril?.chat?.open(); };
+
+    // --- Instance Customization (Private Persisted & Shared Rooms) + Shared Rooms Hub ---
+    const linkPrefixMatch = /^\/s\/([A-Za-z0-9_-]+)\//u.exec(window.location.pathname);
+    const tendrilBase = linkPrefixMatch ? `/s/${linkPrefixMatch[1]}/_tendril/` : '/_tendril/';
+    const applyDesktopMeta = meta => {
+      if (!meta || typeof meta !== 'object') return;
+      appearance.applyMeta(meta);
+      const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : '';
+      const desc = typeof meta.description === 'string' ? meta.description.trim() : '';
+      if (name) {
+        if ($('title')) $('title').textContent = name;
+        customPageTitle = `${name} · Chronolog OS`;
+        document.title = customPageTitle;
+      }
+      const nameEl = $('instance-name');
+      if (nameEl && document.activeElement !== nameEl && name) nameEl.value = name;
+      const descEl = $('instance-description');
+      if (descEl && document.activeElement !== descEl) descEl.value = desc;
+    };
+    const updateRoomMetaControls = () => {
+      const visBtn = $('instance-vis-toggle');
+      if (visBtn && roomMeta) {
+        visBtn.textContent = roomMeta.visibility === 'closed' ? 'Visibility: Closed (Invite only)' : 'Visibility: Open (Public)';
+      }
+      const copyUrl = () => roomMeta?.visibility === 'closed'
+        ? (roomMeta.inviteUrl || location.href)
+        : (roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href);
+      for (const btnId of ['copy-room-invite', 'instance-copy-invite']) {
+        const btn = $(btnId);
+        if (!btn) continue;
+        btn.onclick = () => {
+          const prev = btn.textContent;
+          void navigator.clipboard?.writeText(copyUrl()).then(() => {
+            btn.textContent = 'Copied ✓';
+            setTimeout(() => { btn.textContent = prev; }, 1800);
+          }).catch(() => {});
+        };
+      }
+      syncScopeButtons();
+      updateRoomPills();
+    };
+    const fetchRoomMeta = async () => {
+      try {
+        const res = await fetch(`${tendrilBase}room-meta`, { credentials: 'same-origin', cache: 'no-store' });
+        if (!res.ok) return null;
+        roomMeta = await res.json();
+        updateRoomMetaControls();
+        return roomMeta;
+      } catch { return null; }
+    };
+    const persistDesktopMeta = async partial => {
+      const statusEl = $('instance-meta-status');
+      const cur = appearance.currentMeta();
+      const next = {
+        name: (partial.name ?? cur.name ?? $('title')?.textContent ?? 'Chronolog OS').trim().slice(0, 100) || 'Chronolog OS',
+        description: (partial.description ?? cur.description ?? '').trim().slice(0, 240),
+        style: { ...(cur.style ?? {}), ...(partial.style ?? {}) },
+      };
+      applyDesktopMeta(next);
+      if (isPrivateMode()) {
+        saveCachedPrivateMeta(next);
+        if (workspaceReady) {
+          void ensureLocalSandboxBranch().submit({
+            updates: [{ topic: 'wm', command: 'setDesktopMeta', input: { command: 'setDesktopMeta', arguments: { ...next, scope: 'private' } } }],
+          }).catch(warnOn('Saving private desktop customization'));
+        }
+        if (statusEl) { statusEl.textContent = 'Saved locally ✓'; setTimeout(() => { if (statusEl.textContent === 'Saved locally ✓') statusEl.textContent = ''; }, 2000); }
+        return;
+      }
+      try {
+        if (canWrite()) await wmCommand('setDesktopMeta', next);
+        const res = await fetch(`${tendrilBase}room-meta`, {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: next.name, description: next.description, style: next.style }),
+        });
+        if (res.ok) {
+          roomMeta = await res.json();
+          updateRoomMetaControls();
+        }
+        if (statusEl) { statusEl.textContent = 'Synced to room ✓'; setTimeout(() => { if (statusEl.textContent === 'Synced to room ✓') statusEl.textContent = ''; }, 2000); }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = err?.message ?? 'Could not save room details';
+      }
+    };
+    appearance.onStyleChange(style => { void persistDesktopMeta({ style }); });
+    const metaForm = $('instance-meta-form');
+    if (metaForm) {
+      metaForm.addEventListener('submit', event => {
+        event.preventDefault();
+        void persistDesktopMeta({
+          name: $('instance-name')?.value ?? '',
+          description: $('instance-description')?.value ?? '',
+        });
+      });
+    }
+    const visToggleBtn = $('instance-vis-toggle');
+    if (visToggleBtn) {
+      visToggleBtn.addEventListener('click', async () => {
+        if (!roomMeta) return;
+        const nextVis = roomMeta.visibility === 'closed' ? 'open' : 'closed';
+        visToggleBtn.disabled = true;
+        try {
+          const res = await fetch(`${tendrilBase}room-meta`, {
+            method: 'PATCH',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ visibility: nextVis }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          roomMeta = await res.json();
+          updateRoomMetaControls();
+          toast(nextVis === 'open' ? 'Room is now open and listed publicly' : 'Room is now closed (invite link only)', { tone: 'ok' });
+        } catch (err) {
+          toast(err?.message ?? 'Could not change room visibility', { tone: 'warn' });
+        } finally {
+          visToggleBtn.disabled = false;
+        }
+      });
+    }
+    const resetPrivateBtn = $('instance-reset-private');
+    if (resetPrivateBtn) {
+      resetPrivateBtn.addEventListener('click', async () => {
+        if (!confirm('Reset your Private OS? This clears your local persisted files, terminal state, and customizations in this browser.')) return;
+        resetPrivateBtn.disabled = true;
+        try {
+          await ensureLocalSandboxBranch().reset();
+          saveCachedPrivateMeta(null);
+          localTrees.clear();
+          for (const id of [...localWindows.keys()]) localWindows.delete(id);
+          appearance.applyMeta({ name: configuration?.params?.title ?? 'Chronolog OS Demo', description: '', style: { wallpaper: 'default', accent: 'emerald', theme: 'system', chrome: 'glass' } });
+          if ($('title')) $('title').textContent = configuration?.params?.title ?? 'Chronolog OS Demo';
+          if ($('instance-name')) $('instance-name').value = configuration?.params?.title ?? 'Chronolog OS Demo';
+          if ($('instance-description')) $('instance-description').value = '';
+          syncWindows();
+          toast('Private OS reset to a fresh state', { tone: 'ok' });
+        } catch (err) {
+          toast(err?.message ?? 'Reset failed', { tone: 'warn' });
+        } finally {
+          resetPrivateBtn.disabled = false;
+        }
+      });
+    }
+    const openSharedRoomsHub = async () => {
+      closeDesktopDock();
+      if (!sharedRoomsHub) {
+        const [{ mountSharedRooms }, { createBrowserPageForkProvider }] = await Promise.all([
+          loadSharedRooms(),
+          import('@tendriller/core/browser-forks'),
+        ]);
+        const forkProvider = createBrowserPageForkProvider({ session, configuration });
+        sharedRoomsHub = mountSharedRooms({
+          getDirectoryUrl: () => {
+            const parentOrigin = roomMeta?.parentOrigin ?? configuration?.params?.parentOrigin;
+            if (parentOrigin && parentOrigin !== location.origin) return `${parentOrigin}/_tendril/forks`;
+            return `${tendrilBase}forks`;
+          },
+          createSharedFork: request => forkProvider(request),
+          currentStyle: () => appearance.currentStyle(),
+          currentName: () => $('title')?.textContent ?? configuration?.params?.title ?? 'Chronolog OS',
+          isInSharedRoom: () => isTransitoryRoom(),
+          getRoomMeta: () => roomMeta,
+        });
+      }
+      sharedRoomsHub.open();
+    };
+    for (const triggerId of ['open-shared-rooms', 'open-shared-rooms-drawer', 'hero-shared-rooms']) {
+      const btn = $(triggerId);
+      if (btn) btn.addEventListener('click', () => {
+        if (triggerId === 'hero-shared-rooms') closeWelcome();
+        void openSharedRoomsHub().catch(reportError);
+      });
+    }
+    // Entering a transitory shared room fork skips the welcome splash and lands directly in the live room.
+    if (isTransitoryRoom()) {
+      closeWelcome();
+      if (configuration?.params?.roomStyle || configuration?.params?.title || configuration?.params?.description) {
+        applyDesktopMeta({
+          name: configuration.params.title,
+          description: configuration.params.description ?? '',
+          style: configuration.params.roomStyle,
+        });
+      }
+    } else if (loadCachedPrivateMeta()) {
+      applyDesktopMeta(loadCachedPrivateMeta());
+    }
 
 
     // Pi's private scratchpad and descriptor load when someone reaches for Pi, not for every visitor.
@@ -2716,19 +2961,39 @@ const boot = async () => {
           resolveInitialSnapshot();
           resolveInitialSnapshot = null;
         }
+        if (sharedScope() && snapshot.wm?.desktopMeta) {
+          applyDesktopMeta(snapshot.wm.desktopMeta);
+        }
         syncWindows();
         syncRoomChat();
         renderStatus();
-        // The template's demoMode starts the primary scene for whoever arrives at an empty desktop
+        // Hydrate live room-meta (shared rooms) or persisted private customization once connected.
+        if (workspaceReady && !roomMeta && isTransitoryRoom()) {
+          void fetchRoomMeta().then(meta => {
+            if (meta && !snapshot.wm?.desktopMeta) {
+              applyDesktopMeta({ name: meta.name, description: meta.description, style: meta.style });
+            }
+          });
+        } else if (workspaceReady && isPrivateMode() && !loadCachedPrivateMeta()) {
+          void ensureLocalSandboxBranch().topicState('wm').then(localWm => {
+            const restored = localWm?.privateMeta ?? localWm?.desktopMeta;
+            if (restored) {
+              saveCachedPrivateMeta(restored);
+              applyDesktopMeta(restored);
+            }
+          }).catch(() => {});
+        }
+        // The template's demoMode starts a clean desktop window for whoever arrives at an empty desktop
         // and opportunistically warms the WASI shell & demo scene assets while idle.
         if (configuration.params?.demoMode) {
           // Only queue non-blocking CAS idle prefetch at boot (never run Wasm on the Worker
           // until a terminal mounts so opening Notebook/Life/Files has 0 Worker contention).
           scheduleShellWarm(null, { prefetchOnly: true });
           scheduleDemoAssetPrefetch();
-          if (!autoDemoStarted && (snapshot.wm?.list?.length ?? 0) === 0 && localWindows.size === 0) {
+          if (!autoDemoStarted && localWindows.size === 0 && (!sharedScope() || (snapshot.wm?.list?.length ?? 0) === 0)) {
             autoDemoStarted = true;
-            startPrimaryScene();
+            if (isPrivateMode()) void openTerminal({ shared: false }).catch(reportError);
+            else startPrimaryScene();
           }
         }
       }
@@ -2738,6 +3003,10 @@ const boot = async () => {
     let lastAccessStatusKey = accessKey(session.status);
     let previousStatus = {};
     function reportSessionErrors(st) {
+      if (!roomFullNotified && String(st?.syncError ?? st?.signalError ?? '').includes('ROOM_FULL')) {
+        roomFullNotified = true;
+        toast('This shared room is at its 10-person limit (returning participants can rejoin). Open Shared Rooms to start your own or join another!', { tone: 'warn' });
+      }
       for (const [field, operation] of [['contentPublishError', 'Publishing local content'], ['lastPrefetchError', 'Background download'], ['syncError', 'Workspace sync']]) {
         if (st?.[field] && st[field] !== previousStatus?.[field]) backgroundError(Error(st[field]), operation);
       }

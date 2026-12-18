@@ -128,6 +128,9 @@ export function explorerEntries(entries, showChunks = false) {
 // A receipt names the signed fact. The file names its intent, which
 // can have a different ID. Only advance the editor to our own write.
 export async function savedFileRevision(session, file, done) {
+  if (done?.local === true) {
+    return { expectedVersion: done.version, expectedOpId: done.opId, expectedPageRoot: done.pageRoot };
+  }
   const stat = await file.stat();
   if (stat?.version !== done.version || !stat.opId || !done.opId) return null;
   if (stat.opId !== done.opId) {

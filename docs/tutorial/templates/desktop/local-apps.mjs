@@ -112,11 +112,10 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     return run.finally(()=>pending.delete(id));
   }
   async function openApp(id, record, source, tour, replaces, {seed = null, privately = false}, report, onReady) {
-    // A game with seats is played together: it opens shared whenever this visitor may write
+    // Open shared when the desktop is in Shared mode; in Private mode every app (including
+    // multi-seat games/simulations) runs locally in a usable private persisted instance.
     const seats = Boolean(catalog.find(s=>s.id===id)?.seats);
-    const room = !source && !record && !privately && shared?.({force: seats});
-    if (!room && seats)
-      throw Error('Playing together needs write access to this page. Sign in, or ask its owner to let visitors write.');
+    const room = !source && !record && !privately && shared?.({force: false});
     if (room) {
       const current = windows().filter(w=>!w.isLocal && w.kind==='gui' && w.appName===id)
         .sort((a,b)=>(b.points?.length ?? 0)-(a.points?.length ?? 0))[0];

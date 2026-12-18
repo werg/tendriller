@@ -13,10 +13,27 @@ import { isAllowedPageHost } from './hostnames';
 import { pageLogId } from './log-service';
 import { HttpError, json, readJson } from './http';
 import { HOUR } from './limits';
-import { allocateFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime } from './owner-pages';
+import { allocateFork, allocateTransitoryFork, findAllocatedPage, type AllocatedOwnerPage, type ForkLifetime, type RoomStyle, type RoomVisibility } from './owner-pages';
 import { requireWritesOpen } from './service-state';
 import { pageOriginForLabel, pageUrl } from './urls';
 import { validateSchema, schemas } from '../../contract/index.mjs';
+
+export const DEFAULT_TRANSITORY_PARTICIPANT_CAP = 10;
+
+export function parseRoomStyle(raw: unknown): RoomStyle | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: { wallpaper?: string; accent?: string; theme?: 'system' | 'light' | 'dark'; chrome?: 'glass' | 'crisp' | 'retro' } = {};
+  if (typeof src.wallpaper === 'string' && src.wallpaper.trim() && src.wallpaper.length <= 64 && /^[a-zA-Z0-9._#(), %:-]+$/u.test(src.wallpaper)) {
+    out.wallpaper = src.wallpaper.trim();
+  }
+  if (typeof src.accent === 'string' && src.accent.trim() && src.accent.length <= 32 && /^[a-zA-Z0-9#-]+$/u.test(src.accent)) {
+    out.accent = src.accent.trim();
+  }
+  if (src.theme === 'system' || src.theme === 'light' || src.theme === 'dark') out.theme = src.theme;
+  if (src.chrome === 'glass' || src.chrome === 'crisp' || src.chrome === 'retro') out.chrome = src.chrome;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 type Starter = 'clean' | 'state' | 'follow';
 interface ForkRequest {
@@ -29,6 +46,10 @@ interface ForkRequest {
   readonly keepParentWriters: boolean;
   readonly lifetime: ForkLifetime;
   readonly starter: Starter;
+  readonly transitory?: boolean;
+  readonly visibility?: RoomVisibility;
+  readonly participantCap?: number;
+  readonly style?: RoomStyle;
 }
 interface ForkIntent {
   readonly accountId: string;
@@ -56,19 +77,41 @@ const RANGE = "k >= 'fork:' AND k < 'fork;'";
 
 function parseRequest(input: Record<string, unknown>): ForkRequest {
   if (validateSchema(schemas.pageForkRequest, input).length || typeof input.name !== 'string' || !input.name.trim()) throw new HttpError(400, 'fork_request_invalid');
+  const transitory = input.transitory === true;
   const mode = input.mode as 'closed' | 'open';
-  const lifetime = (input.lifetime ?? 'ad_hoc') as ForkLifetime;
-  const starter = (input.starter ?? (mode === 'open' ? 'follow' : 'state')) as Starter;
+  const lifetime = (transitory ? 'ephemeral' : (input.lifetime ?? 'ad_hoc')) as ForkLifetime;
+  const starter = (transitory ? (input.starter === 'clean' ? 'clean' : 'state') : (input.starter ?? (mode === 'open' ? 'follow' : 'state'))) as Starter;
   // One policy: following the parent is `open`; a tryout or clean start is a closed copy.
   if ((starter === 'follow') !== (mode === 'open') || (lifetime === 'ephemeral' && mode !== 'closed') ||
       (input.keepParentWriters === true && mode !== 'open')) throw new HttpError(400, 'fork_request_invalid');
   const description = typeof input.description === 'string' && input.description.trim()
     ? input.description.trim().slice(0, 240)
     : undefined;
-  const publicRead = input.publicRead === true ? true : undefined;
-  return { requestId: input.requestId as string, name: input.name.trim(), ...(description ? { description } : {}),
-    mode, announce: input.announce as boolean, ...(publicRead ? { publicRead } : {}),
-    keepParentWriters: input.keepParentWriters as boolean, lifetime, starter };
+  const visibility: RoomVisibility | undefined = transitory
+    ? (input.visibility === 'closed' ? 'closed' : 'open')
+    : undefined;
+  const publicRead = transitory
+    ? (visibility === 'open' ? true : undefined)
+    : (input.publicRead === true ? true : undefined);
+  const participantCap = transitory
+    ? (typeof input.participantCap === 'number' && Number.isSafeInteger(input.participantCap) && input.participantCap >= 2 && input.participantCap <= 64
+      ? input.participantCap : DEFAULT_TRANSITORY_PARTICIPANT_CAP)
+    : undefined;
+  const style = parseRoomStyle(input.style);
+  const announce = transitory ? visibility === 'open' : (input.announce as boolean);
+  return {
+    requestId: input.requestId as string,
+    name: input.name.trim(),
+    ...(description ? { description } : {}),
+    mode,
+    announce,
+    ...(publicRead ? { publicRead } : {}),
+    keepParentWriters: transitory ? false : (input.keepParentWriters as boolean),
+    lifetime,
+    starter,
+    ...(transitory ? { transitory: true, visibility, participantCap } : {}),
+    ...(style ? { style } : {}),
+  };
 }
 
 /** Purge expired intents, then enforce the page and per-account bounds for a new one. */
@@ -93,25 +136,54 @@ export interface AnnouncedFork {
   readonly id: string;
   readonly name: string;
   readonly description?: string;
+  readonly style?: RoomStyle;
   readonly publicRead?: boolean;
+  readonly visibility?: RoomVisibility;
+  readonly participants?: number;
+  readonly participantCap?: number;
+  readonly expiresAt?: number | null;
+  readonly transitory?: boolean;
   readonly origin: string;
   readonly announcedAt: number;
+  readonly updatedAt?: number;
 }
 
 /**
- * Announce a copy on its parent page: its id, name, optional description and origin, never its keyed
- * link (opening a private copy still needs access; a public-read copy opens directly).
+ * Announce a copy on its parent page: its id, name, optional description, style, live participant
+ * count and origin, never its keyed link (opening a private/closed copy still needs its invite link;
+ * an open public-read copy opens directly).
  */
-export function announceFork(t: Tendril, fork: { readonly id: string; readonly name: string; readonly description?: string; readonly publicRead?: boolean }): AnnouncedFork {
+export function announceFork(t: Tendril, fork: {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly style?: RoomStyle;
+  readonly publicRead?: boolean;
+  readonly visibility?: RoomVisibility;
+  readonly participants?: number;
+  readonly participantCap?: number;
+  readonly expiresAt?: number | null;
+  readonly transitory?: boolean;
+}): AnnouncedFork {
   if (!/^[a-z2-7]{12}$/u.test(fork.id) || typeof fork.name !== 'string' || !fork.name.trim() || fork.name.length > 100) throw new HttpError(400, 'fork_announce_invalid');
+  const existing = t.db.get<AnnouncedFork | null>(`${ANNOUNCED}${fork.id}`, null);
   const description = typeof fork.description === 'string' && fork.description.trim() ? fork.description.trim().slice(0, 240) : undefined;
+  const style = parseRoomStyle(fork.style);
+  const now = t.now();
   const announced: AnnouncedFork = {
     id: fork.id,
     name: fork.name.trim(),
     ...(description ? { description } : {}),
+    ...(style ? { style } : {}),
     ...(fork.publicRead === true ? { publicRead: true } : {}),
+    ...(fork.visibility ? { visibility: fork.visibility } : {}),
+    ...(typeof fork.participants === 'number' && Number.isFinite(fork.participants) ? { participants: Math.max(0, Math.floor(fork.participants)) } : {}),
+    ...(typeof fork.participantCap === 'number' && Number.isSafeInteger(fork.participantCap) ? { participantCap: fork.participantCap } : {}),
+    ...(typeof fork.expiresAt === 'number' && Number.isFinite(fork.expiresAt) ? { expiresAt: fork.expiresAt } : {}),
+    ...(fork.transitory === true ? { transitory: true } : {}),
     origin: pageOriginForLabel(t.env, fork.id),
-    announcedAt: t.now(),
+    announcedAt: existing?.announcedAt ?? now,
+    updatedAt: now,
   };
   t.db.set(`${ANNOUNCED}${fork.id}`, announced);
   const all = announcedForks(t);
@@ -119,30 +191,171 @@ export function announceFork(t: Tendril, fork: { readonly id: string; readonly n
   return announced;
 }
 
-/** The copies announced on this page, oldest first. */
+/** Update or remove an announced child room's live metadata/participant count on its parent page. */
+export function handleForkStatusUpdate(t: Tendril, body: Record<string, unknown>): { ok: true } {
+  const id = typeof body.id === 'string' ? body.id : '';
+  if (!/^[a-z2-7]{12}$/u.test(id)) throw new HttpError(400, 'fork_announce_invalid');
+  const key = `${ANNOUNCED}${id}`;
+  if (body.deleted === true || body.visibility === 'closed') {
+    t.db.del(key);
+    return { ok: true };
+  }
+  const existing = t.db.get<AnnouncedFork | null>(key, null);
+  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 100) : existing?.name;
+  if (!name) return { ok: true };
+  const description = body.description !== undefined
+    ? (typeof body.description === 'string' && body.description.trim() ? body.description.trim().slice(0, 240) : undefined)
+    : existing?.description;
+  const style = body.style !== undefined ? parseRoomStyle(body.style) : existing?.style;
+  const participants = typeof body.participants === 'number' && Number.isFinite(body.participants)
+    ? Math.max(0, Math.floor(body.participants))
+    : existing?.participants;
+  const participantCap = typeof body.participantCap === 'number' && Number.isSafeInteger(body.participantCap)
+    ? body.participantCap
+    : existing?.participantCap;
+  const expiresAt = typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)
+    ? body.expiresAt
+    : existing?.expiresAt;
+  const visibility: RoomVisibility | undefined = body.visibility === 'open' ? 'open' : existing?.visibility;
+  const publicRead = body.publicRead === true || visibility === 'open' || existing?.publicRead === true;
+  announceFork(t, {
+    id,
+    name,
+    ...(description ? { description } : {}),
+    ...(style ? { style } : {}),
+    ...(publicRead ? { publicRead: true } : {}),
+    ...(visibility ? { visibility } : {}),
+    ...(participants !== undefined ? { participants } : {}),
+    ...(participantCap !== undefined ? { participantCap } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(body.transitory === true || existing?.transitory === true ? { transitory: true } : {}),
+  });
+  return { ok: true };
+}
+
+/** The live copies announced on this page, pruning any expired ephemeral rooms. */
 export function announcedForks(t: Tendril): AnnouncedFork[] {
-  return t.db.all<{ k: string; v: string }>(`SELECT k, v FROM meta WHERE ${ANNOUNCED_RANGE}`)
-    .map(row => JSON.parse(row.v) as AnnouncedFork).sort((a, b) => a.announcedAt - b.announcedAt || (a.id < b.id ? -1 : 1));
+  const now = t.now();
+  const out: AnnouncedFork[] = [];
+  for (const row of t.db.all<{ k: string; v: string }>(`SELECT k, v FROM meta WHERE ${ANNOUNCED_RANGE}`)) {
+    const item = JSON.parse(row.v) as AnnouncedFork;
+    if (typeof item.expiresAt === 'number' && item.expiresAt <= now) {
+      t.db.del(row.k);
+      continue;
+    }
+    out.push(item);
+  }
+  return out.sort((a, b) => a.announcedAt - b.announcedAt || (a.id < b.id ? -1 : 1));
 }
 
 export async function handlePageForks(t: Tendril, req: Request, principal: Principal): Promise<Response> {
-  // Anyone who reads the page sees the copies announced on it
-  if (req.method === 'GET') return json({ forks: announcedForks(t) }, 200, { 'Cache-Control': 'no-store' });
+  // Anyone who reads the page sees the copies announced on it (with public CORS on open-read pages
+  // so child transitory rooms can list sibling open rooms from their parent's directory).
+  if (req.method === 'GET') {
+    const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+    if (t.db.get<boolean>('open_readers', false)) headers['Access-Control-Allow-Origin'] = '*';
+    return json({ forks: announcedForks(t) }, 200, headers);
+  }
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
   const openPublicSource = t.db.get<boolean>('open_readers', false);
   const isOwner = principal.kind === 'page' && Boolean(principal.accountId) && allows(principal, 'page.owner');
+  // The handoff names the origin the target page trusts for the encrypted transfer. Only an
+  // origin this page is actually served from (as routed by the host) can become it.
+  const sourceOrigin = req.headers.get('x-tendril-origin');
+  if (!sourceOrigin || req.headers.get('Origin') !== sourceOrigin || !await isPageOrigin(t, sourceOrigin)) throw new HttpError(403, 'bad_origin', 'Request must originate from this page');
+  const request = parseRequest(await readJson(req, 4096));
+
+  // Anonymous (or signed-in) transitory shared room fork on a public page: no account required,
+  // 24h ephemeral lifetime, soft participant cap (default 10), immediately in shared mode!
+  if (request.transitory === true) {
+    if (!openPublicSource && !isOwner) {
+      throw new HttpError(403, 'owner_required', 'Transitory shared rooms can only be created from a public page.');
+    }
+    await requireWritesOpen(t.env);
+    const key = `${PREFIX}${request.requestId}`;
+    const creatorKey = principal.kind === 'page' && principal.accountId
+      ? `acct:${principal.accountId}`
+      : `anon:${(req.headers.get('cf-connecting-ip') ?? req.headers.get('x-forwarded-for') ?? 'unknown').slice(0, 64)}`;
+    const existing = t.db.get<ForkIntent | null>(key, null);
+    if (existing?.result && existing.createdAt + FORK_INTENT_TTL > t.now()) {
+      return json({
+        ...existing.result,
+        transitory: true,
+        visibility: existing.request.visibility ?? request.visibility ?? 'open',
+        participantCap: existing.request.participantCap ?? request.participantCap ?? DEFAULT_TRANSITORY_PARTICIPANT_CAP,
+        forkHandoff: existing.handoff,
+      }, 200, { 'Cache-Control': 'no-store' });
+    }
+    admitIntent(t, creatorKey);
+    const applicationId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+    const visibility = request.visibility ?? 'open';
+    const participantCap = request.participantCap ?? DEFAULT_TRANSITORY_PARTICIPANT_CAP;
+    const handoff = {
+      requestId: request.requestId,
+      sourceOrigin,
+      parentLogId: pageLogId(t) ?? '0'.repeat(64),
+      mode: 'closed' as const,
+      label: request.name,
+      ...(request.description ? { description: request.description } : {}),
+      ...(visibility === 'open' ? { publicRead: true } : {}),
+      keepParentWriters: false,
+      lifetime: 'ephemeral' as const,
+      starter: request.starter,
+      ...(openPublicSource ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}),
+    };
+    const allocated = await allocateTransitoryFork(t.env, t.tid, {
+      name: request.name,
+      ...(request.description ? { description: request.description } : {}),
+      ...(request.style ? { style: request.style } : {}),
+      visibility,
+      participantCap,
+      applicationId,
+      parentId: t.tid,
+      parentOrigin: sourceOrigin,
+      handoff,
+      creatorIp: (req.headers.get('cf-connecting-ip') ?? '').slice(0, 64) || null,
+    });
+    t.db.set(key, {
+      accountId: creatorKey,
+      request,
+      createdAt: t.now(),
+      applicationId,
+      handoff,
+      dispatched: true,
+      result: allocated,
+    } satisfies ForkIntent);
+    if (visibility === 'open') {
+      announceFork(t, {
+        id: allocated.id,
+        name: request.name,
+        ...(request.description ? { description: request.description } : {}),
+        ...(request.style ? { style: request.style } : {}),
+        publicRead: true,
+        visibility: 'open',
+        participants: 0,
+        participantCap,
+        expiresAt: allocated.expires_at ?? null,
+        transitory: true,
+      });
+    }
+    return json({
+      ...allocated,
+      transitory: true,
+      visibility,
+      participantCap,
+      forkHandoff: handoff,
+      ...(request.description ? { description: request.description } : {}),
+      ...(request.style ? { style: request.style } : {}),
+    }, 201, { 'Cache-Control': 'no-store' });
+  }
+
   if (openPublicSource && principal.kind === 'page' && !principal.accountId) {
     throw new HttpError(401, 'account_sign_in_required', 'Sign in to your account on this public page to create a fork.');
   }
   if (!isOwner && !(openPublicSource && principal.kind === 'page' && principal.accountId)) {
     throw new HttpError(403, 'owner_required', 'Sign in as this page’s owner (or any signed-in user on a public page) to allocate a browser fork.');
   }
-  // The handoff names the origin the target page trusts for the encrypted transfer. Only an
-  // origin this page is actually served from (as routed by the host) can become it.
-  const sourceOrigin = req.headers.get('x-tendril-origin');
-  if (!sourceOrigin || req.headers.get('Origin') !== sourceOrigin || !await isPageOrigin(t, sourceOrigin)) throw new HttpError(403, 'bad_origin', 'Request must originate from this page');
   const accountId = principal.accountId!;
-  const request = parseRequest(await readJson(req, 4096));
   // Parent writers are an owner's grant: only the source's owner may carry them into a fork.
   if (request.keepParentWriters && !isOwner) throw new HttpError(403, 'owner_required', 'Only the page owner can keep its writers in a fork.');
   const key = `${PREFIX}${request.requestId}`;

@@ -71,6 +71,30 @@ function principalOf(tx) {
   return String(tx.author);
 }
 
+function parseDesktopStyle(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.wallpaper === 'string' && raw.wallpaper.trim() && raw.wallpaper.length <= 64 && /^[a-zA-Z0-9._#(), %:-]+$/.test(raw.wallpaper)) {
+    out.wallpaper = raw.wallpaper.trim();
+  }
+  if (typeof raw.accent === 'string' && raw.accent.trim() && raw.accent.length <= 32 && /^[a-zA-Z0-9#-]+$/.test(raw.accent)) {
+    out.accent = raw.accent.trim();
+  }
+  if (raw.theme === 'system' || raw.theme === 'light' || raw.theme === 'dark') out.theme = raw.theme;
+  if (raw.chrome === 'glass' || raw.chrome === 'crisp' || raw.chrome === 'retro') out.chrome = raw.chrome;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function parseDesktopMeta(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.name === 'string' && raw.name.trim()) out.name = raw.name.trim().slice(0, 100);
+  if (typeof raw.description === 'string') out.description = raw.description.trim().slice(0, 240);
+  const style = parseDesktopStyle(raw.style);
+  if (style) out.style = style;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function normalize(state) {
   if (!state || typeof state !== 'object' || state.format !== WM_FORMAT) {
     return {
@@ -82,9 +106,13 @@ function normalize(state) {
       forks: {},
     };
   }
+  const desktopMeta = parseDesktopMeta(state.desktopMeta);
+  const privateMeta = parseDesktopMeta(state.privateMeta);
   return {
     format: WM_FORMAT,
     ...(state.demoMode === true && { demoMode: true }),
+    ...(desktopMeta && { desktopMeta }),
+    ...(privateMeta && { privateMeta }),
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
@@ -467,6 +495,37 @@ const implementation = {
       return {ok:true,state:cur};
     }
 
+    if (input.action === 'setDesktopMeta') {
+      const isPrivateScope = input.scope === 'private';
+      if (!isPrivateScope && !admin && !cur.demoMode && isGuest(tx)) return { ok: false, code: 'wm:not_authorized' };
+      const field = isPrivateScope ? 'privateMeta' : 'desktopMeta';
+      const prev = cur[field] ?? {};
+      const next = { ...prev };
+      if (input.name !== undefined) {
+        if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 100) {
+          return { ok: false, code: 'wm:invalid_name' };
+        }
+        next.name = input.name.trim();
+      }
+      if (input.description !== undefined) {
+        if (input.description !== null && typeof input.description !== 'string') {
+          return { ok: false, code: 'wm:invalid_description' };
+        }
+        next.description = typeof input.description === 'string' ? input.description.trim().slice(0, 240) : '';
+      }
+      if (input.style !== undefined) {
+        if (input.style === null) {
+          delete next.style;
+        } else {
+          const parsedStyle = parseDesktopStyle(input.style);
+          if (!parsedStyle) return { ok: false, code: 'wm:invalid_style' };
+          next.style = { ...(prev.style ?? {}), ...parsedStyle };
+        }
+      }
+      cur[field] = next;
+      return { ok: true, state: cur };
+    }
+
     if (input.action === 'closeWindow') {
       const id = typeof input.id === 'string' ? input.id : '';
       const existing = cur.windows[id];
@@ -497,6 +556,8 @@ const implementation = {
     return {
       format: cur.format,
       ...(cur.demoMode && { demoMode: true }),
+      ...(cur.desktopMeta && { desktopMeta: cur.desktopMeta }),
+      ...(cur.privateMeta && { privateMeta: cur.privateMeta }),
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
@@ -541,6 +602,7 @@ export const definition = defineApplication({
     commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
     saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
     closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
+    setDesktopMeta: defineCommand({ description: 'Update desktop instance name, description and visual style.', input: anyObj, topic: 'wm', command: 'setDesktopMeta' }),
     setWindowAccess: defineCommand({ description: 'Make an app window watch-only for guests, or usable again (an administrator, or its member owner).', input: anyObj, topic: 'wm', command: 'setWindowAccess' }),
     recordFork: defineCommand({ description: 'Name a shared branch that forks the whole computer, so others can open it.', input: anyObj, topic: 'wm', command: 'recordFork' }),
     discardFork: defineCommand({ description: 'Remove a fork\'s record (its maker or an administrator).', input: anyObj, topic: 'wm', command: 'discardFork' }),

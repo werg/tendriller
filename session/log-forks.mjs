@@ -264,7 +264,7 @@ export function layoutDomains(layout, { group, newGroup, privateLog = true }) {
  * A copy anyone reads (`publicCopy`, implied by `publicWrite`) publishes the app as public
  * content, and never takes a declared key group's topics or releases, even from a member.
  */
-export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite } = {}) {
+export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite, cleanWindows = false, desktopMeta = null } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
   let total = 0;
@@ -280,6 +280,8 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     for (const topic of [...bindings.keys()].sort()) {
       // The app's releases come along as `releases`, sealed again for the copy
       if (isReleasesTopic(topic)) continue;
+      // For a clean-room transitory fork, skip ad-hoc user proc-tree topics while preserving warm templates (`proc-tree/tpl-*`).
+      if (cleanWindows && topic.startsWith('proc-tree/') && !topic.startsWith('proc-tree/tpl-')) continue;
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
       // A key group's topics stay encrypted: a public copy never takes them, even from a member
@@ -299,8 +301,17 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         if (total > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
         publicBindings[topic] = binding;
       }
-      const state = app.topic(topic);
-      if (state === undefined || state === null) continue;
+      const rawState = app.topic(topic);
+      if (rawState === undefined || rawState === null) continue;
+      const state = cleanWindows && topic === 'wm' && typeof rawState === 'object' && !Array.isArray(rawState)
+        ? {
+            ...rawState,
+            windows: {},
+            nextOrder: 1,
+            forks: {},
+            ...(desktopMeta && typeof desktopMeta === 'object' ? { desktopMeta } : {}),
+          }
+        : rawState;
       let seed;
       const root = typeof state === 'object' && !Array.isArray(state) ? /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(state.dbRoot ?? '')?.[1] : undefined;
       if (root) {
@@ -554,11 +565,20 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         const publicWrite = request.publicWrite === true;
         // A copy anyone reads: what only a key group reads stays out of it
         const publicCopy = publicWrite || request.publicRead === true;
-        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}`;
+        const cleanWindows = request.cleanWindows === true;
+        const desktopMeta = request.desktopMeta && typeof request.desktopMeta === 'object' ? request.desktopMeta : null;
+        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}/${cleanWindows ? 'cw' : 'full'}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
             const parentUrl = configuration?.page_url ? new URL('/', configuration.page_url).href : null;
-            const seed = await captureForkSeed(app, { starter, ...(parentUrl ? { parentUrl } : {}), ...(publicWrite ? { publicWrite: true } : {}), publicCopy });
+            const seed = await captureForkSeed(app, {
+              starter,
+              ...(parentUrl ? { parentUrl } : {}),
+              ...(publicWrite ? { publicWrite: true } : {}),
+              publicCopy,
+              ...(cleanWindows ? { cleanWindows: true } : {}),
+              ...(desktopMeta ? { desktopMeta } : {}),
+            });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,
               parentLogId: seed.parentLogId, familyPlace: seed.familyPlace };

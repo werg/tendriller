@@ -221,8 +221,10 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     if (faultCold && got.nodes?.some(node => node.hash === programHash)) requestedCold = true;
     return faultCold ? { ...got, nodes: got.nodes.filter(node => node.hash !== programHash) } : got;
   };
+  const nonPrivateEntries = async () => (await store.entries()).filter(e => !e.key.startsWith('lp/'));
+  const privateKeys = async () => (await store.entries()).filter(e => e.key.startsWith('lp/')).map(e => e.key);
   await assert.rejects(privateSubmit([spawn]), { reason: 'missing-content' });
-  assert.deepEqual(await store.entries(), entries);
+  assert.deepEqual(await nonPrivateEntries(), entries);
   faultCold = false;
   assert.equal((await privateSubmit([spawn])).accepted, true);
   const localPreview = await scratch.methods['sandbox.simulate']({
@@ -236,10 +238,12 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   assert.equal(requestedCold, true);
   assert.equal(await reader.cas.get(programHash, 'public'), null);
   assert.equal(await reader.cas.get(scratchProc.checkpointRoot.slice(11), 'public'), null);
-  assert.deepEqual(await store.entries(), entries);
+  // Private persisted branch writes only under its isolated `lp/` namespace, never touching shared `ls/` or parent CAS.
+  assert.deepEqual(await nonPrivateEntries(), entries);
+  assert.ok((await privateKeys()).length > 0, 'private persisted operations are stored under lp/');
   assert.equal(await reader.query('proc-tree/scratch', procQuery('scratch')), null);
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot], { maxBytes: 1 }), /BRANCH_EXPORT_LIMIT_EXCEEDED/);
-  assert.deepEqual(await store.entries(), entries);
+  assert.deepEqual(await nonPrivateEntries(), entries);
   const share = { sourcePid: 'scratch', sourceTopic: 'proc-tree/scratch', window: { pid: 'shared-copy', appName: 'pi', kind: 'tui', title: 'Shared copy' } };
   await setOsGuestWrites(owner, null);
   await reader.sync();
@@ -247,6 +251,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   await setOsGuestWrites(owner, 'anyone');
   await reader.sync();
   assert.equal((await scratch.methods['sandbox.reset']()).ok, true);
+  assert.deepEqual(await privateKeys(), [], 'sandbox.reset destroys persisted private branch state');
   await assert.rejects(branch.exportCas([scratchProc.checkpointRoot]), /BRANCH_CLOSED/);
   assert.equal(await scratch.methods['sandbox.query']({ topic: 'proc-tree/scratch', input: procQuery('scratch') }), null);
 
@@ -1427,4 +1432,94 @@ test('wm.openWindow rejects clobbering a running terminal job and prefers evicti
     [{ topic: 'proc-tree/job-2' }, { topic: 'wm' }], 40, 'op-4');
   assert.equal(attachAfterExit.ok, true);
   assert.equal(state.windows['sh-race'].pid, 'job-2');
+});
+
+test('wm setDesktopMeta validates customization, allows demo guests, and rejects unauthorized non-demo guests', async () => {
+  const wm = await loadWm();
+  const demoState = { format: 'chronolog-wm/v4', demoMode: true };
+  const guestTx = (args, at = 1) => ({ ...tx('guest-1', 'setDesktopMeta', args, at, `op-${at}`), guest: { account: null } });
+
+  // Non-demo room rejects guest customization, allows admin.
+  const denied = wm.reduce(null, guestTx({ name: 'Nope' }, 1), ctx({ admin: false }));
+  assert.equal(denied.ok, false);
+  assert.equal(denied.code, 'wm:not_authorized');
+
+  const adminOk = wm.reduce(null, tx('admin', 'setDesktopMeta', {
+    name: 'Studio OS',
+    description: 'Private studio',
+    style: { wallpaper: 'dusk', accent: 'amber', theme: 'dark', chrome: 'retro' },
+  }, 2, 'op-2'), ctx({ admin: true }));
+  assert.equal(adminOk.ok, true);
+  assert.deepEqual(wm.query(adminOk.state, null).desktopMeta, {
+    name: 'Studio OS',
+    description: 'Private studio',
+    style: { wallpaper: 'dusk', accent: 'amber', theme: 'dark', chrome: 'retro' },
+  });
+
+  // Demo room allows guest customization and rejects invalid name/style.
+  const guestOk = wm.reduce(demoState, guestTx({
+    name: 'Matrix Room',
+    description: 'Hacking together',
+    style: { wallpaper: 'matrix', accent: 'emerald', chrome: 'crisp' },
+  }, 3), ctx({ admin: false }));
+  assert.equal(guestOk.ok, true);
+  assert.deepEqual(wm.query(guestOk.state, null).desktopMeta, {
+    name: 'Matrix Room',
+    description: 'Hacking together',
+    style: { wallpaper: 'matrix', accent: 'emerald', chrome: 'crisp' },
+  });
+
+  const badName = wm.reduce(demoState, guestTx({ name: '   ' }, 4), ctx({ admin: false }));
+  assert.equal(badName.ok, false);
+  assert.equal(badName.code, 'wm:invalid_name');
+
+  const badStyle = wm.reduce(demoState, guestTx({ style: { chrome: 'invalid-chrome' } }, 5), ctx({ admin: false }));
+  assert.equal(badStyle.ok, false);
+  assert.equal(badStyle.code, 'wm:invalid_style');
+});
+
+test('localSandboxExtensions persists private customization and private VFS across reopen without touching shared state', async t => {
+  const { owner, open } = await newFixture(t);
+  const store = new MemoryBytesStore();
+  const visitorIdentity = createLogIdentity();
+
+  // Visit 1: anonymous read-only visitor customizes private OS & writes a private VFS file.
+  const visit1 = await open(visitorIdentity, store);
+  assert.equal(visit1.can('write'), false);
+  const sb1 = localSandboxExtensions({ app: visit1 });
+  const resMeta = await sb1.methods['sandbox.submit']({
+    updates: [update('wm', 'setDesktopMeta', {
+      scope: 'private',
+      name: 'My Private OS',
+      description: 'Saved locally in this browser',
+      style: { wallpaper: 'nebula', accent: 'sky', theme: 'dark', chrome: 'glass' },
+    })],
+  });
+  assert.equal(resMeta.accepted, true);
+  const resFile = await sb1.methods['sandbox.submit']({
+    updates: [update('vfs', 'writeFile', { path: '/shared/private-note.txt', text: 'persisted locally!' })],
+  });
+  assert.equal(resFile.accepted, true);
+  assert.equal((await sb1.methods['sandbox.info']()).persisted, true);
+  await sb1.close();
+  await visit1.close();
+
+  // Shared log stays completely clean (zero private leakage).
+  assert.equal((await owner.query('wm', null)).desktopMeta, undefined);
+  assert.equal((await owner.query('wm', null)).privateMeta, undefined);
+  assert.equal(await owner.query('vfs', { query: 'stat', arguments: { path: '/shared/private-note.txt' } }), null);
+
+  // Visit 2 (simulated page reload against the same device store): private customization & file survive!
+  const visit2 = await open(visitorIdentity, store);
+  const sb2 = localSandboxExtensions({ app: visit2 });
+  t.after(() => sb2.close());
+  const restoredWm = await sb2.methods['sandbox.topicState']({ topic: 'wm' });
+  assert.deepEqual(restoredWm?.privateMeta, {
+    name: 'My Private OS',
+    description: 'Saved locally in this browser',
+    style: { wallpaper: 'nebula', accent: 'sky', theme: 'dark', chrome: 'glass' },
+  });
+  const restoredStat = await sb2.methods['sandbox.query']({ topic: 'vfs', input: { query: 'stat', arguments: { path: '/shared/private-note.txt' } } });
+  assert.equal(restoredStat?.kind, 'file');
+  assert.equal(restoredStat?.size, 'persisted locally!'.length);
 });
