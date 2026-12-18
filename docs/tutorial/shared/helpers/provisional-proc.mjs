@@ -699,7 +699,7 @@ export function createProvisionalProcController({
       } catch (error) {
         throw error?.outcome === 'rejected' ? error : processNotSent(error);
       }
-      if (suffix==='.r1' && orderedInput && !batch.lineModeRebase && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
+      if (suffix.startsWith('.r') && orderedInput && !batch.lineModeRebase && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
         throw Error('Input policy changed.');
       if (!operationJournal) {
         await commitUpdates(prepared.intent.submission);
@@ -849,26 +849,49 @@ export function createProvisionalProcController({
       return;
     }
 
-    // 2a. Try rebasing the entire batch cleanly onto the new committed state
-    const rebasedUpdates = buildProcUpdates(pid, ops, { topic, stepMode: 'final' });
-    let wholeRebaseAccepted = false, refusal;
-    try {
-      const probe = await previewProvisional({
-        mode,
-        pid,
-        topic,
-        batches: [{ batchId: `${batch.batchId}-rebase`, authorId, authorTimeMs: batch.authorTimeMs, updates: rebasedUpdates }],
-      });
-      wholeRebaseAccepted = Boolean(probe?.batchResults?.[0]?.accepted);
-      refusal = probe?.batchResults?.[0]?.reason;
-    } catch {
-      wholeRebaseAccepted = false;
-    }
-
-    if (wholeRebaseAccepted) {
+    // 2a. Try rebasing the entire batch cleanly onto the new committed state.
+    // For cooked line-mode REPLs (`lineModeRebase`), `prepareOperation` already simulates and
+    // validates before signing; skipping the redundant `previewProvisional` simulation cuts
+    // rebase latency in half and retrying up to 3 attempts keeps concurrent REPL bursts flowing
+    // instead of dropping into `staleDraft` when a second peer writes during rebase.
+    const maxRebaseAttempts = lineModeRebase && prepareOperation ? 3 : 1;
+    let refusal;
+    for (let attempt = 1; attempt <= maxRebaseAttempts; attempt++) {
+      if (attempt > 1) {
+        committed = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
+        if (!committed || committed.status === 'exited' || committed.status === 'killed') break;
+        const stillLineMode = isRebaseLineMode() && !holdForBarrier && !staged &&
+          committed.incarnation != null && committed.incarnation === batch.baseBasis?.incarnation &&
+          committed.status === 'waiting' && committed.waitReason === 'stdin' &&
+          committed.tty?.echo && !committed.tty.raw && !committed.httpRequest && !committed.frame?.request;
+        if (!stillLineMode) break;
+        ops = filterObsoleteOps(ops, committed, batch.baseStep);
+        if (ops.length === 0) {
+          sendSignalNow({ batchId: batch.batchId, rev: batch.rev + 1, status: 'committed', committedStep: committed?.step ?? 0, ops: [] });
+          return;
+        }
+      }
+      let wholeRebaseAccepted = Boolean(lineModeRebase && prepareOperation);
+      if (!wholeRebaseAccepted) {
+        const rebasedUpdates = buildProcUpdates(pid, ops, { topic, stepMode: 'final' });
+        try {
+          const probe = await previewProvisional({
+            mode,
+            pid,
+            topic,
+            batches: [{ batchId: `${batch.batchId}-rebase`, authorId, authorTimeMs: batch.authorTimeMs, updates: rebasedUpdates }],
+          });
+          wholeRebaseAccepted = Boolean(probe?.batchResults?.[0]?.accepted);
+          refusal = probe?.batchResults?.[0]?.reason;
+        } catch {
+          wholeRebaseAccepted = false;
+        }
+      }
+      if (!wholeRebaseAccepted) break;
+      const suffix = `.r${attempt}`;
       try {
         if (lineModeRebase) batch.lineModeRebase = true;
-        const projection = await submitAttempt(batch, ops, '.r1', procBasis(committed));
+        const projection = await submitAttempt(batch, ops, suffix, procBasis(committed));
         const nextCommitted = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
         const nextStep = nextCommitted?.step ?? ((committed?.step ?? 0) + 1);
         // Pipelined next draft opened while this batch was committing: advance its base smoothly
@@ -887,7 +910,7 @@ export function createProvisionalProcController({
         }
         return;
       } catch (rebaseErr) {
-        if (interruptAttempt(batch,rebaseErr,`proc.${batch.batchId}.r1`)) return;
+        if (interruptAttempt(batch, rebaseErr, `proc.${batch.batchId}${suffix}`)) return;
         batch.lastError = String(rebaseErr?.message ?? rebaseErr);
       }
     }

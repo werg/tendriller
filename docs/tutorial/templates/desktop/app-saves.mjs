@@ -9,6 +9,7 @@ const maxBytes = 64 * MiB;
 const maxEntries = 48;
 const maxBranches = 24;
 const maxRecoveries = 8;
+const maxPendingRecoveries = 64;
 export { encode, decodePoint, fingerprint };
 
 const read = request => new Promise((resolve, reject) => {
@@ -71,10 +72,28 @@ export function appSaves(page) {
         if (last?.digest === digest && last.path === path) return current;
         if (!current) {
           const records = await read(store.getAll());
-          const count = records.filter(record => Boolean(record.recovery) === Boolean(branch.recovery)).length;
-          if (count >= (branch.recovery ? maxRecoveries : maxBranches))
-            throw Error(branch.recovery ? 'Recovery copies are full. Open Apps and delete an unused recovery before sharing.' :
-              'Saved copies are full. Delete an unused copy in the Apps drawer.');
+          if (branch.recovery) {
+            // In-flight saves marked `recovery.pending` are awaiting finality (not user-actionable
+            // conflicts, and hidden from Apps -> Resume). Never count them against the actionable
+            // recovery cap; auto-prune oldest pending copies only if the bounded pending ring fills.
+            const actionable = records.filter(record => record.recovery && !record.recovery.pending).length;
+            if (actionable >= maxRecoveries) {
+              throw Error('Recovery copies are full. Open Apps and delete an unused recovery before sharing.');
+            }
+            const pending = records
+              .filter(record => record.recovery?.pending)
+              .sort((a, b) => (a.updated ?? 0) - (b.updated ?? 0));
+            while (pending.length >= maxPendingRecoveries) {
+              const evicted = pending.shift();
+              for (const entry of evicted.entries ?? []) frames.delete(entry.id);
+              store.delete(evicted.id);
+            }
+          } else {
+            const count = records.filter(record => !record.recovery).length;
+            if (count >= maxBranches) {
+              throw Error('Saved copies are full. Delete an unused copy in the Apps drawer.');
+            }
+          }
         }
         entries.push(frame);
         let size = (current?.size || 0) + blob.size;

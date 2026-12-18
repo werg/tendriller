@@ -100,3 +100,22 @@ test('a step saved over a copy another tab moved on is refused, and the copy kee
   const [kept] = await saves.list();
   assert.deepEqual(kept.entries.map(entry => entry.label), ['Move 1', 'Move 2']);
 });
+
+test('in-flight pending recovery copies awaiting finality never block further shared edits', async () => {
+  const saves = appSaves('page-pending-cap');
+  const packed = await encode(bytes);
+  // Simulate 12 consecutive shared saves accepted into the log and awaiting finality (pending)
+  for (let i = 0; i < 12; i++) {
+    const held = await saves.save(
+      { id: `recovery-p-${i}`, app: 'excalidraw', entries: [], recovery: { window: 'win-1' } },
+      bytes, `Stroke ${i}`, null, '/', { kind: 'snapshot' }, false, { packed },
+    );
+    await saves.pending(held, `gui.op-${i}`);
+  }
+  // A 13th edit must still succeed cleanly
+  const next = await saves.save(
+    { id: 'recovery-p-12', app: 'excalidraw', entries: [], recovery: { window: 'win-1' } },
+    bytes, 'Stroke 12', null, '/', { kind: 'snapshot' }, false, { packed },
+  );
+  assert.equal(next.entries.length, 1);
+});
