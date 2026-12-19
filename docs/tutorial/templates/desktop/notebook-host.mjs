@@ -348,6 +348,27 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     };
   }
 
+  const waitForProcessCatchup = async (mode, expected, signal) => {
+    if (mode !== 'shared' || !expected?.pid) return null;
+    let proc = (await read(mode, expected.pid)).proc ?? null;
+    if (sameKernelState(kernelBasis(proc, expected.pid), expected)) return proc;
+    // If the shared notebook checkpoint (`wm`) arrived slightly ahead of the kernel's
+    // `proc-tree/*` topic, wait briefly for `proc-tree` to catch up instead of throwing a
+    // false `kernel:stale` ("the kernel moved on"). Never wait if `proc` has already moved ahead.
+    const wantStep = Number(expected.step ?? 0);
+    const deadline = now() + 5000;
+    while (!signal?.aborted && (!proc || (proc.step ?? 0) < wantStep) && now() < deadline) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 150);
+        signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+      if (signal?.aborted) break;
+      proc = (await read(mode, expected.pid)).proc ?? null;
+      if (sameKernelState(kernelBasis(proc, expected.pid), expected)) return proc;
+    }
+    return proc;
+  };
+
   function transport(mode, runs = null, onProgress = null, template = null) {
     return {
       async get(pid) { return (await read(mode, pid)).proc ?? null; },
@@ -355,7 +376,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         const args = updates[0].input.arguments;
         const topic = topicFor(mode, args.pid);
         updates = updates.map(update => ({ ...update, topic }));
-        const proc = expected ? (await read(mode, expected.pid)).proc : null;
+        const proc = expected
+          ? (mode === 'shared' ? await waitForProcessCatchup(mode, expected, signal) : (await read(mode, expected.pid)).proc)
+          : null;
         // Only the affected kernel is inspected by the caller. A fork
         // returns the new child, not its parent or the entire desktop.
         const selectProcess = { topic, pid: args.childPid ?? args.pid };
@@ -770,6 +793,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       let result;
       try {
         try {
+          if (mode === 'shared' && named?.pid && intent === 'run') {
+            await waitForProcessCatchup(mode, named, signal);
+          }
           result = await kernelSession.execute({
             named, cell, source, intent, signal, onProgress: progress,
             ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),

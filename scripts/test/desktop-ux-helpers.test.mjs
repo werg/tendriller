@@ -292,6 +292,8 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(roomsSrc, /sr-card-active/u, 'Shared Rooms distinguishes active vs idle rooms');
   const rsIdx = pageSrc.indexOf('renderStatus();\n        if ((sharedScope() || isTransitoryRoom()) && snapshot.wm?.desktopMeta)');
   assert.ok(rsIdx > 0, 'renderStatus() resolves shared scope before applying snapshot.wm.desktopMeta on reload/latecomer join');
+  const nbHostSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/notebook-host.mjs', import.meta.url), 'utf8');
+  assert.match(nbHostSrc, /waitForProcessCatchup/u, 'notebook-host waits briefly when proc-tree lags behind wm checkpoint');
 
   // 2. Private/Shared splits & Customize vs Settings tabs
   assert.match(html, /id="welcome-start-shared"[^>]*data-private-only/u);
