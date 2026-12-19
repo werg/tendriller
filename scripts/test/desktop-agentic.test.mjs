@@ -121,18 +121,35 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and 
   assert.equal(submitted.length, prevCount + 1);
   assert.equal(submitted.at(-1).updates[0].command, 'applyEnv');
 
-  // 5. pagePackageInstall preview & commit for Nix-built CLI WASI binary
-  const fakeWasmB64 = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]).toString('base64');
-  const pkgPreview = await pagePackageInstall(mockSession, { kind: 'cli', name: 'mytool', wasmBase64: fakeWasmB64, topic: 'os/desktop' });
+  // 5. pagePackageInstall preview & commit for WASI CLI binary (valid ABI + rejects invalid ABI)
+  // Minimal valid WASI CLI module: exports `memory` (1 page) and `_start` (noop func).
+  const validWasiWasm = Uint8Array.from([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,             // type section: () -> ()
+    0x03, 0x02, 0x01, 0x00,                         // func section: 1 func of type 0
+    0x05, 0x03, 0x01, 0x00, 0x01,                   // memory section: min 1 page
+    0x07, 0x13, 0x02,                               // export section: 2 exports
+      0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, // "memory" -> mem 0
+      0x06, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00, // "_start" -> func 0
+    0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,             // code section: empty body
+  ]);
+  const validWasmB64 = Buffer.from(validWasiWasm).toString('base64');
+  const emptyWasmB64 = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]).toString('base64');
+  await assert.rejects(
+    pagePackageInstall(mockSession, { kind: 'cli', name: 'badtool', wasmBase64: emptyWasmB64, topic: 'os/desktop' }),
+    /WASI ABI invalid/u,
+  );
+  const pkgPreview = await pagePackageInstall(mockSession, { kind: 'cli', name: 'mytool', wasmBase64: validWasmB64, topic: 'os/desktop' });
   assert.equal(pkgPreview.preview, true);
   assert.equal(pkgPreview.targetPath, '/pkg/mytool');
-  const pkgInstalled = await pagePackageInstall(mockSession, { kind: 'cli', name: 'mytool', wasmBase64: fakeWasmB64, topic: 'os/desktop', preview: false });
+  assert.equal(pkgPreview.abi?.format, 'wasi-proc-v3');
+  const pkgInstalled = await pagePackageInstall(mockSession, { kind: 'cli', name: 'mytool', wasmBase64: validWasmB64, topic: 'os/desktop', preview: false });
   assert.equal(pkgInstalled.installed, true);
   assert.ok(pkgInstalled.ref.startsWith('cas:sha256-'));
 
   // Rejected invalid GUI package name
   await assert.rejects(
-    pagePackageInstall(mockSession, { kind: 'gui', name: 'INVALID NAME!', packageBase64: fakeWasmB64 }),
+    pagePackageInstall(mockSession, { kind: 'gui', name: 'INVALID NAME!', packageBase64: validWasmB64 }),
     /Invalid GUI package name/u,
   );
 });
@@ -191,4 +208,43 @@ test('Desktop ships AGENTS.md, desktop-agent.json, Connect Agent CTAs, Agent Pre
     assert.match(stdio, new RegExp(`'${toolName}'`, 'u'), `local stdio MCP declares ${toolName}`);
   }
   assert.match(cli, /if \(command === 'os'\)/u, 'tendril CLI exposes os subcommand');
+});
+
+test('likelyMutatingShellCommand detects build/compiler commands and keeps read-only queries ephemeral', async () => {
+  const { likelyMutatingShellCommand } = await import('../../contract/sandbox-tools.mjs');
+  for (const cmd of [
+    'wcc -o /mnt/shared/a.wasm /mnt/shared/a.c',
+    'clang -O2 -o out.wasm main.c',
+    'make -C /mnt/shared/proj',
+    'tendril-build page /mnt/shared/ui /mnt/shared/out --lint /mnt/shared/ui/domain.mjs --incremental',
+    'echo hi > /mnt/shared/out.txt',
+    'ls && make',
+  ]) {
+    assert.equal(likelyMutatingShellCommand(cmd), true, `expected mutating: ${cmd}`);
+  }
+  for (const cmd of [
+    'rg -n openWindow /mnt/shared',
+    'ls -la /mnt/shared',
+    'cat /mnt/shared/main.c',
+    'wasm-tools validate /mnt/shared/a.wasm',
+    'python --version',
+  ]) {
+    assert.equal(likelyMutatingShellCommand(cmd), false, `expected read-only: ${cmd}`);
+  }
+});
+
+test('desktop simulation catalog uses light durable cadences and declarative tendril.json manifest', async () => {
+  const { simulations } = await import('../../docs/tutorial/templates/desktop/simulation-catalog.mjs');
+  const doom = simulations.find((s) => s.id === 'freedoom');
+  const life = simulations.find((s) => s.id === 'life');
+  assert.ok(doom && doom.segment >= doom.hz * 15, 'freedoom commits at most 1 durable segment per 15s');
+  assert.ok(doom.snapshotSeconds >= 300, 'freedoom snapshots at most every 5 min');
+  assert.ok(life && life.segment >= life.hz * 20, 'life commits at most 1 durable segment per 20s');
+  assert.ok(life.snapshotSeconds >= 240, 'life snapshots at most every 4 min');
+
+  const manifest = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop/tendril.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.format, 'tendriller-page/v1');
+  assert.equal(manifest.entry, 'page.mjs');
+  assert.equal(manifest.worker, 'worker.mjs');
+  assert.deepEqual(manifest.modules, ['sim']);
 });

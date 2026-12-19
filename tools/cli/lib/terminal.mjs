@@ -32,9 +32,14 @@ export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
   const close = async () => {
     try { await app?.close(); } finally { await dispatcher?.close(); }
   };
+  let jetRegistry;
+  if (process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0') {
+    jetRegistry = await import('@tendriller/kit/helpers/native-jets').then(m => m.nativeJets()).catch(() => undefined);
+  }
   try {
     ({app} = await openLogPage({base:base.href,signal,store:new MemoryBytesStore(),
       builtins:createBuiltinRuntime({providers:[sqliteProvider(),machineProvider()]}),
+      ...(jetRegistry ? {jetRegistry} : {}),
       topicAffinity:{mode:'focused',always:['wm','vfs','os/desktop','os/journals']},
       derive:'submitters',prefetch:false,peers:false,...options}));
     await app.caughtUp();

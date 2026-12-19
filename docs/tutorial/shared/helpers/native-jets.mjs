@@ -1,20 +1,28 @@
 // Node only. A page, manifest or command must never choose a native library.
-import { isAbsolute } from 'node:path';
+import { existsSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { JetRegistry } from '@chronolog/peer-session/kernel';
 
 export async function nativeJets(env = process.env) {
   const path = env.CHRONOLOG_WASI_JET;
-  if (path === '0' || path === 'false') return undefined;
+  if (path === '0' || path === 'false' || env.CHRONOLOG_JETS === '0') return undefined;
   if (!path) {
     // Auto-enable persistent Cranelift WASI-Jet caching when the optional native addon is built on this host.
-    try {
-      const { createDefaultJetRegistry } = await import('@chronolog/wasm-os/jets');
-      if (typeof createDefaultJetRegistry === 'function') {
-        const reg = await createDefaultJetRegistry({ cacheDir: env.CHRONOLOG_WASI_JET_CACHE });
-        return reg ?? undefined;
-      }
-    } catch { /* @chronolog/wasi-jet optional on hosts without native addon */ }
+    const candidates = [
+      '@chronolog/wasm-os/jets',
+      ...(env.TENDRIL_SANDBOX_ROOT ? [pathToFileURL(resolve(env.TENDRIL_SANDBOX_ROOT, 'packages/wasm-os/src/jets.mjs')).href] : []),
+      ...[resolve(import.meta.dirname, '../../../../../chronolog-os/packages/wasm-os/src/jets.mjs')].filter(existsSync).map(p => pathToFileURL(p).href),
+    ];
+    for (const spec of candidates) {
+      try {
+        const { createDefaultJetRegistry } = await import(spec);
+        if (typeof createDefaultJetRegistry === 'function') {
+          const reg = await createDefaultJetRegistry({ cacheDir: env.CHRONOLOG_WASI_JET_CACHE });
+          if (reg) return reg;
+        }
+      } catch { /* @chronolog/wasi-jet optional on hosts without native addon */ }
+    }
     return undefined;
   }
   const programHashes = [...new Set((env.CHRONOLOG_WASI_PROGRAMS || '').split(',').map((s) => s.trim()))];

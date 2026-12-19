@@ -566,6 +566,8 @@ test('two shared GUI writers publish exactly one successor, atomically with its 
 
 test('simulation windows: free seats, the freeze rule in the reducer, no checkpoint saves, take-over forks',async()=>{
   const wm=await loadWm(),id='game',build='d'.repeat(64);
+  const { simulations } = await import('../../docs/tutorial/templates/desktop/simulation-catalog.mjs');
+  const S = simulations.find(s => s.id === 'life').segment;
   const win={id,kind:'gui',appName:'life',build};
   let state=wm.reduce(null,tx('a','openWindow',win),ctx()).state;
   assert.deepEqual(state.windows[id].sim,{start:0,sealed:0,base:0,open:[],tail:[],tape:[],snaps:[],marks:[],split:null,origin:null});
@@ -575,12 +577,12 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   assert.equal(join('a',1,1).code,'wm:already_seated');
   assert.equal(join('b',1,0).code,'wm:seat_changed');
   state=join('b',1,1).state;
-  const runs=[[24,[0,0,0,0,0]]];
+  const runs=[[S,[0,0,0,0,0]]];
   const input=(who,seat,k,r=runs)=>wm.reduce(state,tx(who,'simInput',{id,seat,k,runs:r}),ctx());
   assert.equal(input('b',0,0).code,'wm:sim_not_seated');
-  assert.equal(input('a',0,0,[[24,[12,0,0,0,0]]]).code,'wm:sim_invalid');
+  assert.equal(input('a',0,0,[[S,[12,0,0,0,0]]]).code,'wm:sim_invalid');
   // Life's ops end at 11, the glider gun
-  assert.ok(input('a',0,0,[[24,[11,40,20,1,0]]]).ok);
+  assert.ok(input('a',0,0,[[S,[11,40,20,1,0]]]).ok);
   // Ready is the holder's own flag on the log, and changes no claim
   const ready=(who,slot,value)=>wm.reduce(state,tx(who,'setSeat',{id,slot,ready:value}),ctx());
   assert.equal(ready('a',1,true).code,'wm:seat_owner');
@@ -595,8 +597,8 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   assert.equal(save.code,'wm:sim_window');
   assert.equal(join('other',1,2,false).code,'wm:seat_owner');
   const fork=(tick)=>wm.reduce(state,tx('c','openWindow',{id:'fork',kind:'gui',appName:'life',build,source:{id,tick}}),ctx());
-  assert.equal(fork(48).code,'wm:sim_unsealed');
-  const forked=fork(24).state.windows.fork;
+  assert.equal(fork(S * 2).code,'wm:sim_unsealed');
+  const forked=fork(S).state.windows.fork;
   assert.deepEqual([forked.sim.start,forked.seats,forked.sim.origin.parts[0].from],[1,[null,null,null,null],0]);
 });
 test('a chess window has White and Black seats: only a side\'s holder saves its move, a watcher saves nothing',async()=>{

@@ -93,15 +93,8 @@ export function createActivityTracker({
 
   // Aggregate live cold-read transfer state from Chronolog `onContentProgress`.
   const transfers = new Map();
-  let transferState = null;
+  const subscriptions = new Set();
   let implicitTransferHandle = null;
-
-  function hasExplicitTask() {
-    for (const task of tasks.values()) {
-      if (!task.implicit) return true;
-    }
-    return false;
-  }
 
   function hasRevealedTask() {
     for (const task of tasks.values()) {
@@ -147,7 +140,10 @@ export function createActivityTracker({
 
   function snapshot() {
     const t = now();
+    // Aggregate once per rendered snapshot, not once per incoming chunk.
+    const transferState = computeTransferState();
     const visible = [];
+    let download = null;
     for (const task of tasks.values()) {
       const elapsedMs = Math.max(0, t - task.startedAt);
       if (!task.revealed && elapsedMs < task.delayMs) continue;
@@ -161,7 +157,7 @@ export function createActivityTracker({
           : (effTotal !== null && effTotal > 0 && effReceived <= effTotal ? Math.min(1, effReceived / effTotal) : null))
         : (transferState?.fraction ?? null);
       const transferText = formatTransferText({ received: effReceived, total: effTotal, fraction: effFraction });
-      visible.push(Object.freeze({
+      const row = Object.freeze({
         id: task.id,
         title: task.title,
         detail: task.detail,
@@ -173,10 +169,13 @@ export function createActivityTracker({
         fraction: effFraction,
         transferText,
         indeterminate: effFraction === null,
-      }));
+      });
+      if (task.implicit) download = row;
+      else visible.push(row);
     }
-    // Prefer explicit user actions over implicit background download indicators.
-    visible.sort((a, b) => Number(a.implicit) - Number(b.implicit));
+    // A visible foreground task already carries the transfer bytes. Preserve
+    // the download's original start time while the task is in front of it.
+    if (!visible.length && download) visible.push(download);
     return Object.freeze({
       visible: Object.freeze(visible),
       activeCount: tasks.size,
@@ -217,10 +216,6 @@ export function createActivityTracker({
     const id = `act-${++seq}`;
     const taskDelay = Number.isFinite(options.delayMs) ? Math.max(0, options.delayMs) : defaultDelayMs;
     const implicit = Boolean(options.implicit);
-    if (!implicit && implicitTransferHandle) {
-      // An explicit user operation takes over the progress bar from an implicit download task.
-      implicitTransferHandle.done();
-    }
     const task = {
       id,
       title: label,
@@ -286,24 +281,27 @@ export function createActivityTracker({
   }
 
   function attachContentProgress(subscribeFn, { label = 'Loading workspace data', delayMs = defaultDelayMs } = {}) {
-    if (typeof subscribeFn !== 'function') return () => {};
+    if (destroyed || typeof subscribeFn !== 'function') return () => {};
+    const refs = new Map();
+    let detached = false;
     const off = subscribeFn(event => {
-      if (destroyed || !event || typeof event !== 'object') return;
+      if (destroyed || detached || !event || typeof event !== 'object') return;
       const ref = String(event.ref ?? 'cas');
       if (event.done) {
-        transfers.delete(ref);
+        transfers.delete(refs.get(ref));
+        refs.delete(ref);
       } else {
         const received = Math.max(0, Number(event.received) || 0);
         const total = Number.isFinite(event.total) && Number(event.total) > 0 ? Number(event.total) : null;
-        transfers.set(ref, { received, total });
+        if (!refs.has(ref)) refs.set(ref, {});
+        transfers.set(refs.get(ref), { received, total });
       }
-      transferState = computeTransferState();
       if (transfers.size === 0) {
         if (implicitTransferHandle) implicitTransferHandle.done();
         if (hasRevealedTask()) emit();
         return;
       }
-      if (!hasExplicitTask() && !implicitTransferHandle) {
+      if (!implicitTransferHandle) {
         implicitTransferHandle = start(label, { detail: 'Downloading…', implicit: true, delayMs });
       }
       if (hasRevealedTask()) {
@@ -314,12 +312,18 @@ export function createActivityTracker({
         }
       }
     });
-    return () => {
+    const detach = () => {
+      if (detached) return;
+      detached = true;
+      subscriptions.delete(detach);
       try { off?.(); } catch { /* ignore unsubscribe errors */ }
-      transfers.clear();
-      transferState = null;
-      if (implicitTransferHandle) implicitTransferHandle.done();
+      for (const key of refs.values()) transfers.delete(key);
+      refs.clear();
+      if (!transfers.size) implicitTransferHandle?.done();
+      if (hasRevealedTask()) emit();
     };
+    subscriptions.add(detach);
+    return detach;
   }
 
   function subscribe(listener) {
@@ -330,13 +334,13 @@ export function createActivityTracker({
 
   function destroy() {
     destroyed = true;
+    for (const detach of subscriptions) detach();
     stopTicker();
     for (const task of tasks.values()) {
       if (task.revealTimer !== null) clearTimeoutFn(task.revealTimer);
     }
     tasks.clear();
     transfers.clear();
-    transferState = null;
     implicitTransferHandle = null;
     listeners.clear();
   }

@@ -270,7 +270,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_package_install',
-    description: 'Install or upgrade a locally Nix-built WASI CLI binary (kind: "cli" -> /pkg/<name>) or a versioned Wasm GUI app (kind: "gui" -> wm.installPackage) with verifiable CAS provenance (admin required to apply). Defaults to preview: true.',
+    description: 'Install or upgrade a WASI CLI binary (kind: "cli" -> /pkg/<name>, either from an in-VM compiled vfsPath or local wasmBase64) or a versioned Wasm GUI app (kind: "gui" -> wm.installPackage) with verifiable CAS provenance (admin required to apply). Defaults to preview: true.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -278,8 +278,11 @@ const TOOL_SPECS = [
         kind: { type: 'string', enum: ['cli', 'gui'] },
         name: { type: 'string', minLength: 1, maxLength: 64 },
         title: { type: 'string', maxLength: 80 },
+        description: { type: 'string', maxLength: 240 },
+        vfsPath: { type: 'string', maxLength: 512 },
         wasmBase64: { type: 'string' },
         packageBase64: { type: 'string' },
+        strip: { type: 'boolean' },
         base: { anyOf: [{ type: 'string' }, { type: 'null' }] },
         remove: { type: 'boolean' },
         topic: { type: 'string', maxLength: 128 },
@@ -1023,8 +1026,11 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           kind: args.kind === 'gui' ? 'gui' : 'cli',
           name: args.name,
           ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.vfsPath !== undefined ? { vfsPath: args.vfsPath } : {}),
           ...(args.wasmBase64 !== undefined ? { wasmBase64: args.wasmBase64 } : {}),
           ...(args.packageBase64 !== undefined ? { packageBase64: args.packageBase64 } : {}),
+          ...(args.strip !== undefined ? { strip: args.strip } : {}),
           ...(args.base !== undefined ? { base: args.base } : {}),
           remove: args.remove === true,
           ...(args.topic !== undefined ? { topic: args.topic } : {}),

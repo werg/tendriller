@@ -567,7 +567,7 @@ export async function handleStatelessLogRoute(
       else await deliverNotice();
     }
     if (!LOG_SERVICE_READ_ONLY.has(method) && res.ok && index.open_readers) {
-      const clearBoot = invalidateLogBoot(env.PUBLIC_BASE, tid, page.key, effectiveLogId);
+      const clearBoot = invalidateLogBoot(env.PUBLIC_BASE, tid, effectiveLogId);
       if (context) context.waitUntil(clearBoot);
       else await clearBoot;
     }

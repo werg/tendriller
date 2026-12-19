@@ -1150,26 +1150,30 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       if (group === 'pkg') {
         if (sub !== 'install' && sub !== 'remove') {
-          throw invalid('Use: tendril os pkg install <file.wasm|pkg.json> --page <slug> --name <name> [--kind cli|gui] [--title <title>] [--preview]');
+          throw invalid('Use: tendril os pkg install <file.wasm|pkg.json> --page <slug> [--vfs-path /mnt/...] --name <name> [--kind cli|gui] [--title <title>] [--preview]');
         }
         const kind = flags.kind === 'gui' ? 'gui' : 'cli';
         const isRemove = sub === 'remove' || Boolean(flags.remove);
+        const vfsPath = typeof flags['vfs-path'] === 'string' && flags['vfs-path'].trim() ? flags['vfs-path'].trim() : null;
         let base64Payload = null;
         let inferredName = typeof flags.name === 'string' ? flags.name : '';
-        if (!isRemove) {
+        if (!isRemove && !vfsPath) {
           const filePath = arg2 || (typeof flags.file === 'string' ? flags.file : '');
-          if (!filePath) throw invalid('tendril os pkg install requires a path to a .wasm binary or GUI package .json file');
+          if (!filePath) throw invalid('tendril os pkg install requires a local file path or --vfs-path <path-in-vm>');
           const rawBytes = await readFile(filePath);
           base64Payload = Buffer.from(rawBytes).toString('base64');
           if (!inferredName) {
             inferredName = filePath.split('/').pop().replace(/\.(?:wasm|json)$/iu, '');
           }
+        } else if (!isRemove && vfsPath && !inferredName) {
+          inferredName = vfsPath.split('/').pop().replace(/\.(?:wasm|json)$/iu, '');
         }
         return await pagePackageInstall(entry.session, {
           kind,
           name: inferredName,
           ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
-          ...(kind === 'gui' ? { packageBase64: base64Payload } : { wasmBase64: base64Payload }),
+          ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
+          ...(vfsPath ? { vfsPath } : (kind === 'gui' ? { packageBase64: base64Payload } : { wasmBase64: base64Payload })),
           remove: isRemove,
           preview: Boolean(flags.preview),
           ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
