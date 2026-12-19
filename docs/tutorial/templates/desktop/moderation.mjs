@@ -273,8 +273,10 @@ function act(label, run, refresh) {
   };
 }
 
+import { resolveDesktopDomain } from './domain.mjs';
+
 async function submit(session, updates, operationId) {
-  const op = await session.submit({ domain: 'os', operationId, attest: true, updates });
+  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, attest: true, updates });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }

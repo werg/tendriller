@@ -11,14 +11,16 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 
 | Topic | Domain | Purpose |
 | --- | --- | --- |
-| `os/desktop` | `os` | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `bison`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) |
-| `vfs` | `os` | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
-| `wm` | `os` | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
-| `source` | `os` | Self-hosted `chronolog-source/v2` Git repository for the Desktop UI itself (clone/edit, rebuild inside the VM with `tendril-build` / `page_build`, and publish preview branches `P~<branch>/`) |
-| `db` | `os` | Shared SQLite topic (FTS5 + vector queries via `query_sql` / `propose_sql_branch`) |
-| `proc-tree/<id>` | `os` | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
-| `os/journals` | `os` | Recent terminal command history & stdout/stderr receipts |
-| `agent/chat` | `os` | Room Chat (`agent_feed` / `agent_message`) |
+| `os/desktop` | `app` (unified) | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `bison`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) with pre-instrumented `tool.builds` for instant cold starts |
+| `vfs` | `app` (unified) | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
+| `wm` | `app` (unified) | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
+| `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.mjs` → `/_tendril/assets/<sha256>/`) |
+| `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `query_sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or File Explorer `/db` SQL runner) |
+| `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
+| `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
+| `agent/chat` | `app` (unified) | Room Chat (`agent_feed` / `agent_message`) |
+
+All topics share one unified domain (`app`) backed by Chronolog's per-topic & multi-part parallel speculative folding, so unrelated writes (`wm`, `db`, `agent/chat`, `source`, `os+vfs`) fold concurrently while `/mnt`, `/src`, `/db`, `/www`, `/proc`, and `/sys` remain atomically visible together.
 
 ## Unified Chronolog POSIX / Plan 9 Namespace
 
@@ -27,8 +29,8 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 | Mount | Backed By | Mode | Examples |
 | --- | --- | --- | --- |
 | `/mnt` | `chronolog/vfs` | **RW** | Shared demand-paged workspace (`/mnt/shared/app`, `/mnt/shared/apps`) |
-| `/src` | `source` / `source/desktop` (`chronolog/source`) | **RW** | Live Git source repository! `rg openWindow /src`, `sed -i ... /src/page.mjs` (auto-commits a deterministic Git commit!), `/src/.branches/<branch>/...`, `tendril-build page /src --out /tmp/dist` |
-| `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` (`sqlite3 /db/main.sqlite "SELECT ..."` and Python `sqlite3.connect('/db/main.sqlite')`), live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and writable SQL control file `/db/exec` (`echo "INSERT ..." > /db/exec`) |
+| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in File Explorer `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `page_fs`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
+| `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` — **directly writable** (`sqlite3 /db/main.sqlite "INSERT ..."` auto-commits via `/db/exec`!), Python `sqlite3.connect('/db/main.sqlite')`, live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and inline SQL runner in File Explorer `/db` |
 | `/www` | `$publications` | **RO** | Currently served UI bundle (`cat /www/index.html`, `/www/.branches/<branch>/...`, `/www/.meta.json`) |
 | `/proc` | `proc-tree/*` | **RO** | Live running Chronolog processes (`/proc/<pid>/status.json`, `/proc/<pid>/cmdline`, `/proc/<pid>/stdout`, `/proc/self/info.json`) |
 | `/sys` | All log topics & admitted CAS | **RO/RW** | Live JSON topic state (`/sys/topics/wm.json`, `/sys/topics/os/desktop/state.json`), writable Plan 9 command channel (`/sys/topics/wm/ctl`), `/sys/log/topics.json`, `/sys/cas/<sha256>` |

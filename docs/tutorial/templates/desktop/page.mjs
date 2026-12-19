@@ -1,5 +1,6 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
+import { resolveDesktopDomain } from './domain.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
 import { createAdmissionCache, createDesktopSnapshotReader, slimProcessRecord } from './desktop-store.mjs';
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
@@ -388,7 +389,7 @@ const boot = async () => {
   async function submitShared(updates) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.submit({ domain: 'os', attest: true, updates });
+      const op = await session.submit({ domain: resolveDesktopDomain(session), attest: true, updates });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'Shared update refused.');
       await live.refresh();
@@ -552,16 +553,16 @@ const boot = async () => {
     },
   });
 
-  const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: 'os', ...params }]);
-  const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: 'os', ...params }]);
+  const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params }]);
+  const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params }]);
 
   // A port cannot carry an AbortSignal through an extension call, so an abortable shared preview by
   // a member goes to the session's own simulate (its run stops at once on the Worker's run lane).
   const simulateSubmission = (mode, { signal, ...submission }) => mode === 'shared' && signal && member
-    ? session.simulate({ domain: 'os', ...submission, signal })
+    ? session.simulate({ domain: resolveDesktopDomain(session), ...submission, signal })
     : mode === 'private' && submission.selectProcess
       ? ensureLocalSandboxBranch().simulate(submission)
-      : session.extensions.call('sandbox.simulate', [{ domain: 'os', mode, ...submission }]);
+      : session.extensions.call('sandbox.simulate', [{ domain: resolveDesktopDomain(session), mode, ...submission }]);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
   let notebookKernel = null;
   let egress = null;
@@ -778,7 +779,7 @@ const boot = async () => {
   // the compile alone and its run kept its read set; the toast names who claimed the same build.
   let buildsHeld = null;
   const buildsNow = () => (buildsHeld?.session === session ? buildsHeld
-    : (buildsHeld = { session, builds: sessionBuilds(session, { domain: 'os', topic: OS_TOPIC }) })).builds;
+    : (buildsHeld = { session, builds: sessionBuilds(session, { domain: resolveDesktopDomain(session), topic: OS_TOPIC }) })).builds;
   const buildClaims = desktopBuildClaims({
     builds: { key: spec => buildsNow().key(spec), find: key => buildsNow().find(key), built: (...args) => buildsNow().built(...args),
       claims: key => buildsNow().claims(key) },
@@ -2896,7 +2897,7 @@ const boot = async () => {
       if (httpGateway || !able || !owner) return;
       httpOwner = owner;
       httpGateway = runtime.startHttpEgress({
-        session, owner, origins: httpOrigins, procTopic: PROCS_TOPIC, driveTopic: 'vfs', domain: 'os',
+        session, owner, origins: httpOrigins, procTopic: PROCS_TOPIC, driveTopic: 'vfs', domain: resolveDesktopDomain(session),
         prompt: async request => { const answer = await askHttp(request); renderHttpOrigins(); return answer; },
         programOf: proc => {
           const win = allWindows().find(w => !w.isLocal && w.pid === proc.pid);
@@ -2914,7 +2915,7 @@ const boot = async () => {
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic, vfsTopic: 'vfs',
-      writeTopics: ['mail', 'sudo'], domain: 'os',
+      writeTopics: ['mail', 'sudo'], domain: resolveDesktopDomain(session),
     });
     admissionCache = createAdmissionCache(session);
     shellWarmer = createShellWarmer({ session, os, savesData, onError: backgroundError });
@@ -3402,7 +3403,7 @@ const boot = async () => {
       const descriptorRef = snapshot.wm?.apps?.pi?.descriptorRef;
       if (warmedPiDescriptor === descriptorRef || !workspaceReady || !descriptorRef || savesData()) return;
       warmedPiDescriptor = descriptorRef;
-      void session.extensions.call('sandbox.warm', [{ domain: 'os', casRefs: [descriptorRef] }]).catch(error => {
+      void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session), casRefs: [descriptorRef] }]).catch(error => {
         if (warmedPiDescriptor === descriptorRef) warmedPiDescriptor = null;
         backgroundError(error, 'Pi warm-up');
       });
@@ -3449,7 +3450,7 @@ const boot = async () => {
           if (!savesData()) {
             const scheduleIdle = globalThis.requestIdleCallback ?? (fn => setTimeout(fn, 150));
             scheduleIdle(() => {
-              void session.extensions.call('sandbox.warm', [{ domain: 'os' }]).catch(warnOn('Sandbox warm-up'));
+              void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session) }]).catch(warnOn('Sandbox warm-up'));
               shellWarmer?.(null, { prefetchOnly: false });
               if (!isPrivateFirstDemo()) scheduleWarmTemplatePrefetch('idle');
             });

@@ -1,4 +1,5 @@
 import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
+import { resolveDesktopDomain } from './domain.mjs';
 import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
@@ -344,7 +345,7 @@ export function desktopProcessViews({
           }
         }
         if (win.isLocal) await jobFor(win).submitBatch(updates, options);
-        else await check(await session.submit({ domain: 'os', ...options, updates, attest: true }));
+        else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates, attest: true }));
         if (command === 'completeVirtualHttp' && !destroyed) await refreshFor(win);
       },
     }) : null;
@@ -551,7 +552,7 @@ export function desktopProcessViews({
             if (preview?.states?.[topic]?.driveOutput?.commands?.length) {
               updates.push({ topic: 'vfs', command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } });
             }
-            const op = await session.submit({ domain: 'os', updates, attest: true, signal });
+            const op = await session.submit({ domain: resolveDesktopDomain(session), updates, attest: true, signal });
             const outcome = await op.materialized();
             if (outcome.outcome !== 'accepted') {
               throw Object.assign(new Error(outcome.rejectionCode ?? 'proc:stale'), { code: outcome.rejectionCode ?? 'proc:stale' });

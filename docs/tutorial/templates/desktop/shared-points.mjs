@@ -1,4 +1,5 @@
 import { encode, decodePoint } from './app-saves.mjs';
+import { resolveDesktopDomain } from './domain.mjs';
 
 export function record(w) {
   return {
@@ -25,7 +26,7 @@ export async function putContentBlob(session, blobOrBytes, visibility = null) {
     : new Uint8Array(await blobOrBytes.arrayBuffer());
   const explicit = visibility === 'public' || visibility === 'private' ? visibility : null;
   const ref = await session.content.put(bytes, {
-    ...(explicit ? { visibility: explicit } : { domain: 'os' }),
+    ...(explicit ? { visibility: explicit } : { domain: resolveDesktopDomain(session) }),
     deduplicate: true,
     mediaType: 'application/octet-stream',
     publish: 'background',

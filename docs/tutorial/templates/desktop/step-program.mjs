@@ -1,6 +1,7 @@
 import { intervening } from './rebase.mjs';
 import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/helpers/derived-command';
+import { resolveDesktopDomain } from './domain.mjs';
 export function validStep(previous,args) {
   if(!Array.isArray(args)||args.length!==3||!args.every(Number.isInteger))return false;
   const [action,x,y]=args;
@@ -54,7 +55,7 @@ function commitStep(session, win, client, args, probe) {
   const base = win.points.at(-1)?.id ?? null;
   const argsIn = { id, build, client, base, args, ...(probe && { probe }) };
   return submitDerivedCommand(session, {
-    domain: 'os',
+    domain: resolveDesktopDomain(session),
     operationId: 'step.' + crypto.randomUUID() + '.' + id,
     compute: { topic: 'runs', command: 'run', args: argsIn },
     consume: { topic: 'wm', command: 'commitStep', args: { id } },

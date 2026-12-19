@@ -306,6 +306,18 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   return new Map([...out].sort(([a], [b]) => a < b ? -1 : 1));
 }
 
+async function mapBounded(items, concurrency, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  }));
+  return out;
+}
+
 /**
  * Store output files as public CAS blobs and their chronolog-tree/v1: the release `treeRoot`,
  * computed exactly as every publisher names it (`@tendriller/core/publication`).
@@ -314,7 +326,7 @@ export async function putOutputTree(cas, files, partition = 'public') {
   const { putBlobDag } = await kernel();
   const { preparePublication } = await import('@tendriller/core/publication');
   const release = await preparePublication([...files].map(([path, bytes]) => ({ path, bytes })));
-  for (const bytes of release.blobs) await putBlobDag(cas, bytes, partition);
+  await mapBounded(release.blobs, 16, bytes => putBlobDag(cas, bytes, partition));
   const hash = await cas.put(release.tree.bytes, release.tree.links, partition);
   if (`cas:sha256-${hash}` !== release.treeRoot) throw failure('page_build_tree_mismatch', 'The stored tree is not the publication treeRoot.');
   return release.treeRoot;
@@ -626,7 +638,8 @@ export async function recordPageBuild(cas, prepared) {
   await cas.put(descriptor, [], 'public');
   if (prepared.params.mode !== 'bundle') return { fn, inputs: {} };
   const deps = {};
-  for (const [path, bytes] of prepared.deps) deps[path] = casRef((await putBlobDag(cas, bytes, 'public')).hash);
+  const depPairs = await mapBounded([...prepared.deps], 16, async ([path, bytes]) => [path, casRef((await putBlobDag(cas, bytes, 'public')).hash)]);
+  for (const [path, ref] of depPairs) deps[path] = ref;
   const tree = encodeTreeNode({ format: 'chronolog-tree/v1', entries: deps });
   return {
     fn,

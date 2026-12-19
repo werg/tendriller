@@ -4,6 +4,7 @@
 // runtime (python, sqlite3, js, etc.) automatically gets O(1) CoW forks on demand.
 import { describeOsProgram } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+import { resolveDesktopDomain } from './domain.mjs';
 
 const warn = (error, operation) => console.warn(operation, error);
 
@@ -168,7 +169,7 @@ export async function launchSharedTerminalJob({
       expectedPid,
     });
     const done = await submitJob({
-      domain: 'os',
+      domain: resolveDesktopDomain(session),
       operationId: `job.tpl.${win.id}.${pid}`,
       attest: true,
       updates: forkUpdates,
@@ -190,7 +191,7 @@ export async function launchSharedTerminalJob({
 
   const updates = terminalJobUpdates({ ...job, permissions, win, expectedPid });
   const done = await submitJob({
-    domain: 'os',
+    domain: resolveDesktopDomain(session),
     operationId: `job.${win.id}.${pid}`,
     attest: true,
     updates,

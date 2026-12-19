@@ -257,31 +257,62 @@ function boundedMap(limit) {
  * directory and blob verified against its Git SHA: `Map<path, { mode, bytes }>`. A verifier needs
  * no session for this (symlinks and submodules are skipped: a page build reads neither).
  */
+const SOURCE_CAS_CONCURRENCY = 16;
+
+function createLimiter(limit = SOURCE_CAS_CONCURRENCY) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    while (active < limit && queue.length > 0) {
+      active += 1;
+      const job = queue.shift();
+      job();
+    }
+  };
+  return fn => new Promise((resolve, reject) => {
+    queue.push(() => {
+      Promise.resolve().then(fn).then(
+        val => { active -= 1; next(); resolve(val); },
+        err => { active -= 1; next(); reject(err); },
+      );
+    });
+    next();
+  });
+}
+
 export async function readPublicSourceTree(cas, treeHash) {
   const files = new Map();
-  const get = async (hash, what) => {
+  const runLimited = createLimiter(SOURCE_CAS_CONCURRENCY);
+  const get = (hash, what) => runLimited(async () => {
     const bytes = await readBlobDag(cas, hash, 'public');
     if (!bytes) throw failure('source_object_unavailable', `${what} ${hash} is not in public CAS.`, { hash });
     return bytes;
-  };
+  });
   const visit = async (bytes, prefix) => {
     let parsed;
     try { parsed = JSON.parse(decoder.decode(bytes)); } catch { throw failure('source_tree_invalid', 'Not a source tree'); }
     if (parsed?.format !== SOURCE_TREE_FORMAT || !Array.isArray(parsed.entries)) throw failure('source_tree_invalid', 'Not a source tree');
+    const tasks = [];
     for (const [name, mode, sha, ref] of parsed.entries) {
       if (!sourcePathPolicy.validSegment(name) || !MODE_RE.test(mode ?? '') || !SHA1_RE.test(sha ?? '')) throw failure('source_tree_invalid', 'Invalid source tree entry');
       if (mode === GITLINK_MODE || mode === '120000') continue;
       if (ref?.visibility !== 'public' || !/^[0-9a-f]{64}$/u.test(ref?.hash ?? '')) throw failure('source_object_private', `${prefix}${name} is not public content.`);
-      const body = await get(ref.hash, mode === TREE_MODE ? 'tree' : 'blob');
-      if (gitObjectSha(mode === TREE_MODE ? 'tree' : 'blob', mode === TREE_MODE ? encodeGitTree(JSON.parse(decoder.decode(body)).entries.map(([n, m, h]) => ({ name: n, mode: m, sha: h }))) : body) !== sha) {
-        throw failure('source_hash_mismatch', `${prefix}${name} does not match its Git SHA`);
-      }
-      if (mode === TREE_MODE) await visit(body, `${prefix}${name}/`);
-      else files.set(`${prefix}${name}`, { mode, bytes: body });
+      tasks.push({ name, mode, sha, ref });
     }
+    const fetched = await Promise.all(tasks.map(async item => {
+      const body = await get(item.ref.hash, item.mode === TREE_MODE ? 'tree' : 'blob');
+      if (gitObjectSha(item.mode === TREE_MODE ? 'tree' : 'blob', item.mode === TREE_MODE ? encodeGitTree(JSON.parse(decoder.decode(body)).entries.map(([n, m, h]) => ({ name: n, mode: m, sha: h }))) : body) !== item.sha) {
+        throw failure('source_hash_mismatch', `${prefix}${item.name} does not match its Git SHA`);
+      }
+      return { ...item, body };
+    }));
+    await Promise.all(fetched.map(async item => {
+      if (item.mode === TREE_MODE) await visit(item.body, `${prefix}${item.name}/`);
+      else files.set(`${prefix}${item.name}`, { mode: item.mode, bytes: item.body });
+    }));
   };
   await visit(await get(parseCasRef(treeHash), 'tree'), '');
-  return files;
+  return new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
@@ -368,41 +399,62 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   }
 
   /**
-   * Store a Git tree (and every subtree and blob not stored yet). `loadTree(sha)` returns entries
-   * `[{ name, mode, sha }]`; `loadBlob(sha)` returns bytes. Known objects are reused unread.
+   * Store a Git tree (and every subtree and blob not stored yet) using bounded parallel CAS
+   * uploads (`SOURCE_CAS_CONCURRENCY`) and in-flight SHA deduplication while preserving
+   * bit-for-bit deterministic sorted tree encoding.
    */
-  async function writeGitTree(sha, { loadTree, loadBlob, publicCheck, prefix = '' }) {
+  async function writeGitTree(sha, { loadTree, loadBlob, publicCheck, prefix = '', _limit = null, _inFlight = null }) {
     const checkPublic = publicCheck ?? !(await isPrivateLog());
     const known = trees.get(sha);
     if (known && objects.get(sha)) return { sha, ref: objects.get(sha), files: known.files, bytes: known.bytes };
-    const entries = [];
-    let files = 0, bytes = 0;
-    for (const entry of await loadTree(sha)) {
-      if (!sourcePathPolicy.validSegment(entry.name) || !MODE_RE.test(entry.mode)) throw failure('source_path_invalid', `Invalid tree entry ${prefix}${entry.name}`);
-      const path = prefix + entry.name;
-      if (entry.mode === TREE_MODE) {
-        const sub = await writeGitTree(entry.sha, { loadTree, loadBlob, publicCheck: checkPublic, prefix: `${path}/` });
-        entries.push({ ...entry, ref: sub.ref });
-        files += sub.files; bytes += sub.bytes;
-      } else if (entry.mode === GITLINK_MODE) {
-        entries.push({ ...entry, ref: null });
-      } else {
-        if (checkPublic) assertPublicSourceSafe([path]);
-        let ref = objects.get(entry.sha);
-        if (!ref) {
-          const blob = await loadBlob(entry.sha);
-          if (gitObjectSha('blob', blob) !== entry.sha) throw failure('source_blob_hash_mismatch', `${path} does not match blob ${entry.sha}`);
-          ref = await put(blob, 'application/octet-stream');
-          objects.set(entry.sha, ref);
-        }
-        entries.push({ ...entry, ref });
-        files += 1; bytes += ref.bytes;
+    const runLimited = _limit ?? createLimiter(SOURCE_CAS_CONCURRENCY);
+    const inFlight = _inFlight ?? new Map();
+    const rawEntries = await loadTree(sha);
+    for (const entry of rawEntries) {
+      if (!sourcePathPolicy.validSegment(entry.name) || !MODE_RE.test(entry.mode)) {
+        throw failure('source_path_invalid', `Invalid tree entry ${prefix}${entry.name}`);
+      }
+      if (entry.mode !== TREE_MODE && entry.mode !== GITLINK_MODE && checkPublic) {
+        assertPublicSourceSafe([prefix + entry.name]);
       }
     }
+    const resolved = await Promise.all(rawEntries.map(async entry => {
+      const path = prefix + entry.name;
+      if (entry.mode === TREE_MODE) {
+        const sub = await writeGitTree(entry.sha, {
+          loadTree, loadBlob, publicCheck: checkPublic, prefix: `${path}/`, _limit: runLimited, _inFlight: inFlight,
+        });
+        return { entry: { ...entry, ref: sub.ref }, files: sub.files, bytes: sub.bytes };
+      }
+      if (entry.mode === GITLINK_MODE) {
+        return { entry: { ...entry, ref: null }, files: 0, bytes: 0 };
+      }
+      let ref = objects.get(entry.sha);
+      if (!ref) {
+        let pending = inFlight.get(entry.sha);
+        if (!pending) {
+          pending = runLimited(async () => {
+            const blob = await loadBlob(entry.sha);
+            if (gitObjectSha('blob', blob) !== entry.sha) {
+              throw failure('source_blob_hash_mismatch', `${path} does not match blob ${entry.sha}`);
+            }
+            const stored = await put(blob, 'application/octet-stream');
+            objects.set(entry.sha, stored);
+            return stored;
+          });
+          inFlight.set(entry.sha, pending);
+        }
+        ref = await pending;
+      }
+      return { entry: { ...entry, ref }, files: 1, bytes: ref.bytes };
+    }));
+    const entries = resolved.map(r => r.entry);
+    let files = 0, bytes = 0;
+    for (const r of resolved) { files += r.files; bytes += r.bytes; }
     if (gitObjectSha('tree', encodeGitTree(entries)) !== sha) throw failure('source_tree_hash_mismatch', `Tree ${prefix || '/'} does not match ${sha}`);
     const sorted = [...entries].sort((a, b) => compareBytes(treeSortKey(a), treeSortKey(b)));
     const body = encoder.encode(JSON.stringify({ format: SOURCE_TREE_FORMAT, files, bytes, entries: sorted.map(e => [e.name, e.mode, e.sha, e.ref]) }));
-    const ref = await put(body, SOURCE_TREE_MEDIA_TYPE);
+    const ref = await runLimited(() => put(body, SOURCE_TREE_MEDIA_TYPE));
     trees.set(sha, { entries: sorted, files, bytes });
     objects.set(sha, ref);
     return { sha, ref, files, bytes, body };
