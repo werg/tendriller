@@ -2000,26 +2000,34 @@ const boot = async () => {
     const isShared = scope.value === 'shared';
     document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
     const scopeNote = $('welcome-scope');
-    const note = isShared ? 'Shared windows open for everyone on this page. Choose Private to work on your own.' :
-      'Your private OS is saved locally in this browser. Open Shared Rooms anytime to collaborate live.';
+    const note = isShared ? 'Shared windows open for everyone in this Shared VM. Choose Private to work on your own.' :
+      'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
     if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
     const drawerNote = $('local-app-status');
     if (drawerNote) {
       const nextDrawerNote = isShared
-        ? 'Shared windows are visible to everyone in this room. Private windows stay in this browser.'
-        : 'Private mode — apps and files stay in this browser. Open Shared Rooms to collaborate live.';
+        ? 'Shared windows are visible to everyone in this Shared VM. Private windows stay in this browser.'
+        : 'Private VM mode — apps and files stay in this browser. Launch a Shared VM to collaborate live.';
       if (drawerNote.textContent !== nextDrawerNote) drawerNote.textContent = nextDrawerNote;
     }
     const ctxText = $('settings-context-text');
     if (ctxText) {
       ctxText.textContent = isShared
-        ? 'Shared Room · Customizations & edits sync for everyone here'
-        : 'Private OS · Saved locally in this browser';
+        ? 'Shared VM · Customizations & edits sync for everyone here'
+        : 'Private VM · Saved locally in this browser';
     }
     const nameLbl = $('instance-name-label');
-    if (nameLbl) nameLbl.textContent = isShared ? 'Room name' : 'Desktop name';
+    if (nameLbl) nameLbl.textContent = isShared ? 'VM name' : 'Desktop name';
     const saveBtn = $('instance-save');
-    if (saveBtn) saveBtn.textContent = isShared ? 'Save for room' : 'Save locally';
+    if (saveBtn) saveBtn.textContent = isShared ? 'Save for VM' : 'Save locally';
+    const topSharedBtn = $('open-shared-rooms');
+    if (topSharedBtn) {
+      const nextLabel = isShared ? 'Shared VMs' : '⚡ Try a Shared VM';
+      if (topSharedBtn.textContent !== nextLabel) topSharedBtn.textContent = nextLabel;
+      topSharedBtn.title = isShared
+        ? 'Switch to another Shared VM or invite peers'
+        : 'Launch a live multiplayer Shared VM or join a public one';
+    }
     const privBtn = $('scope-btn-private');
     const sharedBtn = $('scope-btn-shared');
     if (privBtn) {
@@ -2031,7 +2039,7 @@ const boot = async () => {
       sharedBtn.disabled = !canWrite();
       sharedBtn.classList.toggle('active', isShared);
       sharedBtn.setAttribute('aria-pressed', String(isShared));
-      sharedBtn.title = canWrite() ? 'Everyone in this room sees shared windows and can collaborate live'
+      sharedBtn.title = canWrite() ? 'Everyone in this Shared VM sees shared windows and can collaborate live'
         : !workspaceReady ? 'Shared windows open once the workspace connects'
           : signInUrl && !signedIn() ? 'Sign in to open shared windows here'
             : 'You can watch this workspace, but not change it';
@@ -2072,15 +2080,15 @@ const boot = async () => {
         const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
         roomPill.className = '';
         roomPill.textContent = cap
-          ? `● Shared · ${online} / ${cap}`
-          : `● Shared · ${online} online`;
+          ? `● Shared VM · ${online} / ${cap}`
+          : `● Shared VM · ${online} online`;
         roomPill.title = cap
-          ? `Shared OS room (${online} of ${cap} soft cap · returning participants can rejoin)`
+          ? `Shared VM (${online} of ${cap} soft cap · returning participants can rejoin)`
           : 'You can open shared windows in this workspace';
       } else {
         roomPill.className = 'local';
-        roomPill.textContent = '● Private · Saved locally';
-        roomPill.title = 'Your private OS is saved locally in this browser and never shared';
+        roomPill.textContent = '● Private VM · Saved locally';
+        roomPill.title = 'Your private VM is saved locally in this browser and never shared';
       }
     }
   }
@@ -2592,6 +2600,7 @@ const boot = async () => {
   // Standby card quick actions & desktop right-click context menu
   if ($('widget-customize')) $('widget-customize').onclick = openCustomizePanel;
   if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => $('open-shared-rooms')?.click();
+  if ($('widget-shared-rooms-alt')) $('widget-shared-rooms-alt').onclick = () => $('open-shared-rooms')?.click();
   const ctxMenu = $('desk-context-menu');
   const closeCtxMenu = () => { if (ctxMenu && !ctxMenu.hidden) ctxMenu.hidden = true; };
   if (ctxMenu) {
@@ -2911,7 +2920,7 @@ const boot = async () => {
         if (roomNotice !== 'private') {
           roomNotice = 'private';
           chat?.close?.();
-          chat?.configure({ hidden: true, notice: { message: 'Room chat is available in Shared OS rooms.', disableComposer: true } });
+          chat?.configure({ hidden: true, notice: { message: 'Chat is available inside Shared VMs.', disableComposer: true } });
         }
         return;
       }
@@ -2962,8 +2971,8 @@ const boot = async () => {
       }
       if ($('widget-desc')) {
         $('widget-desc').textContent = desc || (isPrivateMode()
-          ? 'Private browser OS — files & theme persist locally. Join a Shared Room anytime.'
-          : 'Live multiplayer Shared OS — collaborate in real time with everyone here.');
+          ? 'Your private browser VM — files, terminals & theme persist locally.'
+          : 'Live multiplayer Shared VM — collaborate in real time with everyone here.');
       }
       const nameEl = $('instance-name');
       if (nameEl && !metaFormDirty && document.activeElement !== nameEl && name) nameEl.value = name;
@@ -3035,9 +3044,9 @@ const boot = async () => {
           roomMeta = await res.json();
           updateRoomMetaControls();
         }
-        if (statusEl) { statusEl.textContent = 'Synced to room ✓'; setTimeout(() => { if (statusEl.textContent === 'Synced to room ✓') statusEl.textContent = ''; }, 2000); }
+        if (statusEl) { statusEl.textContent = 'Synced to VM ✓'; setTimeout(() => { if (statusEl.textContent === 'Synced to VM ✓') statusEl.textContent = ''; }, 2000); }
       } catch (err) {
-        if (statusEl) statusEl.textContent = err?.message ?? 'Could not save room details';
+        if (statusEl) statusEl.textContent = err?.message ?? 'Could not save VM details';
       }
     };
     appearance.onStyleChange(style => { void persistDesktopMeta({ style }); });
@@ -3067,9 +3076,9 @@ const boot = async () => {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           roomMeta = await res.json();
           updateRoomMetaControls();
-          toast(nextVis === 'open' ? 'Room is now open and listed publicly' : 'Room is now closed (invite link only)', { tone: 'ok' });
+          toast(nextVis === 'open' ? 'Shared VM is now open and listed publicly' : 'Shared VM is now invite-only (private link)', { tone: 'ok' });
         } catch (err) {
-          toast(err?.message ?? 'Could not change room visibility', { tone: 'warn' });
+          toast(err?.message ?? 'Could not change Shared VM visibility', { tone: 'warn' });
         } finally {
           visToggleBtn.disabled = false;
         }
@@ -3078,10 +3087,10 @@ const boot = async () => {
     const resetPrivateBtn = $('instance-reset-private');
     if (resetPrivateBtn) {
       resetPrivateBtn.addEventListener('click', async () => {
-        if (!confirm('Reset your Private OS? This clears your local persisted files, terminal state, and customizations in this browser.')) return;
+        if (!confirm('Reset your Private VM? This clears your local persisted files, terminal state, and customizations in this browser.')) return;
         resetPrivateBtn.disabled = true;
         try {
-          await activity.track('Private OS', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting local workspace…' });
+          await activity.track('Private VM', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting local workspace…' });
           saveCachedPrivateMeta(null);
           clearSavedPrivateWindows();
           metaFormDirty = false;
@@ -3092,7 +3101,7 @@ const boot = async () => {
           if ($('instance-name')) $('instance-name').value = configuration?.params?.title ?? 'Chronolog OS Demo';
           if ($('instance-description')) $('instance-description').value = '';
           syncWindows();
-          toast('Private OS reset to a fresh state', { tone: 'ok' });
+          toast('Private VM reset to a fresh state', { tone: 'ok' });
         } catch (err) {
           toast(err?.message ?? 'Reset failed', { tone: 'warn' });
         } finally {
@@ -3103,10 +3112,10 @@ const boot = async () => {
     const openSharedRoomsHub = async () => {
       closeDesktopDock();
       if (!sharedRoomsHub) {
-        const [{ mountSharedRooms }, { createBrowserPageForkProvider }] = await activity.track('Shared Rooms', () => Promise.all([
+        const [{ mountSharedRooms }, { createBrowserPageForkProvider }] = await activity.track('Shared VMs', () => Promise.all([
           loadSharedRooms(),
           import('@tendriller/core/browser-forks'),
-        ]), { detail: 'Opening rooms hub…' });
+        ]), { detail: 'Opening Shared VMs…' });
         const forkProvider = createBrowserPageForkProvider({ session, configuration });
         sharedRoomsHub = mountSharedRooms({
           getDirectoryUrl: () => {
@@ -3124,10 +3133,10 @@ const boot = async () => {
       }
       sharedRoomsHub.open();
     };
-    for (const triggerId of ['open-shared-rooms', 'open-shared-rooms-drawer', 'hero-shared-rooms', 'welcome-start-shared', 'settings-open-rooms']) {
+    for (const triggerId of ['open-shared-rooms', 'open-shared-rooms-drawer', 'hero-try-shared-vm', 'hero-shared-rooms', 'welcome-start-shared', 'settings-open-rooms']) {
       const btn = $(triggerId);
       if (btn) btn.addEventListener('click', () => {
-        if (triggerId === 'hero-shared-rooms' || triggerId === 'welcome-start-shared') closeWelcome();
+        if (triggerId === 'hero-try-shared-vm' || triggerId === 'hero-shared-rooms' || triggerId === 'welcome-start-shared') closeWelcome();
         if (triggerId === 'settings-open-rooms') try { $('settings-pop')?.hidePopover?.(); } catch {}
         void openSharedRoomsHub().catch(reportError);
       });
@@ -3310,7 +3319,7 @@ const boot = async () => {
     function reportSessionErrors(st) {
       if (!roomFullNotified && String(st?.syncError ?? st?.signalError ?? '').includes('ROOM_FULL')) {
         roomFullNotified = true;
-        toast('This shared room is at its 10-person limit (returning participants can rejoin). Open Shared Rooms to start your own or join another!', { tone: 'warn' });
+        toast('This Shared VM is at its 10-person limit (returning participants can rejoin). Open Shared VMs to launch your own or join another!', { tone: 'warn' });
       }
       for (const [field, operation] of [['contentPublishError', 'Publishing local content'], ['lastPrefetchError', 'Background download'], ['syncError', 'Workspace sync']]) {
         if (st?.[field] && st[field] !== previousStatus?.[field]) backgroundError(Error(st[field]), operation);

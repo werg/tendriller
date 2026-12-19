@@ -153,7 +153,7 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
     button.querySelector('.app-name').textContent = spec.id === 'freedoom' ? 'Freedoom' : spec.title;
     if (spec.seats) {
       button.classList.add('sim-launch');
-      button.title = 'Play solo in your Private OS, or multiplayer in a Shared Room.';
+      button.title = 'Play solo in your Private VM, or multiplayer in a Shared VM.';
     }
     button.onclick=()=>launch(spec.id).catch(showError);
     button.hidden = button.disabled = false;

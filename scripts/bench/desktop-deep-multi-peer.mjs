@@ -495,12 +495,20 @@ try {
       const check = await p1.page.evaluate(() => {
         const mode = document.documentElement.dataset.osMode;
         const heroPrimary = document.querySelector('#hero-enter-desktop')?.classList.contains('btn-hero-primary');
+        const heroSharedVm = Boolean(document.querySelector('#hero-try-shared-vm')?.classList.contains('btn-hero-shared'));
+        const topbarCtaText = document.getElementById('open-shared-rooms')?.textContent?.trim() ?? '';
+        const widgetCallout = Boolean(document.querySelector('.widget-shared-callout #widget-shared-rooms'));
+        const hasStaleRoomCopy = /\bshared rooms?\b/iu.test(document.body.innerText);
         const util = document.querySelector('tendril-utility')?.shadowRoot;
         const talkPillHidden = util ? Boolean(util.querySelector('.talk-pill, [data-talk-pill]')?.hidden) : null;
-        return { mode, heroPrimary, talkPillHidden };
+        return { mode, heroPrimary, heroSharedVm, topbarCtaText, widgetCallout, hasStaleRoomCopy, talkPillHidden };
       });
       if (check.mode !== 'private') throw new Error(`Expected private mode, got ${check.mode}`);
       if (!check.heroPrimary) throw new Error('Expected #hero-enter-desktop to be btn-hero-primary');
+      if (!check.heroSharedVm) throw new Error('Expected #hero-try-shared-vm prominent Shared VM CTA in Welcome hero');
+      if (!/Shared VM/u.test(check.topbarCtaText)) throw new Error(`Expected topbar CTA to say Shared VM, got "${check.topbarCtaText}"`);
+      if (!check.widgetCallout) throw new Error('Expected .widget-shared-callout in standby desktop card');
+      if (check.hasStaleRoomCopy) throw new Error('Found stale "Shared Room" verbiage on Private landing page');
       // Note: talkPillHidden requires the updated hosted runtime (/runtime/tendril.js) deployed to the Worker.
       const chatNote = check.talkPillHidden === false ? 'chatPill=awaiting-worker-deploy' : `chatHidden=${check.talkPillHidden}`;
       // Dismiss Welcome via the primary Enter Desktop CTA

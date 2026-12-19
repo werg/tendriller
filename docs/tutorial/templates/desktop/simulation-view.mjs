@@ -1299,7 +1299,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       <output class="sim-hud"></output>
       <button data-sim="touch" hidden aria-pressed="false" title="Show on-screen controls for a touch screen">Touch</button>
       <button data-sim="sound" hidden aria-pressed="false"></button>
-      <button data-sim="coop" hidden title="Start or join a Shared Room for real-time P2P multiplayer">Co-op ↗</button>
+      <button data-sim="coop" hidden title="Launch or join a Shared VM for real-time P2P multiplayer">Co-op ↗</button>
       <button data-sim="restart" title="Restart from the beginning">↺ Restart</button>
     </div>
     <div class="sim-tools" hidden><span class="sim-tool-list"></span>
@@ -1335,7 +1335,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
   el('.sim-intro p').textContent = 'Loading Wasm engine…';
   el('.sim-overlay-title').textContent = isFreedoom ? 'Freedoom' : app.title;
   el('.sim-overlay-sub').textContent = isFreedoom
-    ? 'Play Freedoom solo right now in WebAssembly — or start a Shared Room for 4-player P2P co-op.'
+    ? 'Play Freedoom solo right now in WebAssembly — or launch a Shared VM for 4-player P2P co-op.'
     : (app.intro || 'Running locally in WebAssembly in your browser.');
   el('.sim-overlay-keys').innerHTML = controlsHintHtml(app);
   el('.sim-role').replaceChildren(badge(isLife ? 'Live · Local Wasm' : 'Solo · Local Wasm', 'accent', { dot: true }));
@@ -1346,7 +1346,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     barCoop.onclick = () => onStartCoop();
     const overlayCoop = btn('overlay-coop');
     overlayCoop.hidden = false;
-    overlayCoop.textContent = isFreedoom ? 'Play 4-player co-op →' : 'Play together in a Shared Room →';
+    overlayCoop.textContent = isFreedoom ? 'Play 4-player co-op →' : 'Play together in a Shared VM →';
     overlayCoop.onclick = () => onStartCoop();
   }
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
