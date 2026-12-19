@@ -2539,18 +2539,23 @@ const boot = async () => {
   window.addEventListener('pagehide', flushAllProvisional);
   let hideTrimTimer = null;
   let idleProcTrimTimer = null;
+  let hadProcWin = false;
   function scheduleProcIdleTrim() {
     const hasProcWin = allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui' || w.kind === 'canvas' || w.kind === 'view');
     if (hasProcWin) {
+      hadProcWin = true;
       if (idleProcTrimTimer !== null) { clearTimeout(idleProcTrimTimer); idleProcTrimTimer = null; }
       return;
     }
-    if (idleProcTrimTimer !== null || !session?.extensions?.call) return;
+    if (!hadProcWin || idleProcTrimTimer !== null || !session?.extensions?.call) return;
     idleProcTrimTimer = setTimeout(() => {
       idleProcTrimTimer = null;
       const stillNone = !allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui' || w.kind === 'canvas' || w.kind === 'view');
-      if (stillNone) void session?.extensions?.call?.('worker.trimIdle', []).catch(() => {});
-    }, 1000);
+      if (stillNone) {
+        hadProcWin = false;
+        void session?.extensions?.call?.('worker.trimIdle', []).catch(() => {});
+      }
+    }, 3000);
   }
   document.addEventListener('visibilitychange', () => {
     scheduleProcesses();

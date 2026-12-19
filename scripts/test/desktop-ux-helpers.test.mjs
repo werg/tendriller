@@ -284,6 +284,7 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(html, /:root\[data-os-mode=private\] #topbar #open-shared-rooms\s*\{/u, 'Topbar Shared VM CTA stands out strongly in Private mode');
   assert.doesNotMatch(html, /\.wm-titlebar button,\s*\.wm-titlebar button:hover:not\(:disabled\)\s*\{[^}]*font-size:\s*12px/u, 'Hover rule on .wm-titlebar button must not override icon-only font-size: 0');
   assert.match(pageSrc, /closeBtn\.textContent = '';/u, 'Window close button uses SVG mask glyph without duplicate text ×');
+  assert.match(pageSrc, /if \(!hadProcWin \|\| idleProcTrimTimer !== null/u, 'scheduleProcIdleTrim does not kill run-lane worker before a process window opens');
   const shellSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
   const tasksSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/task-stacks.mjs', import.meta.url), 'utf8');
   assert.match(shellSrc, /export function minimizeWelcome\(/u, 'Entering desktop minimizes Welcome so it stays in the taskbar');
