@@ -1,6 +1,7 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
 import { resolveDesktopDomain } from './domain.mjs';
+import { renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
 import { createAdmissionCache, createDesktopSnapshotReader, slimProcessRecord } from './desktop-store.mjs';
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
@@ -603,36 +604,15 @@ const boot = async () => {
   const followedAgentPath = new Map(); // agent device -> last path
 
   function renderAgentPresence() {
-    const activeAgents = people.filter(p => p.kind === 'agent');
-    const pill = $('agent-activity-pill');
-    const textEl = $('agent-activity-text');
-    const followBtn = $('agent-follow-btn');
-    if (pill && textEl) {
-      if (!activeAgents.length || !sharedScope()) {
-        pill.hidden = true;
-      } else {
-        const primary = activeAgents[0];
-        const detail = primary.summary || (primary.path ? `${primary.phase} ${primary.path}` : primary.phase);
-        const extra = activeAgents.length > 1 ? ` +${activeAgents.length - 1}` : '';
-        textEl.textContent = `🤖 ${primary.label ?? 'Agent'} · ${detail}${extra}`;
-        pill.title = activeAgents.map(a => `${a.label ?? 'Agent'}: ${a.phase}${a.path ? ` (${a.path})` : ''}${a.summary ? ` — ${a.summary}` : ''}`).join('\n');
-        pill.hidden = false;
-      }
-    }
-    if (followBtn) {
-      followBtn.setAttribute('aria-pressed', String(followAgent));
-      followBtn.textContent = followAgent ? 'Following ✓' : 'Follow';
-    }
-    for (const [winId, entry] of mounted.entries()) {
-      if (!entry.agentBadge) continue;
-      const touching = activeAgents.find(a => a.path === winId || (winId === 'local-files' && typeof a.path === 'string' && a.path.startsWith('/shared/')) || (winId === 'local-preview' && typeof a.path === 'string' && a.path.startsWith('/shared/app')));
-      if (touching) {
-        entry.agentBadge.textContent = `🤖 ${touching.label ?? 'Agent'} · ${touching.summary || touching.phase}`;
-        entry.agentBadge.hidden = false;
-      } else {
-        entry.agentBadge.hidden = true;
-      }
-    }
+    renderAgentPresenceBar({
+      people,
+      sharedScope: sharedScope(),
+      followAgent,
+      mounted,
+      pill: $('agent-activity-pill'),
+      textEl: $('agent-activity-text'),
+      followBtn: $('agent-follow-btn'),
+    });
   }
 
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
@@ -643,16 +623,7 @@ const boot = async () => {
   }
 
   function renderPresenceList() {
-    if (!people.length) {
-      presenceEl.textContent = 'No remote activity yet';
-      return;
-    }
-    presenceEl.replaceChildren(...people.map(p => {
-      const div = document.createElement('div');
-      div.className = `presence-pill${p.kind === 'agent' ? ' agent' : ''}`;
-      div.textContent = `${p.kind === 'agent' ? '🤖' : '👤'} ${p.label ?? (p.kind === 'agent' ? 'Agent' : 'Member')}: ${p.phase}${p.summary ? ` · ${p.summary}` : ''}`;
-      return div;
-    }));
+    renderPresenceListEl(presenceEl, people);
   }
 
   // Who else has a shared window open: the window group's viewers, as avatars in its titlebar
@@ -2915,7 +2886,7 @@ const boot = async () => {
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic, vfsTopic: 'vfs',
-      writeTopics: ['mail', 'sudo'], domain: resolveDesktopDomain(session),
+      writeTopics: ['db', 'source', 'wm', 'mail', 'sudo'], domain: resolveDesktopDomain(session),
     });
     admissionCache = createAdmissionCache(session);
     shellWarmer = createShellWarmer({ session, os, savesData, onError: backgroundError });

@@ -919,8 +919,8 @@ export async function exportSourceToDirectory(session, targetDir, { branch = nul
 }
 
 /** Commit a local directory to the page repository (`tendril source push`). */
-export async function commitDirectoryToSource(session, dir, { message = 'Update Tendril source\n', ref, allowUnignored = false, author, skipIfUnchanged = true, operationId } = {}) {
+export async function commitDirectoryToSource(session, dir, { message = 'Update Tendril source\n', ref, allowUnignored = false, author, skipIfUnchanged = true, operationId, onProgress = null } = {}) {
   const { createSourceRepo } = await loadSourceCore();
   const { files, fileModes } = await collectDirectorySourceFiles(dir, { allowUnignored });
-  return createSourceRepo(session).commit({ files, fileModes, ...(ref ? { ref } : {}), message, allowUnignored, skipIfUnchanged, ...(author ? { author } : {}), ...(operationId ? { operationId } : {}) });
+  return createSourceRepo(session).commit({ files, fileModes, ...(ref ? { ref } : {}), message, allowUnignored, skipIfUnchanged, ...(author ? { author } : {}), ...(operationId ? { operationId } : {}), ...(onProgress ? { onProgress } : {}) });
 }

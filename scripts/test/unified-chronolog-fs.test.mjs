@@ -10,11 +10,12 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
-import { MemoryBytesStore, seedStandardModules, wasiProcV3BuildKey } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash, MemoryBytesStore, seedStandardModules, wasiProcV3BuildKey } from '@chronolog/peer-session/kernel';
 import { createOs, prebuildWasiToolBuilds, putWasiToolPackage } from '@chronolog/wasm-os';
 import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage } from '../../session/sandbox-build.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
+import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
 import { pageLogDomains } from '../../session/log-page.mjs';
 import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
@@ -203,7 +204,7 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   let inFlight = 0;
   let peakInFlight = 0;
   const store = new Map();
-  let nextId = 0;
+  let putCount = 0;
   const mockSession = {
     identity: { publicKey: 'test-pk' },
     content: {
@@ -212,7 +213,8 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
         if (inFlight > peakInFlight) peakInFlight = inFlight;
         await new Promise(r => setTimeout(r, 25));
         inFlight -= 1;
-        const hash = String(++nextId).padStart(64, '0');
+        putCount += 1;
+        const hash = computeBlobDagHash(bytes);
         store.set(hash, bytes);
         return { visibility: 'public', hash, bytes: bytes.byteLength };
       },
@@ -245,4 +247,43 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   assert.ok(peakInFlight >= 8, `expected parallel blob uploads (peakInFlight=${peakInFlight})`);
   assert.ok(elapsedMs < 600, `expected 48 x 25ms uploads in < 600ms via concurrency=16, got ${elapsedMs.toFixed(0)}ms`);
   assert.ok(typeof wasiProcV3BuildKey === 'function' && typeof prebuildWasiToolBuilds === 'function');
+
+  // 3. Base-tree dedup on full `files` commit (editing 2 of 48 files uploads only 2 blobs, not 48)
+  const putsBeforeSecond = putCount;
+  const mockSession2 = {
+    ...mockSession,
+    query: async (_topic, input) => {
+      if (input?.kind === 'resolve') return { sha: committed.commitSha };
+      if (input?.kind === 'summary') return { head: committed.commitSha, defaultBranch: 'main' };
+      if (input?.kind === 'commits') {
+        const treeHash = committed.treeHash.replace(/^cas:sha256-/u, '');
+        return {
+          commits: [{
+            sha: committed.commitSha,
+            raw: Buffer.from(`tree ${committed.treeSha}\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\ninit\n`).toString('base64'),
+            parents: [],
+            treeSha: committed.treeSha,
+            treeRef: { visibility: 'public', hash: treeHash, bytes: store.get(treeHash)?.byteLength ?? 0 },
+            treeHash,
+            files: 48,
+            bytes: 0,
+          }],
+        };
+      }
+      return null;
+    },
+  };
+  const repo2 = createSourceRepo(mockSession2);
+  const files2 = { ...files, 'dir0/file-0.txt': 'edited file 0\n', 'dir1/file-1.txt': 'edited file 1\n' };
+  const committed2 = await repo2.commit({ message: 'incremental 2-file edit', files: files2 });
+  assert.match(committed2.commitSha, /^[0-9a-f]{40}$/u);
+  const newPuts = putCount - putsBeforeSecond;
+  assert.ok(newPuts <= 6, `expected <= 6 CAS puts (2 changed blobs + 3 changed trees) on incremental files commit, got ${newPuts}`);
+
+  // 4. Unified browser os-bridge write-topic inference via contract/sandbox-tools.mjs
+  const allTopics = ['db', 'source', 'wm', 'mail', 'sudo'];
+  assert.deepEqual(selectWriteTopicsForCommand('ls /mnt/shared', allTopics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('sqlite3 /db/main.sqlite "INSERT INTO t VALUES (1)"', allTopics), ['db']);
+  assert.deepEqual(selectWriteTopicsForCommand('sed -i s/a/b/ /src/page.mjs', allTopics), ['source']);
+  assert.deepEqual(selectWriteTopicsForCommand('echo "{}" > /sys/topics/wm/ctl', allTopics), ['wm']);
 });

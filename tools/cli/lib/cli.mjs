@@ -23,7 +23,7 @@ import { tunnelCommand } from './tunnel.mjs';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
 import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
-import { createInvocationWatchdog, limitBySilence, progressPrinter } from './progress.mjs';
+import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -983,6 +983,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         const targetBranch = flags.branch ?? (flags.ref ? undefined : await agentDefaultBranch(session));
         const pushed = await sourceGit.commitDirectoryToSource(session, pageDir, {
           message, author: defaultCommitAuthor(), ...(flags.ref ? { ref: flags.ref } : {}), ...(targetBranch && !flags.ref ? { ref: targetBranch } : {}), allowUnignored: Boolean(flags['allow-unignored']),
+          onProgress: event => reportProgress(event),
         });
         if (pushed.outcome === 'conflict') {
           throw Object.assign(Error(`The branch moved concurrently; this commit is kept as ${pushed.conflictRef}. Merge it and push again.`), { code: 'source_conflict' });
@@ -1666,7 +1667,7 @@ export async function main(argv, { attach } = {}) {
   // A page build, workspace upgrade/export, or hub tool sync/run can bundle assets or sync CAS: give it minutes, not seconds
   // `page restore` waits for the running agent to re-seed a deleted host copy (uploads too)
   const builds = cmd === 'up' || (cmd === 'page' && ['new', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0]))
-    || (cmd === 'source' && args[0] === 'publish')
+    || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0]))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0]))
     || (cmd === 'hub' && args[0] === 'tool' && ['sync', 'run'].includes(args[1]));
   const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : builds ? 300 : ['accepted','finalized'].includes(flags.wait) ? 360 : 30);
