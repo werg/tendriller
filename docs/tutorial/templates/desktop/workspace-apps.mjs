@@ -208,6 +208,46 @@ export function createFileExplorer(container, {
   // Left tree pane
   const left = document.createElement('div');
   left.className = 'fe-left';
+  // Unified Chronolog Mounts bar: browse /mnt (shared drive), /src (Git source), /db (SQLite tables), /www (served UI), /sys (topics)
+  const mountsBar = document.createElement('div');
+  mountsBar.className = 'fe-mounts';
+  mountsBar.style.cssText = 'display:flex;gap:4px;padding:6px 6px 2px;flex-wrap:wrap';
+  const MOUNTS = [
+    { id: 'mnt', label: '/mnt', title: 'Shared workspace drive (chronolog/vfs)' },
+    { id: 'src', label: '/src', title: 'Live Git source repository (chronolog/source)' },
+    { id: 'db', label: '/db', title: 'Live SQLite database schema & table views (chronolog/sql)' },
+    { id: 'www', label: '/www', title: 'Currently served published UI bundle ($publications)' },
+    { id: 'sys', label: '/sys', title: 'Live Chronolog topics state (/sys/topics)' },
+  ];
+  let activeMount = 'mnt';
+  const mountBtns = new Map();
+  const virtualFiles = new Map(); // path -> async () => string
+  const updateMountButtons = () => {
+    for (const [id, btn] of mountBtns) {
+      const active = id === activeMount;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.style.fontWeight = active ? '600' : '400';
+      btn.style.opacity = active ? '1' : '0.72';
+    }
+  };
+  for (const m of MOUNTS) {
+    const b = makeBtn(m.label, m.title, `mount-${m.id}`, 'fe-mount-btn');
+    b.style.cssText = 'font-size:11px;padding:2px 7px;border-radius:6px';
+    b.onclick = () => {
+      if (activeMount === m.id) return;
+      activeMount = m.id;
+      selectedPath = null;
+      currentDir = '/';
+      expanded.clear();
+      expanded.add('/');
+      if (m.id === 'mnt') { expanded.add('/shared'); expanded.add('/shared/app'); }
+      updateMountButtons();
+      void refreshTree({ keepSelection: false });
+    };
+    mountBtns.set(m.id, b);
+    mountsBar.appendChild(b);
+  }
+  updateMountButtons();
   const filterInput = document.createElement('input');
   filterInput.type = 'search';
   filterInput.className = 'fe-filter';
@@ -227,7 +267,7 @@ export function createFileExplorer(container, {
     showChunks.setAttribute('aria-pressed',String(showChunks.getAttribute('aria-pressed') !== 'true'));
     renderTree();
   };
-  left.append(filterInput, treeEl, showChunks, treeFoot, overview.root);
+  left.append(mountsBar, filterInput, treeEl, showChunks, treeFoot, overview.root);
 
   // Right inspector / editor pane
   const right = document.createElement('div');
@@ -335,7 +375,7 @@ export function createFileExplorer(container, {
   };
 
   const syncWriteButtons = () => {
-    const writable = canWrite();
+    const writable = canWrite() && activeMount === 'mnt';
     newFileBtn.disabled = !writable;
     newDirBtn.disabled = !writable;
     uploadBtn.disabled = !writable;
@@ -483,6 +523,44 @@ export function createFileExplorer(container, {
   const openFile = async path => {
     const seq = ++opening;
     const before = editor?.getValue();
+    if (activeMount !== 'mnt') {
+      const loader = virtualFiles.get(path);
+      if (!loader) return;
+      const openHandle = activity?.start('File Explorer', { detail: `Reading /${activeMount}${path}…` }) ?? null;
+      let text = '';
+      let editorModule;
+      try {
+        [text, editorModule] = await Promise.all([loader(), loadCodeEditor()]);
+      } catch (e) {
+        if (!disposed && seq === opening) fileSubEl.textContent = 'Open failed. ' + e.message;
+        return;
+      } finally {
+        openHandle?.done();
+      }
+      if (disposed || seq !== opening) return;
+      fileRevision = null;
+      selectedPath = path;
+      currentDir = parentDirOf(path);
+      dirty = false;
+      renderCrumbs();
+      renderTree();
+      disposeEditor();
+      filePathEl.textContent = `/${activeMount}${path}`;
+      svgToggleBtn.hidden = true;
+      delBtn.hidden = true;
+      whereBtn.hidden = true;
+      linkBtn.hidden = true;
+      previewBtn.hidden = true;
+      saveBtn.hidden = true;
+      fileSubEl.textContent = `${formatBytes(text.length)} · live /${activeMount} mount (read-only view; edit via Terminal or Agent)`;
+      const edHost = document.createElement('div');
+      edHost.className = 'fe-editor-host';
+      viewerBody.replaceChildren(edHost);
+      const { createCodeEditor } = editorModule;
+      editor = createCodeEditor(edHost, { value: text, language: path, readOnly: true, lineWrapping: true });
+      syncWriteButtons();
+      return;
+    }
     const isSvg = /\.svg$/iu.test(path);
     const isImg = isImagePath(path);
     const isBin = isBinaryPath(path) && !isSvg;
@@ -595,11 +673,107 @@ export function createFileExplorer(container, {
     syncWriteButtons();
   };
 
+  const readVirtualMount = async (mountId) => {
+    virtualFiles.clear();
+    const out = [];
+    const seenDirs = new Set();
+    const addDir = (p) => {
+      if (!p || p === '/' || seenDirs.has(p)) return;
+      const parent = parentDirOf(p);
+      if (parent !== '/') addDir(parent);
+      seenDirs.add(p);
+      out.push({ path: p, kind: 'dir', size: 0 });
+    };
+    const addFile = (p, size, loader) => {
+      addDir(parentDirOf(p));
+      virtualFiles.set(p, loader);
+      out.push({ path: p, kind: 'file', size: size ?? 0 });
+    };
+    const dec = new TextDecoder();
+    if (!session) return out;
+    if (mountId === 'src') {
+      const topic = (await session.query('source', { kind: 'summary' }).catch(() => null))?.head
+        ? 'source'
+        : 'source/desktop';
+      const summary = await session.query(topic, { kind: 'summary' }).catch(() => null);
+      addFile('/.meta.json', 0, async () => JSON.stringify({ topic, ...(summary ?? {}) }, null, 2) + '\n');
+      if (summary?.head) {
+        const cRes = await session.query(topic, { kind: 'commits', shas: [summary.head] }).catch(() => null);
+        const treeHash = cRes?.commits?.[0]?.treeRef?.hash ?? cRes?.commits?.[0]?.treeHash;
+        const walk = async (hash, prefix) => {
+          if (!hash || !session.content?.get) return;
+          const bytes = await session.content.get(hash).catch(() => null);
+          if (!bytes) return;
+          let parsed = null;
+          try { parsed = JSON.parse(dec.decode(bytes)); } catch { return; }
+          if (!Array.isArray(parsed?.entries)) return;
+          for (const [name, mode, _sha, ref] of parsed.entries) {
+            const p = `${prefix}/${name}`;
+            if (mode === '40000' || mode === '040000') {
+              await walk(ref?.hash, p);
+            } else if (ref?.hash) {
+              addFile(p, ref.bytes ?? 0, async () => dec.decode(await session.content.get(ref.hash)));
+            }
+          }
+        };
+        if (treeHash) await walk(treeHash, '');
+      }
+      return out;
+    }
+    if (mountId === 'db') {
+      const schema = await session.query('db', { query: 'schema', arguments: {} }).catch(() => null);
+      if (schema) {
+        addFile('/schema.json', 0, async () => JSON.stringify(schema, null, 2) + '\n');
+        const ddl = (schema.objects ?? [])
+          .filter(o => o && typeof o.sql === 'string' && !String(o.name ?? '').startsWith('_rls_'))
+          .map(o => `${o.sql.trim()};`).join('\n\n');
+        addFile('/schema.sql', ddl.length, async () => (ddl ? ddl + '\n' : '-- empty database\n'));
+        for (const t of schema.tables ?? []) {
+          if (!t?.name) continue;
+          const q = '"' + String(t.name).replaceAll('"', '""') + '"';
+          addFile(`/tables/${t.name}.jsonl`, 0, async () => {
+            const r = await session.query('db', { query: 'sql', arguments: { sql: `SELECT * FROM ${q} LIMIT 1000`, params: [] } });
+            const cols = r?.columns ?? [];
+            return (r?.rows ?? []).map(row => JSON.stringify(Object.fromEntries(cols.map((c, i) => [c, row[i] ?? null])))).join('\n') + '\n';
+          });
+        }
+      }
+      return out;
+    }
+    if (mountId === 'www') {
+      const pub = await session.query('$publications', { kind: 'branches' }).catch(() => null);
+      addFile('/.meta.json', 0, async () => JSON.stringify(pub ?? {}, null, 2) + '\n');
+      const cur = (pub?.branches ?? []).find(b => b.name === (pub?.defaultBranch ?? 'main'))?.current;
+      for (const f of cur?.files ?? []) {
+        if (!f?.path) continue;
+        const p = f.path.startsWith('/') ? f.path : '/' + f.path;
+        addFile(p, f.size ?? 0, async () => {
+          const url = new URL(f.path, window.location.href).href;
+          const res = await fetch(url);
+          return res.ok ? await res.text() : `HTTP ${res.status}`;
+        });
+      }
+      return out;
+    }
+    if (mountId === 'sys') {
+      const topics = ['wm', 'db', 'os/desktop', 'os/journals', 'mail', 'sudo', 'source', 'source/desktop', '$publications'];
+      for (const t of topics) {
+        const val = await session.query(t, null).catch(() => undefined);
+        if (val === undefined) continue;
+        addFile(`/topics/${t}.json`, 0, async () => JSON.stringify(await session.query(t, null).catch(() => val), null, 2) + '\n');
+      }
+      return out;
+    }
+    return out;
+  };
+
   const refreshTree = async ({ keepSelection = true } = {}) => {
     const sequence = ++refreshSequence;
     refreshBtn.disabled = true;
     try {
-      const read = session ? await readWorkspaceTree(session, os.vfsTopic) : { entries: await os.tree('/').walk(5) };
+      const read = activeMount === 'mnt'
+        ? (session ? await readWorkspaceTree(session, os.vfsTopic) : { entries: await os.tree('/').walk(5) })
+        : { entries: await readVirtualMount(activeMount) };
       if (disposed || sequence !== refreshSequence) return;
       if (read.observed) {
         treeComparison = workspaceComparison(observedTree, read.observed, treeComparison);

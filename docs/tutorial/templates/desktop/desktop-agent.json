@@ -18,6 +18,7 @@
   "capabilities": {
     "shell": true,
     "vfs": true,
+    "unifiedChronologFs": ["/mnt", "/src", "/db", "/www", "/proc", "/sys"],
     "sql": true,
     "livePreviewTelemetry": true,
     "selfHostedUiBuild": true,
