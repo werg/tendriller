@@ -424,6 +424,8 @@ const boot = async () => {
       };
       const forkedInfo = { fromStep: step?.step ?? null, fromTitle: win.title };
       forkedWindows.set(window.id, forkedInfo);
+      // Show the original and forked process side by side (matching GUI app forks).
+      localLayout = 'grid';
       if (win.isLocal) {
         await submitLocalProc('fork', args, win.procTopic);
         openLocalWorkspaceApp(window.id, window.title, win.kind, { ...window, procTopic: win.procTopic });
@@ -1974,6 +1976,7 @@ const boot = async () => {
       shownPids.get(w.procTopic).add(w.pid);
     }
     scheduleProcesses();
+    scheduleProcIdleTrim();
   }
 
   function renderInspector(win) {
@@ -2472,6 +2475,20 @@ const boot = async () => {
   };
   window.addEventListener('pagehide', flushAllProvisional);
   let hideTrimTimer = null;
+  let idleProcTrimTimer = null;
+  function scheduleProcIdleTrim() {
+    const hasProcWin = allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui' || w.kind === 'canvas' || w.kind === 'view');
+    if (hasProcWin) {
+      if (idleProcTrimTimer !== null) { clearTimeout(idleProcTrimTimer); idleProcTrimTimer = null; }
+      return;
+    }
+    if (idleProcTrimTimer !== null || !session?.extensions?.call) return;
+    idleProcTrimTimer = setTimeout(() => {
+      idleProcTrimTimer = null;
+      const stillNone = !allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui' || w.kind === 'canvas' || w.kind === 'view');
+      if (stillNone) void session?.extensions?.call?.('worker.trimIdle', []).catch(() => {});
+    }, 4000);
+  }
   document.addEventListener('visibilitychange', () => {
     scheduleProcesses();
     if (document.visibilityState === 'hidden') {
