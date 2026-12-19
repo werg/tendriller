@@ -29,6 +29,8 @@ const DIM = '\x1b[2m', RED = '\x1b[31m', CYAN = '\x1b[36m', RESET = '\x1b[0m';
 const EXTRA_CODES = Object.freeze({
   AUTHORITY_UNAUTHORIZED: { title: 'You do not have permission to make this change here.', next: 'Open a private terminal to work on your own copy, or ask the owner or an admin of this page.', kind: 'denied' },
   GUEST_RATE_LIMITED: { title: 'Too many shared writes in a short time.', next: 'Wait a moment and try again, or use a private terminal.', kind: 'unavailable' },
+  CONTENT_RATE_LIMITED: { title: 'Sync paused briefly (upload rate limit).', next: 'Your app keeps running locally and will catch up automatically in a few seconds.', kind: 'unavailable' },
+  INGRESS_RATE_LIMITED: { title: 'Sync paused briefly (write rate limit).', next: 'Your app keeps running locally and will catch up automatically in a few seconds.', kind: 'unavailable' },
   LOG_OWNER_UNREACHABLE: { title: 'The workspace worker did not answer in time.', next: 'Reload the page and try again.', kind: 'network' },
   LOG_OWNER_CLOSED: { title: 'The workspace connection closed.', next: 'Reload the page to reconnect.', kind: 'unavailable' },
   host_unavailable: { title: 'The workspace host could not be reached.', next: 'Check your connection and try again.', kind: 'network' },

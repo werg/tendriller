@@ -331,6 +331,13 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   // 5. Freedoom solo/co-op framing & Chess/Excalidraw desktop shortcuts
   assert.match(simSrc, /Solo · Local Wasm/u);
   assert.match(simSrc, /Play 4-player co-op/u);
+  assert.match(simSrc, /uploadCooldownUntil/u, 'simulation snapshots/tapes back off calmly on rate limit');
+  const simCatSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-catalog.mjs', import.meta.url), 'utf8');
+  assert.match(simCatSrc, /segment:\s*175\b/u, 'Freedoom durable log segment is 5s (175 ticks) instead of 1s');
+  assert.match(simCatSrc, /segment:\s*60\b/u, 'Game of Life durable log segment is 5s (60 ticks)');
+  const friendlySrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/friendly-failures.mjs', import.meta.url), 'utf8');
+  assert.match(friendlySrc, /CONTENT_RATE_LIMITED:/u);
+  assert.match(friendlySrc, /INGRESS_RATE_LIMITED:/u);
   assert.match(html, /class="desk-icon" data-launch="open-chess"/u);
   assert.match(html, /class="desk-icon" data-launch="open-excalidraw"/u);
 });
