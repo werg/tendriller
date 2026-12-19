@@ -250,7 +250,7 @@ async function gotoAndReady(peer, url, { dismissWelcome = true } = {}) {
   const t0 = performance.now();
   await peer.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
   try {
-    await peer.page.waitForFunction(() => typeof document.querySelector('#open-local-shell')?.onclick === 'function', { timeout: 35_000 });
+    await peer.page.waitForFunction(() => typeof document.querySelector('#open-local-shell')?.onclick === 'function', null, { timeout: 35_000 });
   } catch (err) {
     const diag = await peer.page.evaluate(() => ({
       href: location.href,
@@ -262,7 +262,7 @@ async function gotoAndReady(peer, url, { dismissWelcome = true } = {}) {
     throw new Error(`${String(err.message ?? err).split('\n')[0]} [interactive diag=${JSON.stringify(diag)} errs=${JSON.stringify(peer.net.pageErrors.slice(-2))}]`);
   }
   const interactiveMs = Math.round(performance.now() - t0);
-  await peer.page.waitForFunction(() => performance.getEntriesByName('desktop.session-ready', 'mark').length > 0, { timeout: 60_000 });
+  await peer.page.waitForFunction(() => performance.getEntriesByName('desktop.session-ready', 'mark').length > 0, null, { timeout: 60_000 });
   const readyMs = Math.round(performance.now() - t0);
   if (dismissWelcome && await peer.page.locator('#welcome-close').isVisible().catch(() => false)) {
     await peer.page.locator('#welcome-close').click().catch(() => {});
@@ -603,7 +603,7 @@ try {
       await p1.page.locator('.accent-dot[data-accent="sky"]').click();
       const actorMs = Math.round(performance.now() - t0);
       await Promise.all(peers.slice(1).map(p =>
-        p.page.waitForFunction(() => document.documentElement.dataset.wallpaper === 'dusk' && document.documentElement.dataset.accent === 'sky', { timeout: 15_000 })));
+        p.page.waitForFunction(() => document.documentElement.dataset.wallpaper === 'dusk' && document.documentElement.dataset.accent === 'sky', null, { timeout: 15_000 })));
       const maxPeerMs = Math.round(performance.now() - t0);
       await p1.page.keyboard.press('Escape').catch(() => {});
       return { actorMs, maxPeerMs, note: `all ${PEER_COUNT} peers dusk+sky` };

@@ -120,15 +120,12 @@ function snapshotState(osTopic, draftCache, session, onError) {
           return null;
         } });
       }
-      // On initial read or when `wm` moved, batch non-template proc-tree candidates with `wm` in
-      // 1 RPC; when `wm` is stable, query only currently open windows' proc-tree topics. Dormant
-      // `proc-tree/tpl-*` warm templates are never materialized on cold boot.
-      const stableWindows = prevWmKey !== null && safeTopicKey(view, 'wm') === prevWmKey;
-      for (const topic of view.topics ?? []) {
-        if (!PROC_TOPIC_RE.test(topic) || WARM_TEMPLATE_TOPIC_RE.test(topic)) continue;
-        if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic) && !activeTreeTopics.has(topic)) continue;
-        if (stableWindows && !activeTreeTopics.has(topic)) continue;
-        specs.push(treeSpec(topic));
+      // Query only currently active windows' proc-tree topics in the first pass. On cold boot
+      // or when `wm` changes, `followUp` queries the exact `wantedTreesFor(view, wm)` open
+      // windows — never hydrating closed historical `proc-tree/*` topics or dormant templates!
+      const viewTopics = new Set(view.topics ?? []);
+      for (const topic of activeTreeTopics) {
+        if (viewTopics.has(topic)) specs.push(treeSpec(topic));
       }
       return specs;
     },
