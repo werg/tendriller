@@ -368,8 +368,11 @@ export function mountSharedRooms({
       return;
     }
     const cards = publicRooms.map(room => {
+      const cap = room.participantCap ?? DEFAULT_CAP;
+      const count = room.participants ?? 0;
+      const full = count >= cap;
       const card = document.createElement('article');
-      card.className = 'sr-card';
+      card.className = `sr-card ${count > 0 ? 'sr-card-active' : 'sr-card-idle'}`;
       const swatch = document.createElement('div');
       swatch.className = 'sr-swatch';
       swatch.style.background = wallpaperSwatch(room.style?.wallpaper);
@@ -384,11 +387,8 @@ export function mountSharedRooms({
       headRow.className = 'sr-card-head';
       const name = document.createElement('strong');
       name.textContent = room.name || 'Shared Chronolog OS';
-      const cap = room.participantCap ?? DEFAULT_CAP;
-      const count = room.participants ?? 0;
-      const full = count >= cap;
       const pill = document.createElement('span');
-      pill.className = 'os-badge' + (full ? '' : '');
+      pill.className = 'os-badge';
       pill.dataset.tone = full ? 'warn' : count > 0 ? 'ok' : 'accent';
       pill.textContent = full ? `Full (${count}/${cap}) · Rejoin ok` : `${count} / ${cap} online`;
       headRow.append(name, pill);
@@ -438,9 +438,9 @@ export function mountSharedRooms({
     const dlg = ensureDialog();
     if (nameInput && !nameInput.value.trim()) {
       const cur = currentName?.();
-      nameInput.value = cur && cur !== 'Chronolog OS Demo' && cur !== 'Chronolog Workspace'
+      nameInput.value = cur && cur !== 'Chronolog OS Demo' && cur !== 'Chronolog Workspace' && cur !== 'Chronolog OS'
         ? `${cur} (Shared)`
-        : 'Shared Chronolog OS';
+        : pickInstantName();
     }
     if (!dlg.open) dlg.showModal();
     void refreshList();

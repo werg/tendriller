@@ -443,6 +443,8 @@ export interface RuntimeChatOptions {
   saveFile?(file: { readonly name: string; readonly content: string; readonly messageId: string }): Promise<{ readonly path?: string } | void>;
   connectAgent?(): void | Promise<void>;
   readonly notice?: RuntimeChatComposerNotice | null;
+  /** Hide the floating chat trigger button while chat is unavailable (e.g. local/private mode). */
+  readonly hidden?: boolean;
   /**
    * What the next message is about (a dashboard card, a selection): shown as an "About: …" chip,
    * sent once in the message's `data` as `{ context: { label, data } }` (16 KiB at most), then cleared.

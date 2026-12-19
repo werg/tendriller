@@ -164,6 +164,7 @@ export function mountAppearance(doc = document) {
       options: [['system', 'Match system'], ['light', 'Light'], ['dark', 'Dark']],
       onChange: value => { theme = value; write(THEME, value); emitStyle(); },
     });
+    themeControl.dataset.panelOnly = 'customize';
 
     const wpSet = doc.createElement('fieldset');
     wpSet.className = 'pop-choice';

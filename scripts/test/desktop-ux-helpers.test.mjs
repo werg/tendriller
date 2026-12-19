@@ -272,14 +272,24 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   const roomsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-rooms.mjs', import.meta.url), 'utf8');
   const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
 
-  // 1. Tight 2-CTA Welcome hero (Option A) with secondary cards preserved in #featured-apps
+  // 1. Tight 2-CTA Welcome hero (Enter Desktop primary + Fork Demo secondary) with cards preserved in #featured-apps
   const heroActions = html.slice(html.indexOf('<div class="tour-actions">'), html.indexOf('</div>', html.indexOf('<div class="tour-actions">')));
   assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
-  assert.match(heroActions, /id="launch-demo"[^>]*btn-hero-primary/u);
-  assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-sec/u);
+  assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
+  assert.match(heroActions, /id="launch-demo"[^>]*btn-hero-sec/u);
   assert.match(html, /id="hero-shared-rooms"/u);
   assert.match(html, /id="hero-agent"/u);
   assert.match(html, /data-quick-exp="pi"/u);
+
+  // 1b. UX audit polish: Remix Workspace icon preserved, chat hidden in Private mode, Theme owned by Customize, empty package shelf hidden
+  const dockSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/dock.mjs', import.meta.url), 'utf8');
+  const appearanceSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/appearance.mjs', import.meta.url), 'utf8');
+  const portableSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/portable-apps.mjs', import.meta.url), 'utf8');
+  assert.match(dockSrc, /forksBtn\.querySelector\('\.app-name'\)/u, 'Remix Workspace badge preserves .app-icon');
+  assert.match(pageSrc, /chat\?\.configure\(\{\s*hidden:\s*true/u, 'floating chat pill is hidden in Private OS mode');
+  assert.match(appearanceSrc, /themeControl\.dataset\.panelOnly = 'customize'/u, 'Theme lives cleanly in Customize tab without duplicating in Settings');
+  assert.match(portableSrc, /shelf\.hidden = items\.length === 0 && !admin\(\)/u, 'empty Workspace apps shelf is hidden for non-admins');
+  assert.match(roomsSrc, /sr-card-active/u, 'Shared Rooms distinguishes active vs idle rooms');
 
   // 2. Private/Shared splits & Customize vs Settings tabs
   assert.match(html, /id="welcome-start-shared"[^>]*data-private-only/u);

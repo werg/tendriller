@@ -2894,14 +2894,14 @@ const boot = async () => {
         if (roomNotice !== 'private') {
           roomNotice = 'private';
           chat?.close?.();
-          chat?.configure({ notice: { message: 'Room chat is available in Shared OS rooms.', disableComposer: true } });
+          chat?.configure({ hidden: true, notice: { message: 'Room chat is available in Shared OS rooms.', disableComposer: true } });
         }
         return;
       }
       const next = !workspaceReady ? 'loading' : (signedIn() || anonymousWrite) ? 'open' : 'signin';
       if (next === roomNotice) return;
       roomNotice = next;
-      chat?.configure({ notice: next === 'loading' ? { message: 'Loading room…', disableComposer: true }
+      chat?.configure({ hidden: false, notice: next === 'loading' ? { message: 'Loading room…', disableComposer: true }
         : next === 'signin' ? { message: 'Sign in to join the room chat.', ...(signInUrl ? { actionLabel: 'Sign in', actionUrl: signInUrl } : {}), disableComposer: true }
           : null });
     };

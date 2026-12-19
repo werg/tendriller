@@ -1684,7 +1684,12 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   .wm-titlebar button { min-width: 40px; min-height: 40px; }
   #split-resizer { width: calc(var(--gap) * 3); margin-left: calc(var(--gap) * -1); }
 }
-.sb-pop { max-height: 70dvh; }
+.sb-pop { max-height: min(84dvh, 740px); }
+#settings-pop .pop-row { padding: 8px 0; }
+#settings-pop .pop-head { margin-bottom: 6px; }
+#settings-pop .pop-context { padding: 6px 9px; margin-bottom: 6px; }
+#settings-pop .cust-form { gap: 6px; }
+#settings-pop .pop-choice + .pop-choice { margin-top: 8px; }
 /* The terminal key bar, above the soft keyboard. */
 .term-keybar {
   position: fixed; left: 0; right: 0; bottom: var(--os-keyboard, 0px); z-index: var(--os-z-toast, 90);
@@ -1832,7 +1837,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sr-status { font-size: 12px; color: var(--os-muted); }
 .sr-list { display: grid; gap: 8px; max-height: 240px; overflow: auto; }
 .sr-empty { margin: 0; padding: 12px; border-radius: 10px; border: 1px dashed var(--os-line-strong); color: var(--os-muted); font-size: 13px; text-align: center; }
-.sr-card { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--os-line); background: var(--os-surface-2); }
+.sr-card { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--os-line); background: var(--os-surface-2); transition: border-color var(--os-motion-fast), background var(--os-motion-fast); }
+.sr-card-active { border-color: color-mix(in srgb, var(--os-ok) 45%, var(--os-line)); background: color-mix(in srgb, var(--os-ok-soft, var(--os-accent-soft)) 42%, var(--os-surface)); }
+.sr-card-idle { opacity: .88; }
+.sr-card-idle:hover { opacity: 1; }
 .sr-swatch { width: 44px; height: 44px; border-radius: 8px; border: 1px solid rgba(255,255,255,.15); position: relative; overflow: hidden; }
 .sr-swatch-accent { position: absolute; right: 4px; bottom: 4px; width: 10px; height: 10px; border-radius: 99px; border: 1.5px solid #fff; }
 .sr-card-info { min-width: 0; display: grid; gap: 3px; }
@@ -1945,6 +1953,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 }
 @media (max-width: 860px) { .desk-widget { display: none; } }
 @media (max-width: 720px) { #room-pill { display: none; } #topbar #open-shared-rooms { padding: 0 8px; font-size: 11px; } }
+@media (max-width: 540px) { #taskbar { padding-right: max(10px, var(--tray-reserve, 72px)); } }
   </style>
 <style>
 </style></head>
@@ -2200,8 +2209,8 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     <h2 data-copy="welcome.hero.title">A rewindable UNIX OS in your browser.</h2>
                     <p class="tour-lead"><span data-copy="welcome.hero.lead">Run real POSIX terminals, Python, SQLite, notebooks, Freedoom and creative apps directly on WebAssembly—no cloud VM. Your private desktop persists right in this browser, and you can jump into a live multiplayer Shared Room with friends or agents in one click.</span> <a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                     <div class="tour-actions">
-                      <button type="button" id="launch-demo" class="btn-hero-primary"><span data-copy="welcome.hero.cta.fork">▶ Try Process Fork Demo</span></button>
-                      <button type="button" id="hero-enter-desktop" class="btn-hero-sec" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter Desktop</span></button>
+                      <button type="button" id="hero-enter-desktop" class="btn-hero-primary" data-close-welcome><span data-copy="welcome.hero.cta.enter">Enter Desktop</span></button>
+                      <button type="button" id="launch-demo" class="btn-hero-sec"><span data-copy="welcome.hero.cta.fork">▶ Try Process Fork Demo</span></button>
                     </div>
                   </div>
                   <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
@@ -2228,7 +2237,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="gui-intro">
                   <div class="gui-intro-copy">
                     <h3 data-copy="welcome.apps.title">Things to try</h3>
-                    <span id="welcome-scope" data-copy="welcome.apps.scope">Choose Shared or Private on the desktop to decide who can see new windows.</span>
+                    <span id="welcome-scope" data-copy="welcome.apps.scope">Your private OS is saved locally in this browser. Open Shared Rooms anytime to collaborate live.</span>
                   </div>
                   <div class="peer-tools" aria-label="Collaborate with another peer">
                     <button type="button" id="welcome-start-shared" class="peer-tool peer-tool-primary" data-private-only>Start a Shared Room →</button>
