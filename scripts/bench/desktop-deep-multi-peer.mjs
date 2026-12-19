@@ -496,25 +496,32 @@ try {
         const mode = document.documentElement.dataset.osMode;
         const heroPrimary = document.querySelector('#hero-enter-desktop')?.classList.contains('btn-hero-primary');
         const heroSharedVm = Boolean(document.querySelector('#hero-try-shared-vm')?.classList.contains('btn-hero-shared'));
+        const welcomeCallout = Boolean(document.querySelector('#welcome-shared-vm-callout #welcome-choose-shared-vm'));
+        const tbSwitcher = Boolean(document.querySelector('#tb-vm-switcher #tb-vm-stats'));
         const topbarCtaText = document.getElementById('open-shared-rooms')?.textContent?.trim() ?? '';
         const widgetCallout = Boolean(document.querySelector('.widget-shared-callout #widget-shared-rooms'));
         const hasStaleRoomCopy = /\bshared rooms?\b/iu.test(document.body.innerText);
         const util = document.querySelector('tendril-utility')?.shadowRoot;
         const talkPillHidden = util ? Boolean(util.querySelector('.talk-pill, [data-talk-pill]')?.hidden) : null;
-        return { mode, heroPrimary, heroSharedVm, topbarCtaText, widgetCallout, hasStaleRoomCopy, talkPillHidden };
+        return { mode, heroPrimary, heroSharedVm, welcomeCallout, tbSwitcher, topbarCtaText, widgetCallout, hasStaleRoomCopy, talkPillHidden };
       });
       if (check.mode !== 'private') throw new Error(`Expected private mode, got ${check.mode}`);
       if (!check.heroPrimary) throw new Error('Expected #hero-enter-desktop to be btn-hero-primary');
       if (!check.heroSharedVm) throw new Error('Expected #hero-try-shared-vm prominent Shared VM CTA in Welcome hero');
+      if (!check.welcomeCallout) throw new Error('Expected #welcome-shared-vm-callout inside Welcome window');
+      if (!check.tbSwitcher) throw new Error('Expected #tb-vm-switcher with live stats in taskbar');
       if (!/Shared VM/u.test(check.topbarCtaText)) throw new Error(`Expected topbar CTA to say Shared VM, got "${check.topbarCtaText}"`);
       if (!check.widgetCallout) throw new Error('Expected .widget-shared-callout in standby desktop card');
       if (check.hasStaleRoomCopy) throw new Error('Found stale "Shared Room" verbiage on Private landing page');
       // Note: talkPillHidden requires the updated hosted runtime (/runtime/tendril.js) deployed to the Worker.
       const chatNote = check.talkPillHidden === false ? 'chatPill=awaiting-worker-deploy' : `chatHidden=${check.talkPillHidden}`;
-      // Dismiss Welcome via the primary Enter Desktop CTA
+      // Dismiss Welcome via the primary Enter Private Desktop CTA and verify Welcome stays minimized in taskbar
       if (await p1.page.locator('#hero-enter-desktop').isVisible().catch(() => false)) {
         await p1.page.locator('#hero-enter-desktop').click();
       }
+      await p1.page.waitForTimeout(150);
+      const welcomeInTaskbar = await p1.page.evaluate(() => Boolean(document.querySelector('#window-tabs .wtab[data-tab-win-id="welcome"]')));
+      if (!welcomeInTaskbar) throw new Error('Expected Welcome tab to stay minimized in #window-tabs after clicking Enter Private Desktop');
       // Check Apps drawer: Remix Workspace icon intact & empty Workspace apps hidden for non-admin
       await p1.page.locator('#dock-toggle').click();
       await p1.page.waitForTimeout(250);

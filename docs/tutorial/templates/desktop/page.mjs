@@ -24,7 +24,7 @@ import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import { joinWindowGroup, joinProcessGroup, processGroupRoot } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
-import { closeWelcome, mountDesktopShell } from './desktop-shell.mjs';
+import { closeWelcome, minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
 import { renderTasks } from './task-stacks.mjs';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
@@ -1518,6 +1518,7 @@ const boot = async () => {
     // Welcome belongs to this visitor. Keep the room's layout and task list
     // current without acquiring window leases or joining viewer groups.
     const readingWelcome = !$('welcome').hidden;
+    const welcomeState = welcomeTabState();
     const visibleIds = new Set(readingWelcome ? [] : stageOrder);
 
     desktop.classList.toggle('layout-focus', layout === 'focus' || narrowViewport);
@@ -1527,7 +1528,7 @@ const boot = async () => {
     if ($('close-tour')) $('close-tour').hidden = true;
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
-    const navSig = `${readingWelcome}:${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}:${w.appName}:${w.pid}:${minimized.has(w.id)}`).join('\n')}`;
+    const navSig = `${welcomeState}:${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}:${w.appName}:${w.pid}:${minimized.has(w.id)}`).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
       const bindDrag = (tab, win) => {
@@ -1553,15 +1554,16 @@ const boot = async () => {
       renderTasks($('window-tabs'), reconnecting ? lastWindows : all, {
         reconnecting, focused: reconnecting ? restoreFocus : focused, visibleIds, minimized,
         running: win => procRunning(procOf(win)), bindDrag,
-        welcomeOpen: readingWelcome, onWelcome: closeWelcome,
+        welcomeOpen: readingWelcome, welcomeState,
+        onWelcome: () => { if (welcomeTabState() === 'open') minimizeWelcome(); else openWelcome(); },
         select(id) {
-          closeWelcome();
+          minimizeWelcome();
           if (reconnecting) { restoreFocus = id; return; }
           const current = allWindows().find(w => w.id === id);
           if (current) focusAnyWindow(current);
         },
         sharedScope, createTerminal: shared => {
-          closeWelcome();
+          minimizeWelcome();
           void openTerminal({shared, forceNew: true}).catch(reportError);
         },
       });
@@ -1769,14 +1771,15 @@ const boot = async () => {
         };
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
-        closeBtn.textContent = '×';
+        closeBtn.textContent = '';
         closeBtn.dataset.action = 'close';
+        closeBtn.title = 'Close window';
         closeBtn.setAttribute('aria-label', 'Close window');
         closeBtn.onclick = async () => {
           const clicked = entry.closeWindow;
           entry.closing = true;
           closeBtn.disabled = true;
-          closeBtn.textContent = '…';
+          closeBtn.setAttribute('aria-busy', 'true');
           closeBtn.title = 'Waiting for saves before closing';
           try {
             await mounted.get(win.id)?.controller?.flush?.({ requireSaved: true });
@@ -1785,7 +1788,8 @@ const boot = async () => {
           } catch (error) { reportError(error); }
           finally {
             entry.closing = false;
-            closeBtn.textContent = '×';
+            closeBtn.removeAttribute('aria-busy');
+            closeBtn.title = 'Close window';
             syncWindows();
           }
         };
@@ -2064,6 +2068,56 @@ const boot = async () => {
     scopeChosen = true; $('app-scope').value = 'shared'; syncScopeButtons(); syncWindows(); syncRoomChat(); together?.changed(); updateRoomPills();
   };
 
+  let sharedVmDirectoryStats = null;
+  function renderSharedVmStats() {
+    const isShared = sharedScope();
+    const onlineHere = remotePeerCount + 1;
+    const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
+    const openVms = sharedVmDirectoryStats?.openVms ?? null;
+    const totalOnline = sharedVmDirectoryStats?.totalOnline ?? null;
+
+    const tbBtn = $('tb-vm-switcher');
+    const tbLabel = $('tb-vm-label');
+    const tbStats = $('tb-vm-stats');
+    if (tbBtn && tbLabel && tbStats) {
+      if (isShared) {
+        tbLabel.textContent = 'Shared VM';
+        tbStats.textContent = cap ? `${onlineHere}/${cap} online` : `${onlineHere} online`;
+        tbBtn.dataset.live = 'true';
+        const dirExtra = openVms !== null ? ` · ${openVms} public VM${openVms === 1 ? '' : 's'} (${totalOnline} online)` : '';
+        tbBtn.title = `Switch Shared VM · ${onlineHere} online here${dirExtra}`;
+      } else {
+        tbLabel.textContent = 'Shared VMs';
+        if (totalOnline > 0) {
+          tbStats.textContent = `${totalOnline} online · ${openVms} VM${openVms === 1 ? '' : 's'}`;
+          tbBtn.dataset.live = 'true';
+          tbBtn.title = `${totalOnline} online across ${openVms} public Shared VM${openVms === 1 ? '' : 's'} · Click to join or launch`;
+        } else if (openVms > 0) {
+          tbStats.textContent = `${openVms} open`;
+          tbBtn.dataset.live = 'false';
+          tbBtn.title = `${openVms} open public Shared VM${openVms === 1 ? '' : 's'} · Click to join or launch your own`;
+        } else {
+          tbStats.textContent = 'Try live';
+          tbBtn.dataset.live = 'false';
+          tbBtn.title = 'Launch a live multiplayer Shared VM or join a public one';
+        }
+      }
+    }
+    const welcomeStats = $('welcome-vm-stats');
+    if (welcomeStats && openVms !== null) {
+      if (totalOnline > 0) {
+        welcomeStats.textContent = `● ${openVms} public Shared VM${openVms === 1 ? '' : 's'} · ${totalOnline} online now`;
+        welcomeStats.dataset.live = 'true';
+      } else if (openVms > 0) {
+        welcomeStats.textContent = `● ${openVms} open Shared VM${openVms === 1 ? '' : 's'} · Launch yours in 1 click`;
+        welcomeStats.dataset.live = 'false';
+      } else {
+        welcomeStats.textContent = '● Instant P2P Shared VMs · up to 10 online';
+        welcomeStats.dataset.live = 'false';
+      }
+    }
+  }
+
   function updateRoomPills() {
     const sharedCount = snapshot.wm?.list?.length ?? 0;
     const heroBadge = $('hero-room-badge');
@@ -2091,6 +2145,7 @@ const boot = async () => {
         roomPill.title = 'Your private VM is saved locally in this browser and never shared';
       }
     }
+    renderSharedVmStats();
   }
 
   function renderStatus() {
@@ -3109,6 +3164,37 @@ const boot = async () => {
         }
       });
     }
+    const directoryUrlForVms = () => {
+      const parentOrigin = roomMeta?.parentOrigin ?? configuration?.params?.parentOrigin;
+      if (parentOrigin && parentOrigin !== location.origin) return `${parentOrigin}/_tendril/forks`;
+      return `${tendrilBase}forks`;
+    };
+    const applyDirectoryForks = forks => {
+      const list = Array.isArray(forks) ? forks.filter(f => f && f.publicRead !== false && f.visibility !== 'closed') : [];
+      const totalOnline = list.reduce((sum, f) => sum + Math.max(0, Number(f.participants) || 0), 0);
+      sharedVmDirectoryStats = { openVms: list.length, totalOnline };
+      renderSharedVmStats();
+    };
+    let lastDirFetchAt = 0;
+    const refreshSharedVmStats = async ({ force = false } = {}) => {
+      if (document.hidden && !force) return;
+      const now = Date.now();
+      if (!force && now - lastDirFetchAt < 30_000) return;
+      lastDirFetchAt = now;
+      try {
+        const url = directoryUrlForVms();
+        const sameOrigin = new URL(url, location.href).origin === location.origin;
+        const res = await fetch(url, { credentials: sameOrigin ? 'same-origin' : 'omit', cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        applyDirectoryForks(data.forks ?? []);
+      } catch { /* silent background stats refresh */ }
+    };
+    setTimeout(() => { void refreshSharedVmStats(); }, 900);
+    setInterval(() => { void refreshSharedVmStats(); }, 60_000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void refreshSharedVmStats();
+    });
     const openSharedRoomsHub = async () => {
       closeDesktopDock();
       if (!sharedRoomsHub) {
@@ -3118,25 +3204,22 @@ const boot = async () => {
         ]), { detail: 'Opening Shared VMs…' });
         const forkProvider = createBrowserPageForkProvider({ session, configuration });
         sharedRoomsHub = mountSharedRooms({
-          getDirectoryUrl: () => {
-            const parentOrigin = roomMeta?.parentOrigin ?? configuration?.params?.parentOrigin;
-            if (parentOrigin && parentOrigin !== location.origin) return `${parentOrigin}/_tendril/forks`;
-            return `${tendrilBase}forks`;
-          },
+          getDirectoryUrl: directoryUrlForVms,
           createSharedFork: request => forkProvider(request),
           currentStyle: () => appearance.currentStyle(),
           currentName: () => $('title')?.textContent ?? configuration?.params?.title ?? 'Chronolog OS',
           isInSharedRoom: () => isTransitoryRoom(),
           getRoomMeta: () => roomMeta,
+          onDirectoryUpdate: applyDirectoryForks,
           activity,
         });
       }
       sharedRoomsHub.open();
     };
-    for (const triggerId of ['open-shared-rooms', 'open-shared-rooms-drawer', 'hero-try-shared-vm', 'hero-shared-rooms', 'welcome-start-shared', 'settings-open-rooms']) {
+    for (const triggerId of ['open-shared-rooms', 'tb-vm-switcher', 'open-shared-rooms-drawer', 'hero-try-shared-vm', 'welcome-choose-shared-vm', 'hero-shared-rooms', 'welcome-start-shared', 'settings-open-rooms']) {
       const btn = $(triggerId);
       if (btn) btn.addEventListener('click', () => {
-        if (triggerId === 'hero-try-shared-vm' || triggerId === 'hero-shared-rooms' || triggerId === 'welcome-start-shared') closeWelcome();
+        if (triggerId === 'hero-try-shared-vm' || triggerId === 'welcome-choose-shared-vm' || triggerId === 'hero-shared-rooms' || triggerId === 'welcome-start-shared') minimizeWelcome();
         if (triggerId === 'settings-open-rooms') try { $('settings-pop')?.hidePopover?.(); } catch {}
         void openSharedRoomsHub().catch(reportError);
       });
