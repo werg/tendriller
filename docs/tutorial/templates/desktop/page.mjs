@@ -3242,12 +3242,14 @@ const boot = async () => {
           resolveInitialSnapshot();
           resolveInitialSnapshot = null;
         }
-        if (sharedScope() && snapshot.wm?.desktopMeta) {
+        // Resolve scope (`private` vs `shared`) first so initial room meta, windows, and chat
+        // hydrate with the live Shared Room state on reload and cold latecomer joins.
+        renderStatus();
+        if ((sharedScope() || isTransitoryRoom()) && snapshot.wm?.desktopMeta) {
           applyDesktopMeta(snapshot.wm.desktopMeta);
         }
         syncWindows();
         syncRoomChat();
-        renderStatus();
         // Hydrate live room-meta (shared rooms) or persisted private customization once connected.
         if (workspaceReady && !roomMeta && isTransitoryRoom()) {
           void fetchRoomMeta().then(meta => {

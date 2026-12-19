@@ -290,6 +290,8 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(appearanceSrc, /themeControl\.dataset\.panelOnly = 'customize'/u, 'Theme lives cleanly in Customize tab without duplicating in Settings');
   assert.match(portableSrc, /shelf\.hidden = items\.length === 0 && !admin\(\)/u, 'empty Workspace apps shelf is hidden for non-admins');
   assert.match(roomsSrc, /sr-card-active/u, 'Shared Rooms distinguishes active vs idle rooms');
+  const rsIdx = pageSrc.indexOf('renderStatus();\n        if ((sharedScope() || isTransitoryRoom()) && snapshot.wm?.desktopMeta)');
+  assert.ok(rsIdx > 0, 'renderStatus() resolves shared scope before applying snapshot.wm.desktopMeta on reload/latecomer join');
 
   // 2. Private/Shared splits & Customize vs Settings tabs
   assert.match(html, /id="welcome-start-shared"[^>]*data-private-only/u);
