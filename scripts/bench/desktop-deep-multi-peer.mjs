@@ -249,7 +249,18 @@ function sampleChildRssMiB() {
 async function gotoAndReady(peer, url, { dismissWelcome = true } = {}) {
   const t0 = performance.now();
   await peer.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-  await peer.page.waitForFunction(() => typeof document.querySelector('#open-local-shell')?.onclick === 'function', { timeout: 30_000 });
+  try {
+    await peer.page.waitForFunction(() => typeof document.querySelector('#open-local-shell')?.onclick === 'function', { timeout: 35_000 });
+  } catch (err) {
+    const diag = await peer.page.evaluate(() => ({
+      href: location.href,
+      status: document.getElementById('status')?.textContent ?? '',
+      pill: document.getElementById('room-pill')?.textContent ?? '',
+      hasShellBtn: Boolean(document.getElementById('open-local-shell')),
+      bodyHead: (document.body?.innerText ?? '').slice(0, 180),
+    })).catch(() => null);
+    throw new Error(`${String(err.message ?? err).split('\n')[0]} [interactive diag=${JSON.stringify(diag)} errs=${JSON.stringify(peer.net.pageErrors.slice(-2))}]`);
+  }
   const interactiveMs = Math.round(performance.now() - t0);
   await peer.page.waitForFunction(() => performance.getEntriesByName('desktop.session-ready', 'mark').length > 0, { timeout: 60_000 });
   const readyMs = Math.round(performance.now() - t0);
