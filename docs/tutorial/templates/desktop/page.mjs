@@ -597,7 +597,42 @@ const boot = async () => {
   // helpers/presence.mjs). This device publishes who it is and what it is doing; Chronolog
   // republishes it and withdraws it when the tab closes, so there is no heartbeat here.
   let people = [];
+  let followAgent = false;
   const followed = new Map(); // device -> the window it last focused
+  const followedAgentPath = new Map(); // agent device -> last path
+
+  function renderAgentPresence() {
+    const activeAgents = people.filter(p => p.kind === 'agent');
+    const pill = $('agent-activity-pill');
+    const textEl = $('agent-activity-text');
+    const followBtn = $('agent-follow-btn');
+    if (pill && textEl) {
+      if (!activeAgents.length || !sharedScope()) {
+        pill.hidden = true;
+      } else {
+        const primary = activeAgents[0];
+        const detail = primary.summary || (primary.path ? `${primary.phase} ${primary.path}` : primary.phase);
+        const extra = activeAgents.length > 1 ? ` +${activeAgents.length - 1}` : '';
+        textEl.textContent = `🤖 ${primary.label ?? 'Agent'} · ${detail}${extra}`;
+        pill.title = activeAgents.map(a => `${a.label ?? 'Agent'}: ${a.phase}${a.path ? ` (${a.path})` : ''}${a.summary ? ` — ${a.summary}` : ''}`).join('\n');
+        pill.hidden = false;
+      }
+    }
+    if (followBtn) {
+      followBtn.setAttribute('aria-pressed', String(followAgent));
+      followBtn.textContent = followAgent ? 'Following ✓' : 'Follow';
+    }
+    for (const [winId, entry] of mounted.entries()) {
+      if (!entry.agentBadge) continue;
+      const touching = activeAgents.find(a => a.path === winId || (winId === 'local-files' && typeof a.path === 'string' && a.path.startsWith('/shared/')) || (winId === 'local-preview' && typeof a.path === 'string' && a.path.startsWith('/shared/app')));
+      if (touching) {
+        entry.agentBadge.textContent = `🤖 ${touching.label ?? 'Agent'} · ${touching.summary || touching.phase}`;
+        entry.agentBadge.hidden = false;
+      } else {
+        entry.agentBadge.hidden = true;
+      }
+    }
+  }
 
   function announceSelf(phase = 'online', { path = localFocusedId, summary = '' } = {}) {
     if (!workspaceReady) return;
@@ -640,17 +675,28 @@ const boot = async () => {
   function showPeople() {
     people = presencePeople(session.presence.entries());
     renderPresenceList();
+    renderAgentPresence();
     for (const entry of mounted.values()) renderViewers(entry);
     if (people.length !== remotePeerCount) {
       remotePeerCount = people.length;
       updateRoomPills();
       syncRoomChat();
     }
-    // Follow mode: go to the window someone focused most recently
+    // Follow mode: go to the window someone focused most recently (or follow an active agent)
     let moved = null;
     for (const p of people) {
       if (p.phase === 'focused' && p.path && followed.get(p.device) !== p.path) moved = p;
       followed.set(p.device, p.phase === 'focused' ? p.path : null);
+      if (followAgent && p.kind === 'agent' && p.path && followedAgentPath.get(p.device) !== p.path) {
+        followedAgentPath.set(p.device, p.path);
+        const matchWin = allWindows().find(w => w.id === p.path);
+        if (matchWin && localFocusedId !== matchWin.id) {
+          localFocusedId = matchWin.id;
+          syncWindows();
+        } else if (typeof p.path === 'string' && p.path.startsWith('/shared/')) {
+          void openFileInWorkspace(p.path);
+        }
+      }
     }
     if (followPeers && moved && localFocusedId !== moved.path) {
       localFocusedId = moved.path;
@@ -1805,7 +1851,10 @@ const boot = async () => {
           inviteBtn.onclick = () => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() });
         }
 
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
+        const agentBadge = document.createElement('span');
+        agentBadge.className = 'wm-agent-badge';
+        agentBadge.hidden = true;
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, viewersEl, syncPill, ...(shareBtn ? [shareBtn] : []), ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -1849,10 +1898,30 @@ const boot = async () => {
           const { createAgentConnectGuide } = await import('@tendriller/kit/helpers/agent-connect');
           const pad = document.createElement('div');
           pad.className = 'connect-pane';
-          const guide = createAgentConnectGuide({ document, roomAgent,
+          const guide = createAgentConnectGuide({
+            document,
+            roomAgent,
+            directControl: {
+              isPrivate: () => isPrivateMode(),
+              isSignedIn: () => signedIn(),
+              isOwner: () => administrator,
+              isTransitory: () => isTransitoryRoom(),
+              getPageUrl: () => roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href,
+              getPageId: () => configuration?.pageId ?? window.tendril?.identity?.page ?? null,
+              getServiceOrigin: () => configuration?.serviceOrigin || 'https://tendriller.dev',
+              getSignInUrl: () => {
+                if (!signInUrl) return null;
+                try { sessionStorage.setItem('chronolog.desktop.pendingAction', 'connect-agent'); } catch {}
+                return signInUrl;
+              },
+              onPromoteToShared: () => promoteToSharedVm(),
+              onClaimPermanent: () => claimPermanentVm(),
+              onCreateAgentInvite: () => createAgentInvite(),
+            },
             onOpenChat: () => window.tendril?.chat?.open(),
             onLaunchPi: () => $('open-pi')?.click(),
-            onOpenForks: () => $('open-forks')?.click() });
+            onOpenForks: () => $('open-forks')?.click(),
+          });
           pad.append(guide.element);
           body.replaceChildren(pad);
           return { update: () => guide.update(), destroy: () => guide.destroy() };
@@ -1878,7 +1947,15 @@ const boot = async () => {
             const localOs = localVfsAdapter(ensureLocalSandboxBranch(), 'vfs');
             return createLivePreview(body, { os: localOs, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
           }
-          return createLivePreview(body, { os, canWrite, onOpenFile: path => openFileInWorkspace(path) });
+          let reportedErrorBefore = false;
+          const onTelemetry = payload => {
+            if (!canWrite()) return;
+            const isProblem = payload.status !== 'ok' || (payload.consoleErrors?.length ?? 0) > 0;
+            if (!isProblem && !reportedErrorBefore) return;
+            reportedErrorBefore = isProblem;
+            void wmCommand('reportPreviewStatus', payload).catch(() => {});
+          };
+          return createLivePreview(body, { os, canWrite, onOpenFile: path => openFileInWorkspace(path), onTelemetry });
         }, 'Loading Live Preview…', activity);
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
@@ -1901,7 +1978,7 @@ const boot = async () => {
           banner.append(pill, msg, dismiss);
           body.prepend(banner);
         }
-        entry = { el, titleSpan, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
+        entry = { el, titleSpan, agentBadge, controller, shareBtn, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
         mounted.set(win.id, entry);
       }
 
@@ -2659,6 +2736,17 @@ const boot = async () => {
 
   // Standby card quick actions & desktop right-click context menu
   if ($('widget-customize')) $('widget-customize').onclick = openCustomizePanel;
+  if ($('widget-connect-agent')) $('widget-connect-agent').onclick = () => openConnectAgent();
+  if ($('open-connect-agent-top')) $('open-connect-agent-top').onclick = () => { minimizeWelcome(); openConnectAgent(); };
+  if ($('welcome-connect-agent')) $('welcome-connect-agent').onclick = () => { minimizeWelcome(); openConnectAgent(); };
+  if ($('agent-follow-btn')) $('agent-follow-btn').onclick = () => {
+    followAgent = !followAgent;
+    renderAgentPresence();
+    toast(followAgent ? 'Following active agent across windows & files' : 'Stopped following agent', { tone: 'ok' });
+  };
+  if ($('agent-rewind-btn')) $('agent-rewind-btn').onclick = () => {
+    document.querySelector('.tt-trigger')?.click();
+  };
   if ($('widget-shared-rooms')) $('widget-shared-rooms').onclick = () => $('open-shared-rooms')?.click();
   if ($('widget-shared-rooms-alt')) $('widget-shared-rooms-alt').onclick = () => $('open-shared-rooms')?.click();
   const ctxMenu = $('desk-context-menu');
@@ -3200,21 +3288,85 @@ const boot = async () => {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) void refreshSharedVmStats();
     });
+    let forkProviderPromise = null;
+    const getForkProvider = async () => {
+      forkProviderPromise ??= import('@tendriller/core/browser-forks').then(({ createBrowserPageForkProvider }) =>
+        createBrowserPageForkProvider({ session, configuration }));
+      return forkProviderPromise;
+    };
+    const promoteToSharedVm = async () => {
+      const forkProvider = await getForkProvider();
+      const name = ($('title')?.textContent?.trim() || 'My Shared VM').slice(0, 80);
+      const style = appearance.currentStyle();
+      const res = await activity.track('Shared VM', () => forkProvider({
+        requestId: `agent-vm-${crypto.randomUUID()}`,
+        name: name === 'Chronolog Workspace' || name === 'Chronolog OS Demo' ? 'Agent Sandbox VM' : `${name} (Shared)`,
+        description: 'Invite-only Shared VM ready for local coding agents.',
+        mode: 'closed',
+        starter: 'state',
+        announce: false,
+        publicRead: false,
+        publicWrite: true,
+        keepParentWriters: false,
+        lifetime: 'ephemeral',
+        transitory: true,
+        carryPrivateState: isPrivateMode(),
+        cleanWindows: true,
+        visibility: 'closed',
+        participantCap: 10,
+        ...(style ? { style } : {}),
+      }), { detail: 'Launching invite-only VM with your Private files…' });
+      return res;
+    };
+    const claimPermanentVm = async () => {
+      const forkProvider = await getForkProvider();
+      const baseName = ($('title')?.textContent?.trim() || 'My Chronolog OS').slice(0, 80);
+      const style = appearance.currentStyle();
+      const res = await activity.track('Claim Permanent VM', () => forkProvider({
+        requestId: `claim-vm-${crypto.randomUUID()}`,
+        name: baseName === 'Chronolog Workspace' || baseName === 'Chronolog OS Demo' ? 'My Chronolog OS' : baseName,
+        description: appearance.currentMeta()?.description || 'My permanent Chronolog OS VM.',
+        mode: 'closed',
+        starter: 'state',
+        announce: false,
+        publicRead: false,
+        keepParentWriters: false,
+        lifetime: 'ad_hoc',
+        carryPrivateState: isPrivateMode(),
+        cleanWindows: true,
+        ...(style ? { style } : {}),
+      }), { detail: 'Allocating permanent owned VM & carrying over files…' });
+      return res;
+    };
+    const createAgentInvite = async () => {
+      const res = await fetch(`${tendrilBase}agents/join`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: administrator ? 'owner' : 'writer' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error?.message || `Could not create agent invite (HTTP ${res.status})`);
+      return data;
+    };
     const openSharedRoomsHub = async () => {
       closeDesktopDock();
       if (!sharedRoomsHub) {
-        const [{ mountSharedRooms }, { createBrowserPageForkProvider }] = await activity.track('Shared VMs', () => Promise.all([
+        const [{ mountSharedRooms }, forkProvider] = await activity.track('Shared VMs', () => Promise.all([
           loadSharedRooms(),
-          import('@tendriller/core/browser-forks'),
+          getForkProvider(),
         ]), { detail: 'Opening Shared VMs…' });
-        const forkProvider = createBrowserPageForkProvider({ session, configuration });
         sharedRoomsHub = mountSharedRooms({
           getDirectoryUrl: directoryUrlForVms,
           createSharedFork: request => forkProvider(request),
           currentStyle: () => appearance.currentStyle(),
           currentName: () => $('title')?.textContent ?? configuration?.params?.title ?? 'Chronolog OS',
           isInSharedRoom: () => isTransitoryRoom(),
+          isPrivateMode: () => isPrivateMode(),
           getRoomMeta: () => roomMeta,
+          onClaimPermanent: () => claimPermanentVm(),
+          isSignedIn: () => signedIn(),
+          getSignInUrl: () => signInUrl,
           onDirectoryUpdate: applyDirectoryForks,
           activity,
         });
@@ -3333,6 +3485,13 @@ const boot = async () => {
               arrivingLink = null;
               void followLink(link);
             }
+            try {
+              if (sessionStorage.getItem('chronolog.desktop.pendingAction') === 'connect-agent') {
+                sessionStorage.removeItem('chronolog.desktop.pendingAction');
+                minimizeWelcome();
+                openConnectAgent();
+              }
+            } catch {}
           });
         }
         if (resolveInitialSnapshot && Object.keys(snapshot.wm?.apps ?? {}).length > 0) {

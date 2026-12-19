@@ -1,0 +1,41 @@
+{
+  "format": "chronolog-desktop-agent/v1",
+  "application": {
+    "id": "desktop",
+    "version": "3"
+  },
+  "guide": "./AGENTS.md",
+  "topics": {
+    "os": "os/desktop",
+    "vfs": "vfs",
+    "wm": "wm",
+    "db": "db",
+    "journals": "os/journals",
+    "procTreePrefix": "proc-tree/",
+    "chat": "agent/chat"
+  },
+  "capabilities": {
+    "shell": true,
+    "vfs": true,
+    "sql": true,
+    "livePreviewTelemetry": true,
+    "guiAppControl": ["excalidraw", "notebook", "life", "chess", "freedoom", "fifteen", "terminal"],
+    "desktopCustomization": true,
+    "nixWasiUpgrades": "admin"
+  },
+  "mcpTools": {
+    "observe": ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed"],
+    "act": ["page_os_exec", "page_fs", "page_fork_and_test", "page_build", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
+    "adminUpgrade": ["page_env_apply", "page_package_install"]
+  },
+  "cliCommands": [
+    "tendril os snapshot --page <slug>",
+    "tendril os env inspect --page <slug>",
+    "tendril os env apply --page <slug> --lock <lock.json>",
+    "tendril os pkg install <path.wasm|pkg.json> --page <slug> [--name <name>] [--kind cli|gui]"
+  ],
+  "presenceContract": {
+    "who": { "label": "<Agent Name>", "kind": "agent" },
+    "activity": { "phase": "inspecting|editing|running|drawing", "path": "<windowId or /shared/...>", "summary": "<short status>" }
+  }
+}

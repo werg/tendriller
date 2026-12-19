@@ -238,6 +238,8 @@ export async function buildPublicArtifacts() {
     'life-engine.json',
     'notebook.json',
     'os-image.json',
+    'AGENTS.md',
+    'desktop-agent.json',
   ]);
   const desktopSourceDir = join(root, 'docs/tutorial/templates/desktop');
   const desktopEntries = readdirSync(desktopSourceDir).sort();

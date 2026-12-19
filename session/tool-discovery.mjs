@@ -5,6 +5,10 @@
  */
 export {
   CHRONOLOG_TOOL_FORMAT,
+  desktopDrawExcalidraw,
+  desktopNotebookRun,
+  desktopOpenApp,
+  desktopSnapshot,
   discoverLogTools,
   editVfsFile,
   execOsSandbox,
@@ -12,6 +16,8 @@ export {
   forkAndTestSandbox,
   invokeLogTool,
   notebookSandboxOp,
+  pageEnvApply,
   pageFsOp,
+  pagePackageInstall,
   searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';

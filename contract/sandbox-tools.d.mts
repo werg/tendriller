@@ -15,6 +15,12 @@ export declare function extractCodeSymbols(source: string, path?: string): Array
 export declare function searchSandboxCode(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function forkAndTestSandbox(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function notebookSandboxOp(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function desktopSnapshot(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function desktopOpenApp(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function desktopDrawExcalidraw(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function desktopNotebookRun(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function pageEnvApply(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export declare function pagePackageInstall(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function inspectPageAstOnSandbox(session: unknown, options: { topic?: string; domain?: string; path: string }): Promise<Record<string, unknown>>;
 export declare function runSandboxPageBuild(
   session: unknown,

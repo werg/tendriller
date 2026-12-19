@@ -336,7 +336,7 @@ export function publicAccessAssertions({
   return assertions;
 }
 
-export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite, cleanWindows = false, desktopMeta = null } = {}) {
+export async function captureForkSeed(app, { starter = 'state', parentUrl = null, publicWrite = false, publicCopy = publicWrite, cleanWindows = false, desktopMeta = null, topicOverrides = null } = {}) {
   if (!['state', 'clean'].includes(starter)) throw refused('PAGE_FORK_STARTER_INVALID', 'Start a copy from the current data or clean.');
   const seeds = {}, skipped = [], publicBindings = {}, casHashes = new Set();
   let total = 0;
@@ -409,7 +409,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         if (total > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
         publicBindings[topic] = binding;
       }
-      const rawState = app.topic(topic);
+      const rawState = (topicOverrides && Object.hasOwn(topicOverrides, topic)) ? topicOverrides[topic] : app.topic(topic);
       if (rawState === undefined || rawState === null) continue;
       const state = cleanWindows && topic === 'wm' && typeof rawState === 'object' && !Array.isArray(rawState)
         ? {
@@ -720,7 +720,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
  * The fork methods of a page's owner (`forks.describe`, `page.branch.prepare`): this page's
  * lineage (from its fork handoff) and sealing a copy of it to a target device.
  */
-export function forkExtensions(app, { configuration = null, store, fetch: doFetch } = {}) {
+export function forkExtensions(app, { configuration = null, store, fetch: doFetch, exportPrivateTopics = null } = {}) {
   const prepared = new Map();
   const follower = store && configuration?.forkHandoff?.mode === 'open' && configuration.forkHandoff.parentUrl
     ? parentFollower(app, { handoff: configuration.forkHandoff, store, ...(doFetch ? { fetch: doFetch } : {}) }) : null;
@@ -774,11 +774,15 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
         // A copy anyone reads: what only a key group reads stays out of it
         const publicCopy = publicWrite || request.publicRead === true;
         const cleanWindows = request.cleanWindows === true;
+        const carryPrivateState = request.carryPrivateState === true;
         const desktopMeta = request.desktopMeta && typeof request.desktopMeta === 'object' ? request.desktopMeta : null;
-        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}/${cleanWindows ? 'cw' : 'full'}`;
+        const key = `${request.requestId}/${request.publicKey}/${starter}/${publicWrite ? 'pw' : publicCopy ? 'pr' : 'ro'}/${cleanWindows ? 'cw' : 'full'}/${carryPrivateState ? 'priv' : 'pub'}`;
         if (!prepared.has(key)) {
           prepared.set(key, (async () => {
             const parentUrl = configuration?.page_url ? new URL('/', configuration.page_url).href : null;
+            const topicOverrides = carryPrivateState && typeof exportPrivateTopics === 'function'
+              ? await exportPrivateTopics()
+              : null;
             const seed = await captureForkSeed(app, {
               starter,
               ...(parentUrl ? { parentUrl } : {}),
@@ -786,6 +790,7 @@ export function forkExtensions(app, { configuration = null, store, fetch: doFetc
               publicCopy,
               ...(cleanWindows ? { cleanWindows: true } : {}),
               ...(desktopMeta ? { desktopMeta } : {}),
+              ...(topicOverrides ? { topicOverrides } : {}),
             });
             // The family place is no secret (heights and positions): a following copy starts after it
             return { sealed: await sealForkSeed(seed, request.wrapKey, `${request.requestId}/${request.publicKey}`), skipped: seed.skipped,

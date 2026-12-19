@@ -108,11 +108,13 @@ function normalize(state) {
   }
   const desktopMeta = parseDesktopMeta(state.desktopMeta);
   const privateMeta = parseDesktopMeta(state.privateMeta);
+  const previewStatus = state.previewStatus && typeof state.previewStatus === 'object' ? state.previewStatus : null;
   return {
     format: WM_FORMAT,
     ...(state.demoMode === true && { demoMode: true }),
     ...(desktopMeta && { desktopMeta }),
     ...(privateMeta && { privateMeta }),
+    ...(previewStatus && { previewStatus }),
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
@@ -526,6 +528,31 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
+    if (input.action === 'reportPreviewStatus') {
+      const appDir = typeof input.appDir === 'string' && input.appDir.startsWith('/') ? input.appDir.slice(0, 160) : '/shared/app';
+      const status = ['ok', 'build_error', 'runtime_error', 'missing'].includes(input.status) ? input.status : 'ok';
+      const buildError = typeof input.buildError === 'string' && input.buildError.trim() ? input.buildError.trim().slice(0, 2000) : null;
+      const handlerPath = typeof input.handlerPath === 'string' && input.handlerPath.startsWith('/') ? input.handlerPath.slice(0, 160) : null;
+      const rawErrors = Array.isArray(input.consoleErrors) ? input.consoleErrors.slice(-16) : [];
+      const consoleErrors = rawErrors
+        .filter(e => e && typeof e === 'object' && typeof e.message === 'string' && e.message.trim())
+        .map(e => ({
+          level: e.level === 'warn' ? 'warn' : 'error',
+          message: e.message.trim().slice(0, 500),
+          ...(Number.isFinite(e.at) ? { at: Math.floor(e.at) } : { at }),
+        }));
+      cur.previewStatus = {
+        appDir,
+        status,
+        ...(handlerPath ? { handlerPath } : {}),
+        ...(buildError ? { buildError } : {}),
+        consoleErrors,
+        updatedAt: at,
+        by: who,
+      };
+      return { ok: true, state: cur };
+    }
+
     if (input.action === 'closeWindow') {
       const id = typeof input.id === 'string' ? input.id : '';
       const existing = cur.windows[id];
@@ -553,11 +580,36 @@ const implementation = {
     }
     const list = Object.values(cur.windows).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const buildList = Object.values(cur.builds).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    if (req?.query === 'desktopSnapshot') {
+      return {
+        format: cur.format,
+        ...(cur.demoMode && { demoMode: true }),
+        desktopMeta: cur.desktopMeta ?? null,
+        previewStatus: cur.previewStatus ?? null,
+        openWindows: list.map(w => ({
+          id: w.id,
+          kind: w.kind,
+          title: w.title ?? w.appName ?? w.kind,
+          ...(w.appName ? { appName: w.appName } : {}),
+          ...(w.pid ? { pid: w.pid } : {}),
+          ...(w.procTopic ? { procTopic: w.procTopic } : {}),
+          ...(w.owner ? { owner: w.owner } : {}),
+          ...(w.pinned ? { pinned: true } : {}),
+          ...(w.guests ? { guests: w.guests } : {}),
+          ...(Array.isArray(w.points) ? { pointCount: w.points.length, latestPointId: w.points.at(-1)?.id ?? null } : {}),
+          ...(w.seats ? { seats: w.seats } : {}),
+        })),
+        installedPackages: Object.values(cur.packages).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes })),
+        registeredApps: Object.keys(cur.apps),
+        forkCount: Object.keys(cur.forks).length,
+      };
+    }
     return {
       format: cur.format,
       ...(cur.demoMode && { demoMode: true }),
       ...(cur.desktopMeta && { desktopMeta: cur.desktopMeta }),
       ...(cur.privateMeta && { privateMeta: cur.privateMeta }),
+      ...(cur.previewStatus && { previewStatus: cur.previewStatus }),
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
@@ -582,6 +634,17 @@ const applicationProgram = {
 `;
 
 const anyObj = { type: 'object', properties: {}, additionalProperties: true };
+const desktopStyleSchema = {
+  type: 'object',
+  description: 'Visual theme & appearance overrides for the Desktop VM.',
+  properties: {
+    wallpaper: { type: 'string', description: 'Wallpaper preset id (default, dusk, botanical, slate, aurora, obsidian, sunset, linen) or CSS color.' },
+    accent: { type: 'string', description: 'Accent color preset (emerald, sky, amber, rose, violet, teal) or CSS hex.' },
+    theme: { type: 'string', enum: ['system', 'light', 'dark'], description: 'Color theme preference.' },
+    chrome: { type: 'string', enum: ['glass', 'crisp', 'retro'], description: 'Window chrome style.' },
+  },
+  additionalProperties: false,
+};
 
 // The room's conversation (Room Chat, @cloud/@local relays, asks, reactions) is the agent pipe in `os`
 const conversation = agentPipe({ domain: 'os' });
@@ -591,33 +654,396 @@ export const definition = defineApplication({
   version: '3',
   commands: {
     ...conversation.commands,
-    installPackage: defineCommand({ description: 'Install, upgrade or remove a versioned GUI package.', input: anyObj, topic: 'wm', command: 'installPackage' }),
-    recordBuild: defineCommand({description:'Consume a pinned OS compiler result in the same intent.',input:anyObj,topic:'wm',command:'recordBuild'}),
-    registerApp: defineCommand({ description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).', input: anyObj, topic: 'wm', command: 'registerApp' }),
-    openWindow: defineCommand({ description: 'Open a shared multiplayer window in the workspace.', input: anyObj, topic: 'wm', command: 'openWindow' }),
-    setSeat: defineCommand({ description: 'Claim or release a control slot at the expected session epoch.', input: anyObj, topic: 'wm', command: 'setSeat' }),
-    simInput: defineCommand({ description: 'Commit one seat\'s inputs for one segment of a shared simulation.', input: anyObj, topic: 'wm', command: 'simInput' }),
-    simTape: defineCommand({ description: 'Move sealed simulation segments into a content-addressed tape file.', input: anyObj, topic: 'wm', command: 'simTape' }),
-    simSnapshot: defineCommand({ description: 'Record a final-state simulation snapshot staged as content-addressed chunks.', input: anyObj, topic: 'wm', command: 'simSnapshot' }),
-    commitStep: defineCommand({description:'Advance a window from the current signed derivation.',input:anyObj,topic:'wm',command:'commitStep'}),
-    saveGui: defineCommand({ description: 'Append a shared application checkpoint at the expected parent.', input: anyObj, topic: 'wm', command: 'saveGui' }),
-    closeWindow: defineCommand({ description: 'Close a shared window.', input: anyObj, topic: 'wm', command: 'closeWindow' }),
-    setDesktopMeta: defineCommand({ description: 'Update desktop instance name, description and visual style.', input: anyObj, topic: 'wm', command: 'setDesktopMeta' }),
-    setWindowAccess: defineCommand({ description: 'Make an app window watch-only for guests, or usable again (an administrator, or its member owner).', input: anyObj, topic: 'wm', command: 'setWindowAccess' }),
-    recordFork: defineCommand({ description: 'Name a shared branch that forks the whole computer, so others can open it.', input: anyObj, topic: 'wm', command: 'recordFork' }),
-    discardFork: defineCommand({ description: 'Remove a fork\'s record (its maker or an administrator).', input: anyObj, topic: 'wm', command: 'discardFork' }),
-    kick: defineCommand({ description: 'Remove a guest\'s shared windows and free its seats (administrators).', input: anyObj, topic: 'wm', command: 'kick' }),
-    vfsWrite: defineCommand({ description: 'Write a UTF-8 file directly to the shared VFS.', input: anyObj, topic: 'vfs', command: 'writeFile' }),
-    vfsMkdir: defineCommand({ description: 'Create a directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'mkdir' }),
-    vfsDelete: defineCommand({ description: 'Delete a file or directory in the shared VFS.', input: anyObj, topic: 'vfs', command: 'delete' }),
+    installPackage: defineCommand({
+      description: 'Install, upgrade or remove a versioned Wasm GUI package (admin only). Package name must start with pkg-.',
+      input: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', pattern: '^pkg-[a-z][a-z0-9-]{0,47}$', description: 'Package ID (e.g. pkg-synth).' },
+          build: { type: 'string', description: 'SHA-256 hex digest of the staged package bytes.' },
+          title: { type: 'string', description: 'Human-readable app title shown in the Apps drawer.' },
+          bytes: { type: 'integer', minimum: 1, description: 'Byte length of the package.' },
+          base: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Expected previous build digest or null for first install.' },
+          recipe: { type: 'string', description: 'Optional build receipt derivation hash from recordBuild.' },
+          artifact: { type: 'string', description: 'Optional base64 raw Wasm artifact matching recipe.' },
+          remove: { type: 'boolean', description: 'Set true to uninstall this package.' },
+        },
+        required: ['name'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'installPackage',
+    }),
+    recordBuild: defineCommand({
+      description: 'Consume a pinned OS compiler result in the same intent (admin only).',
+      input: {
+        type: 'object',
+        properties: {
+          drv: { type: 'object', properties: {}, additionalProperties: true, description: 'Derivation descriptor for the compiled Wasm module.' },
+          outPath: { type: 'string', description: 'VFS output path produced by the build.' },
+        },
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'recordBuild',
+    }),
+    registerApp: defineCommand({
+      description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).',
+      input: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Unique app identifier.' },
+          descriptorRef: { type: 'string', description: 'CAS reference (cas:sha256-...) for the app descriptor.' },
+          kind: { type: 'string', enum: ['terminal', 'tui', 'canvas', 'view'], description: 'Presentation surface for the app.' },
+          title: { type: 'string', description: 'Display title for the registered app.' },
+        },
+        required: ['name', 'descriptorRef'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'registerApp',
+    }),
+    openWindow: defineCommand({
+      description: 'Open a shared multiplayer window on the desktop (e.g. excalidraw, notebook, life, chess, freedoom, fifteen, terminal, or pkg-* app).',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$', description: 'Unique window ID (e.g. win-excalidraw-1, win-term-1).' },
+          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Freedoom/Puzzles; "terminal" for POSIX shell/Python).' },
+          title: { type: 'string', description: 'Window title shown in titlebar and taskbar.' },
+          appName: { type: 'string', description: 'Built-in app id (excalidraw, notebook, life, chess, freedoom, fifteen, net, mines, ...) or installed pkg-* name.' },
+          pid: { type: 'string', description: 'Optional process ID for terminal/tui/canvas/view windows.' },
+          procTopic: { type: 'string', description: 'Optional proc-tree/<name> topic hosting the process.' },
+          seed: { type: 'string', description: 'Optional deterministic seed for puzzles or simulations.' },
+          pinned: { type: 'boolean', description: 'Admin-only: prevent non-admins from closing this window.' },
+          guests: { type: 'string', enum: ['write', 'read'], description: 'Set "read" to make this window watch-only for guests.' },
+        },
+        required: ['id', 'kind'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'openWindow',
+    }),
+    setSeat: defineCommand({
+      description: 'Claim or release a multiplayer control seat (e.g. Chess white/black or Freedoom player 0-3) at the expected session epoch.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target shared window ID.' },
+          seat: { type: 'integer', minimum: 0, maximum: 3, description: 'Zero-based seat index.' },
+          epoch: { type: 'integer', minimum: 0, description: 'Expected current seat epoch to prevent stale claims.' },
+          release: { type: 'boolean', description: 'Set true to release a seat you hold.' },
+        },
+        required: ['id', 'seat'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'setSeat',
+    }),
+    simInput: defineCommand({
+      description: 'Commit one seat\'s input events for a segment of a shared real-time simulation (Game of Life, Freedoom).',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target simulation window ID.' },
+          seat: { type: 'integer', minimum: 0, description: 'Seat index submitting input.' },
+          segment: { type: 'integer', minimum: 0, description: 'Simulation segment index.' },
+          events: { type: 'array', items: true, description: 'Deterministic input events for this segment.' },
+        },
+        required: ['id'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'simInput',
+    }),
+    simTape: defineCommand({
+      description: 'Archive sealed simulation segments into a content-addressed tape file.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target simulation window ID.' },
+          throughSegment: { type: 'integer', minimum: 0, description: 'Segment index archived into tape.' },
+          tapeRef: { type: 'string', description: 'CAS reference of the tape blob.' },
+        },
+        required: ['id'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'simTape',
+    }),
+    simSnapshot: defineCommand({
+      description: 'Record a final-state simulation snapshot staged as content-addressed chunks.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target simulation window ID.' },
+          tick: { type: 'integer', minimum: 0, description: 'Simulation tick captured by this snapshot.' },
+          chunks: { type: 'array', items: true, description: 'Chunked snapshot references.' },
+        },
+        required: ['id'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'simSnapshot',
+    }),
+    commitStep: defineCommand({
+      description: 'Advance a deterministic Wasm GUI window from the current signed derivation.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target window ID.' },
+          parent: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Expected parent point ID.' },
+          label: { type: 'string', description: 'Human-readable action label for time-travel history.' },
+        },
+        required: ['id'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'commitStep',
+    }),
+    saveGui: defineCommand({
+      description: 'Append a shared GUI application checkpoint (e.g. Excalidraw scene JSON, Notebook cells, or puzzle state) at the expected parent point.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Target shared GUI window ID.' },
+          point: { type: 'string', description: 'New unique checkpoint ID.' },
+          parent: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Expected current head point ID (or null for first checkpoint).' },
+          label: { type: 'string', description: 'Short timeline label (e.g. "Drew architecture diagram").' },
+          path: { type: 'string', description: 'VFS checkpoint path storing the serialized app state.' },
+          hash: { type: 'string', description: 'SHA-256 hex digest of the saved bytes.' },
+          bytes: { type: 'integer', minimum: 0, description: 'Byte size of the saved state.' },
+          summary: { type: 'string', description: 'Optional short summary of the update.' },
+        },
+        required: ['id'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'saveGui',
+    }),
+    closeWindow: defineCommand({
+      description: 'Close a shared window on the desktop.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'ID of the shared window to close.' },
+          order: { type: 'integer', description: 'Optional expected window order guard.' },
+          pid: { type: 'string', description: 'Optional expected PID guard.' },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'closeWindow',
+    }),
+    setDesktopMeta: defineCommand({
+      description: 'Update the VM instance name, description, and visual style (wallpaper, accent, theme, chrome) live for all peers.',
+      input: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name of this VM.' },
+          description: { type: 'string', maxLength: 240, description: 'Short subtitle/description for this VM.' },
+          style: { anyOf: [desktopStyleSchema, { type: 'null' }] },
+          scope: { type: 'string', enum: ['shared', 'private'], description: 'Default "shared" for the VM; "private" for local-only metadata.' },
+        },
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'setDesktopMeta',
+    }),
+    reportPreviewStatus: defineCommand({
+      description: 'Record the latest Live Preview build/runtime status and console errors for /shared/app so connected agents can inspect and fix issues.',
+      input: {
+        type: 'object',
+        properties: {
+          appDir: { type: 'string', description: 'VFS directory being previewed (default /shared/app).' },
+          status: { type: 'string', enum: ['ok', 'build_error', 'runtime_error', 'missing'], description: 'Current preview status.' },
+          handlerPath: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Detected API handler path (api.mjs or api.py), if any.' },
+          buildError: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Oxc/build compiler diagnostic text when status is build_error.' },
+          consoleErrors: {
+            type: 'array',
+            maxItems: 16,
+            items: {
+              type: 'object',
+              properties: {
+                level: { type: 'string', enum: ['error', 'warn'] },
+                message: { type: 'string' },
+                at: { type: 'integer' },
+              },
+              required: ['message'],
+            },
+            description: 'Recent console errors or uncaught exceptions captured from the Live Preview iframe.',
+          },
+        },
+        required: ['status'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'reportPreviewStatus',
+    }),
+    setWindowAccess: defineCommand({
+      description: 'Make a shared window watch-only for guests ("read") or interactive ("write") (admin or window owner).',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Window ID.' },
+          guests: { type: 'string', enum: ['read', 'write'], description: 'Guest interaction policy.' },
+        },
+        required: ['id', 'guests'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'setWindowAccess',
+    }),
+    recordFork: defineCommand({
+      description: 'Record a named whole-computer fork branch so peers can open it from the Remix gallery.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Unique fork record ID.' },
+          name: { type: 'string', description: 'Display name for the fork.' },
+          branch: { type: 'string', description: 'Chronolog branch ID.' },
+          genesis: { type: 'string', description: 'JSON-encoded branch genesis.' },
+          moment: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional moment/opId forked from.' },
+        },
+        required: ['id', 'name', 'branch', 'genesis'],
+        additionalProperties: true,
+      },
+      topic: 'wm',
+      command: 'recordFork',
+    }),
+    discardFork: defineCommand({
+      description: 'Remove a fork record (its maker or an administrator).',
+      input: {
+        type: 'object',
+        properties: { id: { type: 'string', description: 'Fork record ID to remove.' } },
+        required: ['id'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'discardFork',
+    }),
+    kick: defineCommand({
+      description: 'Remove a guest\'s shared windows and free its seats (administrators only).',
+      input: {
+        type: 'object',
+        properties: { subject: { type: 'string', description: 'Device public key hex or account:<id> to clear.' } },
+        required: ['subject'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'kick',
+    }),
+    vfsWrite: defineCommand({
+      description: 'Write a UTF-8 file directly to the shared VFS (e.g. /shared/app/page.tsx) without spawning a shell.',
+      input: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute VFS path (without /mnt prefix, e.g. /shared/app/page.tsx).' },
+          text: { type: 'string', description: 'Full UTF-8 file content to write.' },
+          encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'Optional encoding (default utf8).' },
+        },
+        required: ['path', 'text'],
+        additionalProperties: true,
+      },
+      topic: 'vfs',
+      command: 'writeFile',
+    }),
+    vfsMkdir: defineCommand({
+      description: 'Create a directory in the shared VFS.',
+      input: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute VFS directory path (e.g. /shared/project).' },
+          recursive: { type: 'boolean', description: 'Create parent directories if missing.' },
+        },
+        required: ['path'],
+        additionalProperties: true,
+      },
+      topic: 'vfs',
+      command: 'mkdir',
+    }),
+    vfsDelete: defineCommand({
+      description: 'Delete a file or directory in the shared VFS.',
+      input: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute VFS path to delete.' },
+          recursive: { type: 'boolean', description: 'Required to delete non-empty directories.' },
+        },
+        required: ['path'],
+        additionalProperties: true,
+      },
+      topic: 'vfs',
+      command: 'delete',
+    }),
   },
   queries: {
     ...conversation.queries,
-    image: defineQuery({description:'Read the exact bytes of a derived checkpoint.',input:anyObj,topic:'wm',query:'image'}),
-    wm: defineQuery({ description: 'All shared windows and registered Wasm apps.', input: { anyOf: [{ type: 'null' }, anyObj] }, topic: 'wm', query: 'wm' }),
-    vfsRead: defineQuery({ description: 'Read a range of bytes/text from the shared VFS.', input: anyObj, topic: 'vfs', query: 'readRange' }),
-    vfsList: defineQuery({ description: 'List entries in a shared VFS directory.', input: anyObj, topic: 'vfs', query: 'readdir' }),
-    vfsStat: defineQuery({ description: 'Stat a path in the shared VFS.', input: anyObj, topic: 'vfs', query: 'stat' }),
+    desktopSnapshot: defineQuery({
+      description: 'Single-call concise snapshot of the desktop VM: desktopMeta, openWindows, Live Preview status/errors, installedPackages, registeredApps, and forkCount.',
+      input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
+      topic: 'wm',
+      query: 'desktopSnapshot',
+    }),
+    image: defineQuery({
+      description: 'Read the exact base64 bytes of a derived window checkpoint.',
+      input: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Window ID.' },
+          point: { type: 'string', description: 'Checkpoint point ID.' },
+        },
+        required: ['id', 'point'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      query: 'image',
+    }),
+    wm: defineQuery({
+      description: 'Full window-manager state: all shared windows, desktopMeta, previewStatus, registered Wasm apps, packages, builds, and forks.',
+      input: { anyOf: [{ type: 'null' }, anyObj] },
+      topic: 'wm',
+      query: 'wm',
+    }),
+    vfsRead: defineQuery({
+      description: 'Read UTF-8 text or a byte range from a file in the shared VFS.',
+      input: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Absolute VFS path (without /mnt prefix, e.g. /shared/app/page.tsx).' },
+          encoding: { type: 'string', enum: ['utf8', 'base64'], description: 'Output encoding (default utf8).' },
+          offset: { type: 'integer', minimum: 0 },
+          length: { type: 'integer', minimum: 1 },
+        },
+        required: ['path'],
+        additionalProperties: true,
+      },
+      topic: 'vfs',
+      query: 'readRange',
+    }),
+    vfsList: defineQuery({
+      description: 'List entries in a shared VFS directory.',
+      input: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'Absolute VFS directory path (e.g. /shared).' } },
+        required: ['path'],
+        additionalProperties: true,
+      },
+      topic: 'vfs',
+      query: 'readdir',
+    }),
+    vfsStat: defineQuery({
+      description: 'Stat a path in the shared VFS.',
+      input: {
+        type: 'object',
+        properties: { path: { type: 'string', description: 'Absolute VFS path.' } },
+        required: ['path'],
+        additionalProperties: true,
+      },
+      topic: 'vfs',
+      query: 'stat',
+    }),
   },
 });
 

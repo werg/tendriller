@@ -159,6 +159,45 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (publicCorsPreflight) return pageAccessDenied(403);
   if (!rest.startsWith("_tendril/")) {
     if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");
+    if (rest === ".well-known/desktop-agent.json") {
+      const origin = publicBase(t.env);
+      const pageUrl = t.barePageUrl();
+      const body = {
+        format: "chronolog-desktop-agent/v1",
+        page_id: t.tid,
+        page_name: t.db.get<string>("name", "Chronolog OS"),
+        page_url: pageUrl,
+        service_origin: origin,
+        mcp_url: `${origin}/mcp`,
+        join_endpoint: `${pageUrl}_tendril/agents/join`,
+        guide_url: `${pageUrl}AGENTS.md`,
+        transitory: isTransitoryRoom(t),
+        application: { id: "desktop", version: "3" },
+        topics: {
+          os: "os/desktop",
+          vfs: "vfs",
+          wm: "wm",
+          db: "db",
+          journals: "os/journals",
+          procTreePrefix: "proc-tree/",
+          chat: "agent/chat",
+        },
+        mcpTools: {
+          observe: ["describe_application", "desktop_snapshot", "page_env_inspect", "page_fs", "query_application", "query_sql", "agent_feed"],
+          act: ["page_os_exec", "page_fs", "page_fork_and_test", "page_build", "desktop_open_app", "desktop_draw_excalidraw", "desktop_notebook_run", "call_application_command", "agent_message"],
+          adminUpgrade: ["page_env_apply", "page_package_install"],
+        },
+        cliCommands: [
+          `tendril os snapshot --page ${t.tid}`,
+          `tendril os env inspect --page ${t.tid}`,
+          `tendril os env apply --page ${t.tid} --lock chronolog.lock.json`,
+          `tendril os pkg install ./tool.wasm --page ${t.tid} --name <name> --kind cli`,
+        ],
+      };
+      const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
+      if (principal.openPublic) headers["Access-Control-Allow-Origin"] = "*";
+      return new Response(req.method === "HEAD" ? null : JSON.stringify(body, null, 2), { status: 200, headers });
+    }
     const res = await servePageFile(t, req, base, rest, principal.role, session?.account_id ?? null, link.id, requestTiming(req), principal);
     return principal.openPublic && rest.startsWith("_publications/") ? withPublicCors(res) : res;
   }

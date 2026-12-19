@@ -30,6 +30,10 @@ import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, v
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import {
+  desktopDrawExcalidraw,
+  desktopNotebookRun,
+  desktopOpenApp,
+  desktopSnapshot,
   discoverLogTools,
   encodeBase64Bytes,
   execOsSandbox,
@@ -37,7 +41,9 @@ import {
   inspectPageAstOnSandbox,
   invokeLogTool,
   notebookSandboxOp,
+  pageEnvApply,
   pageFsOp,
+  pagePackageInstall,
   runSandboxPageBuild,
 } from '../../contract/sandbox-tools.mjs';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
@@ -535,7 +541,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         builtinTools: ['agents_list', 'agent_message', 'agent_feed',
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation', 'inspect_seals',
-          ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run'] : []),
+          ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env_apply', 'page_package_install'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
     });
@@ -775,6 +781,126 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
           ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
           deviceKey: conn.public_key ?? null,
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'desktop_snapshot') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      requireRawAccess('read');
+      meterCall();
+      return hosted(async ({ app }) => {
+        const out = await desktopSnapshot(app, {
+          ...(typeof params.vfsPath === 'string' ? { vfsPath: params.vfsPath } : {}),
+          ...(typeof params.journalLimit === 'number' ? { journalLimit: params.journalLimit } : {}),
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'desktop_open_app') {
+      await checkGrant('applications:write');
+      await requireWritesOpen(t.env);
+      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+      requireRawAccess('write');
+      meterCall();
+      return hosted(async ({ app }) => {
+        const out = await desktopOpenApp(app, {
+          app: typeof params.app === 'string' ? params.app : 'terminal',
+          ...(typeof params.id === 'string' ? { id: params.id } : {}),
+          ...(typeof params.title === 'string' ? { title: params.title } : {}),
+          ...(typeof params.seed === 'string' ? { seed: params.seed } : {}),
+          ...(typeof params.build === 'string' ? { build: params.build } : {}),
+          ...(typeof params.guests === 'string' ? { guests: params.guests } : {}),
+          pinned: params.pinned === true,
+          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'desktop_draw_excalidraw') {
+      await checkGrant('applications:write');
+      await requireWritesOpen(t.env);
+      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+      requireRawAccess('write');
+      meterCall();
+      return hosted(async ({ app }) => {
+        const out = await desktopDrawExcalidraw(app, {
+          ...(typeof params.windowId === 'string' ? { windowId: params.windowId } : {}),
+          shapes: Array.isArray(params.shapes) ? params.shapes : [],
+          replace: params.replace === true,
+          ...(typeof params.label === 'string' ? { label: params.label } : {}),
+          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'desktop_notebook_run') {
+      await checkGrant('applications:write');
+      await requireWritesOpen(t.env);
+      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+      requireRawAccess('write');
+      meterCall();
+      return hosted(async ({ app }) => {
+        const out = await desktopNotebookRun(app, {
+          ...(typeof params.windowId === 'string' ? { windowId: params.windowId } : {}),
+          ...(typeof params.pid === 'string' ? { pid: params.pid } : {}),
+          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
+          ...(typeof params.cell === 'string' ? { cell: params.cell } : {}),
+          source: typeof params.source === 'string' ? params.source : '',
+          ...(typeof params.maxQuanta === 'number' ? { maxQuanta: params.maxQuanta } : {}),
+          deviceKey: conn.public_key ?? null,
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'page_env_apply') {
+      const preview = params.preview !== false;
+      await checkGrant(preview ? 'applications:read' : 'applications:write');
+      if (!preview) await requireWritesOpen(t.env);
+      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
+      requireRawAccess(preview ? 'read' : 'write');
+      meterCall();
+      return hosted(async ({ app }) => {
+        const out = await pageEnvApply(app, {
+          lock: isPlainObject(params.lock) ? params.lock : null,
+          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
+          ...(typeof params.drive === 'string' ? { drive: params.drive } : {}),
+          ...(typeof params.sqlTopic === 'string' ? { sqlTopic: params.sqlTopic } : {}),
+          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
+          prune: params.prune === true,
+          preview,
+          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
+        });
+        return json({ value: { applicationId, ...out } });
+      });
+    }
+
+    if (method === 'page_package_install') {
+      const preview = params.preview !== false;
+      await checkGrant(preview ? 'applications:read' : 'applications:write');
+      if (!preview) await requireWritesOpen(t.env);
+      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
+      requireRawAccess(preview ? 'read' : 'write');
+      meterCall();
+      return hosted(async ({ app }) => {
+        const out = await pagePackageInstall(app, {
+          kind: params.kind === 'gui' ? 'gui' : 'cli',
+          name: typeof params.name === 'string' ? params.name : '',
+          ...(typeof params.title === 'string' ? { title: params.title } : {}),
+          ...(typeof params.wasmBase64 === 'string' ? { wasmBase64: params.wasmBase64 } : {}),
+          ...(typeof params.packageBase64 === 'string' ? { packageBase64: params.packageBase64 } : {}),
+          ...(params.base !== undefined ? { base: typeof params.base === 'string' ? params.base : null } : {}),
+          remove: params.remove === true,
+          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
+          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
+          preview,
+          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
         });
         return json({ value: { applicationId, ...out } });
       });
