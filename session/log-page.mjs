@@ -4,6 +4,7 @@
 // with the host's sign-in attestation when the device is not a member yet, and binds the app's
 // topics to its pinned modules on-log.
 import {
+  ContentAddressedStore,
   DEFAULT_SETTLEMENT,
   LogApplicationSession,
   connectLogService,
@@ -552,7 +553,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs,
+  deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 } = {}) {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An opt-in worker executes locally and publishes its own deferred claims.
@@ -746,6 +747,7 @@ export async function openLogPage({
     && identity.publicKeyHex !== genesis.creatorPublicKeyHex && kept?.genesis?.logId !== genesis.logId;
   const app = await LogApplicationSession.open({
     genesis, identity, host, store,
+    ...(Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonymousColdBoot ? { bootAuthenticated: false } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',

@@ -710,10 +710,9 @@ try {
               (async () => { await p1.page.keyboard.type('branch_val += 5; print("ORIG_VAL", branch_val)'); await p1.page.keyboard.press('Enter'); })(),
               (async () => { await p2.page.keyboard.type('branch_val += 99; print("FORK_VAL", branch_val)'); await p2.page.keyboard.press('Enter'); })(),
             ]);
-            await Promise.all([
-              ...peers.map(p => waitTermText(p, termId, /ORIG_VAL\s+15/u, { timeout: 30_000 })),
-              ...peers.map(p => waitTermText(p, forkedWinId, /FORK_VAL\s+109/u, { timeout: 30_000 })),
-            ]);
+            // Verify original branch across all peers first, then forked branch, so single-window tabs don't fight over focus.
+            await Promise.all(peers.map(p => waitTermText(p, termId, /ORIG_VAL\s+15/u, { timeout: 30_000 })));
+            await Promise.all(peers.map(p => waitTermText(p, forkedWinId, /FORK_VAL\s+109/u, { timeout: 30_000 })));
             const maxPeerMs = Math.round(performance.now() - t0);
             return { actorMs: maxPeerMs, maxPeerMs, note: `orig=15 fork=109 converged on all ${PEER_COUNT} peers` };
           }, { budgetMs: 6000 });
@@ -799,7 +798,11 @@ try {
     }, { budgetMs: 8000 });
   }
 
-  if (termId) await closeWindowIfOpen(p1, termId);
+  if (termId) {
+    await closeWindowIfOpen(p1, termId);
+    // Allow idle WASI run-lane Workers across all peers to trim cleanly before mounting 4 Excalidraw iframes.
+    await sleep(1400);
+  }
 
   // =========================================================================
   // 8. N-PEER CONCURRENT EXCALIDRAW WHITEBOARD & 3-WAY MERGE

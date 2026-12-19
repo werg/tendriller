@@ -177,6 +177,7 @@ export function servePageWorker({
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch, idlePrefetch, residentTopics, topicAffinity,
+              casMaxCacheBytes: 24 * 1024 * 1024,
               fetch: logFetch,
               store,
               imports: definition?.imports ?? imports,
