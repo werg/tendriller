@@ -40,8 +40,12 @@ returned page URL and try the intended access level in a fresh profile.
 ## Check an existing Desktop
 
 1. Confirm the page ID and access. Inspect `tendril --page <slug> reducers inspect`.
-   A standard Desktop uses `os/desktop`, `vfs` and `procs` in the `os` domain.
-   Check the actual names before constructing a bridge.
+   New Desktop pages unify the OS and UI into one `app` domain (`os/desktop`,
+   `vfs`, `procs`, `wm`, `db`, `source`, `mail`, and `proc-tree/*` all share
+   that domain, while per-topic parallel folding keeps unrelated topics from
+   stalling one another). Older split-domain Desktops put `os/desktop`, `vfs`,
+   and `procs` in `os`. Use `resolveSandboxDomain` or inspect the bound topics
+   rather than assuming `domain: 'os'`.
 2. With a direct Chronolog `LogApplicationSession`, use `await app.caughtUp()`
    for the first online read that requires current data. `sync()` can leave
    checkpoints loading. Show cached UI separately. A mounted page client
@@ -82,6 +86,19 @@ the drive omit the guest's `/mnt` prefix.
 For copied source, `tendril page publish <slug> --init` initializes and
 publishes the configured main build on CLI versions offering that option.
 Use the separate init and publish steps when overriding a branch or build.
+
+## Unified Chronolog POSIX / Plan 9 namespace
+
+Inside both ephemeral shell commands (`os/<name>`) and resident `chronolog/proc-tree` jobs, Chronolog's WASI virtual filesystem (`wasi-chronolog-fs`) projects the page's live replicated topics onto standard POSIX paths alongside the VFS drive:
+
+| Mount | Backing Chronolog topic | Behavior |
+| --- | --- | --- |
+| `/mnt` | `chronolog/vfs` (`vfs`) | Shared virtual drive (demand-paged CAS blobs, policy-enforced `/home/<user>` and `/system/*`). |
+| `/src` | `chronolog/source` (`source`) | The page's own Git source tree; edits commit atomically back to `chronolog/source` (visible in File Explorer, shell tools, and Live Preview `/src` mode). |
+| `/db` | `chronolog/sql` (`db`) | Live SQLite projection (`/db/schema.sql`, `/db/tables/*.csv`, `/db/exec`, `/db/main.sqlite`). Writing SQL through `/db/exec` or `sqlite3 /db/main.sqlite` commits committed transactions directly to the replicated `chronolog/sql` topic (rolled-back transactions are discarded). |
+| `/www` | `$publications` | Read-only view of published release assets. |
+| `/proc` | `chronolog/proc-tree` | Running process metadata and status. |
+| `/sys/topics/<topic>` | Any bound topic | Structured topic inspection (`state.json`, `ctl` where supported, such as `/sys/topics/wm/ctl`). |
 
 ## Unified bidirectional bridge (`@tendriller/core/os-bridge`)
 
@@ -144,7 +161,12 @@ Pass `localSandbox: true` to `servePageWorker` (`@tendriller/kit/helpers/page-wo
 servePageWorker({ definition, imports, topics, derive: 'submitters', localSandbox: true });
 ```
 
-This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first use, the Worker lazily forks a private in-memory `LogApplicationSession` owned by the visitor's browser key from the live domain's bindings, state, and public CAS blobs. **Unsigned-out visitors on any public page** can launch and play every Wasm app, Time-Travel scrub, O(1) Fork, and run Local Shell commands with **zero shared log writes** and zero sign-in friction. Signed-in users can click **Share** on a private Game of Life window or **Publish (N)** on a Local Shell to promote work to the shared log.
+This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.reset` (`access: 'read'`). On first visit, Desktop starts in a **Private Persisted Workspace**: the Worker opens a local branch owned by the browser's key and persists private VFS diffs, customization metadata (name, theme, wallpaper), and private windows across page reloads (`localSandboxExtensions`), with **zero shared log writes** and zero sign-in friction. From the topbar, Welcome window, or drawer, visitors can:
+
+- **Switch to a Shared VM:** join a listed public Shared VM (soft 10-participant cap) or spin up a fresh shared anonymous/owned fork carrying live name & description metadata.
+- **Claim a permanent VM:** promote the Private workspace's VFS diff and customization metadata via `captureForkSeed` / `exportPrivateTopics` into a permanent owned Desktop page.
+- **Connect your Agent:** generate a one-click copy-paste prompt (page-scoped join code or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `desktop_snapshot`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, `simInput`, plus `desktop_open_app`, `desktop_draw_excalidraw`, and `desktop_notebook_run`).
+- **Ephemeral shared real-time apps:** high-frequency interactive games (`Freedoom`, `Game of Life`) auto-assign seats and exchange real-time inputs over Chronolog's ephemeral peer signals rather than saturating the durable log.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
 - Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner or administrator close by default, collaborative close on new demo pages, `/system/*` admin-only, 256 KiB per-file VFS cap)
