@@ -98,6 +98,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { name: 'wasm-tools', description: 'WebAssembly binary inspector, WAT parser & validator (wasm32-wasip1)' },
     { name: 'wcc', description: 'Self-hosted C-to-Wasm compiler (XCC, 340 KiB, Nix-built) with libc/headers' },
     { name: 'chronolog-tools', description: 'Native WASI curl, wget, npm, npx, make, zip, unzip, and HTTPS git' },
+    { name: 'sqlite3', replace: true, description: 'SQLite 3.55 with native writable /db/main.sqlite support (wasm32-wasip1)' },
   ],
   apps: [
     { name: 'pi', kind: 'tui' },

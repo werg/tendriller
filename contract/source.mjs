@@ -821,14 +821,24 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
      * of `ref`. A retry with the same `operationId` returns the first outcome without rebuilding.
      */
     async commit({ patch, files, fileModes = {}, ref, message = 'Update source', author = defaultGitIdentity(), committer = author,
-      expectedOldSha, force = false, allowUnignored = false, skipIfUnchanged = false, operationId = `source-commit-${crypto.randomUUID()}` } = {}) {
+      expectedOldSha, force = false, allowUnignored = false, skipIfUnchanged = false, onProgress = null, operationId = `source-commit-${crypto.randomUUID()}` } = {}) {
       const recorded = await request(operationId);
       if (recorded && recorded.outcome !== 'rejected') return { ...recorded, replayed: true };
       const summary = await query({ kind: 'summary' });
       const normalizedRef = ref ? (ref.startsWith('refs/') ? ref : `refs/heads/${ref}`) : `refs/heads/${summary?.defaultBranch || 'main'}`;
       const base = expectedOldSha !== undefined ? expectedOldSha : await this.resolve(normalizedRef, { peel: true });
       const baseCommit = base ? await requireCommit(base) : null;
+      // Seed `trees` & `objects` from `baseCommit` for both `patch` AND full `files` commits
+      // so unchanged blobs and subtrees skip re-uploading completely (O(changed) uploads).
+      const preloadBase = async (sha, treeRef) => {
+        const node = await readTree(sha, treeRef);
+        await Promise.all(node.entries.filter(e => e.mode === TREE_MODE && e.ref).map(e => preloadBase(e.sha, e.ref)));
+      };
       const next = patch ? await flatFiles(baseCommit) : new Map();
+      if (!patch && baseCommit) {
+        onProgress?.({ step: 'source:preload' });
+        await preloadBase(baseCommit.treeSha, baseCommit.treeRef).catch(() => {});
+      }
       for (const [rawPath, content] of Object.entries(patch ?? files ?? {})) {
         const path = normalizeSourcePath(rawPath);
         if (content === null || content === undefined) { next.delete(path); continue; }
@@ -838,10 +848,12 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
         const path = normalizeSourcePath(rawPath);
         if (next.has(path)) next.set(path, { ...next.get(path), mode });
       }
+      onProgress?.({ step: 'source:upload', files: next.size });
       const tree = await writeFileTree(next, { allowUnignored });
       if (skipIfUnchanged && baseCommit && baseCommit.treeSha === tree.sha) {
         return { operationId, ref: normalizedRef, sha: baseCommit.sha, outcome: 'unchanged', conflictRef: null, commitSha: baseCommit.sha, treeSha: baseCommit.treeSha, treeHash: baseCommit.treeHash };
       }
+      onProgress?.({ step: 'source:push' });
       const prepared = await prepareCommit(tree, { parents: baseCommit ? [baseCommit.sha] : [], message, author, committer });
       const result = await push({ ref: normalizedRef, newSha: prepared.sha, commits: [prepared], expectedOldSha: base ?? null, force, operationId });
       return { ...result, commitSha: prepared.sha, treeSha: tree.sha, treeHash: prepared.treeHash };

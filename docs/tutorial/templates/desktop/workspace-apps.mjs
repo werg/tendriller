@@ -650,7 +650,8 @@ export function createFileExplorer(container, {
       delBtn.hidden = true;
       whereBtn.hidden = true;
       linkBtn.hidden = true;
-      previewBtn.hidden = true;
+      previewBtn.hidden = !(onPreview && activeMount === 'src' && path !== '/.meta.json');
+      if (onPreview && activeMount === 'src') previewBtn.onclick = () => void onPreview('/src');
       saveBtn.hidden = !editable;
       fileSubEl.textContent = editable
         ? `${formatBytes(text.length)} · writable /src Git repo (${keyLabel('Mod+S')} commits directly)`

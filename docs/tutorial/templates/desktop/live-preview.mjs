@@ -304,14 +304,21 @@ export function createLivePreview(container, {
     if (title) b.title = title;
     return b;
   };
-  const buildBtn = mkBtn('Build & Reload', 'Compile TypeScript/JSX with Oxc Wasm (tendril-build) and reload');
+  const buildBtn = mkBtn('Build & Reload', 'Compile TypeScript/JSX or self-hosted /src with Oxc Wasm (tendril-build) and reload');
   const reloadBtn = mkBtn('↻ Reload', 'Reload preview from VFS');
+  const srcToggleBtn = mkBtn('/src', 'Switch between /shared/app and self-hosted /src page preview');
+  srcToggleBtn.onclick = () => {
+    const next = dirIn.value.trim() === '/src' ? '/shared/app' : '/src';
+    dirIn.value = next;
+    srcToggleBtn.textContent = next === '/src' ? '/shared/app' : '/src';
+    void runBuildAndReload();
+  };
   const editBtn = onOpenFile ? mkBtn('Edit code', 'Open this app’s source file in File Explorer') : null;
   const statusEl = document.createElement('span');
   statusEl.setAttribute('role', 'status');
   statusEl.style.cssText = 'font-size:11.5px;color:var(--deck-muted,#9bb2a6);margin-left:auto';
 
-  bar.append(dirIn, apiIn, buildBtn, reloadBtn, ...(editBtn ? [editBtn] : []), statusEl);
+  bar.append(dirIn, srcToggleBtn, apiIn, buildBtn, reloadBtn, ...(editBtn ? [editBtn] : []), statusEl);
 
   const iframe = document.createElement('iframe');
   iframe.title = 'Live App Preview';
@@ -374,10 +381,15 @@ export function createLivePreview(container, {
     return idx >= 0 ? candidates[idx] : '';
   }
 
+  const SRC_PREVIEW_OUT = '/shared/builds/src-preview';
+  const effectiveServeDir = raw => (raw === '/src' ? SRC_PREVIEW_OUT : raw);
+
   async function loadApp({ force = false } = {}) {
     if (loading) return;
     loading = true;
-    appDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+    const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+    appDir = effectiveServeDir(rawDir);
+    srcToggleBtn.textContent = rawDir === '/src' ? '/shared/app' : '/src';
     try {
       const entries = await os.tree(appDir).list().catch(() => []);
       const digest = entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
@@ -425,10 +437,26 @@ export function createLivePreview(container, {
   }
 
   async function runBuildAndReload() {
-    appDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
-    statusEl.textContent = 'Building with Oxc Wasm…';
+    const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+    appDir = effectiveServeDir(rawDir);
+    statusEl.textContent = rawDir === '/src' ? 'Building /src with Oxc Wasm…' : 'Building with Oxc Wasm…';
     buildBtn.disabled = true;
     try {
+      if (rawDir === '/src') {
+        const res = await os.run(
+          `tendril-build page /src --out /mnt${SRC_PREVIEW_OUT} --importmap /pkg/tendriller-sdk/lib/importmap.json --incremental`,
+          { mode: canWrite() ? 'commit' : 'ephemeral' },
+        );
+        if (!res?.ok) {
+          const detail = String(res?.stderr || res?.reason || 'Build failed');
+          statusEl.textContent = `/src build failed: ${detail.slice(0, 72)}`;
+          iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for /src</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
+          emitTelemetry({ appDir: '/src', status: 'build_error', handlerPath: null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
+          return;
+        }
+        await loadApp({ force: true });
+        return;
+      }
       const tsx = await os.file(`${appDir}/page.tsx`).stat().catch(() => null);
       const ts = tsx ? null : await os.file(`${appDir}/page.ts`).stat().catch(() => null);
       const src = tsx ? `${appDir}/page.tsx` : ts ? `${appDir}/page.ts` : null;

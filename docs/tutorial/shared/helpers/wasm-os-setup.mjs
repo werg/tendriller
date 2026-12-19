@@ -287,16 +287,17 @@ async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdk
   if (sdk) seen.add('tendriller-sdk');
   for (const tool of tools) {
     const pkgName = typeof tool === 'string' ? tool : tool.name;
-    if (packages[pkgName] || seen.has(pkgName)) continue;
+    const replace = typeof tool === 'object' && tool?.replace === true;
+    if ((!replace && packages[pkgName]) || seen.has(pkgName)) continue;
     seen.add(pkgName);
-    missing.push({ pkgName, description: tool.description,
+    missing.push({ pkgName, description: tool.description, replace,
       wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
   }
   const [refs, sdkPackage] = await Promise.all([
     putToolPackages(app, missing),
     sdk ? prepareTendrillerSdkPackage(app.cas, { releaseChannel: sdkReleaseChannel }) : null,
   ]);
-  const inputs = missing.map(({ pkgName, description }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}) }));
+  const inputs = missing.map(({ pkgName, description, replace }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}), ...(replace ? { replace: true } : {}) }));
   if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
   return inputs;
 }
@@ -341,7 +342,14 @@ async function prepareWasmOsTopic(app, {
   if (installBuilder || tools.length) {
     const { packages = {} } = await app.query(topic, null);
     const inputs = preparedPackages ?? await preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdkReleaseChannel, tools }, packages);
-    for (const input of inputs) if (!packages[input.name]) updates.push({ topic, command: 'installPackage', input });
+    for (const input of inputs) {
+      const { replace, ...installInput } = input;
+      const existing = packages[installInput.name];
+      const existingRef = typeof existing === 'string' ? existing : existing?.ref;
+      if (!existing || (replace && existingRef !== installInput.ref)) {
+        updates.push({ topic, command: 'installPackage', input: installInput });
+      }
+    }
   }
   const installing = updates.length > 0;
   if (Object.keys(policy).length > 0) {

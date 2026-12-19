@@ -17,7 +17,7 @@
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 export { shellQuote };
-import { shellQuote } from '../contract/sandbox-tools.mjs';
+import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 
 function normalizeVfsPath(raw) {
@@ -93,7 +93,7 @@ export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?
  * Select only the optional cross-topic `applyFrom` targets a shell command may actually write.
  * Avoids waking unused QuickJS reducers (e.g. `mail`, `sudo`) on routine commands like `ls` or `cat`.
  */
-export function selectWriteTopicsForCommand(cmd, writeTopics) {
+export function selectWriteTopicsForCommand(cmd, writeTopics, cwd = null) {
   if (!Array.isArray(writeTopics) || writeTopics.length === 0) return [];
   const text = String(cmd ?? '');
   if (!text) return [];
@@ -101,12 +101,14 @@ export function selectWriteTopicsForCommand(cmd, writeTopics) {
   if (/\bchronolog\b|(?:^|[;&|]\s*)(?:sh|bash|dash|source|\.)\s|\.\//u.test(text)) {
     return [...writeTopics];
   }
-  return writeTopics.filter(t => {
+  const selected = new Set(inferChronologWriteTopics(text, null, cwd, writeTopics));
+  for (const t of writeTopics) {
     const base = String(t).split('/').pop();
-    if (!base) return false;
+    if (!base) continue;
     const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    return new RegExp(`\\b${escaped}\\b`, 'u').test(text);
-  });
+    if (new RegExp(`\\b${escaped}\\b`, 'u').test(text)) selected.add(t);
+  }
+  return writeTopics.filter(t => selected.has(t));
 }
 
 /**
@@ -516,7 +518,7 @@ export function createOsBridge(session, {
     const execute = async ({ forceAllWriteTopics = false } = {}) => {
       const selectedTopics = consume
         ? []
-        : (forceAllWriteTopics ? activeWriteTopics : selectWriteTopicsForCommand(cmd, activeWriteTopics));
+        : (forceAllWriteTopics ? activeWriteTopics : selectWriteTopicsForCommand(cmd, activeWriteTopics, cwd));
       const updates = buildUpdates(selectedTopics);
       if (consume) updates.push({topic:consume.topic,command:consume.command,
         input:{command:consume.command,arguments:consume.args}});
