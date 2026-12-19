@@ -153,7 +153,7 @@ test('a real gateway releases this owner’s approved request once, never anothe
   assert.equal(session.submitted.length, 1);
   const [delivery] = session.submitted[0].updates;
   assert.equal(session.submitted[0].attest, true);
-  assert.equal(session.submitted[0].domain, 'os');
+  assert.equal(session.submitted[0].domain, 'app');
   assert.equal(delivery.input.arguments.pid, 'mine');
   assert.equal(delivery.input.arguments.data.approval, 'origin');
   assert.equal(delivery.input.arguments.data.status, 200);

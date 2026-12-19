@@ -127,9 +127,9 @@ test('wm fork guards: every mutation fails its designated assertion', async () =
 // The same rules on a real page log, and the point of the record: a guest opens the branch it names
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 // The writer's own fold of the write (nothing waits for finality), then the others' facts
-const settle = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
-/** Visitors write in the OS domain without joining: a `writer` grant to `@anyone` on `domain:os`. */
-const openOsToGuests = app => setGrant(app, '@anyone', 'writer', 'domain:os');
+const settle = async (app, ...updates) => { const op = await app.submit({ domain: 'app', updates }); const done = await op.materialized(); await app.sync(); return done; };
+/** Visitors write in the unified Desktop domain without joining: a `writer` grant to `@anyone` on `domain:app`. */
+const openOsToGuests = app => setGrant(app, '@anyone', 'writer', 'domain:app');
 const TRUST = { mode: 'trust', threshold: 1, trustedSigners: '*' };
 
 async function fixture(t) {
@@ -137,7 +137,7 @@ async function fixture(t) {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = { mode: 'execute' }) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
@@ -157,7 +157,7 @@ const readText = async (app, path) => { const r = await app.query('vfs', { query
 test('a recorded fork opens for a guest on its shared branch; the rules hold on every replica, warm and cold', async t => {
   const { owner, open } = await fixture(t);
   // A shared branch of the whole computer, changed on the branch only
-  const branch = await owner.branch({ domain: 'os', shared: true });
+  const branch = await owner.branch({ domain: 'app', shared: true });
   t.after(() => branch.close());
   assert.equal(typeof branch.logId, 'string');
   const wrote = await branch.submit({ updates: [update('vfs', 'writeFile', { path: '/shared/fork-only.txt', text: 'on the fork' })] });
@@ -169,7 +169,7 @@ test('a recorded fork opens for a guest on its shared branch; the rules hold on 
   // A guest finds it and opens the same branch; the present is untouched
   const guest = await open();
   const entry = (await guest.query('wm', { query: 'wm', arguments: {} })).forks.f1;
-  const joined = await guest.joinBranch(entry.genesis, { domain: 'os' });
+  const joined = await guest.joinBranch(entry.genesis, { domain: 'app' });
   t.after(() => joined.close());
   assert.equal(await readText(joined, '/shared/fork-only.txt'), 'on the fork', 'a guest reads the fork its record names');
   assert.equal(await readText(guest, '/shared/fork-only.txt').catch(() => null) ?? null, null, 'the fork changes nothing in the present');

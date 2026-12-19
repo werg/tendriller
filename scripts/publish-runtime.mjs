@@ -106,7 +106,7 @@ async function runBounded(items, concurrency, task) {
 /** Resolve and SHA-256-verify the externalized desktop JSON assets declared in the built kit. */
 export async function declaredDesktopAssets({
   manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
-  sourceDir = join(root, 'docs/tutorial/templates/desktop'),
+  sourceDir = join(root, 'docs/tutorial/templates/desktop-assets'),
 } = {}) {
   if (!existsSync(manifestPath)) return [];
   const mod = await import(`${pathToFileURL(resolve(manifestPath)).href}?v=${Date.now()}`);
@@ -142,7 +142,7 @@ export async function declaredDesktopAssets({
 export async function publishDesktopAssets({
   configPath,
   manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
-  sourceDir = join(root, 'docs/tutorial/templates/desktop'),
+  sourceDir = join(root, 'docs/tutorial/templates/desktop-assets'),
   upload = uploadRuntimeFile,
   list = listRetainedObjects,
   concurrency = 6,
@@ -171,7 +171,7 @@ export async function publishDesktopAssets({
 export async function ensureLocalDesktopAssets({
   bucket = 'tendriller-local-files',
   manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
-  sourceDir = join(root, 'docs/tutorial/templates/desktop'),
+  sourceDir = join(root, 'docs/tutorial/templates/desktop-assets'),
   configPath = join(root, 'server/wrangler.jsonc'),
   stateDir = join(root, 'server/.wrangler/state/v3/r2'),
   upload = uploadRuntimeFile,

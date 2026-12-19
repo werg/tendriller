@@ -16,7 +16,7 @@ import { setGrant } from '../../session/log-grants.mjs';
  */
 async function setOsGuestWrites(app, who) {
   const want = who === 'anyone' ? '@anyone' : who === 'signed-in' ? '@signed-in' : null;
-  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'domain:os');
+  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'domain:app');
 }
 import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
@@ -94,13 +94,13 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
 
 const update = (topic, command, args) => ({ topic, command, input: { command, arguments: args } });
 // The outcome as the writer folds it, pushed to the host (no page flow waits for finality)
-const result = async (app, ...updates) => { const op = await app.submit({ domain: 'os', updates }); const done = await op.materialized(); await app.sync(); return done; };
+const result = async (app, ...updates) => { const op = await app.submit({ domain: 'app', updates }); const done = await op.materialized(); await app.sync(); return done; };
 const newFixture = async (t, options = {}) => {
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
   // Anchored by its host, as a page log is by default, with windows short enough for a test
-  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': { domain: 'os' }, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, { domain: 'os' }])) }, privateLog: false }) });
+  const genesis = await createLog(host, { creator: identity, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }), domains: pageLogDomains({ topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) }, privateLog: false }) });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy = {mode:"execute"}) {
     const app = await LogApplicationSession.open({ host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
@@ -123,7 +123,7 @@ test('desktop native VFS enforces admin paths, home ownership and byte/CAS limit
     accounts: state?.accounts ?? {}, driveOutput: { opId: tx.opId, commands: tx.payload.arguments.commands },
   } }; }, query(state) { return state; } };`;
   const module = await owner.cas.put(new TextEncoder().encode(source), [], 'public');
-  const bound = await owner.session.bindTopic({ domain: 'os', topic: 'os/desktop', module: `cas:sha256-${module}`,
+  const bound = await owner.session.bindTopic({ domain: 'app', topic: 'os/desktop', module: `cas:sha256-${module}`,
     initialState: { accounts: { ['sha256-' + createHash('sha256').update(reader.publicKeyHex).digest('hex')]: { user: 'guest-test' } } },
   });
   assert.equal(bound.ok, true, bound.code);
@@ -184,7 +184,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
     maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000,
   });
   for (const topic of ['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'])
-    assert.equal((await owner.session.bindTopic({ domain: 'os', topic, module: await putProcTreeProgram(owner.cas), imports: std,
+    assert.equal((await owner.session.bindTopic({ domain: 'app', topic, module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
   })).ok, true);
   await setOsGuestWrites(owner, 'signed-in');
@@ -328,14 +328,14 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
   const guest = await open();
   const accountModule = await owner.cas.put(new TextEncoder().encode(`export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };`), [], 'public');
   const principalOf = key => 'sha256-' + createHash('sha256').update(key).digest('hex');
-  assert.equal((await owner.session.bindTopic({ domain: 'os', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
+  assert.equal((await owner.session.bindTopic({ domain: 'app', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
     initialState: { accounts: { [principalOf(guest.publicKeyHex)]: { user: 'guest-test', uid: 1000 },
       [principalOf(owner.publicKeyHex)]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
   // The guest here is anonymous (no sign-in on its facts): by default only members and signed-in
   // guests ask for root or vote (an anonymous key costs nothing), so this page lets anyone
-  await bindOsServices(owner, { name: 'desktop', voters: 'anyone' });
+  await bindOsServices(owner, { name: 'desktop', domain: 'app', voters: 'anyone' });
   await owner.sync();
   await guest.sync();
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello', from: 'forged' }))).rejectionCode, 'mail:invalid_message');
@@ -362,7 +362,7 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
 
 test('desktop state remix retains the native reducer of an empty public signed inbox', async t => {
   const { owner: source, host } = await newFixture(t);
-  await bindOsServices(source, { name: 'desktop' });
+  await bindOsServices(source, { name: 'desktop', domain: 'app' });
   const sourceMail = source.session.authority.latest().registers.bindings.get('mail');
   const seed = await captureForkSeed(source, { parentUrl: 'https://parent.example/' });
   assert.equal(Object.hasOwn(seed.seeds, 'mail'), false);
@@ -536,7 +536,7 @@ test('two shared GUI writers publish exactly one successor, atomically with its 
   const win={id:'gui-race',kind:'gui',appName:'fifteen',build:'b'.repeat(64)};
   assert.equal((await result(owner,update('wm','openWindow',win))).outcome,'accepted');
   const peer=await open();
-  const write=(app,id)=>app.submit({ domain: 'os', updates: [
+  const write=(app,id)=>app.submit({ domain: 'app', updates: [
     update('vfs','writeFile',{path:'/shared/.gui-'+id+'-0',text:id}),
     update('wm','saveGui',{id:win.id,build:win.build,base:null,point:{
       id,file:id,parent:null,size:id.length,length:id.length,gzip:false,path:'/',label:id,
@@ -763,7 +763,7 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
   assert.deepEqual(await cold.query('runs',null),before);
   assert.deepEqual((await read(cold)).points,w.points);
   const untrusted=await open(undefined,undefined,{mode:'claims-only',trustedSigners:new Set([createLogIdentity().publicKeyHex]),threshold:1});
-  assert.match(untrusted.session.interruptedFolds.get('os')?.message??'',/AWAITING_ATTESTATION/);
+  assert.match(untrusted.session.interruptedFolds.get('app')?.message??'',/AWAITING_ATTESTATION/);
 });
 
 test('portable package loader rejects changed bytes before execution and undeclared imports',async()=>{
@@ -779,7 +779,11 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
   const { catalog } = await import(new URL('gui-catalog.mjs', desktop));
   const { createAppFrame } = await import(new URL('app-frame.mjs', desktop));
   const { gunzipSync } = await import('node:zlib');
-  const read = async name => JSON.parse(await readFile(new URL(name + '.json', desktop), 'utf8'));
+  const desktopAssets = new URL('../../docs/tutorial/templates/desktop-assets/', import.meta.url);
+  const read = async name => {
+    try { return JSON.parse(await readFile(new URL(name + '.json', desktop), 'utf8')); }
+    catch { return JSON.parse(await readFile(new URL(name + '.json', desktopAssets), 'utf8')); }
+  };
   const ids = new Set(catalog.map(app => app.id));
   assert.equal(ids.size, catalog.length);
   const html = await readFile(new URL('index.html', desktop), 'utf8');
@@ -911,7 +915,7 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   await assert.rejects(compare({...check, build:'0'.repeat(64)}), /changed/);
   // Deliberately bypass the client to exercise admission of forged predictions.
   const {submitDerivedCommand}=await import('../../docs/tutorial/shared/helpers/derived-command.mjs');
-  const forged=(w,probe)=>submitDerivedCommand(peer,{domain:'os',operationId:crypto.randomUUID(),
+  const forged=(w,probe)=>submitDerivedCommand(peer,{domain:'app',operationId:crypto.randomUUID(),
     compute:{topic:'runs',command:'run',args:{id,build,client:'bob',base:w.points.at(-1).id,args:more,probe}},
     consume:{topic:'wm',command:'commitStep',args:{id}}});
   await assert.rejects(forged(third,{base:second.points.at(-1).id,digest:'0'.repeat(64)}), /run:probe_mismatch/);
@@ -1088,7 +1092,7 @@ test('command journals survive unrelated runs, reject forged output and fence st
     ]}};
   },query(state){return state}};`;
   const hash=await owner.cas.put(new TextEncoder().encode(source),[],'public');
-  assert.equal((await owner.session.bindTopic({domain:'os',topic:'os/desktop',module:'cas:sha256-'+hash})).ok,true);
+  assert.equal((await owner.session.bindTopic({domain:'app',topic:'os/desktop',module:'cas:sha256-'+hash})).ok,true);
   await owner.sync();
   const run=(cmd,cwd='/mnt/shared')=>({topic:'os/desktop',command:'run',input:{command:{cmd,cwd}}});
   const apply=update('vfs','applyFrom',{topic:'os/desktop'});
@@ -1126,7 +1130,7 @@ test('a window picture rides on a public page\'s save to the fork family, and a 
     preview: { bytes: picture, mediaType: 'image/webp' } });
   assert.equal(point.id, 'turn');
   await owner.sync();
-  const save = owner.session.heldFacts('os').find(f => f.parts.some(p => p.kind === 'command' && p.topic === 'wm' && p.input?.command === 'saveGui'));
+  const save = owner.session.heldFacts('app').find(f => f.parts.some(p => p.kind === 'command' && p.topic === 'wm' && p.input?.command === 'saveGui'));
   assert.equal(save.target.kind, 'family', 'the save goes to the fork family');
   const peer = await open();
   const saved = (await peer.query('wm', { query: 'wm', arguments: {} })).windows[win.id].points.at(-1);

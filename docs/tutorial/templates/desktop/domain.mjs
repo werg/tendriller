@@ -663,7 +663,7 @@ const desktopStyleSchema = {
 };
 
 // The room's conversation (Room Chat, @cloud/@local relays, asks, reactions) is the agent pipe in `os`
-const conversation = agentPipe({ domain: 'os' });
+const conversation = agentPipe();
 
 export const definition = defineApplication({
   id: 'desktop',
@@ -1161,15 +1161,36 @@ const desktopDrivePolicy = Object.freeze({
   maxFileBytes: 256 * 1024,
 });
 
+/**
+ * Resolve the Desktop's primary Chronolog domain.
+ * New Desktop logs run in one unified default domain (`'app'`) alongside `source` and `$publications`,
+ * with per-topic parallel speculative folding in Chronolog's kernel. Existing two-domain logs that
+ * declare an `'os'` domain automatically resolve `'os'`.
+ */
+export function resolveDesktopDomain(sessionOrGenesis = null) {
+  const domains = sessionOrGenesis?.genesis?.domains ?? sessionOrGenesis?.domains;
+  if (Array.isArray(domains)) {
+    const found = domains.find(d => Array.isArray(d?.topics) && (d.topics.includes('wm') || d.topics.includes('vfs') || d.topics.includes('os/desktop')));
+    if (found?.domain) return found.domain;
+    const osDomain = domains.find(d => d?.domain === 'os');
+    if (osDomain) return 'os';
+    const def = domains.find(d => d?.isDefaultDomain);
+    if (def?.domain) return def.domain;
+  }
+  const byTopic = sessionOrGenesis?.domainOfTopic?.('wm') ?? sessionOrGenesis?.domainOfTopic?.('vfs');
+  if (typeof byTopic === 'string' && byTopic) return byTopic;
+  return 'app';
+}
+
 export const topics = Object.freeze({
-  'os/journals': Object.freeze({module:'app/journals',domain:'os',config:{topic:'os/desktop',drive:'vfs'}}),
-  runs: Object.freeze({module:null,domain:'os'}),
-  wm: Object.freeze({ module: 'app/wm', domain: 'os' }),
-  vfs: Object.freeze({ module: 'chronolog/vfs', domain: 'os', config: { policy: desktopDrivePolicy } }),
-  db: Object.freeze({ module: 'chronolog/sql', domain: 'os' }),
+  'os/journals': Object.freeze({ module: 'app/journals', config: { topic: 'os/desktop', drive: 'vfs' } }),
+  runs: Object.freeze({ module: null }),
+  wm: Object.freeze({ module: 'app/wm' }),
+  vfs: Object.freeze({ module: 'chronolog/vfs', config: { policy: desktopDrivePolicy } }),
+  db: Object.freeze({ module: 'chronolog/sql' }),
   ...conversation.topics,
-  mail: Object.freeze({ module: null, domain: 'os' }),
-  sudo: Object.freeze({ module: null, domain: 'os' }),
+  mail: Object.freeze({ module: null }),
+  sudo: Object.freeze({ module: null }),
 });
 
 // Only the provisioner's initial binding opts a room into collaborative close.

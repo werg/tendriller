@@ -72,9 +72,28 @@ function processRows(procs, previous) {
 
 /** Desktop process branch. Only submissions advance the tab's immutable baseline.
  * Each concurrent preview decodes against the baseline its own request named. */
-export function localProcessBranch(session, domain = 'os') {
+function resolveLocalSandboxDomain(sessionOrApp, explicitDomain = null, { fallback = 'os' } = {}) {
+  if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
+  const s = sessionOrApp?.session ?? sessionOrApp;
+  const domains = sessionOrApp?.genesis?.domains ?? s?.genesis?.domains;
+  const known = Array.isArray(domains) ? new Set(domains.map(d => d?.domain).filter(Boolean)) : null;
+  const fromTopic = s?.domainOfTopic?.('vfs') ?? s?.domainOfTopic?.('wm');
+  if (typeof fromTopic === 'string' && fromTopic && (!known || known.has(fromTopic))) return fromTopic;
+  if (Array.isArray(domains)) {
+    const byTopic = domains.find(d => Array.isArray(d?.topics) && (d.topics.includes('vfs') || d.topics.includes('wm')));
+    if (byTopic?.domain) return byTopic.domain;
+    const osDomain = domains.find(d => d?.domain === 'os');
+    if (osDomain) return 'os';
+    const def = domains.find(d => d?.isDefaultDomain);
+    if (def?.domain) return def.domain;
+  }
+  return fallback;
+}
+
+export function localProcessBranch(session, domain = null) {
+  const resolvedDomain = resolveLocalSandboxDomain(session, domain, { fallback: null });
   let baseline = null;
-  const call = (name, args) => session.extensions.call(name, [{ domain, ...args }]);
+  const call = (name, args) => session.extensions.call(name, [{ ...(resolvedDomain ? { domain: resolvedDomain } : {}), ...args }]);
   async function request(name, submission) {
     const { signal, ...wireSubmission } = submission ?? {};
     if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -286,26 +305,29 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     return prior && prior.token === token ? prior.procs : null;
   };
   const resets = new Map();
+  const defaultDomain = () => resolveLocalSandboxDomain(app);
   const get = domain => {
-    const reset = resets.get(domain);
-    if (reset) return reset.then(() => get(domain));
-    let pending = sandboxes.get(domain);
+    const resolved = resolveLocalSandboxDomain(app, domain);
+    const reset = resets.get(resolved);
+    if (reset) return reset.then(() => get(resolved));
+    let pending = sandboxes.get(resolved);
     if (!pending) {
-      const branchId = domain === 'os' ? persistId : `${persistId}-${domain}`;
+      const branchId = resolved === 'os' || resolved === defaultDomain() ? persistId : `${persistId}-${resolved}`;
       pending = (async () => {
-        try { await app.session?.getEngine?.(domain)?.hydrateTopics?.(); } catch {}
-        return app.branch({ domain, follow: false, persist: branchId });
+        try { await app.session?.getEngine?.(resolved)?.hydrateTopics?.(); } catch {}
+        return app.branch({ domain: resolved, follow: false, persist: branchId });
       })().catch(error => {
-        if (sandboxes.get(domain) === pending) sandboxes.delete(domain);
+        if (sandboxes.get(resolved) === pending) sandboxes.delete(resolved);
         throw error;
       });
-      sandboxes.set(domain, pending);
+      sandboxes.set(resolved, pending);
     }
     return pending;
   };
   const closeDomain = async domain => {
-    const pending = sandboxes.get(domain);
-    sandboxes.delete(domain);
+    const resolved = resolveLocalSandboxDomain(app, domain);
+    const pending = sandboxes.get(resolved);
+    sandboxes.delete(resolved);
     const branch = await pending;
     await branch?.close();
   };
@@ -326,7 +348,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     return bad ? String(bad.reason ?? bad.outcome ?? bad.status ?? 'rejected') : null;
   };
   const methods = {
-    'sandbox.warm': async ({ domain = 'os', casRefs = [] } = {}) => {
+    'sandbox.warm': async ({ domain = null, casRefs = [] } = {}) => {
       await get(domain);
       if (Array.isArray(casRefs) && casRefs.length && typeof app.cas?.get === 'function') {
         const hashes = new Set();
@@ -346,7 +368,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
       }
       return { ok: true };
     },
-    'sandbox.submit': async ({ domain = 'os', updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
+    'sandbox.submit': async ({ domain = null, updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
       return withAbort(abortToken, async signal => {
         const branch = await get(domain);
         const result = await branch.submit({
@@ -368,7 +390,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         return { ...receipt, processRows: rows, processToken: token };
       });
     },
-    'sandbox.simulate': async ({ domain = 'os', mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
+    'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
       return withAbort(abortToken, async signal => {
         // The process planner checks every outcome and any staged drive effects.
         // Other processes and topic states can stay in the worker.
@@ -412,7 +434,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
      * On the 1-batch shared fast path with an authorable identity, uses `app.simulate` so
      * Chronolog caches the exact Wasm derivation answer for the upcoming debounced commit.
      */
-    'sandbox.previewProvisional': async ({ domain = 'os', mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
+    'sandbox.previewProvisional': async ({ domain = null, mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
       const local = mode === 'private' ? await get(domain) : null;
       const source = local ?? app;
       const readProc = target => target.query(topic, { query: 'get', arguments: { pid } });
@@ -461,7 +483,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
       }
     },
     /** Probe the exact cumulative batch with a single continuation quantum. */
-    'sandbox.resolveConflict': async ({ domain = 'os', mode = 'shared', pid, topic = 'procs', opUpdates = [], authorTimeMs, dependencies = [] } = {}) => {
+    'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], authorTimeMs, dependencies = [] } = {}) => {
       const probe = mode === 'private' ? await get(domain) :
         await app.branch({ domain, follow: false, scratchpad: !await canAuthorShared([topic]) });
       const acceptedIndices = [];
@@ -498,9 +520,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         if (mode !== 'private') await probe.close();
       }
     },
-    'sandbox.query': async ({ domain = 'os', topic, input } = {}) => (await get(domain)).query(topic, input),
-    'sandbox.topicState': async ({ domain = 'os', topic } = {}) => (await get(domain)).topicState?.(topic) ?? null,
-    'sandbox.info': async ({ domain = 'os' } = {}) => {
+    'sandbox.query': async ({ domain = null, topic, input } = {}) => (await get(domain)).query(topic, input),
+    'sandbox.topicState': async ({ domain = null, topic } = {}) => (await get(domain)).topicState?.(topic) ?? null,
+    'sandbox.info': async ({ domain = null } = {}) => {
       const branch = await get(domain);
       return {
         persisted: Boolean(branch.persisted),
@@ -508,24 +530,25 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         pending: Array.isArray(branch.pending) ? branch.pending.length : 0,
       };
     },
-    'sandbox.reset': ({ domain = 'os' } = {}) => {
-      const current = resets.get(domain);
+    'sandbox.reset': ({ domain = null } = {}) => {
+      const resolved = resolveLocalSandboxDomain(app, domain);
+      const current = resets.get(resolved);
       if (current) return current;
       // A reopened worker can have a durable workspace before its first query.
-      const pending = get(domain);
+      const pending = get(resolved);
       const reset = pending.then(async branch => {
         processBases.delete(branch);
         await branch.destroy();
         return { ok: true };
       }).finally(() => {
-        if (sandboxes.get(domain) === pending) sandboxes.delete(domain);
-        resets.delete(domain);
+        if (sandboxes.get(resolved) === pending) sandboxes.delete(resolved);
+        resets.delete(resolved);
       });
-      resets.set(domain, reset);
+      resets.set(resolved, reset);
       return reset;
     },
     'sandbox.shareDesktopProcess': async ({ sourcePid, sourceTopic, window, control = 'source' } = {}) => {
-      const domain = 'os';
+      const domain = defaultDomain();
       const guests = guestsOf(app);
       const guestAllowed = Boolean(guests) && (guests.who === 'anyone' || Boolean((await names?.state())?.signedIn));
       if (!app.can('write') && (!guestAllowed ||
@@ -573,7 +596,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     // Shared promotion additionally checks the signer and is committed through normal admission.
     access: Object.fromEntries(Object.keys(methods).map(name => [name, 'read'])),
     /** Export persisted local topic state + its local-only CAS nodes into `app.cas` for Private → Shared/Permanent VM promotion. */
-    async exportTopicToApp(domain = 'os', topic = 'vfs') {
+    async exportTopicToApp(domain = null, topic = 'vfs') {
       const branch = await get(domain);
       const state = branch.topicState?.(topic) ?? null;
       if (!state || typeof state !== 'object') return null;

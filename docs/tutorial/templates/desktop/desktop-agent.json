@@ -18,7 +18,10 @@
   "capabilities": {
     "shell": true,
     "vfs": true,
+    "unifiedDomain": "app",
     "unifiedChronologFs": ["/mnt", "/src", "/db", "/www", "/proc", "/sys"],
+    "writableSourceExplorer": true,
+    "writableSqliteMount": true,
     "sql": true,
     "livePreviewTelemetry": true,
     "selfHostedUiBuild": true,

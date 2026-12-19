@@ -10,11 +10,13 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
-import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { createOs } from '@chronolog/wasm-os';
+import { MemoryBytesStore, seedStandardModules, wasiProcV3BuildKey } from '@chronolog/peer-session/kernel';
+import { createOs, prebuildWasiToolBuilds, putWasiToolPackage } from '@chronolog/wasm-os';
 import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage } from '../../session/sandbox-build.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
-import { WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { createSourceRepo } from '../../contract/source.mjs';
+import { pageLogDomains } from '../../session/log-page.mjs';
+import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
@@ -56,17 +58,20 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   await createOs(app, { name: 'desktop', domain: 'os', drive: 'vfs', shellWasmBytes });
   await installSandboxBuilder(app, { topic: 'os/desktop', domain: 'os', wasmBytes: builderWasmBytes });
   await installTendrillerSdkPackage(app, { topic: 'os/desktop', domain: 'os' });
-  const sqliteRef = `cas:sha256-${(await app.cas.put(sqliteWasmBytes, [], 'public'))}`;
-  // Install sqlite3 as /pkg/sqlite3
-  const { putBlobDag } = await import('@chronolog/peer-session/kernel');
-  const sqliteDag = await putBlobDag(app.cas, sqliteWasmBytes, 'public');
+  // Install sqlite3 as /pkg/sqlite3 WITH pre-instrumented `tool.builds` pinned!
+  const sqlitePkg = await putWasiToolPackage(app.cas, {
+    name: 'sqlite3',
+    wasmBytes: sqliteWasmBytes,
+    prebuild: true,
+    limits: { maxMemoryBytes: 64 * 1024 * 1024, maxFuel: 4_000_000_000 },
+  });
+  assert.ok(sqlitePkg.manifest?.tool?.builds && Object.keys(sqlitePkg.manifest.tool.builds).length >= 1, 'pre-instrumented tool.builds pinned on sqlite3 package');
   const inst = await app.submit({
     domain: 'os',
     operationId: 'install.sqlite3',
-    updates: [{ topic: 'os/desktop', command: 'installPackage', input: { name: 'sqlite3', ref: `cas:sha256-${sqliteDag.hash}` } }],
+    updates: [{ topic: 'os/desktop', command: 'installPackage', input: { name: 'sqlite3', ref: sqlitePkg.ref } }],
   });
   assert.equal((await inst.materialized()).outcome, 'accepted');
-  assert.ok(sqliteRef);
 
   // 1. /db: Write SQL via Plan 9 `/db/exec` (no manual `writes` needed — auto-inferred!)
   const dbWrite = await pageFsOp(app, {
@@ -90,9 +95,22 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(sqlQuery.result?.exitCode, 0, sqlQuery.result?.stderr);
   assert.equal(sqlQuery.result?.stdout?.trim(), '1|Unified FS\n2|Plan 9 DB');
 
+  // Direct writable `sqlite3 /db/main.sqlite "INSERT ..."` (auto-forwards mutations to `/db/exec` + auto-infers `db` write topic!)
+  const directWrite = await invokeLogTool(app, {
+    topic: 'os/desktop',
+    domain: 'os',
+    preview: false,
+    cmd: `sqlite3 /db/main.sqlite "INSERT INTO tasks VALUES (3, 'Direct SQLite Write'); SELECT COUNT(*) FROM tasks;"`,
+  });
+  assert.equal(directWrite.accepted, true, JSON.stringify(directWrite));
+  assert.equal(directWrite.result?.exitCode, 0, directWrite.result?.stderr);
+  assert.equal(directWrite.result?.stdout?.trim(), '3');
+  const verifyDirect = await app.query('db', { query: 'sql', arguments: { sql: 'SELECT title FROM tasks WHERE id = 3', params: [] } });
+  assert.deepEqual(verifyDirect.rows, [['Direct SQLite Write']], 'direct sqlite3 /db/main.sqlite INSERT persisted to db topic');
+
   // Read live table views & DDL via `page_fs`
   const jsonl = await pageFsOp(app, { op: 'read', path: '/db/db/tables/tasks.jsonl', topic: 'os/desktop', domain: 'os' });
-  assert.equal(jsonl.content, '{"id":1,"title":"Unified FS"}\n{"id":2,"title":"Plan 9 DB"}\n');
+  assert.equal(jsonl.content, '{"id":1,"title":"Unified FS"}\n{"id":2,"title":"Plan 9 DB"}\n{"id":3,"title":"Direct SQLite Write"}\n');
   const ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop', domain: 'os' });
   assert.match(ddl.content, /CREATE TABLE tasks/u);
 
@@ -168,4 +186,63 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const parsedProc = JSON.parse(procInfo.content);
   assert.equal(parsedProc.sourceTopic, 'source');
   assert.deepEqual(parsedProc.dbTopics, ['db']);
+});
+
+test('Desktop collapses into one unified app domain and parallel writeGitTree uploads 48 files concurrently', async () => {
+  // 1. Desktop unified single-domain check
+  const domains = pageLogDomains({ topics: desktopTopics, privateLog: false });
+  assert.equal(domains.length, 1, 'Desktop should declare a single unified public domain');
+  assert.equal(domains[0].domain, 'app');
+  for (const t of ['wm', 'vfs', 'db', 'source', 'runs', 'mail', 'sudo', 'os/journals']) {
+    assert.ok(domains[0].topics.includes(t), `unified app domain must include ${t}`);
+  }
+  assert.equal(resolveDesktopDomain({ genesis: { domains } }), 'app');
+  assert.equal(resolveDesktopDomain({ genesis: { domains: [{ domain: 'app', topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
+
+  // 2. Parallel writeGitTree latency & determinism benchmark (48 files x 25ms simulated RTT)
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const store = new Map();
+  let nextId = 0;
+  const mockSession = {
+    identity: { publicKey: 'test-pk' },
+    content: {
+      put: async (bytes) => {
+        inFlight += 1;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
+        await new Promise(r => setTimeout(r, 25));
+        inFlight -= 1;
+        const hash = String(++nextId).padStart(64, '0');
+        store.set(hash, bytes);
+        return { visibility: 'public', hash, bytes: bytes.byteLength };
+      },
+      get: async (ref) => store.get(typeof ref === 'string' ? ref : ref.hash) ?? null,
+    },
+    query: async (_topic, input) => {
+      if (input?.kind === 'resolve') return { sha: null };
+      if (input?.kind === 'summary') return { head: null, defaultBranch: 'main' };
+      return null;
+    },
+    extensions: {
+      call: async (name) => {
+        if (name === 'source.meta') return { log: true, privateLog: false, bound: true };
+        return { bound: true };
+      },
+    },
+    submit: async ({ updates }) => ({
+      id: 'op-parallel',
+      updates,
+      materialized: async () => ({ outcome: 'accepted' }),
+    }),
+  };
+  const repo = createSourceRepo(mockSession);
+  const files = {};
+  for (let i = 0; i < 48; i++) files[`dir${i % 6}/file-${i}.txt`] = `hello file ${i}\n`;
+  const t0 = performance.now();
+  const committed = await repo.commit({ message: 'parallel 48-file commit', files });
+  const elapsedMs = performance.now() - t0;
+  assert.match(committed.commitSha, /^[0-9a-f]{40}$/u);
+  assert.ok(peakInFlight >= 8, `expected parallel blob uploads (peakInFlight=${peakInFlight})`);
+  assert.ok(elapsedMs < 600, `expected 48 x 25ms uploads in < 600ms via concurrency=16, got ${elapsedMs.toFixed(0)}ms`);
+  assert.ok(typeof wasiProcV3BuildKey === 'function' && typeof prebuildWasiToolBuilds === 'function');
 });

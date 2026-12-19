@@ -1,3 +1,5 @@
+import { resolveDesktopDomain } from './domain.mjs';
+
 // Network access for programs, approved by the person who started them. A program in the OS
 // (pip, a notebook cell, `chronolog fetch`) cannot reach the network itself: it waits with an
 // HTTP request in the process tree, and this device, the owner's, fetches it once it is allowed
@@ -173,7 +175,7 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
     }
     for (const topic of needed) {
       if (gateways.has(topic)) continue;
-      const gateway = createEgressGateway(app, { owner, approve, procTopic:topic, driveTopic:'vfs', domain:'os', journal,
+      const gateway = createEgressGateway(app, { owner, approve, procTopic:topic, driveTopic:'vfs', domain:resolveDesktopDomain(app), journal,
         watchFiles: !family, submitOptions:{ attest:true }, programOf:programLabel, onError, onReceipt, ...gatewayOptions });
       gateways.set(topic, gateway);
       gateway.start();

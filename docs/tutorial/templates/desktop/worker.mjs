@@ -5,7 +5,7 @@ import { localSandboxExtensions } from '@tendriller/kit/helpers/local-sandbox';
 import { SEQUENCE_VERIFIER_SHA256 } from '@chronolog/peer-session/kernel';
 import { zkVerifierLoader } from '@chronolog/wasm-os/zk-verifier';
 import sequenceVerifierUrl from '@chronolog/peer-session/sequence-verifier.wasm';
-import { definition, imports, topics } from './domain.mjs';
+import { definition, imports, resolveDesktopDomain, topics } from './domain.mjs';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 
 servePageWorker({
@@ -50,7 +50,7 @@ servePageWorker({
         warmCompute: warmWorker,
       }),
       'os.prefetchProcess': request => prefetchOsProcess(app, request),
-      'os.installWasiTool': request => installWasiToolPackage(app, { ...request, osTopic: 'os/desktop', domain: 'os' }),
+      'os.installWasiTool': request => installWasiToolPackage(app, { ...request, osTopic: 'os/desktop', domain: resolveDesktopDomain(app.session) }),
     },
     access: {
       'compute.compare': 'read',

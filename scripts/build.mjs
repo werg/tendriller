@@ -226,9 +226,10 @@ export async function buildPublicArtifacts() {
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
   // Ship desktop template code, visual assets & core metadata in @tendriller/kit without embedding
-  // the multi-megabyte game payloads (puzzles, NetHack, Freedoom; kept in docs/tutorial/templates/desktop/ in the checkout).
+  // the multi-megabyte game payloads (puzzles, NetHack, Freedoom; stored separately in docs/tutorial/templates/desktop-assets/).
   const DESKTOP_KIT_ASSETS = new Set([
     'template.json',
+    'tendril.json',
     'fifteen.json',
     'chronolog-icon.png',
     'chronolog-os.webp',
@@ -242,6 +243,7 @@ export async function buildPublicArtifacts() {
     'desktop-agent.json',
   ]);
   const desktopSourceDir = join(root, 'docs/tutorial/templates/desktop');
+  const desktopAssetsDir = join(root, 'docs/tutorial/templates/desktop-assets');
   const desktopEntries = readdirSync(desktopSourceDir).sort();
   for (const file of desktopEntries.filter(f => /\.(mjs|html)$/u.test(f) || DESKTOP_KIT_ASSETS.has(f))) {
     const destination = join(kit, 'templates/desktop', file);
@@ -249,11 +251,15 @@ export async function buildPublicArtifacts() {
     copyFileSync(join(desktopSourceDir, file), destination);
   }
   // Emit a content-addressed manifest for all externalized desktop JSON payloads (Freedoom,
-  // NetHack, Chess, 40 Puzzles, licenses, source) so kit-built pages load them from the host's
-  // immutable R2 store (`/_tendril/assets/<sha256>/<name>`) with client-side SHA-256 checks.
+  // NetHack, Chess, 40 Puzzles, licenses, source) so kit-built and self-hosted pages load them
+  // from the host's immutable R2 store (`/_tendril/assets/<sha256>/<name>`) with SHA-256 checks.
   const externalDesktopAssets = {};
-  for (const file of desktopEntries.filter(f => f.endsWith('.json') && !DESKTOP_KIT_ASSETS.has(f))) {
-    const bytes = readFileSync(join(desktopSourceDir, file));
+  const externalAssetFiles = existsSync(desktopAssetsDir)
+    ? readdirSync(desktopAssetsDir).filter(f => f.endsWith('.json')).sort()
+    : desktopEntries.filter(f => f.endsWith('.json') && !DESKTOP_KIT_ASSETS.has(f));
+  const externalSourceRoot = existsSync(desktopAssetsDir) ? desktopAssetsDir : desktopSourceDir;
+  for (const file of externalAssetFiles) {
+    const bytes = readFileSync(join(externalSourceRoot, file));
     externalDesktopAssets[file] = {
       sha256: createHash('sha256').update(bytes).digest('hex'),
       size: bytes.length,

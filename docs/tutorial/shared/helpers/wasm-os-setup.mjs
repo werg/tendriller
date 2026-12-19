@@ -212,10 +212,29 @@ export async function installWasiToolPackage(app, { topic, domain = 'os', pkgNam
  * When neither the host nor this device has the image, nothing changes: `{ upgraded: false,
  * skipped }` says why, and the OS keeps its image.
  */
-export async function upgradeWasmOsTopic(app, { name, domain = 'os', exceptions } = {}, { callerDir = null, host = null } = {}) {
+function resolveSandboxDomain(app, explicitDomain, drive = 'vfs', osTopicName = null) {
+  if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
+  const s = app?.session ?? app;
+  const fromTopic = (osTopicName && s?.domainOfTopic?.(osTopicName)) || s?.domainOfTopic?.(drive);
+  if (typeof fromTopic === 'string' && fromTopic) return fromTopic;
+  const domains = s?.genesis?.domains;
+  if (Array.isArray(domains)) {
+    const byDrive = domains.find(d => Array.isArray(d?.topics) && d.topics.includes(drive));
+    if (byDrive?.domain) return byDrive.domain;
+    const osDomain = domains.find(d => d?.domain === 'os');
+    if (osDomain) return 'os';
+    const def = domains.find(d => d?.isDefaultDomain);
+    if (def?.domain) return def.domain;
+  }
+  return 'app';
+}
+
+export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vfs', exceptions } = {}, { callerDir = null, host = null } = {}) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
-  if (!app.session.authority?.latest().registers.bindings?.has(os.osTopic(name))) return { upgraded: false };
+  const osTopicName = os.osTopic(name);
+  if (!app.session.authority?.latest().registers.bindings?.has(osTopicName)) return { upgraded: false };
+  const resolvedDomain = resolveSandboxDomain(app, domain, drive, osTopicName);
   const profile = exceptions ? { exceptions } : {};
   let image = null;
   try {
@@ -225,9 +244,9 @@ export async function upgradeWasmOsTopic(app, { name, domain = 'os', exceptions 
     if (String(error?.message).startsWith('OS_IMAGE_UNAVAILABLE')) return { upgraded: false, skipped: error.message };
     throw error;
   }
-  if (image !== null) return os.upgradeOs(app, { name, domain, image, ...profile });
+  if (image !== null) return os.upgradeOs(app, { name, domain: resolvedDomain, image, ...profile });
   try {
-    return await os.upgradeOs(app, { name, domain, ...profile });
+    return await os.upgradeOs(app, { name, domain: resolvedDomain, ...profile });
   } catch (error) {
     if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
     return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
@@ -467,8 +486,8 @@ export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPu
 export async function provisionDeclarativeSandbox(app, spec, { callerDir = null, host = null, sync = true, initialBindings = [], alsoBindOnCreate = null, setupUpdates = null } = {}) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const name = typeof spec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(spec.name) ? spec.name : 'sandbox';
-  const domain = typeof spec.domain === 'string' && spec.domain.trim() ? spec.domain.trim() : 'os';
   const drive = typeof spec.drive === 'string' && spec.drive.trim() ? spec.drive.trim() : 'vfs';
+  const domain = resolveSandboxDomain(app, spec.domain, drive, `os/${name}`);
   const bindings = () => app.session.authority?.latest().registers.bindings;
   const std = await traceSpan('sandbox:std-modules', () => seedStandardModules(app.cas));
 

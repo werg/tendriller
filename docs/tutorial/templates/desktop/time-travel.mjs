@@ -1,3 +1,5 @@
+import { resolveDesktopDomain } from './domain.mjs';
+
 // Time travel on the Desktop: one timeline for the whole computer, the computer as it was at any
 // moment (files, windows, terminal screens), Restore, Fork from here, Compare, and deep links to a
 // moment, window or file. Forks of the whole computer made here, and Compare between any two of
@@ -135,13 +137,13 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   };
   async function submitWm(command, args, operationId) {
     // A fork's record changes the present on purpose, also while the past is shown: the session itself
-    const op = await deps.session.submit({ domain: 'os', operationId, updates: [wmUpdate(command, args)] });
+    const op = await deps.session.submit({ domain: resolveDesktopDomain(deps.session), operationId, updates: [wmUpdate(command, args)] });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
   }
   async function newFork({ at, label }) {
     const { forkComputer } = await loadFork();
-    const handle = await forkComputer(deps.session, { shared: true, follow: false, ...(at ? { at } : {}) });
+    const handle = await forkComputer(deps.session, { domain: resolveDesktopDomain(deps.session), shared: true, follow: false, ...(at ? { at } : {}) });
     const { logId, genesis } = handle.branch;
     const id = 'fork-' + logId.slice(0, 16);
     try {
@@ -306,7 +308,8 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     function renderPast(state) {
       const moment = state.selected;
       // A step at or before the moment that this device never answered: a fork would have to run it
-      const unanswered = state.past?.at?.pending?.some(p => p.domain === 'os') === true;
+      const desktopDomain = resolveDesktopDomain(deps.session);
+      const unanswered = state.past?.at?.pending?.some(p => p.domain === desktopDomain) === true;
       const canFork = typeof deps.session.readViewAt === 'function' && Boolean(state.past) && !unanswered;
       const banner = el(doc, 'div', { className: 'tt-banner' },
         badge('Earlier moment', 'warn', { title: 'Nothing you do here changes the present' }),
@@ -525,7 +528,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   // Restore `path` from a source (a moment, a fork) into the present, in one operation
   async function restore(source, path, onConflict = 'refuse') {
     // A moment with a change this device never ran shows how things were just before it: say so first
-    if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === 'os')) {
+    if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === resolveDesktopDomain(deps.session))) {
       const { closed } = openDialog({
         title: 'Restore from before a change?',
         body: [el(doc, 'p', {}, 'A change at this moment was never run on this device, so what you restore is how it was just before that change.')],

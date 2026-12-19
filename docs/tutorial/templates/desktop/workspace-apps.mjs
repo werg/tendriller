@@ -5,7 +5,14 @@
  */
 
 import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
+import { resolveDesktopDomain } from './domain.mjs';
 import { keyLabel } from './desktop-keys.mjs';
+
+let sourceRepoModulePromise = null;
+const loadSourceRepo = () => (sourceRepoModulePromise ??= import('@tendriller/core/source').catch(error => {
+  sourceRepoModulePromise = null;
+  throw error;
+}));
 
 // Lazy-load CodeMirror 6 (~620 KiB) only when a visitor opens a text file to edit,
 // keeping the File Explorer directory tree instant (< 200 ms) on first open.
@@ -214,12 +221,14 @@ export function createFileExplorer(container, {
   mountsBar.style.cssText = 'display:flex;gap:4px;padding:6px 6px 2px;flex-wrap:wrap';
   const MOUNTS = [
     { id: 'mnt', label: '/mnt', title: 'Shared workspace drive (chronolog/vfs)' },
-    { id: 'src', label: '/src', title: 'Live Git source repository (chronolog/source)' },
-    { id: 'db', label: '/db', title: 'Live SQLite database schema & table views (chronolog/sql)' },
+    { id: 'src', label: '/src', title: 'Writable Git source repository (chronolog/source)' },
+    { id: 'db', label: '/db', title: 'Live SQLite database schema, tables & SQL runner (chronolog/sql)' },
     { id: 'www', label: '/www', title: 'Currently served published UI bundle ($publications)' },
+    { id: 'proc', label: '/proc', title: 'Live running Chronolog processes (chronolog/proc-tree)' },
     { id: 'sys', label: '/sys', title: 'Live Chronolog topics state (/sys/topics)' },
   ];
   let activeMount = 'mnt';
+  let activeSrcTopic = 'source';
   const mountBtns = new Map();
   const virtualFiles = new Map(); // path -> async () => string
   const updateMountButtons = () => {
@@ -229,6 +238,7 @@ export function createFileExplorer(container, {
       btn.style.fontWeight = active ? '600' : '400';
       btn.style.opacity = active ? '1' : '0.72';
     }
+    if (sqlBar) sqlBar.hidden = activeMount !== 'db';
   };
   for (const m of MOUNTS) {
     const b = makeBtn(m.label, m.title, `mount-${m.id}`, 'fe-mount-btn');
@@ -302,9 +312,62 @@ export function createFileExplorer(container, {
   fileBtns.append(previewBtn, whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
 
+  const sqlBar = document.createElement('form');
+  sqlBar.className = 'fe-sql-bar';
+  sqlBar.hidden = true;
+  sqlBar.style.cssText = 'display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid var(--border, rgba(128,128,128,.22));align-items:center';
+  const sqlInput = document.createElement('input');
+  sqlInput.type = 'text';
+  sqlInput.placeholder = 'SQL on /db/main.sqlite (SELECT … or CREATE/INSERT …)';
+  sqlInput.style.cssText = 'flex:1;min-width:0;font-family:var(--font-mono,monospace);font-size:12px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,.3));background:transparent;color:inherit';
+  const sqlRunBtn = makeBtn('Run SQL', 'Run query or commit SQL write to /db', 'run-sql', 'primary');
+  sqlRunBtn.type = 'submit';
+  sqlBar.append(sqlInput, sqlRunBtn);
+  sqlBar.onsubmit = async ev => {
+    ev.preventDefault();
+    const sql = sqlInput.value.trim();
+    if (!sql || !session) return;
+    sqlRunBtn.disabled = true;
+    const isMutating = /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|REPLACE|VACUUM|ATTACH|DETACH)\b|\bPRAGMA\s+[A-Za-z_][A-Za-z0-9_]*\s*=/iu.test(sql);
+    try {
+      let outText = '';
+      if (isMutating) {
+        if (!canWrite()) throw new Error('Read-only session: cannot execute mutating SQL.');
+        const op = await session.submit({
+          domain: resolveDesktopDomain(session),
+          attest: true,
+          updates: [{ topic: 'db', command: 'exec', input: { sql, params: [] } }],
+        });
+        const done = await op.materialized();
+        if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'SQL write rejected');
+        outText = `-- Committed to /db (${op.id ?? 'ok'})\n${sql}\n`;
+        await refreshTree({ keepSelection: false });
+      } else {
+        const res = await session.query('db', { query: 'sql', arguments: { sql, params: [] } });
+        const cols = res?.columns ?? [];
+        const rows = res?.rows ?? [];
+        outText = JSON.stringify({ columns: cols, rowCount: rows.length, rows: rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? null]))) }, null, 2) + '\n';
+      }
+      const editorModule = await loadCodeEditor();
+      if (disposed) return;
+      disposeEditor();
+      filePathEl.textContent = '/db/query-result.json';
+      fileSubEl.textContent = isMutating ? '✓ Committed SQL to /db' : 'Live SQL query result';
+      saveBtn.hidden = true;
+      const edHost = document.createElement('div');
+      edHost.className = 'fe-editor-host';
+      viewerBody.replaceChildren(edHost);
+      editor = editorModule.createCodeEditor(edHost, { value: outText, language: 'result.json', readOnly: true, lineWrapping: true });
+    } catch (err) {
+      fileSubEl.textContent = `SQL error: ${err?.message ?? err}`;
+    } finally {
+      sqlRunBtn.disabled = false;
+    }
+  };
+
   const viewerBody = document.createElement('div');
   viewerBody.className = 'fe-viewer';
-  right.append(fileHead, viewerBody);
+  right.append(fileHead, sqlBar, viewerBody);
 
   split.append(left, right);
   root.append(toolbar, createBar, split);
@@ -374,13 +437,15 @@ export function createFileExplorer(container, {
     crumbsEl.replaceChildren(...items);
   };
 
+  const isEditableSrc = () => activeMount === 'src' && Boolean(selectedPath) && selectedPath !== '/.meta.json' && Boolean(session?.content);
   const syncWriteButtons = () => {
-    const writable = canWrite() && activeMount === 'mnt';
-    newFileBtn.disabled = !writable;
-    newDirBtn.disabled = !writable;
-    uploadBtn.disabled = !writable;
-    saveBtn.disabled = !writable || !dirty || !fileRevision;
-    delBtn.disabled = !writable || !fileRevision || savingFile;
+    const writableMnt = canWrite() && activeMount === 'mnt';
+    const writableSrc = canWrite() && isEditableSrc();
+    newFileBtn.disabled = !writableMnt;
+    newDirBtn.disabled = !writableMnt;
+    uploadBtn.disabled = !writableMnt;
+    saveBtn.disabled = !(writableMnt ? (dirty && Boolean(fileRevision)) : (writableSrc && dirty)) || Boolean(savingFile);
+    delBtn.disabled = !writableMnt || !fileRevision || Boolean(savingFile);
   };
 
   const renderTree = () => {
@@ -470,7 +535,41 @@ export function createFileExplorer(container, {
 
   let fileRevision, opening = 0, savingFile = null;
   const saveCurrent = async () => {
-    if (!selectedPath || !editor || !fileRevision || !dirty || !canWrite()) return;
+    if (!selectedPath || !editor || !dirty || !canWrite()) return;
+    if (activeMount === 'src') {
+      if (!isEditableSrc()) return;
+      const active = editor;
+      const text = active.getValue();
+      const relPath = selectedPath.replace(/^\/+/u, '');
+      const pending = savingFile = { editor: active };
+      const saveHandle = activity?.start('File Explorer', { detail: `Committing /src/${relPath}…` }) ?? null;
+      syncWriteButtons();
+      try {
+        fileSubEl.textContent = 'Committing to /src…';
+        const { createSourceRepo } = await loadSourceRepo();
+        const repo = createSourceRepo(session, { topic: activeSrcTopic });
+        const committed = await repo.commit({
+          message: `Edit ${relPath}`,
+          patch: { [relPath]: text },
+          operationId: `fe.src.${crypto.randomUUID()}`,
+        });
+        if (disposed || editor !== active) return;
+        dirty = text !== active.getValue();
+        const shortSha = String(committed?.commitSha ?? committed?.sha ?? '').slice(0, 8);
+        fileSubEl.textContent = dirty
+          ? 'Newer edits unsaved'
+          : `✓ Committed to /src${shortSha ? ` (${shortSha})` : ''} · ${formatBytes(text.length)}`;
+        void refreshTree({ keepSelection: true });
+      } catch (err) {
+        if (editor === active) fileSubEl.textContent = `Commit to /src failed: ${err?.message ?? err}`;
+      } finally {
+        saveHandle?.done();
+        if (savingFile === pending) savingFile = null;
+        if (!disposed) syncWriteButtons();
+      }
+      return;
+    }
+    if (!fileRevision) return;
     const active = editor;
     let text = active.getValue();
     if (savingFile?.editor === active) {
@@ -545,19 +644,37 @@ export function createFileExplorer(container, {
       renderCrumbs();
       renderTree();
       disposeEditor();
+      const editable = activeMount === 'src' && path !== '/.meta.json' && canWrite() && Boolean(session?.content);
       filePathEl.textContent = `/${activeMount}${path}`;
       svgToggleBtn.hidden = true;
       delBtn.hidden = true;
       whereBtn.hidden = true;
       linkBtn.hidden = true;
       previewBtn.hidden = true;
-      saveBtn.hidden = true;
-      fileSubEl.textContent = `${formatBytes(text.length)} · live /${activeMount} mount (read-only view; edit via Terminal or Agent)`;
+      saveBtn.hidden = !editable;
+      fileSubEl.textContent = editable
+        ? `${formatBytes(text.length)} · writable /src Git repo (${keyLabel('Mod+S')} commits directly)`
+        : `${formatBytes(text.length)} · live /${activeMount} mount (read-only view; edit via Terminal or Agent)`;
       const edHost = document.createElement('div');
       edHost.className = 'fe-editor-host';
       viewerBody.replaceChildren(edHost);
       const { createCodeEditor } = editorModule;
-      editor = createCodeEditor(edHost, { value: text, language: path, readOnly: true, lineWrapping: true });
+      editor = createCodeEditor(edHost, {
+        value: text,
+        language: path,
+        readOnly: !editable,
+        lineWrapping: true,
+        ...(editable ? {
+          onChange: () => {
+            if (!dirty) {
+              dirty = true;
+              fileSubEl.textContent = `Unsaved edits (${keyLabel('Mod+S')} to commit to /src)`;
+              syncWriteButtons();
+            }
+          },
+          onSave: () => void saveCurrent(),
+        } : {}),
+      });
       syncWriteButtons();
       return;
     }
@@ -694,7 +811,8 @@ export function createFileExplorer(container, {
     if (mountId === 'src') {
       const topic = (await session.query('source', { kind: 'summary' }).catch(() => null))?.head
         ? 'source'
-        : 'source/desktop';
+        : ((await session.query('source/desktop', { kind: 'summary' }).catch(() => null))?.head ? 'source/desktop' : 'source');
+      activeSrcTopic = topic;
       const summary = await session.query(topic, { kind: 'summary' }).catch(() => null);
       addFile('/.meta.json', 0, async () => JSON.stringify({ topic, ...(summary ?? {}) }, null, 2) + '\n');
       if (summary?.head) {
@@ -755,8 +873,35 @@ export function createFileExplorer(container, {
       }
       return out;
     }
+    if (mountId === 'proc') {
+      const bindings = session.authority?.latest?.()?.registers?.bindings;
+      const procTopics = bindings
+        ? [...bindings.keys()].filter(t => t === 'proc-tree' || t === 'procs' || t.startsWith('proc-tree/')).sort()
+        : ['proc-tree'];
+      for (const pt of procTopics) {
+        const state = await session.query(pt, null).catch(() => null);
+        const procs = state?.procs && typeof state.procs === 'object' ? state.procs : {};
+        for (const [pid, proc] of Object.entries(procs)) {
+          if (!proc || typeof proc !== 'object') continue;
+          const summary = {
+            pid,
+            topic: pt,
+            status: proc.status ?? null,
+            step: proc.step ?? null,
+            argv: proc.argv ?? [],
+            cwd: proc.cwd ?? null,
+            exitCode: proc.exitCode ?? null,
+          };
+          addFile(`/${pid}/status.json`, 0, async () => JSON.stringify(summary, null, 2) + '\n');
+          if (typeof proc.stdout === 'string') {
+            addFile(`/${pid}/stdout.txt`, proc.stdout.length, async () => proc.stdout);
+          }
+        }
+      }
+      return out;
+    }
     if (mountId === 'sys') {
-      const topics = ['wm', 'db', 'os/desktop', 'os/journals', 'mail', 'sudo', 'source', 'source/desktop', '$publications'];
+      const topics = ['wm', 'db', 'os/desktop', 'os/journals', 'mail', 'sudo', 'source', '$publications'];
       for (const t of topics) {
         const val = await session.query(t, null).catch(() => undefined);
         if (val === undefined) continue;
