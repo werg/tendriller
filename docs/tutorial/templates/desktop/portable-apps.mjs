@@ -193,6 +193,8 @@ export function packageShelf({ os, session, launch, command, admin, shared, pack
     const key = JSON.stringify([items, admin(), shared()]);
     if (key === signature) return;
     signature = key;
+    const shelf = get('package-shelf');
+    if (shelf) shelf.hidden = items.length === 0 && !admin();
     get('package-install').hidden = !admin();
     get('package-install').disabled = !shared();
     get('package-count').textContent = items.length;

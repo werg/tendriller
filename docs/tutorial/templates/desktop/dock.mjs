@@ -47,7 +47,12 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
         const n = Array.isArray(data?.forks) ? data.forks.length : 0;
-        if (n > 0 && $('open-forks')) $('open-forks').textContent = `Remix Workspace (${n})`;
+        const forksBtn = $('open-forks');
+        if (n > 0 && forksBtn) {
+          const nameEl = forksBtn.querySelector('.app-name');
+          if (nameEl) nameEl.textContent = `Remix Workspace (${n})`;
+          else forksBtn.textContent = `Remix Workspace (${n})`;
+        }
       })
       .catch(() => {});
   }

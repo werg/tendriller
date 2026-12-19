@@ -444,7 +444,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     else if (wakeActive) statusChip = `Wake word: “${wakePhrase}”`;
     const blocked = assistantBlocked();
     const hasAgents = rosterSnap().agents.length > 0;
-    const hideTalkPill = blocked && !hasAgents && !rec && !work && !wakeActive;
+    const chatHidden = Boolean(chatView(api.chat)?.options.hidden);
+    const hideTalkPill = chatHidden || (blocked && !hasAgents && !rec && !work && !wakeActive);
     const chatTitle = chatSnap()?.title || "Assistant";
     return {
       unreadCount: unread,
