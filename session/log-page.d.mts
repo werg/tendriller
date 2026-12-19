@@ -91,6 +91,8 @@ export interface OpenLogPageOptions {
   readonly fetchIce?: () => Promise<unknown>;
   /** How long a published presence lives (`app.presence`, default 30 s). */
   readonly presenceTtlMs?: number;
+  /** Bound on the in-memory CAS read cache (`ContentAddressedStore.maxCacheBytes`). */
+  readonly casMaxCacheBytes?: number;
   readonly forkSeed?: (context: { readonly identity: { readonly publicKeyHex: string; readonly wrapPublicKey: Uint8Array; readonly wrapSecretKey: Uint8Array } }) => Promise<import('./log-forks.mjs').ForkSeed | null>;
 }
 

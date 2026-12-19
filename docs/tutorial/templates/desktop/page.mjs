@@ -2487,7 +2487,7 @@ const boot = async () => {
       idleProcTrimTimer = null;
       const stillNone = !allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui' || w.kind === 'canvas' || w.kind === 'view');
       if (stillNone) void session?.extensions?.call?.('worker.trimIdle', []).catch(() => {});
-    }, 4000);
+    }, 1000);
   }
   document.addEventListener('visibilitychange', () => {
     scheduleProcesses();
