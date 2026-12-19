@@ -272,11 +272,16 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   const roomsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-rooms.mjs', import.meta.url), 'utf8');
   const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
 
-  // 1. Tight 2-CTA Welcome hero (Enter Desktop primary + Fork Demo secondary) with cards preserved in #featured-apps
+  // 1. Tight 2-CTA Welcome hero (Enter Private Desktop primary + Try a Shared VM featured CTA) + fork demo link & cards preserved
   const heroActions = html.slice(html.indexOf('<div class="tour-actions">'), html.indexOf('</div>', html.indexOf('<div class="tour-actions">')));
   assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
   assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
-  assert.match(heroActions, /id="launch-demo"[^>]*btn-hero-sec/u);
+  assert.match(heroActions, /id="hero-try-shared-vm"[^>]*btn-hero-shared/u);
+  assert.match(html, /id="launch-demo"[^>]*btn-hero-link/u);
+  assert.match(html, /class="widget-shared-callout"[^>]*data-private-only/u, 'Standby desktop card has a prominent Shared VM callout in Private mode');
+  assert.match(html, /:root\[data-os-mode=private\] #topbar #open-shared-rooms\s*\{/u, 'Topbar Shared VM CTA stands out strongly in Private mode');
+  assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
+  assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
   assert.match(html, /id="hero-shared-rooms"/u);
   assert.match(html, /id="hero-agent"/u);
   assert.match(html, /data-quick-exp="pi"/u);
@@ -309,9 +314,9 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(pageSrc, /highlight: Boolean\(step \|\| proc\?\.status === 'waiting'\)/u);
   assert.match(pageSrc, /Forked live process/u);
 
-  // 4. Instant Shared Sandbox & 2nd peer tab in Shared Rooms
-  assert.match(roomsSrc, /Instant Shared Sandbox/u);
-  assert.match(roomsSrc, /Start Instant Room/u);
+  // 4. Instant Shared VM & 2nd peer tab in Shared VMs dialog
+  assert.match(roomsSrc, /Instant Shared VM/u);
+  assert.match(roomsSrc, /Launch Instant Shared VM/u);
   assert.match(roomsSrc, /Open 2nd peer tab/u);
 
   // 5. Freedoom solo/co-op framing & Chess/Excalidraw desktop shortcuts

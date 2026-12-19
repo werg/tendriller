@@ -53,7 +53,7 @@ export function mountSharedRooms({
     head.className = 'os-panel-head';
     const title = document.createElement('h2');
     title.id = 'sr-title';
-    title.textContent = 'Shared Chronolog OS Rooms';
+    title.textContent = 'Shared Chronolog OS VMs';
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className = 'os-btn sm';
@@ -72,9 +72,9 @@ export function mountSharedRooms({
 
     const intro = document.createElement('p');
     intro.className = 'sr-intro';
-    intro.textContent = 'Your personal desktop is private and saved locally in this browser. Start a shared OS room to collaborate in real time with up to 10 people, or join an open public room below.';
+    intro.textContent = 'Your personal desktop is a private VM saved locally in this browser. Launch a Shared VM to collaborate in real time with up to 10 people, or join an open public Shared VM below.';
 
-    // --- Optional: Current Shared Room quick peer actions ---
+    // --- Optional: Current Shared VM quick peer actions ---
     let currentCard = null;
     if (isInSharedRoom()) {
       const meta = getRoomMeta?.();
@@ -86,7 +86,7 @@ export function mountSharedRooms({
       const copy = document.createElement('div');
       copy.className = 'sr-current-copy';
       const titleEl = document.createElement('strong');
-      titleEl.textContent = 'You are in a live Shared Room';
+      titleEl.textContent = 'You are in a live Shared VM';
       const hintEl = document.createElement('small');
       hintEl.textContent = 'Invite friends or open a 2nd browser tab to test real-time P2P sync & co-op.';
       copy.append(titleEl, hintEl);
@@ -118,24 +118,24 @@ export function mountSharedRooms({
     const instantCopy = document.createElement('div');
     instantCopy.className = 'sr-instant-copy';
     const instantTitle = document.createElement('strong');
-    instantTitle.textContent = '⚡ Instant Shared Sandbox';
+    instantTitle.textContent = '⚡ Instant Shared VM';
     const instantSub = document.createElement('small');
-    instantSub.textContent = 'Spin up a live multiplayer room in one click — test P2P sync, shared terminal, or Freedoom co-op right away.';
+    instantSub.textContent = 'Spin up a live multiplayer VM in one click — share a POSIX terminal, Python, Excalidraw, or Freedoom co-op right away.';
     instantCopy.append(instantTitle, instantSub);
     const instantBtn = document.createElement('button');
     instantBtn.type = 'button';
     instantBtn.className = 'os-btn primary';
     instantBtn.id = 'sr-instant-start';
-    instantBtn.textContent = 'Start Instant Room';
+    instantBtn.textContent = 'Launch Instant Shared VM';
     instantCard.append(instantCopy, instantBtn);
 
-    // --- Section 1: Public Shared Rooms ---
+    // --- Section 1: Public Shared VMs ---
     const publicSec = document.createElement('section');
     publicSec.className = 'sr-section';
     const pubHead = document.createElement('div');
     pubHead.className = 'sr-sec-head';
     const pubTitle = document.createElement('h3');
-    pubTitle.textContent = 'Open public rooms';
+    pubTitle.textContent = 'Open public Shared VMs';
     statusEl = document.createElement('small');
     statusEl.className = 'sr-status';
     pubHead.append(pubTitle, statusEl);
@@ -147,14 +147,14 @@ export function mountSharedRooms({
     const createSec = document.createElement('section');
     createSec.className = 'sr-section sr-create';
     const createTitle = document.createElement('h3');
-    createTitle.textContent = 'Start your own shared OS';
+    createTitle.textContent = 'Configure your own Shared VM';
 
     const form = document.createElement('form');
     form.className = 'sr-form';
 
     const nameRow = document.createElement('label');
     nameRow.className = 'sr-field';
-    nameRow.textContent = 'Room name';
+    nameRow.textContent = 'VM name';
     nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.maxLength = 100;
@@ -193,7 +193,7 @@ export function mountSharedRooms({
       return { wrap, inp };
     };
     const openOpt = makeRadio('open', 'Open (Public)', 'Listed here so anyone can join · up to 10 online', true);
-    const closedOpt = makeRadio('closed', 'Closed (Invite-only)', 'Unlisted · only people with your invite link can join', false);
+    const closedOpt = makeRadio('closed', 'Invite-only (Private link)', 'Unlisted · only people with your invite link can join', false);
     visOpenRadio = openOpt.inp;
     visClosedRadio = closedOpt.inp;
     visField.append(visLegend, openOpt.wrap, closedOpt.wrap);
@@ -203,14 +203,14 @@ export function mountSharedRooms({
     createBtn = document.createElement('button');
     createBtn.type = 'submit';
     createBtn.className = 'os-btn primary';
-    createBtn.textContent = 'Start shared OS room';
+    createBtn.textContent = 'Launch Shared VM';
     createStatusEl = document.createElement('span');
     createStatusEl.className = 'sr-create-status';
     createStatusEl.setAttribute('role', 'status');
     const createProgressEl = document.createElement('div');
     createProgressEl.className = 'sr-create-progress';
     createProgressEl.setAttribute('role', 'progressbar');
-    createProgressEl.setAttribute('aria-label', 'Creating shared room');
+    createProgressEl.setAttribute('aria-label', 'Launching Shared VM');
     createProgressEl.hidden = true;
     actions.append(createBtn, createStatusEl);
 
@@ -224,19 +224,19 @@ export function mountSharedRooms({
       createBtn.disabled = true;
       instantBtn.disabled = true;
       const prevLabel = triggerBtn?.textContent;
-      if (triggerBtn === instantBtn) instantBtn.textContent = 'Creating room…';
-      createStatusEl.textContent = 'Allocating shared OS room…';
+      if (triggerBtn === instantBtn) instantBtn.textContent = 'Launching VM…';
+      createStatusEl.textContent = 'Allocating Shared VM…';
       createProgressEl.hidden = false;
       inviteResultEl.hidden = true;
       const startedAt = Date.now();
-      const roomActivity = activity?.start(name || 'Shared Room', { detail: 'Allocating shared OS room…' }) ?? null;
+      const roomActivity = activity?.start(name || 'Shared VM', { detail: 'Allocating Shared VM…' }) ?? null;
       const progressTimer = setInterval(() => {
         const secs = Math.round((Date.now() - startedAt) / 1000);
         const stage = secs < 6
-          ? `Allocating shared OS room (${secs}s)…`
-          : `Initializing live shared OS room (${secs}s)…`;
+          ? `Allocating Shared VM (${secs}s)…`
+          : `Booting live Shared VM (${secs}s)…`;
         createStatusEl.textContent = stage;
-        roomActivity?.update(secs < 6 ? 'Allocating shared OS room…' : 'Initializing live shared OS room…');
+        roomActivity?.update(secs < 6 ? 'Allocating Shared VM…' : 'Booting live Shared VM…');
       }, 1000);
       try {
         const result = await createSharedFork({
@@ -265,7 +265,7 @@ export function mountSharedRooms({
         const heading = document.createElement('strong');
         heading.textContent = visibility === 'closed'
           ? `${name} · Invite link (keep secret):`
-          : `${name} · Live multiplayer room ready:`;
+          : `${name} · Live Shared VM ready:`;
         const urlBox = document.createElement('code');
         urlBox.textContent = shareUrl;
         const row = document.createElement('div');
@@ -273,7 +273,7 @@ export function mountSharedRooms({
         const openNow = document.createElement('a');
         openNow.className = 'os-btn sm primary';
         openNow.href = shareUrl;
-        openNow.textContent = 'Enter room →';
+        openNow.textContent = 'Enter Shared VM →';
         const secondPeer = document.createElement('a');
         secondPeer.className = 'os-btn sm';
         secondPeer.href = shareUrl;
@@ -295,7 +295,7 @@ export function mountSharedRooms({
         inviteResultEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
         void refreshList();
       } catch (err) {
-        createStatusEl.textContent = err?.message ?? 'Could not create shared room.';
+        createStatusEl.textContent = err?.message ?? 'Could not launch Shared VM.';
       } finally {
         clearInterval(progressTimer);
         roomActivity?.done();
@@ -310,7 +310,7 @@ export function mountSharedRooms({
       if (nameInput) nameInput.value = roomName;
       void launchRoom({
         name: roomName,
-        description: 'Quick multiplayer sandbox — open two tabs or invite friends!',
+        description: 'Quick multiplayer Shared VM — open two tabs or invite friends!',
         visibility: 'open',
         triggerBtn: instantBtn,
       });
@@ -334,7 +334,7 @@ export function mountSharedRooms({
         const back = document.createElement('a');
         back.className = 'os-btn sm';
         back.href = meta.parentOrigin;
-        back.textContent = '← Return to my Private OS';
+        back.textContent = '← Return to my Private VM';
         foot.append(back);
         panel.append(head, body, foot);
       } else {
@@ -358,12 +358,12 @@ export function mountSharedRooms({
       .filter(f => f && f.publicRead !== false && f.visibility !== 'closed')
       .sort((a, b) => (b.participants ?? 0) - (a.participants ?? 0) || (b.updatedAt ?? b.announcedAt ?? 0) - (a.updatedAt ?? a.announcedAt ?? 0));
     statusEl.textContent = publicRooms.length
-      ? `${publicRooms.length} open room${publicRooms.length === 1 ? '' : 's'}`
+      ? `${publicRooms.length} open VM${publicRooms.length === 1 ? '' : 's'}`
       : 'None open right now';
     if (!publicRooms.length) {
       const empty = document.createElement('p');
       empty.className = 'sr-empty';
-      empty.textContent = 'No public shared OS rooms are open right now. Start one below to invite others!';
+      empty.textContent = 'No public Shared VMs are open right now. Launch one above or below to invite others!';
       listEl.replaceChildren(empty);
       return;
     }
@@ -386,7 +386,7 @@ export function mountSharedRooms({
       const headRow = document.createElement('div');
       headRow.className = 'sr-card-head';
       const name = document.createElement('strong');
-      name.textContent = room.name || 'Shared Chronolog OS';
+      name.textContent = room.name || 'Shared Chronolog OS VM';
       const pill = document.createElement('span');
       pill.className = 'os-badge';
       pill.dataset.tone = full ? 'warn' : count > 0 ? 'ok' : 'accent';
@@ -396,7 +396,7 @@ export function mountSharedRooms({
       const desc = document.createElement('p');
       desc.className = 'sr-card-desc';
       const exp = formatExpiry(room.expiresAt);
-      desc.textContent = [room.description || 'Shared Chronolog OS instance', exp].filter(Boolean).join(' · ');
+      desc.textContent = [room.description || 'Shared Chronolog OS VM', exp].filter(Boolean).join(' · ');
       info.append(headRow, desc);
 
       const join = document.createElement('a');
@@ -424,10 +424,10 @@ export function mountSharedRooms({
       const data = await res.json();
       renderRooms(data.forks ?? []);
     } catch (err) {
-      statusEl.textContent = 'Could not load rooms';
+      statusEl.textContent = 'Could not load Shared VMs';
       listEl?.replaceChildren(Object.assign(document.createElement('p'), {
         className: 'sr-empty',
-        textContent: `Could not reach room directory (${err?.message ?? err}).`,
+        textContent: `Could not reach Shared VM directory (${err?.message ?? err}).`,
       }));
     } finally {
       loading = false;

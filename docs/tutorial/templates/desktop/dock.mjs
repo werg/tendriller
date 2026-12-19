@@ -125,7 +125,7 @@ export function mountDesktopDock({ getOs, canWrite, launchProcApp, launchDemoWor
         run: () => button.click(),
       }));
     const allWins = getWindows();
-    if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared Rooms · Join or Start', hint: 'Multiplayer OS', run: () => openSharedRooms() });
+    if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared VMs · Join or Launch', hint: 'Multiplayer VM', run: () => openSharedRooms() });
     if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
     if (toggleTheme) items.push({ cat: 'Action', icon: 'palette', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
     if (allWins.length > 0 && showDesktop) items.push({ cat: 'Action', icon: 'home', label: 'Show Desktop (Minimize all windows)', hint: 'Windows', run: () => showDesktop() });

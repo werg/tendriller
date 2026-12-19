@@ -96,7 +96,7 @@ export async function enablePackage(session, os, pkg, admin) {
     !confirm(
       'Enable ' +
         pkg.title +
-        ' for this room?\n' +
+        ' for this Shared VM?\n' +
         pkg.build +
         '\nThis publisher report is not a verified build. Only enable code you trust.'
     )
@@ -162,7 +162,7 @@ export function packageShelf({ os, session, launch, command, admin, shared, pack
         !confirm(
           (old ? 'Update ' : 'Install ') +
             app.title +
-            ' for everyone in this room?\n' +
+            ' for everyone in this Shared VM?\n' +
             app.build +
             '\n\nWhat this app can do here\n' +
             cardText(packageCard(app)) +
@@ -185,7 +185,7 @@ export function packageShelf({ os, session, launch, command, admin, shared, pack
       await os.writeFiles(chunks);
       await loadPackage(os, manifest);
       await command('installPackage', manifest);
-      return app.title + ' installed for the room.';
+      return app.title + ' installed for this Shared VM.';
     });
   };
   return () => {
