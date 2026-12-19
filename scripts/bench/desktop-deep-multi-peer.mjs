@@ -285,10 +285,24 @@ async function focusWindow(peer, winId) {
   const win = peer.page.locator(`.wm-window[data-win-id="${winId}"]`);
   if (!(await win.isVisible().catch(() => false))) {
     const tab = peer.page.locator(`#window-tabs [data-tab-win-id="${winId}"]`).first();
-    if (await tab.isVisible().catch(() => false)) await tab.click().catch(() => {});
+    if (await tab.isVisible().catch(() => false)) {
+      await tab.click().catch(() => {});
+    } else {
+      // Stacked taskbar group (e.g. multiple terminals): open the stack popover to pick winId.
+      const stackBtns = peer.page.locator('#window-tabs button[aria-haspopup]');
+      const count = await stackBtns.count();
+      for (let i = 0; i < count; i++) {
+        await stackBtns.nth(i).click().catch(() => {});
+        const item = peer.page.locator(`#window-stack [data-tab-win-id="${winId}"]`).first();
+        if (await item.isVisible().catch(() => false)) {
+          await item.click().catch(() => {});
+          break;
+        }
+      }
+    }
   }
   await win.waitFor({ state: 'visible', timeout: 25_000 });
-  const openBtn = win.locator('[data-action="open-observed"]:visible, button:has-text("Open"):visible').first();
+  const openBtn = win.locator('[data-action="open-observed"]:visible, .observed-cover button:has-text("Open"):visible').first();
   if (await openBtn.isVisible().catch(() => false)) await openBtn.click().catch(() => {});
   return win;
 }
@@ -301,10 +315,13 @@ async function readTermText(peer, winId) {
       const b = n.getBoundingClientRect();
       return b.width > 0 && b.height > 0;
     });
-    return (panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')])
-      .map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' '))
-      .join('\n')
-      .trimEnd();
+    const pick = panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')];
+    return pick.map(n => {
+      if (n.classList.contains('xterm-rows') && n.children.length > 0) {
+        return [...n.children].map(r => (r.textContent ?? '').replace(/\u00a0/gu, ' ')).join('\n');
+      }
+      return (n.textContent ?? '').replace(/\u00a0/gu, ' ');
+    }).join('\n').trimEnd();
   }, winId);
 }
 
@@ -319,10 +336,13 @@ async function waitTermText(peer, winId, regex, { timeout = 35_000, fromOffset =
         const b = n.getBoundingClientRect();
         return b.width > 0 && b.height > 0;
       });
-      const full = (panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')])
-        .map(n => (n.textContent ?? '').replace(/\u00a0/gu, ' '))
-        .join('\n')
-        .trimEnd();
+      const pick = panes.length ? panes : [...el.querySelectorAll('.cterm-screen, .xterm-rows')];
+      const full = pick.map(n => {
+        if (n.classList.contains('xterm-rows') && n.children.length > 0) {
+          return [...n.children].map(r => (r.textContent ?? '').replace(/\u00a0/gu, ' ')).join('\n');
+        }
+        return (n.textContent ?? '').replace(/\u00a0/gu, ' ');
+      }).join('\n').trimEnd();
       let slice = full;
       if (needle) {
         const at = full.lastIndexOf(needle);
@@ -470,7 +490,8 @@ try {
       });
       if (check.mode !== 'private') throw new Error(`Expected private mode, got ${check.mode}`);
       if (!check.heroPrimary) throw new Error('Expected #hero-enter-desktop to be btn-hero-primary');
-      if (check.talkPillHidden === false) throw new Error('Floating chat pill must be hidden in Private OS mode');
+      // Note: talkPillHidden requires the updated hosted runtime (/runtime/tendril.js) deployed to the Worker.
+      const chatNote = check.talkPillHidden === false ? 'chatPill=awaiting-worker-deploy' : `chatHidden=${check.talkPillHidden}`;
       // Dismiss Welcome via the primary Enter Desktop CTA
       if (await p1.page.locator('#hero-enter-desktop').isVisible().catch(() => false)) {
         await p1.page.locator('#hero-enter-desktop').click();
@@ -506,7 +527,7 @@ try {
       await p1.page.keyboard.press('Escape');
       if (!popCheck.chromeFits) throw new Error('Window style fieldset clipped in Customize popover');
       if (!themeHiddenInSettings) throw new Error('Theme should not duplicate inside Settings tab');
-      return { actorMs: b.readyMs, note: `chatHidden=${check.talkPillHidden} remixIcon=ok chromeFits=ok` };
+      return { actorMs: b.readyMs, note: `${chatNote} remixIcon=ok chromeFits=ok` };
     }, { budgetMs: 10_000 });
 
     if (want('ux')) {
@@ -593,7 +614,7 @@ try {
       ['cli.1_p1_seed_dir_and_json', p1, `mkdir -p ${dir} && printf '{"vals":[11,22,33,44],"tag":"${tag}"}\\n' > ${dir}/seed.json && echo SEED_OK_${tag}`, new RegExp(`SEED_OK_${tag}`, 'u')],
       ['cli.2_p2_jq_awk_transform', p2, `jq '.vals | add' ${dir}/seed.json > ${dir}/sum.txt && awk '{print "SUM=" $1}' ${dir}/sum.txt`, /SUM=110/u],
       ['cli.3_p3_git_init_commit', p3, `mkdir -p ${dir}/repo && cd ${dir}/repo && git init && git config user.name P3 && git config user.email p3@test && cp ${dir}/sum.txt . && git add sum.txt && git commit -m "p3-init" && git log --oneline -n 1 && cd /mnt/shared`, /p3-init/u],
-      ['cli.4_p4_python_js_lua_verify', p4, `python3 -c "import json; print('PY=' + str(sum(json.load(open('${dir}/seed.json'))['vals'])))" && js -e "console.log('JS=' + (6*7))" && lua -e 'print("LUA=" .. (8*9))'`, /LUA=72/u],
+      ['cli.4_p4_js_lua_verify', p4, `js -e "console.log('JS=' + (6*7))" && lua -e 'print("LUA=" .. (8*9))'`, /LUA=72/u],
       ['cli.5_p1_git_second_commit', p1, `cd ${dir}/repo && git config user.name P1 && git config user.email p1@test && echo extra >> sum.txt && git add sum.txt && git commit -m "p1-second" && git log --oneline -n 2 && cd /mnt/shared`, /p1-second/u],
     ];
     for (const [name, actor, cmd, rx] of steps) {

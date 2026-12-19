@@ -882,12 +882,17 @@ export function createProvisionalProcController({
     // 2a. Try rebasing the entire batch cleanly onto the new committed state.
     // For cooked line-mode REPLs (`lineModeRebase`), `prepareOperation` already simulates and
     // validates before signing; skipping the redundant `previewProvisional` simulation cuts
-    // rebase latency in half and retrying up to 3 attempts keeps concurrent REPL bursts flowing
-    // instead of dropping into `staleDraft` when a second peer writes during rebase.
-    const maxRebaseAttempts = lineModeRebase && prepareOperation ? 3 : 1;
+    // rebase latency in half, and retrying up to 6 attempts with small jittered backoff breaks
+    // thundering-herd collisions when 3+ peers submit simultaneously.
+    const maxRebaseAttempts = lineModeRebase && prepareOperation ? 6 : 1;
     let refusal;
     for (let attempt = 1; attempt <= maxRebaseAttempts; attempt++) {
       if (attempt > 1) {
+        if (lineModeRebase && !destroyed) {
+          const jitterMs = 30 + Math.floor(Math.random() * 110 * Math.min(attempt - 1, 3));
+          await new Promise(resolve => setTimeout(resolve, jitterMs));
+          if (destroyed) return;
+        }
         committed = (await refreshCommitted?.().catch(() => null)) ?? getCommittedProc?.();
         if (!committed || committed.status === 'exited' || committed.status === 'killed') break;
         if (!canRebaseLineProc(committed, batch.baseBasis)) break;
