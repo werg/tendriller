@@ -101,7 +101,8 @@ export async function importWasmOs(file = 'os.mjs', options = {}) {
 }
 
 /** Ensure a list of directories exist on the `vfs` topic (idempotent). */
-export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs', domain = 'os' } = {}) {
+export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs', domain = null } = {}) {
+  const resolvedDomain = resolveSandboxDomain(app, domain, vfsTopic);
   const stats = await Promise.all(
     dirs.map(path => app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null)),
   );
@@ -109,7 +110,7 @@ export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs',
   if (missing.length === 0) return;
   if (missing.length > 1 && typeof app.submit === 'function') {
     const op = await app.submit({
-      domain,
+      domain: resolvedDomain,
       operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
       updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
     });
@@ -122,7 +123,8 @@ export async function ensureVfsDirs(app, dirs = ['/shared'], { vfsTopic = 'vfs',
 }
 
 /** Seed starter files on `vfs` without overwriting existing files. */
-export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = 'os' } = {}) {
+export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = null } = {}) {
+  const resolvedDomain = resolveSandboxDomain(app, domain, vfsTopic);
   const stats = await Promise.all(
     files.map(({ path }) => app.query(vfsTopic, { query: 'stat', arguments: { path } }).catch(() => null)),
   );
@@ -130,7 +132,7 @@ export async function seedVfsFiles(app, files, { vfsTopic = 'vfs', domain = 'os'
   if (missing.length === 0) return;
   if (missing.length > 1 && typeof app.submit === 'function') {
     const op = await app.submit({
-      domain,
+      domain: resolvedDomain,
       operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
       updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
         topic: vfsTopic,
@@ -185,12 +187,13 @@ async function putToolPackages(app, tools) {
 }
 
 /** Install a single WASI tool binary (`.wasm`) and optional `.lib.zip` as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
-export async function installWasiToolPackage(app, { topic, domain = 'os', pkgName, wasmPath, libZipPath = null, description = '' }) {
+export async function installWasiToolPackage(app, { topic, domain = null, pkgName, wasmPath, libZipPath = null, description = '' }) {
+  const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   const state = await app.query(topic, null).catch(() => null);
   if (state?.packages?.[pkgName]) return false;
   const ref = await putToolPackage(app, { pkgName, wasmPath, libZipPath, description });
   const op = await app.submit({
-    domain,
+    domain: resolvedDomain,
     content: [parseCasRef(ref)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     attest: true,
@@ -427,7 +430,7 @@ function procTreeBinding({ topic, domain, module, std, descriptors, allowPublicW
  */
 export async function ensureProcTreeTopic(app, {
   topic = 'procs',
-  domain = 'os',
+  domain = null,
   apps = [],
   artifactsDir = null,
   wasmOsDir = null,
@@ -440,11 +443,12 @@ export async function ensureProcTreeTopic(app, {
   // What `prepareProcTree` stored for these apps already
   prepared = null,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, maxMemoryBytes, maxFuel });
   const descriptors = [...extraDescriptors, ...registeredApps.map(item => item.descriptorRef)];
   const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
   if (!existing) {
-    const bound = await app.session.bindTopic(procTreeBinding({ topic, domain, module, std, descriptors, allowPublicWrite }));
+    const bound = await app.session.bindTopic(procTreeBinding({ topic, domain: resolvedDomain, module, std, descriptors, allowPublicWrite }));
     if (!bound.ok) throw new Error(`PROC_TREE_BIND_FAILED:${bound.code ?? 'refused'}`);
   } else {
     const currentDescs = Array.isArray(existing.config?.derive?.descriptors) ? existing.config.derive.descriptors : [];
@@ -452,7 +456,7 @@ export async function ensureProcTreeTopic(app, {
     if (missingDescs.length > 0 || existing.module !== module) {
       const merged = [...new Set([...currentDescs, ...descriptors])];
       const bound = await app.session.bindTopic({
-        domain,
+        domain: resolvedDomain,
         topic,
         module,
         imports: std,
@@ -469,11 +473,12 @@ export async function ensureProcTreeTopic(app, {
 }
 
 /** Bind a CAS-native `chronolog/source` Git repository topic (idempotent). */
-export async function ensureSourceRepoTopic(app, { topic, domain = 'os', allowPublicPush = true }) {
+export async function ensureSourceRepoTopic(app, { topic, domain = null, allowPublicPush = true }) {
+  const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     const std = await seedStandardModules(app.cas);
     const bound = await app.session.bindTopic({
-      domain,
+      domain: resolvedDomain,
       topic,
       module: std['chronolog/source'],
       exportName: 'sourceRepo',

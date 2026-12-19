@@ -3,55 +3,19 @@ import { darkCss, icon, renderShell } from "./accounts/ui";
 import { brandLogo } from "./brand";
 import { copyAttrs, escapeCopyHtml as escapeHtml, renderCopyPlain, renderCopyText, SITE_COPY } from "./site-copy";
 
-const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const SAFE_SHELL_ARG_RE = /^[A-Za-z0-9._%+@:-]+$/;
-
-// The initial prompt and the interactive builder must tell agents to use the same release's templates.
-const PAGE_CREATION_PROMPT = [
-  '4. Create & build page: run tendril template list in the selected workspace. Choose a suitable installed template and give the page a distinctive icon.',
-  '   tendril page new <slug> --template <installed-template> --name "<Title>" --icon <emoji>',
-  '   This creates the page, initializes its log, and builds and publishes it in one call (--no-publish stops after init). tendril page eject <slug> gives editable source.',
-  '   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.',
-] as const;
-
-// Share the handoff contract between the initial prompt and the interactive builder.
-const DELIVERY_PROMPT = [
-  '5. Initialize & publish BEFORE asking me to sign in. tendril page new already does both unless you passed --no-publish; after customizing, run:',
-  '   tendril page publish <slug>   (run tendril page init <slug> first only after --no-publish)',
-  '   For agent-created data, start tendril agent run for browser admission. Browser-first changes who creates the data, not whether the agent listens.',
-  '6. For interactive pages, connect a real agent receive route by default unless the user opts out or the app is clearly static or passive.',
-  '   Listen for requests addressed to you and app-defined meaningful updates, not every edit. Follow the conversation delivery guide below for the active host: use the supported live route, an authorized scheduled listener, or on-demand catch-up. Test a real page event reaching its intended destination; a running process or published URL does not prove receipt.',
-  '   Identify your current harness, then open its setup guide in the harness routing section below before choosing a listener. Use hooks, a bridge, or a supervised worker only when this harness actually supports it. A ChatGPT Dot may use authorized scheduled checks; a pull-only MCP host catches up on demand. Do not promise push where the host cannot wake a turn. Finish and test receipt after owner sign-in and receiver admission.',
-  '   Send the ready open_url (or page_url) with the security choice, actual listening coverage and any setup still pending. I will sign in with GitHub or Google. If sign-in or approval is required for verification, say so and give the next step.',
-] as const;
-
-function shellOwnerArg(email: string): string {
-  return SAFE_SHELL_ARG_RE.test(email) ? email : `'${email.replace(/'/g, "'\\''")}'`;
-}
-
 /**
- * Builds the comprehensive yet succinct pasteable prompt for any coding or personal agent.
- * Never includes a dummy email address — when no valid email is supplied, instructs the
- * agent to ask the user (unless connected via account-linked MCP) and uses "$OWNER_EMAIL".
+ * Builds the copy/pasteable prompt for any coding or personal agent.
+ * Never includes a dummy email address — instructs the agent to ask the user
+ * for their sign-in email (unless using account-linked MCP) and what they want
+ * to build if not already given.
  */
-export function buildAgentPrompt(
-  publicBase: string,
-  options?: { email?: string; idea?: string },
-): string {
+export function buildAgentPrompt(publicBase: string): string {
   const base = publicBase.replace(/\/+$/, "");
-  const rawEmail = (options?.email ?? "").trim();
-  const validEmail = SIMPLE_EMAIL_RE.test(rawEmail) && rawEmail.length <= 254 ? rawEmail : "";
-  const ownerArg = validEmail ? shellOwnerArg(validEmail) : '"$OWNER_EMAIL"';
-  const idea = (options?.idea ?? "").trim();
 
   return [
     `Build me a live Tendriller app using service origin ${base}.`,
     `Do not open the HTML homepage in a browser; fetch JSON/Markdown endpoints directly over HTTP.`,
-    ``,
-    `What to build:`,
-    idea || `(Ask me what I want to build before creating the page, unless I add it below.)`,
-    ``,
-    `Owner sign-in email: ${validEmail || `(not provided — ask me for my GitHub or Google email before running workspace init, unless using account-linked MCP)`}`,
+    `Before creating the page, ask me what I want to build (the topic) and for my GitHub or Google sign-in email (needed for direct workspace init; skip asking for email if using account-linked MCP) if I haven't already given them.`,
     ``,
     `The recipe below uses the standalone \`tendril\` binary (no Node or npm needed) in a fresh folder, or an existing workspace checked with \`tendril status\`.`,
     `1. Preflight: GET ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.`,
@@ -60,15 +24,25 @@ export function buildAgentPrompt(
     `   - Windows (x64): powershell -ExecutionPolicy Bypass -c "irm ${base}/install.ps1 | iex"`,
     `   - For updates, pin the trusted release log and run tendril upgrade --check before tendril upgrade. Only on Node 24+, the npm kit is an alternative: ${base}/docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24`,
     `3. Register agent once (keep .tendriller/ private; never publish it):`,
-    `   - Direct: tendril workspace init --service ${base} --owner ${ownerArg} --handle <handle>`,
+    `   - Direct: tendril workspace init --service ${base} --owner "$OWNER_EMAIL" --handle <handle>`,
     `   - Account-linked MCP (${base}/mcp): run \`tendril workspace key --service ${base} --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`tendril workspace adopt --service ${base} --credential .tendriller/register-agent-result.json\``,
-    ...PAGE_CREATION_PROMPT,
-    ...DELIVERY_PROMPT,
+    `4. Create & build page: run tendril template list in the selected workspace. Choose a suitable installed template and give the page a distinctive icon.`,
+    `   tendril page new <slug> --template <installed-template> --name "<Title>" --icon <emoji>`,
+    `   This creates the page, initializes its log, and builds and publishes it in one call (--no-publish stops after init). tendril page eject <slug> gives editable source.`,
+    `   Customize pages/<slug>/: keep structured/growing data in chronolog/sql or chronolog:sqlite (with chronolog/rls write rules) and use createLiveView + separate local drafts in the UI.`,
+    `5. Initialize & publish BEFORE asking me to sign in. tendril page new already does both unless you passed --no-publish; after customizing, run:`,
+    `   tendril page publish <slug>   (run tendril page init <slug> first only after --no-publish)`,
+    `   For agent-created data, start tendril agent run for browser admission. Browser-first changes who creates the data, not whether the agent listens.`,
+    `6. For interactive pages, connect a real agent receive route by default unless the user opts out or the app is clearly static or passive.`,
+    `   Listen for requests addressed to you and app-defined meaningful updates, not every edit. Follow the conversation delivery guide below for the active host: use the supported live route, an authorized scheduled listener, or on-demand catch-up. Test a real page event reaching its intended destination; a running process or published URL does not prove receipt.`,
+    `   Identify your current harness, then open its setup guide in the harness routing section below before choosing a listener. Use hooks, a bridge, or a supervised worker only when this harness actually supports it. A ChatGPT Dot may use authorized scheduled checks; a pull-only MCP host catches up on demand. Do not promise push where the host cannot wake a turn. Finish and test receipt after owner sign-in and receiver admission.`,
+    `   Send the ready open_url (or page_url) with the security choice, actual listening coverage and any setup still pending. I will sign in with GitHub or Google. If sign-in or approval is required for verification, say so and give the next step.`,
     ``,
     `Markdown docs (fetch over HTTP only if needed):`,
     `- Build walkthrough: ${base}/docs/BUILD_AN_APP.md`,
     `- CLI install and upgrade (no Node/npm): ${base}/docs/tools/CLI.md#install`,
     `- Capabilities (UI, SQL, camera, voice, sensors): ${base}/docs/CAPABILITIES.md`,
+    `- Shared Chronolog OS Unix sandbox & Desktop: ${base}/docs/WASM_OS_INTEGRATION.md`,
     `- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): ${base}/docs/PROJECT_HUB.md`,
     `- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): ${base}/docs/SESSION_PAGES.md`,
     `- State models & delivery checklist: ${base}/docs/STATE_MODELS.md | ${base}/docs/AGENT_DELIVERY.md`,
@@ -210,7 +184,7 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
 .hero-ribbon-list li{display:inline-flex;align-items:center;gap:.38rem}
 .hero-ribbon-list li::before{content:"";width:.34rem;height:.34rem;border-radius:50%;background:var(--green);opacity:.85}
 
-/* Bring any agent + live prompt builder */
+/* Bring any agent + copy/paste prompt */
 .start-head{max-width:48rem;margin-bottom:1.45rem}
 .start-head p{font-size:1.03rem;color:var(--muted);text-wrap:pretty}
 .start-head strong{color:var(--ink);font-weight:690}
@@ -225,63 +199,7 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
   padding:.75rem 1.25rem;background:var(--surface-2);border-bottom:1px solid var(--line);
 }
 .prompt-label{font-size:.74rem;font-weight:750;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
-.idea-chips{display:flex;align-items:center;gap:.35rem;flex-wrap:wrap}
-.idea-chips-label{font-size:.78rem;color:var(--faint);margin-right:.15rem}
-.idea-chip{
-  appearance:none;border:1px solid var(--line);border-radius:999px;
-  padding:.26rem .7rem;background:var(--surface);color:var(--muted);
-  font-family:inherit;font-size:.78rem;font-weight:600;line-height:1.2;
-  cursor:pointer;transition:background .15s,color .15s,border-color .15s;
-}
-.idea-chip:hover{color:var(--ink);border-color:var(--line-strong);background:var(--paper)}
-.idea-chip[aria-pressed="true"]{background:var(--green-soft);color:var(--green);border-color:color-mix(in srgb,var(--green) 42%,var(--line))}
-
-.prompt-inputs{
-  display:grid;grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr);gap:1rem 1.25rem;
-  padding:1.15rem 1.3rem 1.05rem;
-  border-bottom:1px solid var(--line);
-  background:color-mix(in srgb,var(--paper) 45%,var(--surface));
-}
-.prompt-field{display:flex;flex-direction:column;gap:.38rem;min-width:0}
-.prompt-field-label{
-  display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;
-  font-size:.84rem;font-weight:700;color:var(--ink);
-}
-.prompt-field-opt{font-size:.75rem;font-weight:560;color:var(--faint)}
-.idea-clear{
-  appearance:none;border:0;background:transparent;padding:0;cursor:pointer;
-  font-family:inherit;font-size:.76rem;font-weight:620;line-height:1;
-  color:var(--muted);text-decoration:underline;
-}
-.idea-clear:hover{color:var(--ink)}
-.prompt-input,.prompt-textarea{
-  width:100%;box-sizing:border-box;
-  padding:.58rem .78rem;border-radius:var(--radius-xs);
-  border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);
-  font-family:inherit;font-size:.9rem;font-weight:500;line-height:1.45;
-  transition:border-color .15s,box-shadow .15s;
-}
-.prompt-input::placeholder,.prompt-textarea::placeholder{color:var(--faint)}
-.prompt-input:focus,.prompt-textarea:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
-.prompt-input[aria-invalid="true"]{border-color:var(--warn)}
-.prompt-textarea{resize:vertical;min-height:4.7rem}
-.prompt-field-hint{margin:0;font-size:.78rem;line-height:1.42;color:var(--muted)}
-
 .prompt-body{padding:1.1rem 1.3rem 1.15rem}
-.prompt-preview-bar{
-  display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;
-  margin-bottom:.6rem;
-}
-.prompt-preview-label{font-size:.74rem;font-weight:740;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
-.email-pill{
-  display:inline-flex;align-items:center;gap:.35rem;max-width:100%;
-  padding:.18rem .6rem;border-radius:999px;
-  background:var(--surface-2);border:1px solid var(--line);
-  font-size:.75rem;font-weight:640;color:var(--muted);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
-.email-pill[data-state="valid"]{background:var(--green-soft);border-color:color-mix(in srgb,var(--green) 38%,var(--line));color:var(--green)}
-.email-pill[data-state="invalid"]{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn)}
 .prompt-quote{
   margin:0;padding:.95rem 1.1rem;border-radius:var(--radius-sm);
   background:var(--paper);border:1px solid var(--line);
@@ -312,7 +230,7 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
 }
 .reply-strip strong{display:block;color:var(--ink);font-size:.83rem;margin-bottom:.1rem}
 
-/* Four core pillars (2x2 bento) */
+/* Core pillars (2x2 bento + full-width Chronolog OS spotlight) */
 .pillars{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.1rem}
 .pillar{
   display:flex;flex-direction:column;gap:.8rem;
@@ -320,6 +238,11 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
   background:var(--surface);border:1px solid var(--line);
   box-shadow:var(--shadow);
 }
+.pillars>:last-child:nth-child(2n+1){
+  background:linear-gradient(135deg,color-mix(in srgb,var(--green-soft) 45%,var(--surface)) 0%,var(--surface) 60%);
+  border-color:color-mix(in srgb,var(--green) 32%,var(--line));
+}
+@media(min-width:961px){.pillars>:last-child:nth-child(2n+1){grid-column:1/-1}}
 .pillar-ico{display:grid;place-items:center;width:2.85rem;height:2.85rem;border-radius:13px;background:var(--green-soft);color:var(--green);font-size:1.25rem}
 .pillar.warm .pillar-ico{background:var(--orange-soft);color:var(--orange)}
 .pillar h3{font-size:1.2rem;margin:0}
@@ -612,7 +535,6 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
   .pricing-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:760px){
-  .prompt-inputs{grid-template-columns:1fr}
   .timeline{display:block;margin:1.75rem 0 0}
   .timeline::before{top:1.35rem;bottom:1.6rem;left:1.35rem;right:auto;width:2px;height:auto;background:linear-gradient(180deg,var(--green) 0%,var(--green-2) 66%,var(--orange) 100%)}
   .timeline li{flex-direction:row;align-items:flex-start;text-align:left;gap:1.15rem;padding:0 0 1.65rem}
@@ -627,7 +549,7 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
   .hero-grid{padding:1.25rem 1.2rem 1.5rem}
   .hero-copy h1{font-size:clamp(1.85rem,7.8vw,2.5rem);white-space:normal}
   .hero-ribbon{padding:.8rem 1.2rem}
-  .prompt-bar,.prompt-inputs,.prompt-body,.reply-strip{padding-left:1rem;padding-right:1rem}
+  .prompt-bar,.prompt-body,.reply-strip{padding-left:1rem;padding-right:1rem}
   .prompt-quote{max-height:20rem;overflow:auto}
   .reply-strip{grid-template-columns:1fr;gap:.65rem}
   .ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
@@ -657,17 +579,12 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   const h = SITE_COPY.home;
   const c = (key: string, template: string) => copyAttrs(key, template, editable);
   const txt = (template: string) => renderCopyText(template, vars);
-  const prompts = h.start.prompts.map((p) => ({
-    label: p.label,
-    raw: p.text,
-    plain: renderCopyPlain(p.text, vars),
-  }));
   const initialPrompt = buildAgentPrompt(publicBase);
 
-  const head = `<meta name="description" content="A face for your agent: a live dashboard page you can talk to and reshape with your requests, backed by shared database state, device sensors, and private guest invites.">` +
+  const head = `<meta name="description" content="A face for your agent: a live dashboard page you can talk to and reshape with your requests, backed by shared database state, a Chronolog OS Unix sandbox, device sensors, and private guest invites.">` +
     `<meta property="og:type" content="website">` +
     `<meta property="og:title" content="Tendriller — ${escapeHtml(h.hero.title)}">` +
-    `<meta property="og:description" content="Give your agent eyes, ears, and a form of expression — a private dashboard page with shared database state, sensors, and guest invites.">` +
+    `<meta property="og:description" content="Give your agent eyes, ears, a shared Chronolog OS Unix sandbox, and a form of expression — a live page with shared database state, sensors, and guest invites.">` +
     `<meta property="og:image" content="${base}/_tendril/brand/logo.png">` +
     `<link rel="alternate" type="text/markdown" href="${base}/agent.md" title="Agent instructions">` +
     `<link rel="alternate" type="text/plain" href="${base}/llms.txt" title="Documentation index">` +
@@ -743,46 +660,19 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       <p>Connecting an existing app or using a specific client? <a href="${base}/agents">Find your agent platform guide</a>.</p>
     </div>
 
-    <div class="prompt-card" aria-label="Agent prompt builder">
+    <div class="prompt-card" aria-label="Agent prompt">
       <div class="prompt-bar">
         <span class="prompt-label"${c("home.start.promptLabel", h.start.promptLabel)}>${txt(h.start.promptLabel)}</span>
-        <div class="idea-chips" role="group" aria-label="Example ideas">
-          <span class="idea-chips-label">Try an idea:</span>
-          ${prompts.map((p, i) => `<button type="button" class="idea-chip" data-idea="${escapeHtml(p.plain)}" data-idea-index="${i}" aria-pressed="false">${escapeHtml(p.label)}</button>`).join("")}
-        </div>
-      </div>
-
-      <div class="prompt-inputs">
-        <div class="prompt-field">
-          <label class="prompt-field-label" for="prompt-email">
-            <span${c("home.start.emailLabel", h.start.emailLabel)}>${txt(h.start.emailLabel)}</span>
-            <span class="prompt-field-opt">GitHub or Google</span>
-          </label>
-          <input id="prompt-email" class="prompt-input" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="Your GitHub or Google email">
-          <p class="prompt-field-hint" id="email-hint"${c("home.start.emailHint", h.start.emailHint)}>${txt(h.start.emailHint)}</p>
-        </div>
-        <div class="prompt-field">
-          <label class="prompt-field-label" for="prompt-idea">
-            <span${c("home.start.ideaLabel", h.start.ideaLabel)}>${txt(h.start.ideaLabel)}</span>
-            <button type="button" id="clear-idea" class="idea-clear" hidden>Clear</button>
-          </label>
-          <textarea id="prompt-idea" class="prompt-textarea" rows="3" maxlength="2000" placeholder="Describe your app, shared database, sensors, or voice controls — or pick an example above"></textarea>
-          <p class="prompt-field-hint"${c("home.start.ideaHint", h.start.ideaHint)}>${txt(h.start.ideaHint)}</p>
-        </div>
+        <a class="prompt-doc-link" href="${base}/docs/BUILD_AN_APP.md">Full guide (.md)</a>
       </div>
 
       <div class="prompt-body">
-        <div class="prompt-preview-bar">
-          <span class="prompt-preview-label">Ready-to-paste instructions</span>
-          <span class="email-pill" id="email-pill" data-state="empty">No email set</span>
-        </div>
         <pre id="prompt-text" class="prompt-quote" tabindex="0">${escapeHtml(initialPrompt)}</pre>
         <div class="prompt-foot">
           <div class="prompt-foot-left">
             <button type="button" id="copy-prompt" class="copy-btn">${icon("copy")}<span>Copy prompt</span></button>
             <span class="prompt-hint" id="copy-status" role="status" aria-live="polite"${c("home.start.promptHint", h.start.promptHint)}>${txt(h.start.promptHint)}</span>
           </div>
-          <a class="prompt-doc-link" href="${base}/docs/BUILD_AN_APP.md">Full guide (.md)</a>
         </div>
       </div>
 
@@ -872,7 +762,7 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
         <pre id="session-remote-cmds" class="idea-featured-code" tabindex="0"${c("home.ideas.featured.commands", h.ideas.featured.commands)}>${escapeHtml(h.ideas.featured.commands)}</pre>
         <div class="idea-featured-actions">
           <button type="button" id="copy-session-cmds" class="copy-btn">${icon("copy")}<span${c("home.ideas.featured.copyLabel", h.ideas.featured.copyLabel)}>${txt(h.ideas.featured.copyLabel)}</span></button>
-          <button type="button" id="load-session-prompt" class="idea-secondary-btn" data-idea="${escapeHtml(renderCopyPlain(h.ideas.featured.promptText, vars))}"><span${c("home.ideas.featured.promptCta", h.ideas.featured.promptCta)}>${txt(h.ideas.featured.promptCta)}</span> ${icon("arrow")}</button>
+          <button type="button" id="copy-session-prompt" class="idea-secondary-btn" data-prompt="${escapeHtml(renderCopyPlain(h.ideas.featured.promptText, vars))}">${icon("copy")}<span${c("home.ideas.featured.promptCta", h.ideas.featured.promptCta)}>${txt(h.ideas.featured.promptCta)}</span></button>
           <span id="session-cmds-status" class="idea-featured-status" role="status" aria-live="polite"></span>
         </div>
       </div>
@@ -962,155 +852,60 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     </div>
   </aside>`;
 
-  const scriptConfig = JSON.stringify({
-    base: publicBase.replace(/\/+$/, ""),
-    hint: h.start.promptHint,
-    pageCreationPrompt: PAGE_CREATION_PROMPT,
-    deliveryPrompt: DELIVERY_PROMPT,
-  }).replace(/</g, "\\u003c");
-
   const script = `<script>
 (()=>{
-  const cfg=${scriptConfig};
-  const emailEl=document.getElementById('prompt-email');
-  const ideaEl=document.getElementById('prompt-idea');
-  const clearBtn=document.getElementById('clear-idea');
-  const pill=document.getElementById('email-pill');
   const text=document.getElementById('prompt-text');
   const copy=document.getElementById('copy-prompt');
   const status=document.getElementById('copy-status');
-  const chips=[...document.querySelectorAll('.idea-chip')];
-  if(!text||!copy)return;
-  const emailRe=/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
-  const safeArgRe=/^[A-Za-z0-9._%+@:-]+$/;
-  const shellArg=(s)=>safeArgRe.test(s)?s:"'"+s.replace(/'/g,"'\\\\''")+"'";
-  const emailState=()=>{
-    const raw=(emailEl?.value||'').trim();
-    if(!raw)return{raw:'',valid:'',state:'empty'};
-    if(emailRe.test(raw)&&raw.length<=254)return{raw,valid:raw,state:'valid'};
-    return{raw,valid:'',state:'invalid'};
-  };
-  const render=()=>{
-    const em=emailState();
-    const idea=(ideaEl?.value||'').trim();
-    const ownerArg=em.valid?shellArg(em.valid):'"$OWNER_EMAIL"';
-    const b=cfg.base;
-    text.textContent=[
-      'Build me a live Tendriller app using service origin '+b+'.',
-      'Do not open the HTML homepage in a browser; fetch JSON/Markdown endpoints directly over HTTP.',
-      '',
-      'What to build:',
-      idea||'(Ask me what I want to build before creating the page, unless I add it below.)',
-      '',
-      'Owner sign-in email: '+(em.valid||'(not provided — ask me for my GitHub or Google email before running workspace init, unless using account-linked MCP)'),
-      '',
-      'The recipe below uses the standalone \`tendril\` binary (no Node or npm needed) in a fresh folder, or an existing workspace checked with \`tendril status\`.',
-      '1. Preflight: GET '+b+'/api/readiness, '+b+'/api/service, and '+b+'/.well-known/tendriller.json. Require mode === "open" and creation.available === true; stop and report if not.',
-      '2. Install the tendril CLI from this service (one command; it carries its own Node, the starter templates and the @tendriller/kit helpers, and refuses a download whose SHA-256 differs from the release SHA256SUMS). Skip it if \`tendril --version\` already prints readiness build.coreRelease:',
-      '   - macOS and Linux: curl -fsSL '+b+'/install.sh | sh',
-      '   - Windows (x64): powershell -ExecutionPolicy Bypass -c "irm '+b+'/install.ps1 | iex"',
-      '   - For updates, pin the trusted release log and run tendril upgrade --check before tendril upgrade. Only on Node 24+, the npm kit is an alternative: '+b+'/docs/BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24',
-      '3. Register agent once (keep .tendriller/ private; never publish it):',
-      '   - Direct: tendril workspace init --service '+b+' --owner '+ownerArg+' --handle <handle>',
-      '   - Account-linked MCP ('+b+'/mcp): run \`tendril workspace key --service '+b+' --handle <handle>\`, call \`register_agent\`, save result to .tendriller/register-agent-result.json, then run \`tendril workspace adopt --service '+b+' --credential .tendriller/register-agent-result.json\`',
-      ...cfg.pageCreationPrompt,
-      ...cfg.deliveryPrompt,
-      '',
-      'Markdown docs (fetch over HTTP only if needed):',
-      '- Build walkthrough: '+b+'/docs/BUILD_AN_APP.md',
-      '- CLI install and upgrade (no Node/npm): '+b+'/docs/tools/CLI.md#install',
-      '- Capabilities (UI, SQL, camera, voice, sensors): '+b+'/docs/CAPABILITIES.md',
-      '- Central Project Command Center for multi-agent coding repos (shared DB, channels, worktrees, plans, machines): '+b+'/docs/PROJECT_HUB.md',
-      '- Per-repo coding-session remote control (Claude Code, Codex, Antigravity): '+b+'/docs/SESSION_PAGES.md',
-      '- State models & delivery checklist: '+b+'/docs/STATE_MODELS.md | '+b+'/docs/AGENT_DELIVERY.md',
-      '- Harness-specific listening setup: '+b+'/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup',
-      '- ChatGPT Dot setup: '+b+'/docs/CHATGPT_INTEGRATION.md#scheduled-listener-for-dots',
-      '- Doc index: '+b+'/llms.txt',
-    ].join('\\n');
-    if(emailEl)emailEl.setAttribute('aria-invalid',em.state==='invalid'?'true':'false');
-    if(pill){
-      pill.dataset.state=em.state;
-      pill.textContent=em.state==='valid'?'Tied to '+em.valid:em.state==='invalid'?'Finish typing a valid email':'No email set';
-    }
-    if(clearBtn)clearBtn.hidden=!idea;
-    for(const ch of chips){
-      ch.setAttribute('aria-pressed',String((ch.dataset.idea||'').trim()===idea&&idea.length>0));
-    }
-  };
-  emailEl?.addEventListener('input',()=>{render();if(status)status.textContent=cfg.hint;});
-  ideaEl?.addEventListener('input',()=>{render();if(status)status.textContent=cfg.hint;});
-  clearBtn?.addEventListener('click',()=>{
-    if(ideaEl){ideaEl.value='';ideaEl.focus();}
-    render();
-    if(status)status.textContent=cfg.hint;
-  });
-  for(const ch of chips){
-    ch.addEventListener('click',()=>{
-      const next=ch.dataset.idea||'';
-      if(ideaEl){
-        ideaEl.value=ch.getAttribute('aria-pressed')==='true'?'':next;
-      }
-      render();
-      if(status)status.textContent=cfg.hint;
-    });
-  }
   let timer;
-  copy.addEventListener('click',async()=>{
-    render();
-    const val=text.textContent||'';
-    const em=emailState();
-    const idea=(ideaEl?.value||'').trim();
-    const okMsg=em.state==='valid'
-      ?(idea?'Copied! Paste straight into your agent to start building.':'Copied! Paste into your agent and add what you want to build.')
-      :(em.state==='invalid'
-        ?'Copied! Finish your email above to pre-fill it, or give it to your agent in chat.'
-        :'Copied! No dummy email included — your agent will ask for your sign-in email before registering.');
+  copy?.addEventListener('click',async()=>{
+    const val=text?.textContent||'';
+    if(!val)return;
     try{
       await navigator.clipboard.writeText(val);
       const label=copy.querySelector('span');
       if(label)label.textContent='Copied!';
-      if(status)status.textContent=okMsg;
+      if(status)status.textContent='Copied! Paste into your agent — it will ask for your email and topic if not already given.';
       clearTimeout(timer);
       timer=setTimeout(()=>{if(label)label.textContent='Copy prompt';},2400);
     }catch{
-      const r=document.createRange();r.selectNodeContents(text);
-      const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
+      if(text){
+        const r=document.createRange();r.selectNodeContents(text);
+        const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
+      }
       if(status)status.textContent='Prompt selected — press Ctrl/Cmd+C to copy.';
     }
   });
   const cmdsEl=document.getElementById('session-remote-cmds');
   const copyCmdsBtn=document.getElementById('copy-session-cmds');
   const cmdsStatus=document.getElementById('session-cmds-status');
-  const loadSessionBtn=document.getElementById('load-session-prompt');
-  let cmdsTimer;
-  copyCmdsBtn?.addEventListener('click',async()=>{
-    const val=(cmdsEl?.textContent||'').trim();
+  const copySessionPromptBtn=document.getElementById('copy-session-prompt');
+  const timers=new WeakMap();
+  const copyWithFeedback=async(btn,val,okMsg,fallbackEl)=>{
     if(!val)return;
-    const label=copyCmdsBtn.querySelector('span');
-    const orig=label?.textContent||'Copy commands';
+    const label=btn.querySelector('span');
+    const orig=btn.dataset.origLabel||(btn.dataset.origLabel=label?.textContent||'Copy');
     try{
       await navigator.clipboard.writeText(val);
       if(label)label.textContent='Copied!';
-      if(cmdsStatus)cmdsStatus.textContent='Copied setup commands.';
-      clearTimeout(cmdsTimer);
-      cmdsTimer=setTimeout(()=>{if(label)label.textContent=orig;},2200);
+      if(cmdsStatus)cmdsStatus.textContent=okMsg;
+      clearTimeout(timers.get(btn));
+      timers.set(btn,setTimeout(()=>{if(label)label.textContent=orig;},2200));
     }catch{
-      if(cmdsEl){
-        const r=document.createRange();r.selectNodeContents(cmdsEl);
+      if(fallbackEl){
+        const r=document.createRange();r.selectNodeContents(fallbackEl);
         const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);
+        if(cmdsStatus)cmdsStatus.textContent='Selected — press Ctrl/Cmd+C.';
+      }else if(cmdsStatus){
+        cmdsStatus.textContent='Could not copy automatically — please allow clipboard access.';
       }
-      if(cmdsStatus)cmdsStatus.textContent='Commands selected — press Ctrl/Cmd+C.';
     }
+  };
+  copyCmdsBtn?.addEventListener('click',()=>{
+    copyWithFeedback(copyCmdsBtn,(cmdsEl?.textContent||'').trim(),'Copied setup commands.',cmdsEl);
   });
-  loadSessionBtn?.addEventListener('click',()=>{
-    const next=loadSessionBtn.dataset.idea||'';
-    if(ideaEl&&next){
-      ideaEl.value=next;
-      render();
-      if(status)status.textContent='Loaded session remote-control prompt — copy and paste into your coding agent.';
-      document.getElementById('start')?.scrollIntoView({behavior:'smooth',block:'start'});
-      ideaEl.focus({preventScroll:true});
-    }
+  copySessionPromptBtn?.addEventListener('click',()=>{
+    copyWithFeedback(copySessionPromptBtn,(copySessionPromptBtn.dataset.prompt||'').trim(),'Copied Project Hub prompt — paste into your coding agent.',null);
   });
 })();
 </script>`;

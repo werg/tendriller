@@ -287,3 +287,64 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   assert.deepEqual(selectWriteTopicsForCommand('sed -i s/a/b/ /src/page.mjs', allTopics), ['source']);
   assert.deepEqual(selectWriteTopicsForCommand('echo "{}" > /sys/topics/wm/ctl', allTopics), ['wm']);
 });
+
+test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDocument edge cases', async () => {
+  const { inferChronologWriteTopics, pageFsOp, resolveSandboxDomain } = await import('../../contract/sandbox-tools.mjs');
+  const { buildPreviewDocument } = await import('../../docs/tutorial/templates/desktop/live-preview.mjs');
+
+  // Unified single-domain ('app') vs legacy two-domain ('os') resolution
+  assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['wm', 'vfs', 'db', 'source'] }] } }), 'app');
+  assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
+  assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['wm'] }] } }, 'custom'), 'custom');
+
+  // Read-only inspection of control files must not trigger write inference
+  assert.deepEqual(inferChronologWriteTopics('ls -l /db/exec /sys/topics/wm/ctl', null, '/mnt', ['vfs', 'db', 'wm']), []);
+  assert.deepEqual(inferChronologWriteTopics('sqlite3 /db/main.sqlite < seed.sql', null, '/mnt', ['vfs', 'db']), ['db']);
+  assert.deepEqual(inferChronologWriteTopics('sqlite3 main.sqlite "INSERT INTO t VALUES (1)"', null, '/db', ['vfs', 'db']), ['db']);
+  assert.deepEqual(inferChronologWriteTopics('touch foo.txt', null, '/src2', ['vfs', 'source']), []);
+
+  // pageFsOp on /src: rejects empty oldText, preserves $& in newText, forwards operationId & resolved domain, adds -- to rg
+  const calls = [];
+  const simCalls = [];
+  const fakeSession = {
+    genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'source'] }] },
+    authority: { latest: () => ({ registers: { bindings: new Map([['os/desktop', { domain: 'app' }]]) } }) },
+    query: async (_topic, q) => {
+      if (q?.query === 'result') return { operationId: q.operationId, result: { exitCode: 0, stdout: '', stderr: '' } };
+      return { format: 'chronolog-tool/v1' };
+    },
+    submit: async ({ domain, operationId, updates }) => {
+      calls.push({ domain, operationId, updates });
+      return {
+        materialized: async () => ({ outcome: 'accepted' }),
+      };
+    },
+    simulate: async ({ updates }) => {
+      simCalls.push(updates);
+      return {
+        outcomes: [{ outcome: 'accepted' }],
+        states: { 'os/desktop': { results: [{ result: { exitCode: 0, stdout: 'const x = PRICE;\n', stderr: '' } }] } },
+      };
+    },
+  };
+  await assert.rejects(
+    pageFsOp(fakeSession, { op: 'edit', path: '/src/a.mjs', oldText: '', newText: 'x', topic: 'os/desktop' }),
+    { code: 'invalid_edit' },
+  );
+  const edited = await pageFsOp(fakeSession, {
+    op: 'edit', path: '/src/a.mjs', oldText: 'PRICE', newText: "'$&'", topic: 'os/desktop', operationId: 'stable-edit-1',
+  });
+  assert.equal(edited.operationId, 'stable-edit-1');
+  assert.equal(calls.at(-1).domain, 'app');
+  assert.equal(calls.at(-1).operationId, 'stable-edit-1');
+  assert.equal(calls.at(-1).updates[0].input.command.stdin, "const x = '$&';\n");
+
+  await pageFsOp(fakeSession, { op: 'search', path: '/src', pattern: '-flag', topic: 'os/desktop' });
+  const rgArgv = simCalls.at(-1)[0].input.command.argv;
+  assert.equal(rgArgv.indexOf('--') + 1, rgArgv.indexOf('-flag'), 'rg must separate flags from pattern with --');
+  // buildPreviewDocument supports href before rel on stylesheet <link>
+  const doc = buildPreviewDocument('<html><head><link href="./a.css" rel="stylesheet"></head><body></body></html>', {
+    assets: { 'a.css': 'body{color:red}' },
+  });
+  assert.match(doc, /<style data-vfs-href="\.\/a\.css">body\{color:red\}<\/style>/u);
+});

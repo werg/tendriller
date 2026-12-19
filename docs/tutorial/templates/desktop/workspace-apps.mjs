@@ -230,7 +230,8 @@ export function createFileExplorer(container, {
   let activeMount = 'mnt';
   let activeSrcTopic = 'source';
   const mountBtns = new Map();
-  const virtualFiles = new Map(); // path -> async () => string
+  let virtualFiles = new Map(); // path -> async () => string
+  let sqlBar = null;
   const updateMountButtons = () => {
     for (const [id, btn] of mountBtns) {
       const active = id === activeMount;
@@ -240,19 +241,40 @@ export function createFileExplorer(container, {
     }
     if (sqlBar) sqlBar.hidden = activeMount !== 'db';
   };
+  const switchMount = (mountId, { openTarget = null } = {}) => {
+    activeMount = mountId;
+    selectedPath = null;
+    selectedHash = null;
+    fileRevision = null;
+    dirty = false;
+    pendingDelete = false;
+    delBtn.textContent = 'Delete';
+    disposeEditor();
+    filePathEl.textContent = `/${mountId}`;
+    fileSubEl.textContent = 'Loading…';
+    saveBtn.hidden = true;
+    delBtn.hidden = true;
+    whereBtn.hidden = true;
+    linkBtn.hidden = true;
+    previewBtn.hidden = true;
+    svgToggleBtn.hidden = true;
+    viewerBody.replaceChildren();
+    currentDir = '/';
+    expanded.clear();
+    expanded.add('/');
+    if (mountId === 'mnt') { expanded.add('/shared'); expanded.add('/shared/app'); }
+    updateMountButtons();
+    syncWriteButtons();
+    return refreshTree({ keepSelection: false }).then(() => {
+      if (openTarget) return openFile(openTarget);
+    });
+  };
   for (const m of MOUNTS) {
     const b = makeBtn(m.label, m.title, `mount-${m.id}`, 'fe-mount-btn');
     b.style.cssText = 'font-size:11px;padding:2px 7px;border-radius:6px';
     b.onclick = () => {
       if (activeMount === m.id) return;
-      activeMount = m.id;
-      selectedPath = null;
-      currentDir = '/';
-      expanded.clear();
-      expanded.add('/');
-      if (m.id === 'mnt') { expanded.add('/shared'); expanded.add('/shared/app'); }
-      updateMountButtons();
-      void refreshTree({ keepSelection: false });
+      void switchMount(m.id);
     };
     mountBtns.set(m.id, b);
     mountsBar.appendChild(b);
@@ -308,42 +330,69 @@ export function createFileExplorer(container, {
   if (copyLink) linkBtn.onclick = () => { if (selectedPath) void copyLink(selectedPath); };
   const previewBtn = makeBtn('Live Preview', 'Open this app in Live Preview', 'live-preview');
   previewBtn.hidden = true;
-  if (onPreview) previewBtn.onclick = () => { if (selectedPath) void onPreview(selectedPath); };
+  if (onPreview) {
+    previewBtn.onclick = () => {
+      if (activeMount === 'src') void onPreview('/src');
+      else if (selectedPath) void onPreview(selectedPath);
+    };
+  }
   fileBtns.append(previewBtn, whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
 
-  const sqlBar = document.createElement('form');
+  sqlBar = document.createElement('form');
   sqlBar.className = 'fe-sql-bar';
   sqlBar.hidden = true;
   sqlBar.style.cssText = 'display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid var(--border, rgba(128,128,128,.22));align-items:center';
   const sqlInput = document.createElement('input');
   sqlInput.type = 'text';
   sqlInput.placeholder = 'SQL on /db/main.sqlite (SELECT … or CREATE/INSERT …)';
+  sqlInput.setAttribute('aria-label', 'SQL statement on /db/main.sqlite');
   sqlInput.style.cssText = 'flex:1;min-width:0;font-family:var(--font-mono,monospace);font-size:12px;padding:4px 8px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,.3));background:transparent;color:inherit';
   const sqlRunBtn = makeBtn('Run SQL', 'Run query or commit SQL write to /db', 'run-sql', 'primary');
   sqlRunBtn.type = 'submit';
   sqlBar.append(sqlInput, sqlRunBtn);
+  const splitSql = text => {
+    const out = [];
+    let cur = '', quote = null, lineComment = false, blockComment = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i], next = text[i + 1] ?? '';
+      if (lineComment) { cur += ch; if (ch === '\n') lineComment = false; continue; }
+      if (blockComment) { cur += ch; if (ch === '*' && next === '/') { cur += '/'; i++; blockComment = false; } continue; }
+      if (quote) { cur += ch; if (ch === quote) { if (next === quote) { cur += next; i++; } else quote = null; } continue; }
+      if (ch === '-' && next === '-') { cur += '--'; i++; lineComment = true; continue; }
+      if (ch === '/' && next === '*') { cur += '/*'; i++; blockComment = true; continue; }
+      if (ch === "'" || ch === '"' || ch === '`') { cur += ch; quote = ch; continue; }
+      if (ch === ';') { const t = cur.trim(); if (t) out.push(t); cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
   sqlBar.onsubmit = async ev => {
     ev.preventDefault();
     const sql = sqlInput.value.trim();
     if (!sql || !session) return;
     sqlRunBtn.disabled = true;
-    const isMutating = /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|REPLACE|VACUUM|ATTACH|DETACH)\b|\bPRAGMA\s+[A-Za-z_][A-Za-z0-9_]*\s*=/iu.test(sql);
+    const stmts = splitSql(sql);
+    const isMutating = stmts.length > 1 || /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|REPLACE|VACUUM|ATTACH|DETACH)\b|\bPRAGMA\s+[A-Za-z_][A-Za-z0-9_]*\s*=/iu.test(sql);
     try {
       let outText = '';
       if (isMutating) {
         if (!canWrite()) throw new Error('Read-only session: cannot execute mutating SQL.');
+        const input = stmts.length > 1
+          ? { statements: stmts.map(s => ({ sql: s, params: [] })) }
+          : { sql: stmts[0] ?? sql, params: [] };
         const op = await session.submit({
           domain: resolveDesktopDomain(session),
           attest: true,
-          updates: [{ topic: 'db', command: 'exec', input: { sql, params: [] } }],
+          updates: [{ topic: 'db', command: 'exec', input }],
         });
         const done = await op.materialized();
         if (done.outcome !== 'accepted') throw new Error(done.rejectionCode ?? 'SQL write rejected');
         outText = `-- Committed to /db (${op.id ?? 'ok'})\n${sql}\n`;
         await refreshTree({ keepSelection: false });
       } else {
-        const res = await session.query('db', { query: 'sql', arguments: { sql, params: [] } });
+        const res = await session.query('db', { query: 'sql', arguments: { sql: stmts[0] ?? sql, params: [] } });
         const cols = res?.columns ?? [];
         const rows = res?.rows ?? [];
         outText = JSON.stringify({ columns: cols, rowCount: rows.length, rows: rows.map(r => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? null]))) }, null, 2) + '\n';
@@ -351,15 +400,27 @@ export function createFileExplorer(container, {
       const editorModule = await loadCodeEditor();
       if (disposed) return;
       disposeEditor();
-      filePathEl.textContent = '/db/query-result.json';
+      filePathEl.textContent = isMutating ? '/db/exec-result.sql' : '/db/query-result.json';
       fileSubEl.textContent = isMutating ? '✓ Committed SQL to /db' : 'Live SQL query result';
       saveBtn.hidden = true;
+      delBtn.hidden = true;
+      whereBtn.hidden = true;
+      linkBtn.hidden = true;
+      previewBtn.hidden = true;
+      svgToggleBtn.hidden = true;
       const edHost = document.createElement('div');
       edHost.className = 'fe-editor-host';
       viewerBody.replaceChildren(edHost);
-      editor = editorModule.createCodeEditor(edHost, { value: outText, language: 'result.json', readOnly: true, lineWrapping: true });
+      editor = editorModule.createCodeEditor(edHost, { value: outText, language: isMutating ? 'result.sql' : 'result.json', readOnly: true, lineWrapping: true });
     } catch (err) {
-      fileSubEl.textContent = `SQL error: ${err?.message ?? err}`;
+      const msg = String(err?.message ?? err);
+      fileSubEl.textContent = `SQL error: ${msg}`;
+      disposeEditor();
+      const box = document.createElement('pre');
+      box.setAttribute('role', 'alert');
+      box.style.cssText = 'margin:12px;padding:10px 12px;border-radius:8px;border:1px solid rgba(220,38,38,.45);background:rgba(220,38,38,.08);white-space:pre-wrap;font-family:var(--font-mono,monospace);font-size:12px';
+      box.textContent = `SQL error: ${msg}`;
+      viewerBody.replaceChildren(box);
     } finally {
       sqlRunBtn.disabled = false;
     }
@@ -539,6 +600,7 @@ export function createFileExplorer(container, {
     if (activeMount === 'src') {
       if (!isEditableSrc()) return;
       const active = editor;
+      if (savingFile?.editor === active) return;
       const text = active.getValue();
       const relPath = selectedPath.replace(/^\/+/u, '');
       const pending = savingFile = { editor: active };
@@ -651,7 +713,6 @@ export function createFileExplorer(container, {
       whereBtn.hidden = true;
       linkBtn.hidden = true;
       previewBtn.hidden = !(onPreview && activeMount === 'src' && path !== '/.meta.json');
-      if (onPreview && activeMount === 'src') previewBtn.onclick = () => void onPreview('/src');
       saveBtn.hidden = !editable;
       fileSubEl.textContent = editable
         ? `${formatBytes(text.length)} · writable /src Git repo (${keyLabel('Mod+S')} commits directly)`
@@ -792,7 +853,7 @@ export function createFileExplorer(container, {
   };
 
   const readVirtualMount = async (mountId) => {
-    virtualFiles.clear();
+    const nextVirtual = new Map();
     const out = [];
     const seenDirs = new Set();
     const addDir = (p) => {
@@ -804,17 +865,22 @@ export function createFileExplorer(container, {
     };
     const addFile = (p, size, loader) => {
       addDir(parentDirOf(p));
-      virtualFiles.set(p, loader);
+      nextVirtual.set(p, loader);
       out.push({ path: p, kind: 'file', size: size ?? 0 });
     };
     const dec = new TextDecoder();
-    if (!session) return out;
+    if (!session) return { entries: out, virtualFiles: nextVirtual };
     if (mountId === 'src') {
-      const topic = (await session.query('source', { kind: 'summary' }).catch(() => null))?.head
-        ? 'source'
-        : ((await session.query('source/desktop', { kind: 'summary' }).catch(() => null))?.head ? 'source/desktop' : 'source');
+      let topic = 'source';
+      let summary = await session.query('source', { kind: 'summary' }).catch(() => null);
+      if (!summary?.head) {
+        const legacy = await session.query('source/desktop', { kind: 'summary' }).catch(() => null);
+        if (legacy?.head) {
+          topic = 'source/desktop';
+          summary = legacy;
+        }
+      }
       activeSrcTopic = topic;
-      const summary = await session.query(topic, { kind: 'summary' }).catch(() => null);
       addFile('/.meta.json', 0, async () => JSON.stringify({ topic, ...(summary ?? {}) }, null, 2) + '\n');
       if (summary?.head) {
         const cRes = await session.query(topic, { kind: 'commits', shas: [summary.head] }).catch(() => null);
@@ -826,18 +892,20 @@ export function createFileExplorer(container, {
           let parsed = null;
           try { parsed = JSON.parse(dec.decode(bytes)); } catch { return; }
           if (!Array.isArray(parsed?.entries)) return;
+          const subdirs = [];
           for (const [name, mode, _sha, ref] of parsed.entries) {
             const p = `${prefix}/${name}`;
             if (mode === '40000' || mode === '040000') {
-              await walk(ref?.hash, p);
+              if (ref?.hash) subdirs.push([ref.hash, p]);
             } else if (ref?.hash) {
               addFile(p, ref.bytes ?? 0, async () => dec.decode(await session.content.get(ref.hash)));
             }
           }
+          if (subdirs.length > 0) await Promise.all(subdirs.map(([h, p]) => walk(h, p)));
         };
         if (treeHash) await walk(treeHash, '');
       }
-      return out;
+      return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'db') {
       const schema = await session.query('db', { query: 'schema', arguments: {} }).catch(() => null);
@@ -845,7 +913,7 @@ export function createFileExplorer(container, {
         addFile('/schema.json', 0, async () => JSON.stringify(schema, null, 2) + '\n');
         const ddl = (schema.objects ?? [])
           .filter(o => o && typeof o.sql === 'string' && !String(o.name ?? '').startsWith('_rls_'))
-          .map(o => `${o.sql.trim()};`).join('\n\n');
+          .map(o => { const s = o.sql.trim(); return s.endsWith(';') ? s : `${s};`; }).join('\n\n');
         addFile('/schema.sql', ddl.length, async () => (ddl ? ddl + '\n' : '-- empty database\n'));
         for (const t of schema.tables ?? []) {
           if (!t?.name) continue;
@@ -857,7 +925,7 @@ export function createFileExplorer(container, {
           });
         }
       }
-      return out;
+      return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'www') {
       const pub = await session.query('$publications', { kind: 'branches' }).catch(() => null);
@@ -865,22 +933,24 @@ export function createFileExplorer(container, {
       const cur = (pub?.branches ?? []).find(b => b.name === (pub?.defaultBranch ?? 'main'))?.current;
       for (const f of cur?.files ?? []) {
         if (!f?.path) continue;
-        const p = f.path.startsWith('/') ? f.path : '/' + f.path;
+        const rel = f.path.replace(/^\/+/u, '');
+        const p = '/' + rel;
         addFile(p, f.size ?? 0, async () => {
-          const url = new URL(f.path, window.location.href).href;
+          const url = new URL(rel, window.location.href).href;
           const res = await fetch(url);
           return res.ok ? await res.text() : `HTTP ${res.status}`;
         });
       }
-      return out;
+      return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'proc') {
       const bindings = session.authority?.latest?.()?.registers?.bindings;
       const procTopics = bindings
         ? [...bindings.keys()].filter(t => t === 'proc-tree' || t === 'procs' || t.startsWith('proc-tree/')).sort()
         : ['proc-tree'];
-      for (const pt of procTopics) {
-        const state = await session.query(pt, null).catch(() => null);
+      const states = await Promise.all(procTopics.map(pt => session.query(pt, null).catch(() => null)));
+      procTopics.forEach((pt, idx) => {
+        const state = states[idx];
         const procs = state?.procs && typeof state.procs === 'object' ? state.procs : {};
         for (const [pid, proc] of Object.entries(procs)) {
           if (!proc || typeof proc !== 'object') continue;
@@ -898,29 +968,33 @@ export function createFileExplorer(container, {
             addFile(`/${pid}/stdout.txt`, proc.stdout.length, async () => proc.stdout);
           }
         }
-      }
-      return out;
+      });
+      return { entries: out, virtualFiles: nextVirtual };
     }
     if (mountId === 'sys') {
       const topics = ['wm', 'db', 'os/desktop', 'os/journals', 'mail', 'sudo', 'source', '$publications'];
-      for (const t of topics) {
-        const val = await session.query(t, null).catch(() => undefined);
-        if (val === undefined) continue;
+      const vals = await Promise.all(topics.map(t => session.query(t, null).catch(() => undefined)));
+      topics.forEach((t, idx) => {
+        const val = vals[idx];
+        if (val === undefined) return;
         addFile(`/topics/${t}.json`, 0, async () => JSON.stringify(await session.query(t, null).catch(() => val), null, 2) + '\n');
-      }
-      return out;
+      });
+      return { entries: out, virtualFiles: nextVirtual };
     }
-    return out;
+    return { entries: out, virtualFiles: nextVirtual };
   };
 
   const refreshTree = async ({ keepSelection = true } = {}) => {
     const sequence = ++refreshSequence;
+    const targetMount = activeMount;
     refreshBtn.disabled = true;
     try {
-      const read = activeMount === 'mnt'
+      const read = targetMount === 'mnt'
         ? (session ? await readWorkspaceTree(session, os.vfsTopic) : { entries: await os.tree('/').walk(5) })
-        : { entries: await readVirtualMount(activeMount) };
-      if (disposed || sequence !== refreshSequence) return;
+        : await readVirtualMount(targetMount);
+      if (disposed || sequence !== refreshSequence || activeMount !== targetMount) return;
+      if (read.virtualFiles) virtualFiles = read.virtualFiles;
+      else virtualFiles = new Map();
       if (read.observed) {
         treeComparison = workspaceComparison(observedTree, read.observed, treeComparison);
         observedTree = read.observed;
@@ -1070,7 +1144,7 @@ export function createFileExplorer(container, {
     void uploadFiles(files);
   };
   root.addEventListener('dragover', ev => {
-    if (ev.dataTransfer?.types?.includes('Files') && canWrite()) {
+    if (activeMount === 'mnt' && ev.dataTransfer?.types?.includes('Files') && canWrite()) {
       ev.preventDefault();
       root.classList.add('fe-drop-active');
     }
@@ -1079,7 +1153,7 @@ export function createFileExplorer(container, {
   root.addEventListener('drop', ev => {
     root.classList.remove('fe-drop-active');
     const files = Array.from(ev.dataTransfer?.files ?? []);
-    if (files.length && canWrite()) {
+    if (activeMount === 'mnt' && files.length && canWrite()) {
       ev.preventDefault();
       void uploadFiles(files);
     }
@@ -1089,16 +1163,36 @@ export function createFileExplorer(container, {
   syncWriteButtons();
   // Keep a file opened by the caller before the first tree read lands.
   void refreshTree({ keepSelection: true });
+  const openMountAwarePath = async rawPath => {
+    const clean = String(rawPath ?? '').trim();
+    const mountMatch = /^\/(src|db|www|proc|sys)(\/.*)?$/u.exec(clean);
+    if (mountMatch) {
+      const targetMount = mountMatch[1];
+      const rel = mountMatch[2] && mountMatch[2] !== '/' ? mountMatch[2] : null;
+      if (activeMount !== targetMount) {
+        await switchMount(targetMount, { openTarget: rel });
+        return;
+      }
+      if (rel) await openFile(rel);
+      return;
+    }
+    const mntPath = clean.startsWith('/mnt/') ? clean.slice(4) : clean;
+    if (activeMount !== 'mnt') {
+      await switchMount('mnt', { openTarget: mntPath });
+      return;
+    }
+    await openFile(mntPath);
+  };
   return {
     refresh: () => refreshTree({ keepSelection: true }),
-    openPath: openFile,
+    openPath: openMountAwarePath,
     update(_win, meta) {
       syncWriteButtons();
       const nextOpId = meta?.vfsLastOpId ?? null;
       if (nextOpId && nextOpId !== lastVfsOpId) {
         const hadPrev = lastVfsOpId !== null;
         lastVfsOpId = nextOpId;
-        if (hadPrev) void refreshTree({ keepSelection: true });
+        if (hadPrev && activeMount === 'mnt') void refreshTree({ keepSelection: true });
       }
     },
     destroy() {

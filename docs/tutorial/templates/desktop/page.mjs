@@ -665,7 +665,7 @@ const boot = async () => {
         if (matchWin && localFocusedId !== matchWin.id) {
           localFocusedId = matchWin.id;
           syncWindows();
-        } else if (typeof p.path === 'string' && p.path.startsWith('/shared/')) {
+        } else if (typeof p.path === 'string' && (p.path.startsWith('/shared/') || p.path.startsWith('/src/'))) {
           void openFileInWorkspace(p.path);
         }
       }
@@ -1881,10 +1881,9 @@ const boot = async () => {
               getPageUrl: () => roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href,
               getPageId: () => configuration?.pageId ?? window.tendril?.identity?.page ?? null,
               getServiceOrigin: () => configuration?.serviceOrigin || 'https://tendriller.dev',
-              getSignInUrl: () => {
-                if (!signInUrl) return null;
+              getSignInUrl: () => signInUrl || null,
+              onBeforeSignIn: () => {
                 try { sessionStorage.setItem('chronolog.desktop.pendingAction', 'connect-agent'); } catch {}
-                return signInUrl;
               },
               onPromoteToShared: () => promoteToSharedVm(),
               onClaimPermanent: () => claimPermanentVm(),
@@ -3262,8 +3261,9 @@ const boot = async () => {
     });
     let forkProviderPromise = null;
     const getForkProvider = async () => {
-      forkProviderPromise ??= import('@tendriller/core/browser-forks').then(({ createBrowserPageForkProvider }) =>
-        createBrowserPageForkProvider({ session, configuration }));
+      forkProviderPromise ??= import('@tendriller/core/browser-forks')
+        .then(({ createBrowserPageForkProvider }) => createBrowserPageForkProvider({ session, configuration }))
+        .catch(err => { forkProviderPromise = null; throw err; });
       return forkProviderPromise;
     };
     const promoteToSharedVm = async () => {

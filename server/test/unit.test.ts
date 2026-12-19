@@ -218,7 +218,7 @@ describe("helpers", () => {
     expect(emojiHtml).toContain('<link rel="apple-touch-icon" href="/b/_tendril/icon-maskable-512.png?v=abc" sizes="512x512">');
   });
 
-  it("buildAgentPrompt never emits a dummy email and injects valid email and idea cleanly", () => {
+  it("buildAgentPrompt never emits a dummy email and asks for email and topic if not given", () => {
     const bare = buildAgentPrompt("https://staging.tendriller.dev/");
     expect(bare).toContain("https://staging.tendriller.dev/api/readiness");
     expect(bare).toContain("https://staging.tendriller.dev/.well-known/tendriller.json");
@@ -226,45 +226,29 @@ describe("helpers", () => {
     expect(bare).toContain("https://staging.tendriller.dev/docs/SESSION_PAGES.md");
     expect(bare).toContain('--owner "$OWNER_EMAIL"');
     expect(bare).toContain("Do not open the HTML homepage in a browser");
+    expect(bare).toContain("ask me what I want to build (the topic) and for my GitHub or Google sign-in email");
     expect(bare).not.toMatch(/[^\s@]+@[a-zA-Z][^\s@]*\.[a-zA-Z]{2,}/);
-
-    const filled = buildAgentPrompt("https://tendriller.dev", {
-      email: "  ada+test@lovelace.dev ",
-      idea: "A greenhouse monitor with Bluetooth temperature sensors",
-    });
-    expect(filled).toContain("Owner sign-in email: ada+test@lovelace.dev");
-    expect(filled).toContain("--owner ada+test@lovelace.dev");
-    expect(filled).toContain("A greenhouse monitor with Bluetooth temperature sensors");
-    expect(filled).not.toContain('"$OWNER_EMAIL"');
-
-    const quoted = buildAgentPrompt("https://tendriller.dev", {
-      email: "o'reilly@example.org",
-    });
-    expect(quoted).toContain("--owner 'o'\\''reilly@example.org'");
-
-    const invalid = buildAgentPrompt("https://tendriller.dev", { email: "not-an-email" });
-    expect(invalid).toContain('--owner "$OWNER_EMAIL"');
-    expect(invalid).not.toContain("not-an-email");
   });
 
-  it("discovers templates in the selected workspace in both landing prompt variants", () => {
+  it("discovers templates in the selected workspace in the landing prompt", () => {
     const base = "https://tendriller.dev";
     const prompt = buildAgentPrompt(base);
     const command = "tendril page new <slug> --template <installed-template>";
     expect(prompt).toContain(command);
     expect(prompt).toContain("tendril template list");
+    expect(prompt).toContain(`${base}/docs/WASM_OS_INTEGRATION.md`);
     const html = landingPage(base);
-    const config = JSON.parse(/const cfg=(\{.*\});/.exec(html)![1]);
-    expect(config.pageCreationPrompt.every((line: string) => prompt.includes(line))).toBe(true);
-    expect(config.pageCreationPrompt.join("\n")).toContain(command);
-    expect(html).toContain("...cfg.pageCreationPrompt");
+    expect(html).toContain("tendril page new &lt;slug&gt; --template &lt;installed-template&gt;");
+    expect(html).toContain("Chronolog OS");
     expect(html).not.toContain("inventory|notes|knowledge|call");
+    expect(html).not.toContain('id="prompt-email"');
+    expect(html).not.toContain('id="prompt-idea"');
   });
 
   it("landingPage documents central Project Hub & per-repo session remote control with easy get-started commands", () => {
     const html = landingPage("https://tendriller.dev");
     expect(html).toContain('id="session-remote"');
-    expect(html).toContain("Project hub");
+    expect(html).toContain("Project Hub");
     expect(html).toContain("tendril workspace default ~/agent");
     expect(html).toContain("tendril hub init");
     expect(html).toContain("tendril session install --harness all --portable");
@@ -274,7 +258,7 @@ describe("helpers", () => {
     expect(html).toContain(".codex/hooks.json");
     expect(html).toContain(".agents/hooks.json");
     expect(html).toContain('id="copy-session-cmds"');
-    expect(html).toContain('id="load-session-prompt"');
+    expect(html).toContain('id="copy-session-prompt"');
   });
 
 });

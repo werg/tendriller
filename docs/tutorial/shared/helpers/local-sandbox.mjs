@@ -420,7 +420,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
             ...(signal ? { signal } : {}),
           }), { slimHistory: true });
         }
-        const probe = await app.branch({ domain, follow: false, scratchpad: true });
+        const probe = await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: true });
         try {
           return reply(await probe.simulate({ updates, authorTimeMs, assumes, ...(signal ? { signal } : {}) }), { slimHistory: true });
         } finally {
@@ -451,7 +451,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
       }
       const probe = single ? null : local
         ? await local.openPreview()
-        : await app.branch({ domain, follow: false, scratchpad: !canWrite });
+        : await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !canWrite });
       try {
         const batchResults = [];
         const accepted = new Set();
@@ -485,7 +485,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     /** Probe the exact cumulative batch with a single continuation quantum. */
     'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], authorTimeMs, dependencies = [] } = {}) => {
       const probe = mode === 'private' ? await get(domain) :
-        await app.branch({ domain, follow: false, scratchpad: !await canAuthorShared([topic]) });
+        await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !await canAuthorShared([topic]) });
       const acceptedIndices = [];
       const acceptedUpdates = [];
       const rejected = [];

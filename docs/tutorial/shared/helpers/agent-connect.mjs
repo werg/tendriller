@@ -159,7 +159,7 @@ export function createAgentConnectGuide({
       try {
         await document.defaultView.navigator.clipboard.writeText(value);
         copy.textContent = 'Copied ✓';
-        setTimeout(() => { copy.textContent = label; }, 1800);
+        setTimeout(() => { if (!disposed) copy.textContent = label; }, 1800);
       } catch {
         const selection = document.getSelection();
         const range = document.createRange();
@@ -227,14 +227,14 @@ export function createAgentConnectGuide({
   directStatus.setAttribute('role', 'status');
   directPanel.append(platformBar, directContent, directStatus);
 
-  function renderDirect() {
+  let lastDirectSig = '';
+  function renderDirect({ force = false } = {}) {
     if (!directControl) return;
     for (const [id, pb] of platformButtons.entries()) {
       const active = id === selectedPlatform;
       pb.classList.toggle('active', active);
       pb.setAttribute('aria-selected', String(active));
     }
-    directContent.replaceChildren();
     const isPrivate = Boolean(directControl.isPrivate?.());
     const isSignedIn = Boolean(directControl.isSignedIn?.());
     const isOwner = Boolean(directControl.isOwner?.());
@@ -243,6 +243,10 @@ export function createAgentConnectGuide({
     const pageId = directControl.getPageId?.() || null;
     const serviceOrigin = directControl.getServiceOrigin?.() || 'https://tendriller.dev';
     const signInUrl = directControl.getSignInUrl?.() || null;
+    const sig = JSON.stringify([selectedPlatform, isPrivate, isSignedIn, isOwner, isTransitory, pageUrl, pageId, serviceOrigin, signInUrl, busyAction, latestInvite?.code ?? null]);
+    if (!force && sig === lastDirectSig) return;
+    lastDirectSig = sig;
+    directContent.replaceChildren();
 
     if (isPrivate) {
       const promo = card(
@@ -287,6 +291,7 @@ export function createAgentConnectGuide({
           async () => {
             if (busyAction) return;
             if (!isSignedIn && signInUrl) {
+              try { directControl.onBeforeSignIn?.(); } catch {}
               document.defaultView.location.href = signInUrl;
               return;
             }
@@ -359,6 +364,7 @@ export function createAgentConnectGuide({
     } else if (!isSignedIn && signInUrl) {
       const signLink = make('a', 'Sign in for 1-click Agent Invites', 'os-btn sm primary');
       signLink.href = signInUrl;
+      signLink.addEventListener('click', () => { try { directControl.onBeforeSignIn?.(); } catch {} });
       actions.append(signLink);
     }
 
@@ -584,5 +590,5 @@ export function createAgentConnectGuide({
   }
 
   update();
-  return { element, update, destroy() { disposed = true; } };
+  return { element, update, destroy() { disposed = true; code.value = ''; } };
 }

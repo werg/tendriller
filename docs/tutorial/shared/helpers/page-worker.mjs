@@ -213,7 +213,7 @@ export function servePageWorker({
             const local = typeof localSandbox === 'function' ? localSandbox({ app: opened.app, names: opened.names }) : null;
             const exportPrivateTopics = local?.exportTopicToApp
               ? async () => {
-                  const vfs = await local.exportTopicToApp('os', 'vfs').catch(() => null);
+                  const vfs = await local.exportTopicToApp(null, 'vfs').catch(() => null);
                   return vfs ? { vfs } : null;
                 }
               : null;

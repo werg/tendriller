@@ -247,4 +247,10 @@ test('desktop simulation catalog uses light durable cadences and declarative ten
   assert.equal(manifest.entry, 'page.mjs');
   assert.equal(manifest.worker, 'worker.mjs');
   assert.deepEqual(manifest.modules, ['sim']);
+
+  // Verify File Explorer does not reference sqlBar in TDZ before initialization
+  const wsApps = readFileSync(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');
+  const declIdx = wsApps.indexOf('let sqlBar = null');
+  const callIdx = wsApps.indexOf('updateMountButtons();');
+  assert.ok(declIdx > 0 && declIdx < callIdx, 'sqlBar must be initialized before updateMountButtons() runs');
 });

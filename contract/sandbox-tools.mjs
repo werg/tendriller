@@ -53,6 +53,33 @@ export function shellQuote(arg) {
 }
 
 /** Discover every bound topic on `session` that exposes `chronolog-tool/v1`. */
+/**
+ * Resolve the target Chronolog domain for sandbox/desktop operations.
+ * Supports both unified single-domain Desktop VMs (`'app'`) and legacy two-domain logs (`'os'`).
+ */
+export function resolveSandboxDomain(session, explicitDomain = null, topic = null) {
+  if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
+  const s = session?.session ?? session;
+  const fromTopic = (topic && s?.domainOfTopic?.(topic))
+    || s?.domainOfTopic?.('vfs')
+    || s?.domainOfTopic?.('wm');
+  if (typeof fromTopic === 'string' && fromTopic) return fromTopic;
+  const domains = session?.genesis?.domains ?? s?.genesis?.domains;
+  if (Array.isArray(domains)) {
+    if (topic) {
+      const exact = domains.find(d => Array.isArray(d?.topics) && d.topics.includes(topic));
+      if (exact?.domain) return exact.domain;
+    }
+    const byCore = domains.find(d => Array.isArray(d?.topics) && (d.topics.includes('vfs') || d.topics.includes('wm') || d.topics.includes('os/desktop')));
+    if (byCore?.domain) return byCore.domain;
+    const osDomain = domains.find(d => d?.domain === 'os');
+    if (osDomain) return 'os';
+    const def = domains.find(d => d?.isDefaultDomain);
+    if (def?.domain) return def.domain;
+  }
+  return 'os';
+}
+
 export async function discoverLogTools(session) {
   const bindings = session.session?.authority?.latest()?.registers?.bindings
     ?? session.authority?.latest()?.registers?.bindings
@@ -84,7 +111,7 @@ export async function discoverLogTools(session) {
     if (desc === null) return null;
     return {
       topic,
-      domain: domain ?? (topic.startsWith('os/') || topic.startsWith('vm/') || topic.startsWith('proc') ? 'os' : null),
+      domain: domain ?? resolveSandboxDomain(session, null, topic),
       ...desc,
     };
   }));
@@ -140,21 +167,33 @@ export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, a
     found.add(t);
   };
   const hasWriteOp = likelyMutatingShellCommand(cmd, argv);
-  for (const m of text.matchAll(/(?:^|[\s"'=<>])\/db\/(?:([A-Za-z0-9_.-]+)\/)?exec(?=$|[\s"'|;&])/gu)) {
-    const t = m[1] || (available?.has('db') ? 'db' : available?.has('sql') ? 'sql' : 'db');
-    add(t);
+  const mayWriteControl = hasWriteOp || /\b(?:python3?|node|js)\b/u.test(text);
+  const cwdStr = String(cwd ?? '');
+  if (mayWriteControl) {
+    for (const m of text.matchAll(/(?:^|[\s"'=<>])\/db\/(?:([A-Za-z0-9_.-]+)\/)?exec(?=$|[\s"'|;&])/gu)) {
+      const t = m[1] || (available?.has('db') ? 'db' : available?.has('sql') ? 'sql' : 'db');
+      add(t);
+    }
   }
-  if (/\bsqlite3\b/u.test(text) && (SQL_MUTATING_RE.test(text) || /\s-i\b/u.test(text) || /<<|\|\s*(?:\/pkg\/)?sqlite3\b/u.test(text))) {
-    for (const m of text.matchAll(/(?:^|[\s"'=<>])\/db\/([A-Za-z0-9_.-]+)\.sqlite(?=$|[\s"'|;&])/gu)) {
+  const sqliteMutating = /\bsqlite3\b/u.test(text) && (
+    SQL_MUTATING_RE.test(text) || /\s-i\b/u.test(text) || /<<|(?:^|\s)<\s*\S|\|\s*(?:\/pkg\/)?sqlite3\b/u.test(text)
+  );
+  if (sqliteMutating) {
+    const dbNameRe = cwdStr === '/db' || cwdStr.startsWith('/db/')
+      ? /(?:^|[\s"'=<>])(?:\/db\/)?([A-Za-z0-9_.-]+)\.sqlite(?=$|[\s"'|;&])/gu
+      : /(?:^|[\s"'=<>])\/db\/([A-Za-z0-9_.-]+)\.sqlite(?=$|[\s"'|;&])/gu;
+    for (const m of text.matchAll(dbNameRe)) {
       const name = m[1];
       const t = name === 'main' ? (available?.has('db') ? 'db' : available?.has('sql') ? 'sql' : 'db') : name;
       add(t);
     }
   }
-  for (const m of text.matchAll(/(?:^|[\s"'=<>])\/sys\/topics\/([A-Za-z0-9_./-]+)\/ctl(?=$|[\s"'|;&])/gu)) {
-    add(m[1]);
+  if (mayWriteControl) {
+    for (const m of text.matchAll(/(?:^|[\s"'=<>])\/sys\/topics\/([A-Za-z0-9_./-]+)\/ctl(?=$|[\s"'|;&])/gu)) {
+      add(m[1]);
+    }
   }
-  if (hasWriteOp && (/(?:^|[\s"'=<>])\/src(?:\/|$|[\s"'|;&])/u.test(text) || String(cwd ?? '').startsWith('/src'))) {
+  if (hasWriteOp && (/(?:^|[\s"'=<>])\/src(?:\/|$|[\s"'|;&])/u.test(text) || cwdStr === '/src' || cwdStr.startsWith('/src/'))) {
     if (available) {
       if (available.has('source')) add('source');
       else {
@@ -204,7 +243,7 @@ export function likelyMutatingShellCommand(cmd = null, argv = null) {
  */
 export async function invokeLogTool(session, {
   topic,
-  domain = 'os',
+  domain = null,
   command = 'run',
   cmd = undefined,
   argv = undefined,
@@ -216,14 +255,16 @@ export async function invokeLogTool(session, {
   preview = true,
   ephemeral = 'auto',
   attest = undefined,
+  operationId = undefined,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, topic);
   const isOs = topic.startsWith('os/');
   const isVm = topic.startsWith('vm/');
   const isOsOrVm = isOs || isVm;
   const isProcTree = !isOsOrVm && (command === 'spawn' || command === 'step' || command === 'deliver' || command === 'signal' || command === 'fork');
-  const opId = `tool.${globalThis.crypto.randomUUID()}`;
+  const opId = typeof operationId === 'string' && operationId ? operationId : `tool.${globalThis.crypto.randomUUID()}`;
 
-  const domainTopics = session.genesis?.domains?.find?.(d => d.domain === domain)?.topics ?? null;
+  const domainTopics = session.genesis?.domains?.find?.(d => d.domain === resolvedDomain)?.topics ?? null;
   const inferredWrites = isOs && command === 'run'
     ? inferChronologWriteTopics(cmd, argv, cwd, domainTopics)
     : [];
@@ -257,7 +298,7 @@ export async function invokeLogTool(session, {
   ];
 
   if (preview) {
-    const branch = await session.branch({ domain });
+    const branch = await session.branch({ domain: resolvedDomain });
     try {
       const res = await branch.submit({ operationId: opId, updates });
       const topicState = res.states?.[topic] ?? await branch.query(topic, null).catch(() => null);
@@ -313,7 +354,7 @@ export async function invokeLogTool(session, {
   }
 
   const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
-  const op = await session.submit({ domain, operationId: opId, attest: effectiveAttest, updates });
+  const op = await session.submit({ domain: resolvedDomain, operationId: opId, attest: effectiveAttest, updates });
   let done;
   if (effectiveAttest === 'deferred') {
     // A deferred intent folds here once the service has it back: that fold answers, not finality
@@ -423,7 +464,7 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
   }
 }
 
-export async function inspectPageAstOnSandbox(session, { topic = undefined, domain = 'os', path }) {
+export async function inspectPageAstOnSandbox(session, { topic = undefined, domain = null, path }) {
   if (typeof path !== 'string' || !path.trim()) {
     throw Object.assign(new Error('inspectPageAst requires a VFS path (e.g. /mnt/page.tsx).'), { code: 'invalid_arguments' });
   }
@@ -460,7 +501,7 @@ function normalizeLintReport(rawLint) {
  */
 export async function runSandboxPageBuild(session, {
   topic = undefined,
-  domain = 'os',
+  domain = null,
   drive = 'vfs',
   pageDir = '/mnt',
   outDir = '/mnt/dist',
@@ -474,17 +515,18 @@ export async function runSandboxPageBuild(session, {
 } = {}, { prepareEntries, persistCas = null, readBranchRefs = null } = {}) {
   const started = Date.now();
   const osTopic = await resolveOsTopic(session, topic);
-  const target = preview ? await session.branch({ domain }) : session;
+  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
+  const target = preview ? await session.branch({ domain: resolvedDomain }) : session;
   try {
     if (sourceFiles && typeof sourceFiles === 'object' && Object.keys(sourceFiles).length > 0) {
-      await stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch: preview });
+      await stageSourceFiles(target, { domain: resolvedDomain, drive, pageDir, sourceFiles, isBranch: preview });
     }
 
     let resolvedPageDir = pageDir;
     if (resolvedPageDir === 'auto' && (!sourceFiles || Object.keys(sourceFiles).length === 0)) {
       const probe = await execOsCmd(target, {
         topic: osTopic,
-        domain,
+        domain: resolvedDomain,
         drive,
         cmd: 'if [ -f /src/tendril.json ]; then echo /src; elif [ -f /mnt/src/tendril.json ]; then echo /mnt/src; elif [ -f /mnt/shared/app/tendril.json ]; then echo /mnt/shared/app; else echo /mnt; fi',
         isBranch: preview,
@@ -498,7 +540,7 @@ export async function runSandboxPageBuild(session, {
       if (isChronologVirtualPath(cleanPageDir)) {
         const probe = await execOsCmd(target, {
           topic: osTopic,
-          domain,
+          domain: resolvedDomain,
           drive,
           cmd: `[ -f ${shellQuote(`${cleanPageDir}/domain.mjs`)} ] && echo yes || true`,
           isBranch: preview,
@@ -517,7 +559,7 @@ export async function runSandboxPageBuild(session, {
       if (domainOsPath) {
         const lintRun = await execOsCmd(target, {
           topic: osTopic,
-          domain,
+          domain: resolvedDomain,
           drive,
           argv: ['tendril-build', 'lint', domainOsPath],
           isBranch: preview,
@@ -579,7 +621,7 @@ export async function runSandboxPageBuild(session, {
     const buildRun = useDirectArgv
       ? await execOsCmd(target, {
           topic: osTopic,
-          domain,
+          domain: resolvedDomain,
           drive,
           argv,
           isBranch: preview,
@@ -587,7 +629,7 @@ export async function runSandboxPageBuild(session, {
         })
       : await execOsCmd(target, {
           topic: osTopic,
-          domain,
+          domain: resolvedDomain,
           drive,
           cmd: `if test -f ${shellQuote(importmapPath)}; then ${argv.map(shellQuote).join(' ')} --importmap ${shellQuote(importmapPath)}; else ${argv.map(shellQuote).join(' ')}; fi`,
           isBranch: preview,
@@ -620,7 +662,7 @@ export async function runSandboxPageBuild(session, {
     if (domainOsPath && lintResult === null) {
       const lintRun = await execOsCmd(target, {
         topic: osTopic,
-        domain,
+        domain: resolvedDomain,
         drive,
         argv: ['tendril-build', 'lint', domainOsPath],
         isBranch: preview,
@@ -771,7 +813,7 @@ async function readVfsTextAndStat(target, drive, vfsPath) {
  */
 export async function execOsSandbox(session, {
   topic,
-  domain = 'os',
+  domain = null,
   cmd,
   argv,
   cwd,
@@ -822,9 +864,10 @@ export async function editVfsFile(session, {
   newText,
   replaceAll = false,
   drive = 'vfs',
-  domain = 'os',
+  domain = null,
   operationId,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, drive);
   if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') {
     throw Object.assign(new Error('oldText must be a non-empty string and newText a string.'), { code: 'invalid_edit' });
   }
@@ -854,7 +897,7 @@ export async function editVfsFile(session, {
   const bytes = UTF8_ENCODER.encode(after);
   const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-edit.${globalThis.crypto.randomUUID()}`;
   const op = await session.submit({
-    domain,
+    domain: resolvedDomain,
     operationId: opId,
     attest: true,
     updates: [{
@@ -901,9 +944,10 @@ export async function pageFsOp(session, {
   ignoreCase = false,
   drive = 'vfs',
   topic,
-  domain = 'os',
+  domain = null,
   operationId,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, drive);
   // Unified Chronolog POSIX / Plan 9 virtual mounts (`/src`, `/db`, `/www`, `/proc`, `/sys`):
   // route seamlessly through the OS topic so agents use the exact same `page_fs` interface across
   // shared VFS, Git source, SQLite DBs, published bundles, processes, and Plan 9 control files!
@@ -913,7 +957,7 @@ export async function pageFsOp(session, {
     const osTopic = await resolveOsTopic(session, topic);
     if (op === 'read') {
       const run = await invokeLogTool(session, {
-        topic: osTopic, domain, drive, preview: false, ephemeral: 'always',
+        topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'always',
         argv: ['cat', clean],
       });
       if (!run.accepted || run.result?.exitCode !== 0) {
@@ -924,7 +968,7 @@ export async function pageFsOp(session, {
     }
     if (op === 'list') {
       const run = await invokeLogTool(session, {
-        topic: osTopic, domain, drive, preview: false, ephemeral: 'always',
+        topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'always',
         cmd: `ls -1ap ${shellQuote(clean)}`,
       });
       if (!run.accepted || run.result?.exitCode !== 0) {
@@ -946,9 +990,10 @@ export async function pageFsOp(session, {
       const parent = clean.slice(0, clean.lastIndexOf('/')) || '/';
       const mk = clean.startsWith('/src/') && parent !== '/src' ? `mkdir -p ${shellQuote(parent)} && ` : '';
       const run = await invokeLogTool(session, {
-        topic: osTopic, domain, drive, preview: false, ephemeral: 'never',
+        topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'never',
         cmd: `${mk}cat > ${shellQuote(clean)}`,
         stdin: content,
+        ...(typeof operationId === 'string' && operationId ? { operationId } : {}),
       });
       if (!run.accepted || run.result?.exitCode !== 0) {
         throw Object.assign(new Error(run.result?.stderr?.trim() || `Write refused (${run.rejectionCode ?? 'error'}): ${clean}`), { code: run.rejectionCode ?? 'write_refused' });
@@ -956,21 +1001,25 @@ export async function pageFsOp(session, {
       return { ok: true, op: 'write', path: clean, bytes: UTF8_ENCODER.encode(content).byteLength, operationId: run.operationId };
     }
     if (op === 'edit') {
-      if (typeof oldText !== 'string' || typeof newText !== 'string') {
-        throw Object.assign(new Error('oldText and newText must be strings.'), { code: 'invalid_edit' });
+      if (typeof oldText !== 'string' || !oldText.length || typeof newText !== 'string') {
+        throw Object.assign(new Error('oldText must be a non-empty string and newText a string.'), { code: 'invalid_edit' });
       }
-      const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain });
-      if (!cur.content.includes(oldText)) {
+      const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain: resolvedDomain });
+      const first = cur.content.indexOf(oldText);
+      if (first < 0) {
         throw Object.assign(new Error(`oldText not found in ${clean}`), { code: 'edit_target_not_found' });
       }
-      const updated = replaceAll ? cur.content.replaceAll(oldText, newText) : cur.content.replace(oldText, newText);
-      const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, domain, operationId });
+      const updated = replaceAll
+        ? cur.content.split(oldText).join(newText)
+        : cur.content.slice(0, first) + newText + cur.content.slice(first + oldText.length);
+      const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, domain: resolvedDomain, operationId });
       return { ...written, op: 'edit' };
     }
     if (op === 'rm') {
       const run = await invokeLogTool(session, {
-        topic: osTopic, domain, drive, preview: false, ephemeral: 'never',
+        topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'never',
         cmd: `rm ${recursive ? '-rf' : '-f'} ${shellQuote(clean)}`,
+        ...(typeof operationId === 'string' && operationId ? { operationId } : {}),
       });
       if (!run.accepted || run.result?.exitCode !== 0) {
         throw Object.assign(new Error(run.result?.stderr?.trim() || `Delete refused: ${clean}`), { code: run.rejectionCode ?? 'delete_refused' });
@@ -978,13 +1027,13 @@ export async function pageFsOp(session, {
       return { ok: true, op: 'rm', path: clean, operationId: run.operationId };
     }
     if (op === 'symbols') {
-      const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain });
+      const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain: resolvedDomain });
       return { op: 'symbols', path: clean, symbols: extractCodeSymbols(cur.content, clean) };
     }
     if (op === 'search') {
       const run = await invokeLogTool(session, {
-        topic: osTopic, domain, drive, preview: false, ephemeral: 'always',
-        argv: ['rg', '-n', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), String(pattern ?? ''), clean],
+        topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'always',
+        argv: ['rg', '-n', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), '--', String(pattern ?? ''), clean],
       });
       return { op: 'search', path: clean, pattern: String(pattern ?? ''), stdout: String(run.result?.stdout ?? '') };
     }
@@ -1023,7 +1072,7 @@ export async function pageFsOp(session, {
     }
     updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes) } } });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-write.${globalThis.crypto.randomUUID()}`;
-    const sub = await session.submit({ domain, operationId: opId, attest: true, updates });
+    const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`VFS write refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'write_refused' });
@@ -1034,7 +1083,7 @@ export async function pageFsOp(session, {
     if (vfsPath === '/') throw Object.assign(new Error('Cannot delete drive root /.'), { code: 'invalid_path' });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-rm.${globalThis.crypto.randomUUID()}`;
     const sub = await session.submit({
-      domain, operationId: opId, attest: true,
+      domain: resolvedDomain, operationId: opId, attest: true,
       updates: [{ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: vfsPath, recursive: recursive === true } } }],
     });
     const done = await sub.materialized();
@@ -1091,9 +1140,10 @@ export async function searchSandboxCode(session, {
   ignoreCase = false,
   symbolsPath,
   topic,
-  domain = 'os',
+  domain = null,
   drive = 'vfs',
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, drive);
   if (typeof symbolsPath === 'string' && symbolsPath.trim()) {
     const vfsPath = normalizeSafeVfsPath(symbolsPath);
     const { text } = await readVfsTextAndStat(session, drive, vfsPath);
@@ -1107,8 +1157,8 @@ export async function searchSandboxCode(session, {
   const flags = ['--line-number', '--no-heading', '--color', 'never', '--max-count', '50'];
   if (ignoreCase) flags.push('-i');
   if (typeof glob === 'string' && glob.trim()) flags.push('-g', shellQuote(glob.trim()));
-  const cmd = `rg ${flags.join(' ')} ${shellQuote(pattern)} ${shellQuote(guestPath)}`;
-  const out = await execOsSandbox(session, { topic, domain, cmd, preview: true, ephemeral: 'always' });
+  const cmd = `rg ${flags.join(' ')} -- ${shellQuote(pattern)} ${shellQuote(guestPath)}`;
+  const out = await execOsSandbox(session, { topic, domain: resolvedDomain, cmd, preview: true, ephemeral: 'always' });
   const matches = [];
   for (const line of out.stdout.split('\n')) {
     if (!line) continue;
@@ -1131,14 +1181,15 @@ export async function forkAndTestSandbox(session, {
   cmd = '',
   edits = [],
   topic,
-  domain = 'os',
+  domain = null,
   drive = 'vfs',
   publishOnPass = false,
   proposeTitle = null,
   proposalPath = null,
 } = {}) {
   const osTopic = await resolveOsTopic(session, topic);
-  const branch = await session.branch({ domain });
+  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
+  const branch = await session.branch({ domain: resolvedDomain });
   try {
     const branchUpdates = [];
     const touchedPaths = new Map(); // vfsPath -> { kind: 'write' | 'delete', base64?, ref?, text?, bytes? }
@@ -1178,7 +1229,7 @@ export async function forkAndTestSandbox(session, {
     }
     let execResult = { ok: true, exitCode: 0, stdout: '', stderr: '' };
     if (typeof cmd === 'string' && cmd.trim()) {
-      const ran = await execOsCmd(branch, { topic: osTopic, domain, drive, cmd, isBranch: true, applyDrive: false });
+      const ran = await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, drive, cmd, isBranch: true, applyDrive: false });
       const res = ran.result ?? {};
       const exitCode = Number.isInteger(res.exitCode) ? res.exitCode : (ran.accepted ? 0 : 1);
       execResult = { ok: Boolean(ran.accepted) && exitCode === 0, exitCode, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
@@ -1254,7 +1305,7 @@ export async function forkAndTestSandbox(session, {
     let published = false;
     let savedProposalPath = null;
     if (publishOnPass && execResult.ok && publishUpdates.length > 0) {
-      const op = await session.submit({ domain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, attest: true, updates: publishUpdates });
+      const op = await session.submit({ domain: resolvedDomain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, attest: true, updates: publishUpdates });
       const done = await op.materialized();
       if (typeof session.sync === 'function') await session.sync();
       published = done.outcome === 'accepted';
@@ -1276,7 +1327,7 @@ export async function forkAndTestSandbox(session, {
         ...(parent !== '/' ? [{ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } }] : []),
         { topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: targetPath, base64: encodeBase64Bytes(UTF8_ENCODER.encode(JSON.stringify(record, null, 2) + '\n')) } } },
       ];
-      const op = await session.submit({ domain, operationId: `fork-propose.${globalThis.crypto.randomUUID()}`, attest: true, updates: propUpdates });
+      const op = await session.submit({ domain: resolvedDomain, operationId: `fork-propose.${globalThis.crypto.randomUUID()}`, attest: true, updates: propUpdates });
       const done = await op.materialized();
       if (typeof session.sync === 'function') await session.sync();
       if (done.outcome === 'accepted') savedProposalPath = targetPath;
@@ -1352,9 +1403,10 @@ export async function notebookSandboxOp(session, {
   childPid = null,
   maxQuanta = 8,
   topic = 'procs',
-  domain = 'os',
+  domain = null,
   deviceKey = null,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, topic);
   const getProc = id => session.query(topic, { query: 'get', arguments: { pid: id } });
   if (op === 'status') {
     if (typeof pid === 'string' && pid.trim()) {
@@ -1387,7 +1439,7 @@ export async function notebookSandboxOp(session, {
     if (Number.isSafeInteger(proc.step)) args.fromStep = proc.step;
     if (typeof proc.checkpointRoot === 'string') args.fromCheckpointRoot = proc.checkpointRoot;
     const submission = await session.submit({
-      domain, operationId: `nb-fork.${globalThis.crypto.randomUUID()}`, attest: true,
+      domain: resolvedDomain, operationId: `nb-fork.${globalThis.crypto.randomUUID()}`, attest: true,
       updates: [{ topic, command: 'fork', input: { command: 'fork', arguments: args } }],
     });
     const done = await submission.materialized();
@@ -1402,7 +1454,7 @@ export async function notebookSandboxOp(session, {
     let steps = 0;
     while (proc?.status === 'yielded' && steps < quanta) {
       const sub = await session.submit({
-        domain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
       });
       const done = await sub.materialized();
@@ -1422,7 +1474,7 @@ export async function notebookSandboxOp(session, {
     const line = JSON.stringify({ id: requestId, op: 'execute', cell, source }) + '\n';
     const deliverArgs = { pid, kind: 'stdin', data: line, step: true, ...(proc.lastInput !== undefined ? { inputAfter: proc.lastInput } : {}) };
     const sub = await session.submit({
-      domain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`, attest: true,
+      domain: resolvedDomain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`, attest: true,
       updates: [{ topic, command: 'deliver', input: { command: 'deliver', arguments: deliverArgs } }],
     });
     const done = await sub.materialized();
@@ -1432,7 +1484,7 @@ export async function notebookSandboxOp(session, {
     let steps = 1;
     while (after?.status === 'yielded' && steps < quanta) {
       const stepSub = await session.submit({
-        domain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
+        domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`, attest: true,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
       });
       const stepDone = await stepSub.materialized();
@@ -1531,9 +1583,10 @@ export async function desktopOpenApp(session, {
   guests = null,
   pinned = false,
   wmTopic = 'wm',
-  domain = 'os',
+  domain = null,
   operationId = null,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, wmTopic);
   const cleanApp = String(app || 'terminal').trim().toLowerCase();
   const isTerminal = cleanApp === 'terminal' || cleanApp === 'shell';
   const kind = isTerminal ? 'terminal' : 'gui';
@@ -1555,7 +1608,7 @@ export async function desktopOpenApp(session, {
   };
   const opId = typeof operationId === 'string' && operationId ? operationId : `desktop-open.${globalThis.crypto.randomUUID()}`;
   const sub = await session.submit({
-    domain,
+    domain: resolvedDomain,
     operationId: opId,
     attest: true,
     updates: [{ topic: wmTopic, command: 'openWindow', input: { command: 'openWindow', arguments: args } }],
@@ -1700,9 +1753,10 @@ export async function desktopDrawExcalidraw(session, {
   replace = false,
   label = 'Agent drew diagram',
   wmTopic = 'wm',
-  domain = 'os',
+  domain = null,
   operationId = null,
 } = {}) {
+  const resolvedDomain = resolveSandboxDomain(session, domain, wmTopic);
   const wm = await session.query(wmTopic, { query: 'wm', arguments: {} });
   const list = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
   const win = windowId
@@ -1745,7 +1799,7 @@ export async function desktopDrawExcalidraw(session, {
     throw Object.assign(new Error('Session does not support content.put for Excalidraw checkpoints.'), { code: 'content_unsupported' });
   }
   const contentRef = await session.content.put(bytes, {
-    domain,
+    domain: resolvedDomain,
     deduplicate: true,
     mediaType: 'application/octet-stream',
   });
@@ -1765,7 +1819,7 @@ export async function desktopDrawExcalidraw(session, {
   };
   const opId = typeof operationId === 'string' && operationId ? operationId : `excalidraw.${globalThis.crypto.randomUUID()}`;
   const sub = await session.submit({
-    domain,
+    domain: resolvedDomain,
     operationId: opId,
     attest: true,
     updates: [{
@@ -1794,7 +1848,7 @@ export async function desktopNotebookRun(session, {
   source = '',
   maxQuanta = 8,
   wmTopic = 'wm',
-  domain = 'os',
+  domain = null,
   deviceKey = null,
 } = {}) {
   let targetPid = pid;
@@ -1830,7 +1884,7 @@ export async function pageEnvApply(session, {
   topic = null,
   drive = 'vfs',
   sqlTopic = 'db',
-  domain = 'os',
+  domain = null,
   prune = false,
   preview = true,
   operationId = null,
@@ -1839,6 +1893,7 @@ export async function pageEnvApply(session, {
     throw Object.assign(new Error('Expected a chronolog-env/v1 lock or manifest object.'), { code: 'invalid_env_lock' });
   }
   const osTopic = topic || (await discoverLogTools(session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop';
+  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
   const current = await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null);
   const currentPkgs = current?.packages && typeof current.packages === 'object' ? current.packages : {};
   const desiredPkgs = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
@@ -2027,12 +2082,13 @@ export async function pagePackageInstall(session, {
   topic = null,
   wmTopic = 'wm',
   drive = 'vfs',
-  domain = 'os',
+  domain = null,
   preview = true,
   operationId = null,
 } = {}) {
   const cleanName = String(name || '').trim();
   if (!cleanName) throw Object.assign(new Error('Package name is required.'), { code: 'invalid_package' });
+  const resolvedDomain = resolveSandboxDomain(session, domain, kind === 'gui' ? wmTopic : (topic || drive));
   if (kind === 'gui') {
     const pkgId = cleanName.startsWith('pkg-') ? cleanName : `pkg-${cleanName}`;
     if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
@@ -2071,7 +2127,7 @@ export async function pagePackageInstall(session, {
       },
     });
     const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
-    const sub = await session.submit({ domain, operationId: opId, attest: true, updates });
+    const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') {
@@ -2136,13 +2192,13 @@ export async function pagePackageInstall(session, {
     if (typeof session.content?.put !== 'function') {
       throw Object.assign(new Error('Session does not support content.put for WASI binary upload.'), { code: 'content_unsupported' });
     }
-    const stored = await session.content.put(bytes, { domain, deduplicate: true, mediaType: 'application/wasm' });
+    const stored = await session.content.put(bytes, { domain: resolvedDomain, deduplicate: true, mediaType: 'application/wasm' });
     ref = typeof stored === 'string' ? stored : (stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : `cas:sha256-${digest}`));
     if (ref.startsWith('cas:sha256-')) contentHashes = [ref.slice('cas:sha256-'.length)];
   }
   const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-cli.${globalThis.crypto.randomUUID()}`;
   const sub = await session.submit({
-    domain,
+    domain: resolvedDomain,
     ...(contentHashes.length ? { content: contentHashes } : {}),
     operationId: opId,
     attest: true,
