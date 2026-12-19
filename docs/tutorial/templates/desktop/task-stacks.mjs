@@ -48,7 +48,7 @@ export function showStack(anchor, heading, rows, create) {
 }
 
 export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, minimized,
-  running, bindDrag, select, sharedScope, createTerminal, welcomeOpen = false, onWelcome = null}) {
+  running, bindDrag, select, sharedScope, createTerminal, welcomeOpen = false, welcomeState = null, onWelcome = null}) {
   if (!tabBar) return;
   const menu = document.getElementById('window-stack');
   menu.hidePopover();
@@ -104,19 +104,21 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     }
     showStack(anchor, terminal ? 'Switch terminal' : 'Switch window', rows, create);
   };
+  const resolvedWelcome = welcomeState ?? (welcomeOpen ? 'open' : 'closed');
+  const welcomeVisible = resolvedWelcome === 'open';
   const nodes = [];
-  if (welcomeOpen) {
+  if (resolvedWelcome === 'open' || resolvedWelcome === 'minimized') {
     const tab = document.createElement('button');
     tab.type = 'button';
-    tab.className = 'wtab local active';
+    tab.className = 'wtab local' + (welcomeVisible ? ' active' : '');
     tab.dataset.tabWinId = 'welcome';
     tab.append(createIcon('home', 'Welcome'));
     const label = document.createElement('span');
     label.textContent = 'Welcome';
     tab.append(label);
-    tab.title = 'Welcome · click to return to desktop';
-    tab.setAttribute('aria-label', 'Welcome · Private');
-    tab.setAttribute('aria-current', 'true');
+    tab.title = welcomeVisible ? 'Welcome · click to minimize to taskbar' : 'Welcome · click to reopen';
+    tab.setAttribute('aria-label', welcomeVisible ? 'Welcome · Private' : 'Welcome · Private · minimized');
+    if (welcomeVisible) tab.setAttribute('aria-current', 'true');
     tab.onclick = () => onWelcome?.();
     nodes.push(tab);
   }
@@ -124,7 +126,7 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     const win = group.find(w => w.id === focused) ?? group.find(w => visibleIds.has(w.id)) ?? group[0];
     const tab = document.createElement('button');
     tab.type = 'button';
-    const isActive = !welcomeOpen && win.id === focused;
+    const isActive = !welcomeVisible && win.id === focused;
     const isStaged = !isActive && visibleIds.has(win.id);
     tab.className = 'wtab ' + (win.isLocal ? 'local' : 'shared') + (isActive ? ' active' : isStaged ? ' staged' : '');
     tab.dataset.tabWinId = win.id;
@@ -151,7 +153,7 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
     return tab;
   }));
   tabBar.replaceChildren(...nodes);
-  if (!all.length && !welcomeOpen) {
+  if (!all.length && resolvedWelcome === 'closed') {
     const empty = document.createElement('span');
     empty.className = 'wtab-empty';
     empty.textContent = 'No open windows';

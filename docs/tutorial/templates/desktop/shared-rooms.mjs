@@ -25,6 +25,7 @@ export function mountSharedRooms({
   currentName,
   isInSharedRoom = () => false,
   getRoomMeta = () => null,
+  onDirectoryUpdate = null,
   activity = null,
 }) {
   let dialog = null;
@@ -422,7 +423,9 @@ export function mountSharedRooms({
       const res = await fetch(url, { credentials: sameOrigin ? 'same-origin' : 'omit', cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      renderRooms(data.forks ?? []);
+      const forks = data.forks ?? [];
+      renderRooms(forks);
+      onDirectoryUpdate?.(forks);
     } catch (err) {
       statusEl.textContent = 'Could not load Shared VMs';
       listEl?.replaceChildren(Object.assign(document.createElement('p'), {

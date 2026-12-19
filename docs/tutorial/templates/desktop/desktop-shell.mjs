@@ -23,10 +23,18 @@ function syncWelcomeTaskbar(open) {
   btn.setAttribute('aria-pressed', String(open));
 }
 
+export function welcomeTabState() {
+  const welcome = $('welcome');
+  if (!welcome) return 'closed';
+  if (!welcome.hidden) return 'open';
+  return welcome.dataset.state === 'minimized' ? 'minimized' : 'closed';
+}
+
 export function openWelcome(anchor) {
   const welcome = $('welcome');
   closeDrawer();
   $('desktop').inert = true;
+  welcome.dataset.state = 'open';
   welcome.hidden = false;
   syncWelcomeTaskbar(true);
   welcome.focus({ preventScroll: true });
@@ -38,13 +46,27 @@ export function openWelcome(anchor) {
   });
 }
 
-export function closeWelcome() {
-  if ($('welcome').hidden) return;
-  $('welcome').hidden = true;
+export function minimizeWelcome() {
+  const welcome = $('welcome');
+  if (!welcome || welcome.hidden) return;
+  welcome.dataset.state = 'minimized';
+  welcome.hidden = true;
   $('desktop').inert = false;
   syncWelcomeTaskbar(false);
   remember();
-  $('welcome').dispatchEvent(new Event('welcomechange'));
+  welcome.dispatchEvent(new Event('welcomechange'));
+}
+
+export function closeWelcome() {
+  const welcome = $('welcome');
+  if (!welcome) return;
+  const wasChanged = !welcome.hidden || welcome.dataset.state !== 'closed';
+  welcome.dataset.state = 'closed';
+  welcome.hidden = true;
+  $('desktop').inert = false;
+  syncWelcomeTaskbar(false);
+  remember();
+  if (wasChanged) welcome.dispatchEvent(new Event('welcomechange'));
 }
 
 function closeDrawer() {
@@ -94,9 +116,9 @@ function mountShortcuts() {
       return;
     }
     if (event.target.closest?.('[data-toggle-welcome]')) {
-      if ($('welcome').hidden) openWelcome(); else closeWelcome();
+      if ($('welcome').hidden) openWelcome(); else minimizeWelcome();
     } else if (event.target.closest?.('[data-open-welcome]')) openWelcome();
-    else if (event.target.closest?.('[data-close-welcome]')) closeWelcome();
+    else if (event.target.closest?.('[data-close-welcome]')) minimizeWelcome();
     else if (event.target.closest?.('[data-open-apps]')) {
       if (!$('sidebar').classList.contains('dock-open')) $('dock-toggle').click();
     }
@@ -113,8 +135,8 @@ function mountWelcome() {
     const button = event.target.closest?.('button');
     if (!button || button.disabled || button.matches('[data-open-welcome], [data-stay-welcome]')) return;
     if (button.closest('#welcome') && button.id !== 'welcome-close'
-      && (!button.closest('.crdt-card') || button.matches('[data-scene]'))) closeWelcome();
-    else if (button.matches('#sidebar .dock-grid > button, #room-packages button, #app-copies button')) closeWelcome();
+      && (!button.closest('.crdt-card') || button.matches('[data-scene]'))) minimizeWelcome();
+    else if (button.matches('#sidebar .dock-grid > button, #room-packages button, #app-copies button')) minimizeWelcome();
   }, true);
   const copyFeedback = (button, text) => {
     const label = button.dataset.label ?? (button.dataset.label = button.textContent);
@@ -213,7 +235,7 @@ function mountDrawer() {
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (drawer.classList.contains('dock-open')) { closeDrawer(); toggle.focus(); }
-    else if (!$('welcome').hidden && !document.querySelector(':popover-open, dialog[open]')) closeWelcome();
+    else if (!$('welcome').hidden && !document.querySelector(':popover-open, dialog[open]')) minimizeWelcome();
   });
 }
 

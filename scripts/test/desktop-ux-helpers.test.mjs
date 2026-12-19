@@ -279,7 +279,15 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(heroActions, /id="hero-try-shared-vm"[^>]*btn-hero-shared/u);
   assert.match(html, /id="launch-demo"[^>]*btn-hero-link/u);
   assert.match(html, /class="widget-shared-callout"[^>]*data-private-only/u, 'Standby desktop card has a prominent Shared VM callout in Private mode');
+  assert.match(html, /id="welcome-shared-vm-callout"[^>]*data-private-only/u, 'Welcome window includes a prominent Shared VM callout with live stats');
+  assert.match(html, /id="tb-vm-switcher"/u, 'Taskbar includes VM switcher with live online stats');
   assert.match(html, /:root\[data-os-mode=private\] #topbar #open-shared-rooms\s*\{/u, 'Topbar Shared VM CTA stands out strongly in Private mode');
+  assert.doesNotMatch(html, /\.wm-titlebar button,\s*\.wm-titlebar button:hover:not\(:disabled\)\s*\{[^}]*font-size:\s*12px/u, 'Hover rule on .wm-titlebar button must not override icon-only font-size: 0');
+  assert.match(pageSrc, /closeBtn\.textContent = '';/u, 'Window close button uses SVG mask glyph without duplicate text ×');
+  const shellSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
+  const tasksSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/task-stacks.mjs', import.meta.url), 'utf8');
+  assert.match(shellSrc, /export function minimizeWelcome\(/u, 'Entering desktop minimizes Welcome so it stays in the taskbar');
+  assert.match(tasksSrc, /resolvedWelcome === 'open' \|\| resolvedWelcome === 'minimized'/u, 'Taskbar keeps minimized Welcome tab visible');
   assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
   assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
   assert.match(html, /id="hero-shared-rooms"/u);
