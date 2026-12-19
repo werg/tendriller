@@ -8,6 +8,7 @@ import { simulationData } from './app-assets.mjs';
 import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
 import { simulations } from './simulation-catalog.mjs';
 import { adoptRecording, recordMatch, simTape } from './sim-tape.mjs';
+import { releaseUrl } from './release-url.mjs';
 import {
   MAX_RECORDING_BYTES, RECORDINGS_DIR, readRecording, recordingClock, recordingTitle, workerPlayback,
 } from './sim-recording.mjs';
@@ -16,7 +17,7 @@ const profiles = Object.fromEntries(simulations.map(spec => [spec.id, simulation
 const SPEEDS = [0.5, 1, 2, 4];
 
 function simulationWorker() {
-  const worker = new Worker(new URL('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
+  const worker = new Worker(releaseUrl('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
   const calls = new Map();
   let next = 0;
   const failAll = error => { for (const call of calls.values()) call.reject(error); calls.clear(); };

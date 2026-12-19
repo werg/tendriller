@@ -1,7 +1,7 @@
 import { intervening } from './rebase.mjs';
 import { rebasePlan } from '@tendriller/kit/helpers/interaction';
 import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/helpers/derived-command';
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 export function validStep(previous,args) {
   if(!Array.isArray(args)||args.length!==3||!args.every(Number.isInteger))return false;
   const [action,x,y]=args;

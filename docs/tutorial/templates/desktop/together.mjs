@@ -18,6 +18,7 @@ import { mountWindowPresence, renderWindowAvatars } from './presence-ui.mjs';
 import { startTour, waitForState } from './tour.mjs';
 import { canPauseNetwork, createSyncTally, networkSummary, pauseNetwork } from '@tendriller/kit/helpers/network-status';
 import { createOfflineGrace } from './offline-grace.mjs';
+import { createDirectP2pPanel } from './p2p-panel.mjs';
 
 const STYLE = `
 .live-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
@@ -175,7 +176,11 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   pauseNote.textContent = 'Going offline takes this page off the network, as if this device lost it: direct links close, nothing syncs with the host and live cursors stop. Keep working; your changes wait here and go out when you choose Back online.';
   // Only a session that can take itself off the network offers it (session.network.pause)
   pauseBtn.hidden = pauseNote.hidden = !canPauseNetwork(session);
-  pop.append(popTitle, popDetail, popWire, popLinks, pauseBtn, pauseNote, ...networkExtras);
+
+  // Serverless direct WebRTC handshake (works with zero signaling server via signed clrtc1.* tokens)
+  const manualDetails = createDirectP2pPanel({ session, onChanged: renderNetwork });
+
+  pop.append(popTitle, popDetail, popWire, popLinks, pauseBtn, pauseNote, manualDetails, ...networkExtras);
   if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);
   (tray?.closest('#computer-chassis') ?? document.body).append(pop);
 
@@ -214,13 +219,18 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
     popDetail.textContent = summary.detail;
     const wire = [];
     if (Number.isSafeInteger(status.links)) wire.push(`${status.links} direct link${status.links === 1 ? '' : 's'} open`);
+    const manualCount = links.filter(l => Array.isArray(l?.reasons) && l.reasons.includes('manual')).length;
+    if (manualCount > 0) wire.push(`${manualCount} zero-server P2P`);
     if (typeof status.signalStream === 'boolean') wire.push(`live signal stream ${status.signalStream ? 'open' : 'closed'}`);
     popWire.textContent = wire.length ? 'Now: ' + wire.join(' · ') + '.' : '';
     popWire.hidden = !wire.length;
-    const linked = new Set(links.map(link => link.peer));
+    const linked = new Map(links.map(link => [link.peer, link]));
     popLinks.replaceChildren(...others.map(person => {
       const li = document.createElement('li');
-      li.textContent = `${person.label ?? 'Someone'}: ${linked.has(person.device) ? 'direct link' : 'through the host'}`;
+      const link = linked.get(person.device);
+      const isManual = Array.isArray(link?.reasons) && link.reasons.includes('manual');
+      const modeLabel = !link ? 'through the host' : isManual ? 'direct P2P (zero-server)' : 'direct WebRTC link';
+      li.textContent = `${person.label ?? 'Someone'}: ${modeLabel}`;
       return li;
     }));
     popLinks.hidden = !others.length;

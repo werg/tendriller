@@ -1,5 +1,5 @@
 import { encode, decodePoint } from './app-saves.mjs';
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 
 export function record(w) {
   return {

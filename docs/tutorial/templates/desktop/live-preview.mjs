@@ -247,17 +247,25 @@ export async function dispatchPreviewRequest(os, req, {
  */
 export function createLivePreview(container, {
   os,
+  session = null,
   canWrite = () => true,
+  canPublish = () => false,
   initialDir = '/shared/app',
   onOpenFile = null,
   onTelemetry = null,
+  onStagePreview = null,
+  onPublishLive = null,
 } = {}) {
   const bridgeId = `lp-${Math.random().toString(36).slice(2, 10)}`;
   let appDir = initialDir;
   let handlerPath = '';
   let autoReload = true;
+  let autoRebuild = true;
   let lastDigest = '';
   let lastAutoBuildDigest = '';
+  let lastWatchedSourceSig = '';
+  let hmrTimer = null;
+  let stagedRelease = null;
   let loading = false;
   const reqLog = [];
   let consoleErrors = [];
@@ -310,13 +318,21 @@ export function createLivePreview(container, {
   };
   const buildBtn = mkBtn('Build & Reload', 'Compile TypeScript/JSX or self-hosted /src with Oxc Wasm (tendril-build) and reload');
   const reloadBtn = mkBtn('↻ Reload', 'Reload preview from VFS');
-  const srcToggleBtn = mkBtn('/src', 'Switch between /shared/app and self-hosted /src page preview');
+  const autoBuildBtn = mkBtn('Auto-rebuild', 'Automatically rebuild and refresh when /src or /shared/app source files change');
+  autoBuildBtn.setAttribute('aria-pressed', 'true');
+  autoBuildBtn.onclick = () => {
+    autoRebuild = !autoRebuild;
+    autoBuildBtn.setAttribute('aria-pressed', String(autoRebuild));
+    autoBuildBtn.style.opacity = autoRebuild ? '1' : '0.6';
+  };
+  const srcToggleBtn = mkBtn(initialDir === '/src' ? '/shared/app' : '/src', 'Switch between /shared/app and self-hosted /src page preview');
   srcToggleBtn.setAttribute('aria-pressed', String(initialDir === '/src'));
   srcToggleBtn.onclick = () => {
     const next = dirIn.value.trim() === '/src' ? '/shared/app' : '/src';
     dirIn.value = next;
     srcToggleBtn.textContent = next === '/src' ? '/shared/app' : '/src';
     srcToggleBtn.setAttribute('aria-pressed', String(next === '/src'));
+    syncReleaseBar();
     void runBuildAndReload();
   };
   const editBtn = onOpenFile ? mkBtn('Edit code', 'Open this app’s source file in File Explorer') : null;
@@ -324,7 +340,30 @@ export function createLivePreview(container, {
   statusEl.setAttribute('role', 'status');
   statusEl.style.cssText = 'font-size:11.5px;color:var(--deck-muted,#9bb2a6);margin-left:auto';
 
-  bar.append(dirIn, srcToggleBtn, apiIn, buildBtn, reloadBtn, ...(editBtn ? [editBtn] : []), statusEl);
+  bar.append(dirIn, srcToggleBtn, apiIn, buildBtn, autoBuildBtn, reloadBtn, ...(editBtn ? [editBtn] : []), statusEl);
+
+  // In-browser self-rebuilding OS release bar (shown in /src mode when publication callbacks are wired).
+  const releaseBar = document.createElement('div');
+  releaseBar.hidden = true;
+  releaseBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:5px 8px;border-bottom:1px solid var(--deck-line,#24332b);background:var(--deck-surface,#0e1512);font-size:12px';
+  const stageBtn = mkBtn('Stage Preview Branch', 'Compile /src with Oxc Wasm and stage a live ~preview/ branch release');
+  const publishBtn = mkBtn('Publish Live', 'Publish the reviewed staged treeRoot to the live main branch');
+  publishBtn.hidden = true;
+  const releaseInfo = document.createElement('span');
+  releaseInfo.style.cssText = 'color:var(--deck-muted,#9bb2a6);font-family:var(--mono,monospace);font-size:11.5px';
+  const previewLink = document.createElement('a');
+  previewLink.target = '_blank';
+  previewLink.rel = 'noopener noreferrer';
+  previewLink.hidden = true;
+  previewLink.style.cssText = 'color:var(--accent,#6ed39f);font-weight:600;text-decoration:underline';
+  releaseBar.append(stageBtn, publishBtn, previewLink, releaseInfo);
+
+  function syncReleaseBar() {
+    const isSrc = dirIn.value.trim().replace(/\/+$/u, '') === '/src';
+    releaseBar.hidden = !(isSrc && (onStagePreview || onPublishLive));
+    publishBtn.hidden = !(stagedRelease && onPublishLive && canPublish());
+  }
+  syncReleaseBar();
 
   const iframe = document.createElement('iframe');
   iframe.title = 'Live App Preview';
@@ -361,7 +400,7 @@ export function createLivePreview(container, {
   logEl.style.cssText = 'overflow:auto;padding:0 8px 6px;font:11.5px/1.35 var(--mono,monospace);max-height:130px';
   apiDrawer.append(apiSummary, apiForm, logEl);
 
-  root.append(bar, iframe, apiDrawer);
+  root.append(bar, releaseBar, iframe, apiDrawer);
   container.replaceChildren(root);
 
   function renderLog() {
@@ -458,44 +497,169 @@ export function createLivePreview(container, {
     }
   }
 
+  async function currentSourceHeadSha() {
+    if (typeof session?.query === 'function') {
+      try {
+        const refs = await session.query('source', { query: 'refs', arguments: {} });
+        const head = refs?.head ?? refs?.refs?.['refs/heads/main'] ?? null;
+        if (typeof head === 'string' && head) return head;
+      } catch { /* fall through to tree digest */ }
+    }
+    const entries = await os.tree('/src').list().catch(() => []);
+    return entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
+  }
+
+  async function readBuiltOutputFiles(outDir) {
+    const walk = async dir => {
+      const list = await os.tree(dir).list().catch(() => []);
+      const files = [];
+      for (const entry of list) {
+        if (entry.kind === 'dir') files.push(...(await walk(entry.path)));
+        else if (entry.kind === 'file') {
+          const text = await os.file(entry.path).readText().catch(() => null);
+          if (typeof text === 'string') {
+            const rel = entry.path.slice(outDir.length).replace(/^\/+/u, '');
+            files.push({ path: rel, text });
+          }
+        }
+      }
+      return files;
+    };
+    return walk(outDir);
+  }
+
   async function runBuildAndReload() {
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
     appDir = effectiveServeDir(rawDir);
+    syncReleaseBar();
     statusEl.textContent = rawDir === '/src' ? 'Building /src with Oxc Wasm…' : 'Building with Oxc Wasm…';
     buildBtn.disabled = true;
+    const started = performance.now();
     try {
       if (rawDir === '/src') {
+        const commitSha = await currentSourceHeadSha();
         const res = await os.run(
           `tendril-build page /src --out /mnt${SRC_PREVIEW_OUT} --importmap /pkg/tendriller-sdk/lib/importmap.json --incremental`,
           { mode: canWrite() ? 'commit' : 'ephemeral' },
         );
+        const buildMs = Math.round(performance.now() - started);
+        lastWatchedSourceSig = `src:${commitSha}`;
         if (!res?.ok) {
           const detail = String(res?.stderr || res?.reason || 'Build failed');
-          statusEl.textContent = `/src build failed: ${detail.slice(0, 72)}`;
+          statusEl.textContent = `/src build failed (${buildMs}ms): ${detail.slice(0, 64)}`;
           iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for /src</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
-          emitTelemetry({ appDir: '/src', status: 'build_error', handlerPath: null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
-          return;
+          emitTelemetry({ appDir: '/src', status: 'build_error', commitSha, buildMs, handlerPath: null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
+          return { ok: false, commitSha, buildMs };
         }
         await loadApp({ force: true });
-        return;
+        statusEl.textContent = `Live · /src built in ${buildMs}ms`;
+        emitTelemetry({ appDir: '/src', status: 'ok', commitSha, buildMs, handlerPath: null, buildError: null, consoleErrors: [] });
+        return { ok: true, commitSha, buildMs };
       }
       const tsx = await os.file(`${appDir}/page.tsx`).stat().catch(() => null);
       const ts = tsx ? null : await os.file(`${appDir}/page.ts`).stat().catch(() => null);
       const src = tsx ? `${appDir}/page.tsx` : ts ? `${appDir}/page.ts` : null;
+      const srcStat = tsx ?? ts;
       if (src) {
+        lastWatchedSourceSig = `${appDir}:${src}:${srcStat?.version ?? srcStat?.size ?? ''}`;
         const res = await os.run(`tendril-build /mnt${src} -o /mnt${appDir}/page.mjs`, { mode: canWrite() ? 'commit' : 'ephemeral' });
+        const buildMs = Math.round(performance.now() - started);
         if (!res?.ok) {
           const detail = String(res?.stderr || res?.reason || 'Build failed');
-          statusEl.textContent = `Build failed: ${detail.slice(0, 80)}`;
+          statusEl.textContent = `Build failed (${buildMs}ms): ${detail.slice(0, 72)}`;
           iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for ${src}</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
-          emitTelemetry({ appDir, status: 'build_error', handlerPath: handlerPath || null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
-          return;
+          emitTelemetry({ appDir, status: 'build_error', buildMs, handlerPath: handlerPath || null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
+          return { ok: false, buildMs };
         }
       }
       await loadApp({ force: true });
+      return { ok: true, buildMs: Math.round(performance.now() - started) };
     } finally {
       buildBtn.disabled = false;
     }
+  }
+
+  stageBtn.onclick = async () => {
+    if (!onStagePreview) return;
+    stageBtn.disabled = true;
+    publishBtn.hidden = true;
+    releaseInfo.textContent = 'Building & staging ~preview/…';
+    try {
+      const built = await runBuildAndReload();
+      if (!built?.ok) {
+        releaseInfo.textContent = 'Build failed — fix errors above before staging.';
+        return;
+      }
+      const files = await readBuiltOutputFiles(SRC_PREVIEW_OUT);
+      if (!files.length) {
+        releaseInfo.textContent = 'No built output files found in /shared/builds/src-preview.';
+        return;
+      }
+      const res = await onStagePreview({ branch: 'preview', files, commitSha: built.commitSha ?? null });
+      stagedRelease = { ...res, files, commitSha: built.commitSha ?? null };
+      const shortRoot = String(res?.treeRoot ?? '').replace(/^cas:sha256-/u, '').slice(0, 12);
+      releaseInfo.textContent = `Staged ${res?.fileCount ?? files.length} files · tree ${shortRoot}…`;
+      if (res?.previewPath) {
+        previewLink.href = res.previewPath;
+        previewLink.textContent = 'Open ~preview/ ↗';
+        previewLink.hidden = false;
+      }
+      syncReleaseBar();
+    } catch (err) {
+      releaseInfo.textContent = `Stage failed: ${err?.message ?? err}`;
+    } finally {
+      stageBtn.disabled = false;
+    }
+  };
+
+  publishBtn.onclick = async () => {
+    if (!onPublishLive || !stagedRelease) return;
+    publishBtn.disabled = true;
+    releaseInfo.textContent = 'Publishing reviewed treeRoot to live main…';
+    try {
+      const res = await onPublishLive({
+        branch: 'main',
+        files: stagedRelease.files,
+        expectedTreeRoot: stagedRelease.treeRoot,
+        commitSha: stagedRelease.commitSha,
+      });
+      const shortRoot = String(res?.treeRoot ?? stagedRelease.treeRoot ?? '').replace(/^cas:sha256-/u, '').slice(0, 12);
+      releaseInfo.textContent = `Published live · tree ${shortRoot}… (reload tab to run new Desktop)`;
+    } catch (err) {
+      releaseInfo.textContent = `Publish failed: ${err?.message ?? err}`;
+    } finally {
+      publishBtn.disabled = false;
+    }
+  };
+
+  async function checkAutoRebuild() {
+    if (!autoRebuild || loading || buildBtn.disabled) return;
+    const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+    if (rawDir === '/src') {
+      const sig = `src:${await currentSourceHeadSha()}`;
+      if (lastWatchedSourceSig && sig !== lastWatchedSourceSig) {
+        lastWatchedSourceSig = sig;
+        void runBuildAndReload();
+      } else if (!lastWatchedSourceSig) {
+        lastWatchedSourceSig = sig;
+      }
+      return;
+    }
+    const targetDir = effectiveServeDir(rawDir);
+    const tsx = await os.file(`${targetDir}/page.tsx`).stat().catch(() => null);
+    const ts = tsx ? null : await os.file(`${targetDir}/page.ts`).stat().catch(() => null);
+    const src = tsx ? `${targetDir}/page.tsx` : ts ? `${targetDir}/page.ts` : null;
+    const stat = tsx ?? ts;
+    if (src && stat) {
+      const sig = `${targetDir}:${src}:${stat.version ?? stat.size ?? ''}`;
+      if (lastWatchedSourceSig && sig !== lastWatchedSourceSig) {
+        lastWatchedSourceSig = sig;
+        void runBuildAndReload();
+        return;
+      }
+      if (!lastWatchedSourceSig) lastWatchedSourceSig = sig;
+    }
+    if (autoReload) void loadApp({ force: false });
   }
 
   const onMessage = async ev => {
@@ -568,7 +732,9 @@ export function createLivePreview(container, {
 
   return {
     update() {
-      if (autoReload) void loadApp({ force: false });
+      if (!autoReload && !autoRebuild) return;
+      clearTimeout(hmrTimer);
+      hmrTimer = setTimeout(() => { hmrTimer = null; void checkAutoRebuild(); }, 300);
     },
     reload: () => loadApp({ force: true }),
     openPath(path) {
@@ -576,6 +742,7 @@ export function createLivePreview(container, {
     },
     destroy() {
       clearTimeout(telemetryTimer);
+      clearTimeout(hmrTimer);
       window.removeEventListener('message', onMessage);
       iframe.srcdoc = '';
     },

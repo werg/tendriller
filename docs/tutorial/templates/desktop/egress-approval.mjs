@@ -1,4 +1,4 @@
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 
 // Network access for programs, approved by the person who started them. A program in the OS
 // (pip, a notebook cell, `chronolog fetch`) cannot reach the network itself: it waits with an

@@ -17,3 +17,5 @@ export const roomTemplatePermissions = provisionalProc.roomTemplatePermissions ?
 }));
 export const templateForkUpdates = provisionalProc.templateForkUpdates;
 export { startHttpEgress, httpPrompter, rememberedOrigins } from '@tendriller/kit/helpers/http-egress';
+export { createAdmissionCache, createDesktopSnapshotReader } from './desktop-store.mjs';
+export { joinWindowGroup, joinProcessGroup } from '@tendriller/kit/helpers/window-group';

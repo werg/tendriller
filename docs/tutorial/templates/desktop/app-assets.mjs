@@ -2,6 +2,7 @@ import { fingerprint } from './app-saves.mjs';
 import { catalog } from './gui-catalog.mjs';
 import { downloadProgress } from './download-progress.mjs';
 import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.mjs';
+import { releaseUrl } from './release-url.mjs';
 
 const loading = new Map();
 export const builtinIsReady = id => loading.get(id)?.done === true;
@@ -29,7 +30,7 @@ export function assetUrl(name, { externalAssets = EXTERNAL_DESKTOP_ASSETS, modul
   if (external && typeof external.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(external.sha256)) {
     return new URL(`_tendril/assets/${external.sha256}/${file}`, pageScopeBase(moduleUrl, pageHref)).href;
   }
-  return new URL(file, moduleUrl).href;
+  return releaseUrl(file, moduleUrl).href;
 }
 
 async function readResponseBytes(response, progress) {
@@ -56,11 +57,11 @@ async function asset(name, progress = () => {}) {
   let response = await fetch(
     fromExternal
       ? new URL(`_tendril/assets/${expectedSha}/${file}`, pageScopeBase())
-      : new URL(file, import.meta.url),
+      : releaseUrl(file, import.meta.url),
   );
   if (!response.ok && fromExternal) {
     fromExternal = false;
-    response = await fetch(new URL(file, import.meta.url));
+    response = await fetch(releaseUrl(file, import.meta.url));
   }
   if (!response.ok) throw Error('Missing published asset ' + name);
   const bytes = await readResponseBytes(response, progress);
