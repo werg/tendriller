@@ -180,7 +180,7 @@ async function openPeer(browser, label) {
   page.on('console', msg => {
     if (msg.type() === 'error') {
       const txt = msg.text();
-      if (!txt.includes('favicon')) net.consoleErrors.push(txt);
+      if (!txt.includes('favicon') && !txt.includes('Permissions policy violation: unload')) net.consoleErrors.push(txt);
     }
   });
   const capture = async () => {
@@ -289,7 +289,7 @@ async function focusWindow(peer, winId) {
       await tab.click().catch(() => {});
     } else {
       // Stacked taskbar group (e.g. multiple terminals): open the stack popover to pick winId.
-      const stackBtns = peer.page.locator('#window-tabs button[aria-haspopup]');
+      const stackBtns = peer.page.locator('#window-tabs button[aria-controls="window-stack"], #window-tabs button[data-stack]');
       const count = await stackBtns.count();
       for (let i = 0; i < count; i++) {
         await stackBtns.nth(i).click().catch(() => {});
@@ -808,7 +808,7 @@ try {
   // 8. N-PEER CONCURRENT EXCALIDRAW WHITEBOARD & 3-WAY MERGE
   // =========================================================================
   if (want('excalidraw')) {
-    console.log(`\n=== GROUP 8: ${PEER_COUNT}-Peer Excalidraw Concurrent Drawing & Merge ===`);
+    console.log(`\n=== GROUP 8: ${PEER_COUNT}-Peer Excalidraw Concurrent Drawing & Merge [RSS=${sampleChildRssMiB()}MiB] ===`);
     let exId = null;
     await measure(`excalidraw.1_open_all_${PEER_COUNT}_peers`, p1, peers.slice(1), async t0 => {
       await p1.page.locator('#scope-btn-shared').click().catch(() => {});
@@ -888,7 +888,7 @@ try {
   // 9. N-PEER SHARED PYTHON NOTEBOOK EXECUTION
   // =========================================================================
   if (want('notebook')) {
-    console.log(`\n=== GROUP 9: ${PEER_COUNT}-Peer Shared Python Notebook ===`);
+    console.log(`\n=== GROUP 9: ${PEER_COUNT}-Peer Shared Python Notebook [RSS=${sampleChildRssMiB()}MiB] ===`);
     let nbId = null;
     await measure(`notebook.1_open_all_${PEER_COUNT}_peers`, p1, peers.slice(1), async t0 => {
       await p1.page.locator('#scope-btn-shared').click().catch(() => {});
@@ -909,10 +909,24 @@ try {
     if (nbId) {
       const nbFrame = p => p.page.locator(`.wm-window[data-win-id="${nbId}"]`).frameLocator('iframe[title="Notebook"]').first();
       const runCell = (name, actor, cellId, rx, budget = 8000) => measure(name, actor, peers.filter(p => p !== actor), async t0 => {
-        const cell = nbFrame(actor).locator(`.cell[data-id="${cellId}"]`);
-        await cell.locator('.cm-content').click();
-        await cell.locator('.cm-content').press('Shift+Enter');
-        await cell.locator('.outputs').filter({ hasText: rx }).waitFor({ timeout: 60_000 });
+        await focusWindow(actor, nbId);
+        const fA = nbFrame(actor);
+        const cell = fA.locator(`.cell[data-id="${cellId}"]`);
+        const runBtn = cell.locator('button[title*="Run"], button:has-text("Run")').first();
+        if (await runBtn.isVisible().catch(() => false)) {
+          await runBtn.click();
+        } else {
+          await cell.locator('.cm-content').click();
+          await cell.locator('.cm-content').press('Shift+Enter');
+        }
+        try {
+          await cell.locator('.outputs').filter({ hasText: rx }).waitFor({ timeout: 60_000 });
+        } catch (err) {
+          const note = await cell.locator('.note').innerText().catch(() => '');
+          const out = await cell.locator('.outputs').innerText().catch(() => '');
+          const banner = await fA.locator('.banner, #banner').innerText().catch(() => '');
+          throw new Error(`[cell=${cellId} actor=${actor.label} note=${JSON.stringify(note)} out=${JSON.stringify(out.slice(0, 120))} banner=${JSON.stringify(banner.slice(0, 120))}] ${String(err.message ?? err).split('\n')[0]}`);
+        }
         const actorMs = Math.round(performance.now() - t0);
         await Promise.all(peers.filter(p => p !== actor).map(p =>
           nbFrame(p).locator(`.cell[data-id="${cellId}"] .outputs`).filter({ hasText: rx }).waitFor({ timeout: 30_000 })));
@@ -1012,7 +1026,7 @@ try {
   // 12. PEER RELOAD RECOVERY + COLD LATECOMER PEER N+1 CONVERGENCE
   // =========================================================================
   if (want('reconnect')) {
-    console.log(`\n=== GROUP 12: Reload Recovery (P2) & Cold Latecomer Peer (P${PEER_COUNT + 1}) ===`);
+    console.log(`\n=== GROUP 12: Reload Recovery (P2) & Cold Latecomer Peer (P${PEER_COUNT + 1}) [RSS=${sampleChildRssMiB()}MiB] ===`);
     await measure('reconnect.1_peer2_hard_reload_converges', p2, [], async t0 => {
       const b = await gotoAndReady(p2, sharedRoomUrl);
       const st = await p2.page.evaluate(() => ({
@@ -1027,6 +1041,12 @@ try {
       return { actorMs: b.readyMs, note: `mode=${st.mode} wp=${st.wp}` };
     }, { budgetMs: 10_000 });
 
+    // Close peers 3..N before opening cold Latecomer P5 (keeping P1 & P2 live in the room)
+    // so the shared Chromium process stays lean while testing full cold-latecomer catch-up.
+    for (const extra of peers.slice(2)) {
+      await extra.context.close().catch(() => {});
+    }
+    peers.length = Math.min(peers.length, 2);
     latecomerPeer = await openPeer(browser, `P${PEER_COUNT + 1}_late`);
     await measure(`reconnect.2_cold_latecomer_P${PEER_COUNT + 1}_converges`, latecomerPeer, [], async t0 => {
       const b = await gotoAndReady(latecomerPeer, sharedRoomUrl);
