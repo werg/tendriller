@@ -2,11 +2,13 @@
 // when it opens the page (agent.mjs); an administrator elsewhere is told an update is available,
 // and nobody else is. os-image.json holds the shipped digest (`npm run desktop:os-image` writes
 // it); a page built without it never reports an update.
+import { releaseUrl } from './release-url.mjs';
+
 const OS_TOPIC = 'os/desktop';
 let shipped;
 
 export async function osUpdateAvailable(session) {
-  shipped ??= fetch(new URL('./os-image.json', import.meta.url))
+  shipped ??= fetch(releaseUrl('./os-image.json', import.meta.url))
     .then(response => response.ok ? response.json() : null).catch(() => null);
   const image = (await shipped)?.image;
   if (typeof image !== 'string') return false;

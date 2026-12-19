@@ -1,5 +1,5 @@
 import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';

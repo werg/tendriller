@@ -21,6 +21,7 @@ import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
 import { recordingButtons } from './recording-ui.mjs';
 import { myLabel } from './presence-ui.mjs';
+import { releaseUrl } from './release-url.mjs';
 
 // A shared real-time simulation without a host: every viewer runs the engine, every seat sends
 // its own inputs to the window's group and commits them to the log a segment at a time
@@ -34,7 +35,7 @@ const LIFE_TOOLS = [['draw', 'Draw'], ['erase', 'Erase'], ['glider', 'Glider'], 
 const LIFE_OPS = { draw: 1, erase: 2, glider: 3, pulsar: 4, pause: 5, resume: 6, step: 7, clear: 8, soup: 9, speed: 10, gun: 11 };
 
 function engineWorker() {
-  const worker = new Worker(new URL('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
+  const worker = new Worker(releaseUrl('./sim/simulation-worker.mjs', import.meta.url), { type: 'module' });
   const calls = new Map();
   let next = 0;
   const failAll = error => { for (const call of calls.values()) call.reject(error); calls.clear(); };

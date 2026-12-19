@@ -1,9 +1,9 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.mjs';
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 import { renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess, shouldFocusJob } from './startup.mjs';
-import { createAdmissionCache, createDesktopSnapshotReader, slimProcessRecord } from './desktop-store.mjs';
+import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from './terminal-launcher.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
@@ -15,15 +15,13 @@ import { windowClosePlan } from './window-close.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
 import { builtin, warmLinkedApp } from './app-assets.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
-import { mountLocalSimulation } from './simulation-view.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
-import { describeOsProgram, isProcessTreeTopic, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
-import { joinWindowGroup, joinProcessGroup, processGroupRoot } from '@tendriller/kit/helpers/window-group';
 import { closeDesktopDock, mountDesktopDock } from './dock.mjs';
 import { mountProcessScrubber } from './scrubber.mjs';
 import { closeWelcome, minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.mjs';
@@ -36,9 +34,6 @@ import {
 } from './desktop-scenes.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { INLINE_APP_IDS, appManifestOf } from './app-manifest.mjs';
-import { showInvite } from './invite.mjs';
-import { offerSeat } from './seat-invites.mjs';
-import './games-tour.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from './observed-window.mjs';
 import { followRefusals, mountRefusals, refusalLog, refusalWords } from './refused-writes.mjs';
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
@@ -47,34 +42,32 @@ import { sessionPreviews } from '@tendriller/kit/helpers/previews';
 import { createDesktopTrust } from './trust-ui.mjs';
 import { trustBadge } from '@tendriller/kit/helpers/trust';
 import { guestName } from './guest-name.mjs';
-import { mountTogether } from './together.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
 import { windowMenuButton } from './window-menu.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
-import { mountModeration } from './moderation.mjs';
 import { buildEnv, compileNote, desktopBuildClaims, pipNote, readBranchBytes } from './build-note.mjs';
-import { desktopEgress } from './egress-approval.mjs';
 import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar, registerTerminal } from './key-bar.mjs';
 import { SHELL_BUILTINS, formatBytes, friendlyError, friendlyTerminal, jobFailure, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 import { createActivityTracker, mountActivityHud } from '@tendriller/kit/helpers/activity-progress';
 import { clearSavedPrivateWindows, loadSavedPrivateWindows, savePrivateWindows } from './private-windows.mjs';
+import { lazyModule } from './lazy-loader.mjs';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
-let _pkgRegPromise = null;
-const loadPkgRegistry = () => (_pkgRegPromise ??= import('@tendriller/kit/helpers/pkg-registry'));
-let _workspaceAppsPromise = null;
-const loadWorkspaceApps = () => (_workspaceAppsPromise ??= import('./workspace-apps.mjs'));
-let _livePreviewPromise = null;
-const loadLivePreview = () => (_livePreviewPromise ??= import('./live-preview.mjs'));
-let _sharedRoomsPromise = null;
-const loadSharedRooms = () => (_sharedRoomsPromise ??= import('./shared-rooms.mjs'));
-let _inlineCopyPromise = null;
-const loadInlineCopy = () => (_inlineCopyPromise ??= import('@tendriller/kit/helpers/inline-copy'));
-let _forksViewPromise = null;
-const loadForksView = () => (_forksViewPromise ??= import('@tendriller/kit/helpers/forks-view'));
+const loadPkgRegistry = lazyModule(() => import('@tendriller/kit/helpers/pkg-registry'));
+const loadWorkspaceApps = lazyModule(() => import('./workspace-apps.mjs'));
+const loadLivePreview = lazyModule(() => import('./live-preview.mjs'));
+const loadSharedRooms = lazyModule(() => import('./shared-rooms.mjs'));
+const loadInlineCopy = lazyModule(() => import('@tendriller/kit/helpers/inline-copy'));
+const loadForksView = lazyModule(() => import('@tendriller/kit/helpers/forks-view'));
+const loadSimulationView = lazyModule(() => import('./simulation-view.mjs'));
+const loadTogether = lazyModule(() => import('./together.mjs'));
+const loadModeration = lazyModule(() => import('./moderation.mjs'));
+const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
+const loadInvite = lazyModule(() => import('./invite.mjs'));
+const loadSeatInvites = lazyModule(() => import('./seat-invites.mjs'));
 
 function mountLazyController(body, loader, label = 'Loading…', activity = null) {
   let destroyed = false;
@@ -377,6 +370,10 @@ const boot = async () => {
   };
   let snapshotReader = null;
   let admissionCache = null;
+  let createAdmissionCache = null;
+  let createDesktopSnapshotReader = null;
+  let joinWindowGroup = null;
+  let joinProcessGroup = null;
   let shellWarmer = null;
   let prefetchProcess = null;
   let lastWelcomeVfsKey = null;
@@ -629,6 +626,7 @@ const boot = async () => {
   // Who else has a shared window open: the window group's viewers, as avatars in its titlebar
   // (ringed for whoever has it focused), and their pointers and typing over it (together.mjs)
   let together = null;
+  let togetherLoading = false;
   function renderViewers(entry) {
     if (!entry.viewersEl) return;
     const viewers = entry.group?.isOpen ? entry.group.viewers() : [];
@@ -693,23 +691,30 @@ const boot = async () => {
 
   function startPresence() {
     announceSelf('online', { summary: 'in workspace' });
-    together ??= mountTogether({
-      session, tabId, shortWho, people: () => people,
-      tray: document.querySelector('#topbar .sb-tray'), before: $('room-pill'),
-      pageUrl: pageLinkUrl, inviteNote,
-      // The sites programs here may reach, as the owner allowed them (egress-approval.mjs)
-      networkExtras: [egressList],
-      // A public log is readable by its host; otherwise nothing is claimed either way
-      hostCanRead: () => configuration?.privateLog === false ? true : null,
-      isPrivateMode,
-      tour: {
-        openScene: id => { closeWelcome(); return startScene(id); },
-        openApp: id => { closeWelcome(); return openAppById(id); },
-        has: id => Boolean(resolveLauncher(id, launcherContext())),
-        runShared: cmd => { closeWelcome(); return runInSharedTerminal(cmd); },
-        state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
-      },
-    });
+    if (!together && !togetherLoading) {
+      togetherLoading = true;
+      void loadTogether().then(({ mountTogether }) => {
+        together = mountTogether({
+          session, tabId, shortWho, people: () => people,
+          tray: document.querySelector('#topbar .sb-tray'), before: $('room-pill'),
+          pageUrl: pageLinkUrl, inviteNote,
+          // The sites programs here may reach, as the owner allowed them (egress-approval.mjs)
+          networkExtras: [egressList],
+          // A public log is readable by its host; otherwise nothing is claimed either way
+          hostCanRead: () => configuration?.privateLog === false ? true : null,
+          isPrivateMode,
+          tour: {
+            openScene: id => { closeWelcome(); return startScene(id); },
+            openApp: id => { closeWelcome(); return openAppById(id); },
+            has: id => Boolean(resolveLauncher(id, launcherContext())),
+            runShared: cmd => { closeWelcome(); return runInSharedTerminal(cmd); },
+            state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
+          },
+        });
+        for (const entry of mounted.values()) renderViewers(entry);
+        together.changed();
+      }).catch(err => { togetherLoading = false; console.warn('Together tray failed:', err); });
+    }
     session.presence.onChange(showPeople);
     showPeople();
   }
@@ -1820,7 +1825,7 @@ const boot = async () => {
           inviteBtn.textContent = 'Invite';
           inviteBtn.dataset.action = 'invite';
           inviteBtn.title = 'Copy a link that opens this window';
-          inviteBtn.onclick = () => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() });
+          inviteBtn.onclick = () => void loadInvite().then(({ showInvite }) => showInvite({ url: windowLinkUrl(win.id), title: displayTitle(win), note: inviteNote() }));
         }
 
         const agentBadge = document.createElement('span');
@@ -1841,12 +1846,15 @@ const boot = async () => {
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
           if (win.app?.runtime === 'fixed') {
-            controller = mountLocalSimulation(body, {
-              app: win.app,
-              visible: visibleIds.has(win.id),
-              onReady: win.onReady,
-              onStartCoop: () => $('open-shared-rooms')?.click(),
-            });
+            controller = mountLazyController(body, async () => {
+              const { mountLocalSimulation } = await loadSimulationView();
+              return mountLocalSimulation(body, {
+                app: win.app,
+                visible: visibleIds.has(win.id),
+                onReady: win.onReady,
+                onStartCoop: () => $('open-shared-rooms')?.click(),
+              });
+            }, `Loading ${win.app?.title ?? 'simulation'}…`, activity);
           } else {
             controller = mountLocalApp(body, {...win,setFork:forkSetter(win),link:cell => copyCellLink(win, cell),...(win.app.kernel && {kernel:kernelOf(win,'private')})}, () => {
               if (localFocusedId !== win.id) focusAnyWindow(win);
@@ -1899,7 +1907,9 @@ const boot = async () => {
         }, 'Loading…', activity);
         else if (win.kind === 'file-explorer') controller = mountLazyController(body, async () => {
           const { createFileExplorer } = await loadWorkspaceApps();
-          const onPreview = () => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview');
+          const onPreview = target => openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', {
+            initialDir: target === '/src' ? '/src' : '/shared/app',
+          });
           if (isPrivateMode()) {
             const branch = ensureLocalSandboxBranch();
             const localOs = localVfsAdapter(branch, 'vfs');
@@ -1914,9 +1924,10 @@ const boot = async () => {
         }, 'Loading File Explorer…', activity);
         else if (win.kind === 'live-preview') controller = mountLazyController(body, async () => {
           const { createLivePreview } = await loadLivePreview();
+          const initialDir = win.initialDir === '/src' ? '/src' : '/shared/app';
           if (isPrivateMode()) {
             const localOs = localVfsAdapter(ensureLocalSandboxBranch(), 'vfs');
-            return createLivePreview(body, { os: localOs, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
+            return createLivePreview(body, { os: localOs, initialDir, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
           }
           let reportedErrorBefore = false;
           const onTelemetry = payload => {
@@ -1926,7 +1937,18 @@ const boot = async () => {
             reportedErrorBefore = isProblem;
             void wmCommand('reportPreviewStatus', payload).catch(() => {});
           };
-          return createLivePreview(body, { os, canWrite, onOpenFile: path => openFileInWorkspace(path), onTelemetry });
+          const publishBranch = args => session.extensions.call('branches.publish', [args]);
+          return createLivePreview(body, {
+            os,
+            session,
+            initialDir,
+            canWrite,
+            canPublish: () => administrator,
+            onOpenFile: path => openFileInWorkspace(path),
+            onTelemetry,
+            onStagePreview: administrator ? args => publishBranch({ ...args, branch: 'preview' }) : null,
+            onPublishLive: administrator ? args => publishBranch({ ...args, branch: 'main' }) : null,
+          });
         }, 'Loading Live Preview…', activity);
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win);
         else controller = mountProcsBody(body);
@@ -2497,7 +2519,7 @@ const boot = async () => {
         const win = allWindows().find(w => w.id === link.id);
         if (!win) throw Error('That shared window has been closed. Its apps are still on the desktop.');
         // A seat invite: the window's match offers that seat; taking it is still a click
-        if (link.seat !== undefined) offerSeat(win.id, link.seat);
+        if (link.seat !== undefined) void loadSeatInvites().then(({ offerSeat }) => offerSeat(win.id, link.seat));
         focusAnyWindow(win);
       }
     } catch (error) { reportError(error); }
@@ -2812,6 +2834,7 @@ const boot = async () => {
 
   try {
     const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.mjs')]);
+    ({ createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
     const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
@@ -2971,9 +2994,11 @@ const boot = async () => {
       },
     });
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
-    egress = desktopEgress({ session, simulate: simulateSubmission, storage: processStorage.storage, procTopic: PROCS_TOPIC,
-      onError: error => console.warn('Network access:', error) });
-    window.addEventListener('pagehide', () => egress.stop());
+    void loadEgress().then(({ desktopEgress }) => {
+      egress = desktopEgress({ session, simulate: simulateSubmission, storage: processStorage.storage, procTopic: PROCS_TOPIC,
+        onError: error => console.warn('Network access:', error) });
+      window.addEventListener('pagehide', () => egress?.stop?.());
+    }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
     gui = sharedGui({os,session,tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
@@ -3430,10 +3455,13 @@ const boot = async () => {
             localFocusedId = restoreFocus;
           localApps.setMergeRecovery(record => gui.reconcileRecovery(record));
           $('open-room-chat').disabled = !window.tendril?.chat;
+          document.removeEventListener('click', queueLaunch, true);
           performance.mark('desktop.session-ready');
           startPresence();
           // Who can do what, and administrators' moderation (reads the page's rules only when opened)
-          mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => Object.fromEntries(sharedProcesses().map(p => [p.procTopic + '/' + p.pid, p])), onChanged: () => void live.refresh() });
+          void loadModeration().then(({ mountModeration }) => {
+            mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => Object.fromEntries(sharedProcesses().map(p => [p.procTopic + '/' + p.pid, p])), onChanged: () => void live.refresh() });
+          }).catch(err => console.warn('Moderation setup failed:', err));
           timeTravel.attach({
             session: attachment.session, windows: allWindows, procOf,
             focusWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); return Boolean(win); },
@@ -3441,7 +3469,6 @@ const boot = async () => {
             openFile: path => openFileInWorkspace(path), signedIn, openForks: () => $('open-forks')?.click(),
           });
           dock.updateConfiguration(configuration);
-          document.removeEventListener('click', queueLaunch, true);
           // Launches asked for before the workspace opened stay private across the handoff;
           // later ones open in the default scope. A link or a queued launch decides what opens.
           if (startup.size || arrivingLink) autoDemoStarted = true;

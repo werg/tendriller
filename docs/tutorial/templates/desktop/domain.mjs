@@ -1167,20 +1167,8 @@ const desktopDrivePolicy = Object.freeze({
  * with per-topic parallel speculative folding in Chronolog's kernel. Existing two-domain logs that
  * declare an `'os'` domain automatically resolve `'os'`.
  */
-export function resolveDesktopDomain(sessionOrGenesis = null) {
-  const domains = sessionOrGenesis?.genesis?.domains ?? sessionOrGenesis?.domains;
-  if (Array.isArray(domains)) {
-    const found = domains.find(d => Array.isArray(d?.topics) && (d.topics.includes('wm') || d.topics.includes('vfs') || d.topics.includes('os/desktop')));
-    if (found?.domain) return found.domain;
-    const osDomain = domains.find(d => d?.domain === 'os');
-    if (osDomain) return 'os';
-    const def = domains.find(d => d?.isDefaultDomain);
-    if (def?.domain) return def.domain;
-  }
-  const byTopic = sessionOrGenesis?.domainOfTopic?.('wm') ?? sessionOrGenesis?.domainOfTopic?.('vfs');
-  if (typeof byTopic === 'string' && byTopic) return byTopic;
-  return 'app';
-}
+import { resolveDesktopDomain } from './domain-id.mjs';
+export { resolveDesktopDomain };
 
 export const topics = Object.freeze({
   'os/journals': Object.freeze({ module: 'app/journals', config: { topic: 'os/desktop', drive: 'vfs' } }),

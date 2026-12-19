@@ -198,13 +198,55 @@ async function submitBranchFacts(app, assertions) {
   return res;
 }
 
+function createPageRequest(base) {
+  return async (path, init = {}) => {
+    const clean = String(path || '').replace(/^\/+/u, '');
+    const url = new URL(`_tendril/${clean}`, base);
+    const headers = { ...(init.headers ?? {}) };
+    let body = init.body;
+    if (body !== undefined && typeof body !== 'string' && !(body instanceof Uint8Array)) {
+      headers['content-type'] ??= 'application/json';
+      body = JSON.stringify(body);
+    }
+    const res = await fetch(url, { method: init.method ?? 'GET', headers, body, credentials: 'include' });
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
+    if (!res.ok) throw branchFailure(parsed?.error?.code ?? `http_${res.status}`, parsed?.error?.message ?? `HTTP ${res.status}`);
+    return parsed;
+  };
+}
+
+function normalizeReleaseEntries(files) {
+  const entries = [];
+  const enc = new TextEncoder();
+  for (const item of Array.isArray(files) ? files : []) {
+    if (!item || typeof item.path !== 'string') continue;
+    const cleanPath = item.path.replace(/^\/+/u, '');
+    if (!cleanPath || cleanPath.split('/').includes('..')) {
+      throw branchFailure('publication_path_invalid', `Invalid release path: ${item.path}`);
+    }
+    const bytes = item.bytes instanceof Uint8Array
+      ? item.bytes
+      : item.bytes instanceof ArrayBuffer
+        ? new Uint8Array(item.bytes)
+        : typeof item.text === 'string'
+          ? enc.encode(item.text)
+          : null;
+    if (bytes) entries.push({ path: cleanPath, bytes });
+  }
+  if (!entries.length) throw branchFailure('publication_empty', 'No built files to publish.');
+  return entries;
+}
+
 /**
  * Owner extensions for a page log's branches (`branches.*`), served by the page Worker and the
  * agent program: list them and a branch's release history, set a read policy, route a participant or the default, and restrict a
  * branch to one invite while routing it there in the same authority fact.
  */
-export function branchExtensions(app) {
+export function branchExtensions(app, { base = null, request = null } = {}) {
   const name = branch => { if (typeof branch !== 'string' || !BRANCH_NAME.test(branch)) throw branchFailure('branch_name_invalid'); return branch; };
+  const pageRequest = request ?? (base ? createPageRequest(base) : null);
   const methods = {
     'branches.list': async () => readLogBranches(app),
     'branches.history': async branch => logReleaseHistory(app, name(branch ?? 'main')),
@@ -232,6 +274,36 @@ export function branchExtensions(app) {
       await submitBranchFacts(app, assertions);
       return { branch, readLinkToken: token, ...(restricted || hidden ? { restricted: true, hidden: Boolean(hidden) } : {}) };
     },
+    /**
+     * Publish an in-browser compiled tree (e.g. `/src` built with Oxc Wasm) to a named branch
+     * (`preview` or `main`). Verifies `bind` capability and optional `expectedTreeRoot` before
+     * uploading assets and recording the signed release fact on the page log.
+     */
+    'branches.publish': async ({ branch = 'preview', files = [], entry = 'index.html', expectedTreeRoot = null } = {}) => {
+      if (!app.can('bind')) throw branchFailure('branch_admin_required', 'Only a page administrator can publish a release branch.');
+      if (!pageRequest) throw branchFailure('publication_host_unavailable', 'No host base URL configured for release uploads.');
+      const targetBranch = name(branch);
+      const prepared = await preparePublication(normalizeReleaseEntries(files));
+      if (expectedTreeRoot && prepared.treeRoot !== expectedTreeRoot) {
+        throw branchFailure('publication_tree_mismatch', `Built tree ${prepared.treeRoot} does not match reviewed ${expectedTreeRoot}.`);
+      }
+      const res = await publishPageRelease({
+        request: pageRequest,
+        session: app,
+        files: prepared.files,
+        assets: prepared.assets,
+        treeRoot: prepared.treeRoot,
+        entry,
+        branch: targetBranch,
+      });
+      return {
+        branch: res.branch,
+        treeRoot: res.treeRoot,
+        uploaded: res.uploaded,
+        fileCount: prepared.files.length,
+        previewPath: targetBranch === 'main' ? './' : `~${encodeURIComponent(targetBranch)}/`,
+      };
+    },
   };
-  return { methods, access: { 'branches.list': 'read', 'branches.history': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write' } };
+  return { methods, access: { 'branches.list': 'read', 'branches.history': 'read', 'branches.setPolicy': 'write', 'branches.route': 'write', 'branches.inviteRoute': 'write', 'branches.publish': 'write' } };
 }

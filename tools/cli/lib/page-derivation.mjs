@@ -103,8 +103,21 @@ const staticEdges = (outputs, path, kind) => (outputs.get(path)?.imports ?? [])
 /** `entry` and the modules it statically imports directly (what the document preloads). */
 function firstLevelImports(outputs, entry) {
   if (!outputs.has(entry)) return [];
-  return [entry, ...new Set(staticEdges(outputs, entry, 'import-statement').filter(p => p.endsWith('.mjs')))];
+  return [entry, ...new Set(staticEdges(outputs, entry, 'import-statement').filter(p => p.endsWith('.mjs') && (outputs.get(p)?.bytes ?? 1) > 0))];
 }
+/** Heavy optional `@chronolog/*` modules that stay on-demand (never lowered or eagerly imported at Worker boot). */
+const LAZY_SESSION_MODULES = [
+  'page-replay-wasm', 'attest-quorum-wasm', 'finality-verifiers-wasm', 'sequence-verifier',
+  'sqlite-cas', 'log-rtc', 'machine-provider', 'derivation-table', 'derivation-job',
+  'wasi-proc-v3', 'wasi-process-derive-runner', 'browser-capabilities',
+  'content-mirror', 'finality-certificate', 'page-observation', 'release-observation', 'reducer-worker-serve',
+];
+const DEFER_SESSION_CHUNKS = new RegExp(`(?:${LAZY_SESSION_MODULES.join('|')})`, 'u');
+const PRESERVE_DYNAMIC_IMPORT = new RegExp(
+  `\\bimport\\(\\s*['"](?:node:|https?:|data:|binaryen['"]|\\.\\/sandbox-build\\.mjs['"]|\\.\\/page-compute\\.mjs['"]|@tendriller\\/core\\/sandbox-build['"])|` +
+  `\\bimport\\(\\s*['"][^'"]*(?:${LAZY_SESSION_MODULES.join('|')})[^'"]*['"]\\s*\\)`,
+  'u',
+);
 /** The session's lazy chunks reachable from `entry` that it does not load statically. */
 function sessionChunks(outputs, entry, defer) {
   if (!outputs.has(entry)) return [];
@@ -121,8 +134,9 @@ function sessionChunks(outputs, entry, defer) {
   // Set iteration visits additions, so each newly reachable module extends the worklist once.
   for (const path of loaded) {
     for (const target of staticEdges(outputs, path, 'dynamic-import')) {
-      if (loaded.has(target) || !SESSION_PACKAGES.test(outputs.get(target).entryPoint ?? '')) continue;
-      if (!defer?.test(target)) closure([target], loaded);
+      const ep = outputs.get(target)?.entryPoint ?? '';
+      if (loaded.has(target) || !SESSION_PACKAGES.test(ep)) continue;
+      if (!defer?.test(target) && !defer?.test(ep)) closure([target], loaded);
     }
   }
   return [...loaded].filter(path => !initial.has(path)).sort();
@@ -239,11 +253,11 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   // boundaries. Lower only its bundled, synchronous module graph to lazy
   // initializers. The page's real feature imports must remain split, as
   // must native modules/external URLs. The resolver still uses the lock.
-  if (params.sharedRuntime && params.runtimeGroups === 1 && !imports) {
+  if (params.runtimeGroups === 1 && !imports) {
     await Promise.all([...vfs].map(async ([path, bytes]) => {
       if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
       const source = new TextDecoder().decode(bytes);
-      if (!source.includes('import(') || /\bimport\(\s*['"](?:node:|https?:|data:|binaryen['"]|\.\/sandbox-build\.mjs['"]|\.\/page-compute\.mjs['"]|@tendriller\/core\/sandbox-build['"])/u.test(source)) return;
+      if (!source.includes('import(') || PRESERVE_DYNAMIC_IMPORT.test(source)) return;
       const { code } = await esbuild.transform(source, {
         format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
         legalComments: 'none', charset: 'utf8',
@@ -283,7 +297,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     out.set(file, bytes);
   }
   const pageOutputs = outputsOf(page.metafile), workerOutputs = outputsOf(worker.metafile);
-  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs');
+  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', DEFER_SESSION_CHUNKS);
   if (eager.length) out.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(out.get('worker.mjs'))));
   const modules = firstLevelImports(pageOutputs, 'page.mjs');
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
@@ -1064,8 +1078,7 @@ export async function buildTwoLayerPrivatePage({
   const workerOutputs = outputsOf(workerBuild.metafile);
   // Keep optional verification and guest execution import() boundaries intact.
   // Their bytes still ship and are verified when the corresponding operation runs.
-  const eager = sessionChunks(workerOutputs, 'worker.mjs',
-    /(?:^|\/)(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated|wasi-process-derive-runner|wasi-proc-v3|reducer-worker-serve)-/u);
+  const eager = sessionChunks(workerOutputs, 'worker.mjs', DEFER_SESSION_CHUNKS);
   if (eager.length) {
     publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
   }

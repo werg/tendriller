@@ -217,7 +217,7 @@ export function servePageWorker({
                   return vfs ? { vfs } : null;
                 }
               : null;
-            const forks = forkExtensions(opened.app, { configuration, store, exportPrivateTopics }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            const forks = forkExtensions(opened.app, { configuration, store, exportPrivateTopics }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app, { base });
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
             if (forks.follower && opened.app.can('admin')) {
@@ -227,7 +227,7 @@ export function servePageWorker({
               stopFollowing = () => clearInterval(timer);
             }
             // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
-            const rtc = logPeerExtensions(opened.app, { ice: opened.ice });
+            const rtc = logPeerExtensions(opened.app, { ice: opened.ice, endpoint: configuration.rtc === false ? null : rtcEndpoint });
             // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
             // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)

@@ -13,7 +13,6 @@ const assets = new Set([
 // sim/: the simulation worker, bundled alone with the kit's rollback runtime
 export const pageBuild = defineStandardBuild({
   label: 'Chronolog Desktop',
-  sharedRuntime: true,
   modules: manifest.modules ?? ['sim'],
   copy: [...assets],
 });

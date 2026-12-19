@@ -24,6 +24,7 @@ import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from 
 import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
+import { buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -1110,6 +1111,31 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
   }
   if (command === 'os') {
     const [group, sub, arg2] = args;
+    if (group === 'pkg' && sub === 'scaffold-nix') {
+      const dir = arg2 || (typeof flags.dir === 'string' ? flags.dir : '');
+      if (!dir) throw invalid('Use: tendril os pkg scaffold-nix <dir> [--name <tool>]');
+      return await scaffoldNixWasiPackage(dir, { ...(typeof flags.name === 'string' ? { name: flags.name } : {}) });
+    }
+    let prebuiltNix = null;
+    if (group === 'pkg' && sub === 'build-nix') {
+      const target = arg2 || (typeof flags.flake === 'string' ? flags.flake : '.');
+      prebuiltNix = await buildNixWasiPackage(target, {
+        useCargo: Boolean(flags.cargo),
+        ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
+        signal,
+      });
+      if (!flags.page && !flags.install) {
+        return {
+          ok: true,
+          name: prebuiltNix.name,
+          buildTool: prebuiltNix.buildTool,
+          wasmPath: prebuiltNix.path,
+          size: prebuiltNix.size,
+          sha256: prebuiltNix.sha256,
+          installed: false,
+        };
+      }
+    }
     const targetPage = flags.page ?? (group === 'snapshot' ? sub : null);
     const page = await workspace.page(targetPage);
     const entry = await attachPage(workspace, page.id, { signal });
@@ -1123,6 +1149,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         pageEnvApply,
         pagePackageInstall,
       } = await import('@tendriller/core/tool-discovery');
+      if (prebuiltNix) {
+        const res = await pagePackageInstall(entry.session, {
+          kind: flags.kind === 'gui' ? 'gui' : 'cli',
+          name: prebuiltNix.name,
+          ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+          ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
+          wasmBase64: prebuiltNix.bytes.toString('base64'),
+          preview: Boolean(flags.preview),
+          ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
+          ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
+        });
+        return { ...res, buildTool: prebuiltNix.buildTool, wasmPath: prebuiltNix.path, size: prebuiltNix.size, sha256: prebuiltNix.sha256 };
+      }
       if (group === 'snapshot') {
         return await desktopSnapshot(entry.session, {
           ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}),
@@ -1151,7 +1190,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       }
       if (group === 'pkg') {
         if (sub !== 'install' && sub !== 'remove') {
-          throw invalid('Use: tendril os pkg install <file.wasm|pkg.json> --page <slug> [--vfs-path /mnt/...] --name <name> [--kind cli|gui] [--title <title>] [--preview]');
+          throw invalid('Use: tendril os pkg install|remove|build-nix|scaffold-nix <path|flake> [--page <slug>] [--name <name>] [--cargo] [--preview]');
         }
         const kind = flags.kind === 'gui' ? 'gui' : 'cli';
         const isRemove = sub === 'remove' || Boolean(flags.remove);

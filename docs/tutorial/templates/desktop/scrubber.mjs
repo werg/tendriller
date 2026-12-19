@@ -1,4 +1,4 @@
-import { stepHasContent } from './desktop-store.mjs';
+import { stepHasContent } from '@chronolog/wasm-os/proc-interactions';
 
 /** Read the bounded history supplied by proc-tree, rather than counting updates seen by this tab. */
 export function mountProcessScrubber(container, { render, onSelect = () => {}, loadFullHistory = null }) {

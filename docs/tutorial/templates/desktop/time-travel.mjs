@@ -1,4 +1,4 @@
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 
 // Time travel on the Desktop: one timeline for the whole computer, the computer as it was at any
 // moment (files, windows, terminal screens), Restore, Fork from here, Compare, and deep links to a

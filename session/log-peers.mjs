@@ -64,6 +64,69 @@ export function peerHolds(app) {
   });
 }
 
+function createManualPeerManager(app, { ice, endpoint }) {
+  const offers = new Map(); // offerId -> PendingManualPeerOffer
+  const detaches = new Set();
+  let offerSeq = 0;
+  let rtcPromise = null;
+  const loadRtc = () => (rtcPromise ??= import('@chronolog/peer-session/webrtc').catch(err => { rtcPromise = null; throw err; }));
+  const requireEndpoint = () => {
+    if (!endpoint) throw Object.assign(Error('WebRTC endpoint unavailable in this tab.'), { code: 'LOG_RTC_UNAVAILABLE' });
+    return endpoint;
+  };
+  const attach = conn => { detaches.add(app.peers.attach(conn)); };
+  const iceOption = async () => {
+    const configuration = await ice?.ice?.().catch(() => undefined);
+    return configuration ? { configuration } : {};
+  };
+
+  return Object.freeze({
+    async offer(options = {}) {
+      const { createManualPeerOffer } = await loadRtc();
+      const pending = await createManualPeerOffer(app, {
+        endpoint: requireEndpoint(),
+        ...(await iceOption()),
+        ...(options?.peer ? { peer: options.peer } : {}),
+        ...(Number.isFinite(options?.ttlMs) ? { ttlMs: options.ttlMs } : {}),
+      });
+      const offerId = `manual-${++offerSeq}`;
+      offers.set(offerId, pending);
+      return { offerId, token: pending.token, expiresAtMs: pending.expiresAtMs };
+    },
+    async complete(offerId, answerToken) {
+      const pending = offers.get(offerId);
+      if (!pending) throw Object.assign(Error('Manual WebRTC offer not found or expired.'), { code: 'LOG_RTC_MANUAL_UNKNOWN_OFFER' });
+      offers.delete(offerId);
+      const conn = await pending.complete(String(answerToken ?? '').trim());
+      attach(conn);
+      return { peer: conn.peer, peerSession: conn.peerSession };
+    },
+    async cancel(offerId) {
+      const pending = offers.get(offerId);
+      if (!pending) return false;
+      offers.delete(offerId);
+      await pending.cancel().catch(() => {});
+      return true;
+    },
+    async accept(offerToken, options = {}) {
+      const { acceptManualPeerOffer } = await loadRtc();
+      const answered = await acceptManualPeerOffer(app, String(offerToken ?? '').trim(), {
+        endpoint: requireEndpoint(),
+        ...(await iceOption()),
+        ...(Number.isFinite(options?.ttlMs) ? { ttlMs: options.ttlMs } : {}),
+      });
+      void answered.connected.then(attach).catch(() => {});
+      return { token: answered.token, peer: answered.peer, peerSession: answered.peerSession, expiresAtMs: answered.expiresAtMs };
+    },
+    close() {
+      for (const pending of offers.values()) void pending.cancel().catch(() => {});
+      offers.clear();
+      for (const detach of detaches) void Promise.resolve(detach()).catch(() => {});
+      detaches.clear();
+    },
+  });
+}
+
 /**
  * The owner extensions a page session serves for its links (a page Worker to its tab; the agent
  * program to an attached terminal):
@@ -71,21 +134,40 @@ export function peerHolds(app) {
  *   `peers.release(peer, session)`;
  * - `peers.ice()`: the ICE policy's status (`{ turn, sfuAvailable, expiresAtMs, error }`), and
  *   `peers.iceConfiguration()`: the configuration a dial would use now (the call SFU's own
- *   connection takes it); each change of the status is pushed as `{ topic: 'peers.ice', status }`.
+ *   connection takes it); each change of the status is pushed as `{ topic: 'peers.ice', status }`;
+ * - `peers.manualOffer` / `peers.manualAccept` / `peers.manualComplete` / `peers.manualCancel`:
+ *   serverless out-of-band WebRTC handshakes (`clrtc1.*` tokens) pinned into `app.peers`.
  * Which peers are linked comes with the session itself (`session.peers`).
  */
-export function logPeerExtensions(app, { ice }) {
+export function logPeerExtensions(app, { ice, endpoint = null } = {}) {
   const holds = peerHolds(app);
+  const manual = createManualPeerManager(app, { ice, endpoint });
   return {
     methods: {
       'peers.connect': async (peer, session) => { await holds.hold(peer, session); return true; },
       'peers.release': (peer, session) => { holds.release(peer, session); return true; },
       'peers.ice': () => ice.status(),
       'peers.iceConfiguration': () => ice.ice(),
+      'peers.manualOffer': options => manual.offer(options),
+      'peers.manualComplete': (offerId, answerToken) => manual.complete(offerId, answerToken),
+      'peers.manualCancel': offerId => manual.cancel(offerId),
+      'peers.manualAccept': (offerToken, options) => manual.accept(offerToken, options),
     },
-    access: { 'peers.connect': 'read', 'peers.release': 'read', 'peers.ice': 'read', 'peers.iceConfiguration': 'read' },
+    access: {
+      'peers.connect': 'read',
+      'peers.release': 'read',
+      'peers.ice': 'read',
+      'peers.iceConfiguration': 'read',
+      'peers.manualOffer': 'read',
+      'peers.manualComplete': 'read',
+      'peers.manualCancel': 'read',
+      'peers.manualAccept': 'read',
+    },
     subscribe: emit => ice.onChange(status => emit({ topic: 'peers.ice', status })),
-    close: () => holds.close(),
+    close: () => {
+      holds.close();
+      manual.close();
+    },
   };
 }
 

@@ -5,7 +5,7 @@
  */
 
 import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 import { keyLabel } from './desktop-keys.mjs';
 
 let sourceRepoModulePromise = null;

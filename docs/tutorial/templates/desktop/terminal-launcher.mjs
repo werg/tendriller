@@ -4,7 +4,7 @@
 // runtime (python, sqlite3, js, etc.) automatically gets O(1) CoW forks on demand.
 import { describeOsProgram } from '@chronolog/wasm-os/jobs';
 import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 
 const warn = (error, operation) => console.warn(operation, error);
 

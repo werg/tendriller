@@ -1,12 +1,15 @@
-import { installWasiToolPackage, prefetchOsProcess, prefetchOsShell } from '@chronolog/wasm-os/browser';
-import { grantStep, auditStep, stepExperiments } from './step-grants.mjs';
 import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
 import { localSandboxExtensions } from '@tendriller/kit/helpers/local-sandbox';
 import { SEQUENCE_VERIFIER_SHA256 } from '@chronolog/peer-session/kernel';
 import { zkVerifierLoader } from '@chronolog/wasm-os/zk-verifier';
 import sequenceVerifierUrl from '@chronolog/peer-session/sequence-verifier.wasm';
-import { definition, imports, resolveDesktopDomain, topics } from './domain.mjs';
+import { definition, imports, topics } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
+import { lazyModule } from './lazy-loader.mjs';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
+
+const loadStepGrants = lazyModule(() => import('./step-grants.mjs'));
+const loadWasmOsBrowser = lazyModule(() => import('@chronolog/wasm-os/browser'));
 
 servePageWorker({
   definition,
@@ -33,34 +36,45 @@ servePageWorker({
     loadVerifier: zkVerifierLoader({ url: new URL(sequenceVerifierUrl, self.location.href), sha256: SEQUENCE_VERIFIER_SHA256 }),
   },
   extensions: ({ app }) => {
-   return {
-    methods: {
-      'compute.grant': (bytes) => grantStep(app, bytes),
-      'compute.compare': stepExperiments(app),
-      'compute.audit': (input) => auditStep(app, input),
-      'compute.enabled': (build) =>
-        Object.hasOwn(
-          app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
-          build
-        ),
-      'os.prefetchShell': ({ warmWorker = false } = {}) => prefetchOsShell(app, {
-        osTopic: 'os/desktop',
-        vfsTopic: 'vfs',
-        driveDirs: ['/', '/shared', '/shared/app', '/shared/demo'],
-        warmCompute: warmWorker,
-      }),
-      'os.prefetchProcess': request => prefetchOsProcess(app, request),
-      'os.installWasiTool': request => installWasiToolPackage(app, { ...request, osTopic: 'os/desktop', domain: resolveDesktopDomain(app.session) }),
-    },
-    access: {
-      'compute.compare': 'read',
-      'compute.audit': 'read',
-      'compute.grant': 'admin',
-      'compute.enabled': 'read',
-      'os.prefetchShell': 'read',
-      'os.prefetchProcess': 'read',
-      'os.installWasiTool': 'admin',
-    },
-   };
+    let compareRunner = null;
+    return {
+      methods: {
+        'compute.grant': async bytes => (await loadStepGrants()).grantStep(app, bytes),
+        'compute.compare': async (...args) => {
+          compareRunner ??= (await loadStepGrants()).stepExperiments(app);
+          return compareRunner(...args);
+        },
+        'compute.audit': async input => (await loadStepGrants()).auditStep(app, input),
+        'compute.enabled': build =>
+          Object.hasOwn(
+            app.session.authority.latest().registers.bindings.get('runs')?.config?.grants ?? {},
+            build,
+          ),
+        'os.prefetchShell': async ({ warmWorker = false } = {}) => {
+          const { prefetchOsShell } = await loadWasmOsBrowser();
+          return prefetchOsShell(app, {
+            osTopic: 'os/desktop',
+            vfsTopic: 'vfs',
+            driveDirs: ['/', '/shared', '/shared/app', '/shared/demo'],
+            warmCompute: warmWorker,
+          });
+        },
+        'os.prefetchProcess': async request => (await loadWasmOsBrowser()).prefetchOsProcess(app, request),
+        'os.installWasiTool': async request => (await loadWasmOsBrowser()).installWasiToolPackage(app, {
+          ...request,
+          osTopic: 'os/desktop',
+          domain: resolveDesktopDomain(app.session),
+        }),
+      },
+      access: {
+        'compute.compare': 'read',
+        'compute.audit': 'read',
+        'compute.grant': 'admin',
+        'compute.enabled': 'read',
+        'os.prefetchShell': 'read',
+        'os.prefetchProcess': 'read',
+        'os.installWasiTool': 'admin',
+      },
+    };
   },
 });

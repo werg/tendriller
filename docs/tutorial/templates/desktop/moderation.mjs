@@ -273,7 +273,7 @@ function act(label, run, refresh) {
   };
 }
 
-import { resolveDesktopDomain } from './domain.mjs';
+import { resolveDesktopDomain } from './domain-id.mjs';
 
 async function submit(session, updates, operationId) {
   const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, attest: true, updates });
