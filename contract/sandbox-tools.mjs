@@ -1032,3 +1032,579 @@ export async function notebookSandboxOp(session, {
   }
   throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });
 }
+
+async function sha256Hex(bytes) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Single-call desktop VM snapshot: open windows, desktopMeta, Live Preview build/console errors,
+ * installed packages, /shared VFS listing, and recent terminal journal outputs.
+ */
+export async function desktopSnapshot(session, {
+  vfsPath = '/shared',
+  journalLimit = 10,
+  wmTopic = 'wm',
+  vfsTopic = 'vfs',
+  journalTopic = 'os/journals',
+} = {}) {
+  const [snapRaw, vfsEntries, journalsRaw] = await Promise.all([
+    session.query(wmTopic, { query: 'desktopSnapshot', arguments: {} })
+      .catch(() => session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null)),
+    session.query(vfsTopic, { query: 'readdir', arguments: { path: vfsPath } }).catch(() => []),
+    session.query(journalTopic, { query: 'list', arguments: {} }).catch(() => null),
+  ]);
+  const openWindows = Array.isArray(snapRaw?.openWindows)
+    ? snapRaw.openWindows
+    : (Array.isArray(snapRaw?.list) ? snapRaw.list.map(w => ({
+        id: w.id,
+        kind: w.kind,
+        title: w.title ?? w.appName ?? w.kind,
+        ...(w.appName ? { appName: w.appName } : {}),
+        ...(w.pid ? { pid: w.pid } : {}),
+        ...(w.procTopic ? { procTopic: w.procTopic } : {}),
+        ...(Array.isArray(w.points) ? { pointCount: w.points.length, latestPointId: w.points.at(-1)?.id ?? null } : {}),
+      })) : []);
+  const installedPackages = Array.isArray(snapRaw?.installedPackages)
+    ? snapRaw.installedPackages
+    : Object.values(snapRaw?.packages ?? {}).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes }));
+  const registeredApps = Array.isArray(snapRaw?.registeredApps)
+    ? snapRaw.registeredApps
+    : Object.keys(snapRaw?.apps ?? {});
+  const recentTerminal = [];
+  if (Array.isArray(journalsRaw)) {
+    for (const stream of journalsRaw) {
+      for (const row of stream?.rows ?? []) {
+        recentTerminal.push({
+          stream: stream.id,
+          cmd: row.command?.cmd ?? '',
+          cwd: row.command?.cwd ?? '/',
+          exitCode: row.result?.exitCode ?? null,
+          stdout: String(row.result?.stdout ?? '').slice(0, 600),
+          stderr: String(row.result?.stderr ?? '').slice(0, 400),
+          at: row.at ?? null,
+        });
+      }
+    }
+    recentTerminal.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  }
+  const files = Array.isArray(vfsEntries)
+    ? vfsEntries.map(e => ({ path: e.path, kind: e.kind, size: e.size ?? 0 }))
+    : [];
+  return {
+    desktopMeta: snapRaw?.desktopMeta ?? null,
+    previewStatus: snapRaw?.previewStatus ?? null,
+    openWindows,
+    installedPackages,
+    registeredApps,
+    forkCount: Number.isFinite(snapRaw?.forkCount) ? snapRaw.forkCount : Object.keys(snapRaw?.forks ?? {}).length,
+    vfsPath,
+    files,
+    recentTerminal: recentTerminal.slice(-Math.max(1, Math.min(32, Number(journalLimit) || 10))),
+  };
+}
+
+/**
+ * Ergonomic Desktop app launcher (`openWindow` on `wm`).
+ */
+export async function desktopOpenApp(session, {
+  app = 'terminal',
+  id = null,
+  title = null,
+  seed = null,
+  build = null,
+  guests = null,
+  pinned = false,
+  wmTopic = 'wm',
+  domain = 'os',
+  operationId = null,
+} = {}) {
+  const cleanApp = String(app || 'terminal').trim().toLowerCase();
+  const isTerminal = cleanApp === 'terminal' || cleanApp === 'shell';
+  const kind = isTerminal ? 'terminal' : 'gui';
+  const winId = typeof id === 'string' && /^[A-Za-z0-9._-]{1,64}$/u.test(id)
+    ? id
+    : `win-${cleanApp.replace(/[^a-z0-9-]/gu, '') || 'app'}-${globalThis.crypto.randomUUID().slice(0, 8)}`;
+  const niceTitle = typeof title === 'string' && title.trim()
+    ? title.trim().slice(0, 80)
+    : isTerminal ? 'Terminal' : cleanApp.charAt(0).toUpperCase() + cleanApp.slice(1);
+  const args = {
+    id: winId,
+    kind,
+    title: niceTitle,
+    ...(!isTerminal ? { appName: cleanApp } : {}),
+    ...(typeof build === 'string' && build ? { build } : {}),
+    ...(typeof seed === 'string' && seed ? { seed } : {}),
+    ...(guests === 'read' || guests === 'write' ? { guests } : {}),
+    ...(pinned === true ? { pinned: true } : {}),
+  };
+  const opId = typeof operationId === 'string' && operationId ? operationId : `desktop-open.${globalThis.crypto.randomUUID()}`;
+  const sub = await session.submit({
+    domain,
+    operationId: opId,
+    attest: true,
+    updates: [{ topic: wmTopic, command: 'openWindow', input: { command: 'openWindow', arguments: args } }],
+  });
+  const done = await sub.materialized();
+  if (typeof session.sync === 'function') await session.sync();
+  if (done.outcome !== 'accepted') {
+    throw Object.assign(new Error(`openWindow refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'open_window_refused' });
+  }
+  return { ok: true, id: winId, kind, title: niceTitle, ...(!isTerminal ? { appName: cleanApp } : {}), operationId: opId };
+}
+
+function makeExcalidrawElements(shapes) {
+  const out = [];
+  const now = Date.now();
+  let seq = 1;
+  for (const s of Array.isArray(shapes) ? shapes : []) {
+    if (!s || typeof s !== 'object') continue;
+    const type = ['rectangle', 'ellipse', 'diamond', 'text', 'arrow', 'line'].includes(s.type) ? s.type : 'rectangle';
+    const id = typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `ag-${globalThis.crypto.randomUUID().slice(0, 10)}`;
+    const x = Number.isFinite(Number(s.x)) ? Number(s.x) : 80 + (seq - 1) * 180;
+    const y = Number.isFinite(Number(s.y)) ? Number(s.y) : 80;
+    const width = Number.isFinite(Number(s.width)) ? Number(s.width) : (type === 'text' ? 180 : 150);
+    const height = Number.isFinite(Number(s.height)) ? Number(s.height) : (type === 'text' ? 28 : 80);
+    const strokeColor = typeof s.strokeColor === 'string' ? s.strokeColor : '#1e1e1e';
+    const backgroundColor = typeof s.backgroundColor === 'string' ? s.backgroundColor : (type === 'text' ? 'transparent' : '#a5d8ff');
+    const base = {
+      id,
+      type,
+      x,
+      y,
+      width,
+      height,
+      angle: 0,
+      strokeColor,
+      backgroundColor,
+      fillStyle: typeof s.fillStyle === 'string' ? s.fillStyle : 'solid',
+      strokeWidth: Number.isFinite(Number(s.strokeWidth)) ? Number(s.strokeWidth) : 2,
+      strokeStyle: 'solid',
+      roughness: 1,
+      opacity: 100,
+      groupIds: [],
+      frameId: null,
+      index: `a${seq++}`,
+      roundness: type === 'rectangle' || type === 'diamond' ? { type: 3 } : null,
+      seed: Math.floor(Math.random() * 1e9),
+      version: 1,
+      versionNonce: Math.floor(Math.random() * 1e9),
+      isDeleted: false,
+      boundElements: [],
+      updated: now,
+      link: null,
+      locked: false,
+    };
+    if (type === 'text') {
+      const text = String(s.text ?? 'Label');
+      const fontSize = Number.isFinite(Number(s.fontSize)) ? Number(s.fontSize) : 18;
+      out.push({
+        ...base,
+        text,
+        originalText: text,
+        fontSize,
+        fontFamily: 1,
+        textAlign: 'left',
+        verticalAlign: 'top',
+        containerId: null,
+        autoResize: true,
+        lineHeight: 1.25,
+      });
+    } else if (type === 'arrow' || type === 'line') {
+      const pts = Array.isArray(s.points) && s.points.length >= 2
+        ? s.points
+        : [[0, 0], [width, height]];
+      out.push({
+        ...base,
+        points: pts,
+        lastCommittedPoint: null,
+        startBinding: null,
+        endBinding: null,
+        startArrowhead: null,
+        endArrowhead: type === 'arrow' ? 'arrow' : null,
+      });
+    } else {
+      const labelText = typeof s.text === 'string' && s.text.trim() ? s.text.trim() : '';
+      if (labelText) {
+        const textId = `${id}-txt`;
+        base.boundElements = [{ id: textId, type: 'text' }];
+        out.push(base);
+        const fontSize = Number.isFinite(Number(s.fontSize)) ? Number(s.fontSize) : 16;
+        out.push({
+          id: textId,
+          type: 'text',
+          x: x + 10,
+          y: y + Math.max(8, Math.floor((height - fontSize * 1.25) / 2)),
+          width: Math.max(20, width - 20),
+          height: Math.ceil(fontSize * 1.25),
+          angle: 0,
+          strokeColor,
+          backgroundColor: 'transparent',
+          fillStyle: 'solid',
+          strokeWidth: 2,
+          strokeStyle: 'solid',
+          roughness: 1,
+          opacity: 100,
+          groupIds: [],
+          frameId: null,
+          index: `a${seq++}`,
+          roundness: null,
+          seed: Math.floor(Math.random() * 1e9),
+          version: 1,
+          versionNonce: Math.floor(Math.random() * 1e9),
+          isDeleted: false,
+          boundElements: null,
+          updated: now,
+          link: null,
+          locked: false,
+          text: labelText,
+          originalText: labelText,
+          fontSize,
+          fontFamily: 1,
+          textAlign: 'center',
+          verticalAlign: 'middle',
+          containerId: id,
+          autoResize: true,
+          lineHeight: 1.25,
+        });
+      } else {
+        out.push(base);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Draw or update an Excalidraw scene directly on the shared desktop (`wm.saveGui`), merging with
+ * existing elements unless `replace: true`.
+ */
+export async function desktopDrawExcalidraw(session, {
+  windowId = null,
+  shapes = [],
+  replace = false,
+  label = 'Agent drew diagram',
+  wmTopic = 'wm',
+  domain = 'os',
+  operationId = null,
+} = {}) {
+  const wm = await session.query(wmTopic, { query: 'wm', arguments: {} });
+  const list = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
+  const win = windowId
+    ? list.find(w => w.id === windowId)
+    : list.find(w => w.kind === 'gui' && w.appName === 'excalidraw');
+  if (!win || win.kind !== 'gui' || win.appName !== 'excalidraw') {
+    throw Object.assign(
+      new Error('No open shared Excalidraw window found. Open Excalidraw on the desktop first (or pass windowId of an open Excalidraw window).'),
+      { code: 'excalidraw_window_missing' },
+    );
+  }
+  const head = Array.isArray(win.points) ? (win.points.at(-1) ?? null) : null;
+  let existingElements = [];
+  let appState = { viewBackgroundColor: '#ffffff' };
+  let files = [];
+  if (!replace && head?.content && typeof session.content?.get === 'function') {
+    try {
+      const prevBytes = await session.content.get(head.content, { cache: true });
+      if (prevBytes) {
+        const parsed = JSON.parse(new TextDecoder().decode(prevBytes));
+        if (Array.isArray(parsed?.elements)) existingElements = parsed.elements;
+        if (parsed?.appState && typeof parsed.appState === 'object') appState = { ...appState, ...parsed.appState };
+        if (Array.isArray(parsed?.files)) files = parsed.files;
+      }
+    } catch { /* start fresh if prior point was gzipped or unreadable */ }
+  }
+  const added = makeExcalidrawElements(shapes);
+  const byId = new Map(existingElements.map(e => [e.id, e]));
+  for (const el of added) byId.set(el.id, el);
+  const scene = {
+    type: 'excalidraw',
+    version: 2,
+    elements: [...byId.values()],
+    appState,
+    files,
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(scene));
+  const digest = await sha256Hex(bytes);
+  if (typeof session.content?.put !== 'function') {
+    throw Object.assign(new Error('Session does not support content.put for Excalidraw checkpoints.'), { code: 'content_unsupported' });
+  }
+  const contentRef = await session.content.put(bytes, {
+    domain,
+    deduplicate: true,
+    mediaType: 'application/octet-stream',
+  });
+  const pointId = `ag-${globalThis.crypto.randomUUID().slice(0, 12)}`;
+  const point = {
+    id: pointId,
+    file: pointId,
+    parent: head?.id ?? null,
+    path: '/',
+    label: String(label || 'Agent drew diagram').slice(0, 80),
+    digest,
+    length: bytes.byteLength,
+    size: bytes.byteLength,
+    gzip: false,
+    content: JSON.parse(JSON.stringify(contentRef)),
+    action: { summary: String(label || 'Agent drew diagram').slice(0, 80) },
+  };
+  const opId = typeof operationId === 'string' && operationId ? operationId : `excalidraw.${globalThis.crypto.randomUUID()}`;
+  const sub = await session.submit({
+    domain,
+    operationId: opId,
+    attest: true,
+    updates: [{
+      topic: wmTopic,
+      command: 'saveGui',
+      input: { command: 'saveGui', arguments: { id: win.id, build: win.build, base: head?.id ?? null, point } },
+    }],
+  });
+  const done = await sub.materialized();
+  if (typeof session.sync === 'function') await session.sync();
+  if (done.outcome !== 'accepted') {
+    throw Object.assign(new Error(`saveGui refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'save_gui_refused' });
+  }
+  return { ok: true, windowId: win.id, pointId, elementCount: scene.elements.length, addedCount: added.length, operationId: opId };
+}
+
+/**
+ * Convenience wrapper to run Python code in an open Desktop Notebook window's kernel (auto-discovering
+ * its `procTopic` and `pid` from `wm` when not supplied).
+ */
+export async function desktopNotebookRun(session, {
+  windowId = null,
+  pid = null,
+  topic = null,
+  cell = 'c-agent',
+  source = '',
+  maxQuanta = 8,
+  wmTopic = 'wm',
+  domain = 'os',
+  deviceKey = null,
+} = {}) {
+  let targetPid = pid;
+  let targetTopic = topic;
+  if (!targetPid || !targetTopic) {
+    const wm = await session.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null);
+    const list = Array.isArray(wm?.list) ? wm.list : Object.values(wm?.windows ?? {});
+    const nbWin = windowId
+      ? list.find(w => w.id === windowId)
+      : list.find(w => w.kind === 'gui' && w.appName === 'notebook');
+    if (nbWin?.pid) targetPid ??= nbWin.pid;
+    if (nbWin?.procTopic) targetTopic ??= nbWin.procTopic;
+    if (!targetTopic && targetPid) targetTopic = `proc-tree/${targetPid}`;
+  }
+  return notebookSandboxOp(session, {
+    op: 'run',
+    pid: targetPid,
+    topic: targetTopic || 'procs',
+    cell,
+    source,
+    maxQuanta,
+    domain,
+    deviceKey,
+  });
+}
+
+/**
+ * Diff or apply a declarative `chronolog-env/v1` manifest/lock (`packages`, `seeds`, `sql`, `policy`)
+ * to the page's Wasm OS topic (`os/desktop` or `os/dev`). Defaults to `preview: true`!
+ */
+export async function pageEnvApply(session, {
+  lock = null,
+  topic = null,
+  drive = 'vfs',
+  sqlTopic = 'db',
+  domain = 'os',
+  prune = false,
+  preview = true,
+  operationId = null,
+} = {}) {
+  if (!lock || typeof lock !== 'object') {
+    throw Object.assign(new Error('Expected a chronolog-env/v1 lock or manifest object.'), { code: 'invalid_env_lock' });
+  }
+  const osTopic = topic || (await discoverLogTools(session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop';
+  const current = await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null);
+  const currentPkgs = current?.packages && typeof current.packages === 'object' ? current.packages : {};
+  const desiredPkgs = lock.packages && typeof lock.packages === 'object' ? lock.packages : {};
+  const addedPackages = [];
+  const updatedPackages = [];
+  const removedPackages = [];
+  for (const [name, spec] of Object.entries(desiredPkgs)) {
+    const desiredRef = typeof spec === 'string' ? spec : (spec?.ref ?? spec?.root ?? null);
+    const curRef = typeof currentPkgs[name] === 'string' ? currentPkgs[name] : (currentPkgs[name]?.ref ?? currentPkgs[name]?.root ?? null);
+    if (!curRef) addedPackages.push({ name, ref: desiredRef });
+    else if (desiredRef && curRef !== desiredRef) updatedPackages.push({ name, from: curRef, to: desiredRef });
+  }
+  if (prune) {
+    for (const name of Object.keys(currentPkgs)) {
+      if (!Object.hasOwn(desiredPkgs, name)) removedPackages.push(name);
+    }
+  }
+  const seeds = lock.seeds && typeof lock.seeds === 'object' ? Object.entries(lock.seeds) : [];
+  const sqlStatements = Array.isArray(lock.sql) ? lock.sql.filter(s => typeof s === 'string' && s.trim()) : [];
+  const plan = {
+    topic: osTopic,
+    preview: preview !== false,
+    changed: addedPackages.length > 0 || updatedPackages.length > 0 || removedPackages.length > 0 || seeds.length > 0 || sqlStatements.length > 0 || Boolean(lock.policy),
+    addedPackages,
+    updatedPackages,
+    removedPackages,
+    seedPaths: seeds.map(([p]) => p),
+    sqlCount: sqlStatements.length,
+    hasPolicy: Boolean(lock.policy),
+  };
+  if (preview !== false || !plan.changed) return plan;
+
+  const updates = [];
+  if (addedPackages.length || updatedPackages.length || removedPackages.length || lock.policy) {
+    updates.push({
+      topic: osTopic,
+      command: 'applyEnv',
+      input: {
+        command: 'applyEnv',
+        arguments: {
+          packages: desiredPkgs,
+          ...(prune ? { prune: true } : {}),
+          ...(lock.policy ? { policy: lock.policy } : {}),
+          ...(current?.revision !== undefined ? { expectedRevision: current.revision } : {}),
+        },
+      },
+    });
+  }
+  for (const [rawPath, text] of seeds) {
+    const cleanPath = toVfsPath(rawPath);
+    const exists = await session.query(drive, { query: 'stat', arguments: { path: cleanPath } }).catch(() => null);
+    if (!exists) {
+      updates.push({
+        topic: drive,
+        command: 'writeFile',
+        input: { command: 'writeFile', arguments: { path: cleanPath, text: String(text) } },
+      });
+    }
+  }
+  if (sqlStatements.length > 0) {
+    updates.push({
+      topic: sqlTopic,
+      command: 'execBatch',
+      input: { command: 'execBatch', arguments: { statements: sqlStatements.map(sql => ({ sql })) } },
+    });
+  }
+  if (!updates.length) return { ...plan, applied: false };
+  const opId = typeof operationId === 'string' && operationId ? operationId : `env-apply.${globalThis.crypto.randomUUID()}`;
+  const sub = await session.submit({ domain, operationId: opId, attest: true, updates });
+  const done = await sub.materialized();
+  if (typeof session.sync === 'function') await session.sync();
+  if (done.outcome !== 'accepted') {
+    throw Object.assign(new Error(`applyEnv refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'env_apply_refused' });
+  }
+  return { ...plan, preview: false, applied: true, operationId: opId };
+}
+
+/**
+ * Install or upgrade a WASI CLI binary (`kind: 'cli'`) into `os/<name>` `/pkg/<name>` OR a versioned
+ * Wasm GUI app (`kind: 'gui'`) into `wm.installPackage` (with CAS content upload and `preview: true` default).
+ */
+export async function pagePackageInstall(session, {
+  kind = 'cli',
+  name,
+  title = null,
+  wasmBase64 = null,
+  packageBase64 = null,
+  base = null,
+  remove = false,
+  topic = null,
+  wmTopic = 'wm',
+  drive = 'vfs',
+  domain = 'os',
+  preview = true,
+  operationId = null,
+} = {}) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) throw Object.assign(new Error('Package name is required.'), { code: 'invalid_package' });
+  if (kind === 'gui') {
+    const pkgId = cleanName.startsWith('pkg-') ? cleanName : `pkg-${cleanName}`;
+    if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
+      throw Object.assign(new Error(`Invalid GUI package name "${pkgId}" (expected pkg-[a-z0-9-]+).`), { code: 'invalid_package' });
+    }
+    const bytes = remove ? new Uint8Array(0) : decodeBase64Bytes(packageBase64 || wasmBase64 || '');
+    if (!remove && !bytes.byteLength) throw Object.assign(new Error('packageBase64 is required to install a GUI package.'), { code: 'invalid_package' });
+    if (bytes.byteLength > 1048576) throw Object.assign(new Error('GUI package exceeds 1 MiB limit.'), { code: 'package_too_large' });
+    const build = remove ? null : await sha256Hex(bytes);
+    const plan = { kind: 'gui', name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, remove: Boolean(remove), preview: preview !== false };
+    if (preview !== false) return plan;
+    const updates = [];
+    if (!remove) {
+      const CHUNK = 180 * 1024;
+      for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
+        const part = bytes.subarray(offset, Math.min(bytes.byteLength, offset + CHUNK));
+        updates.push({
+          topic: drive,
+          command: 'writeFile',
+          input: { command: 'writeFile', arguments: { path: `/system/packages/${build}/${offset / CHUNK}.bin`, base64: encodeBase64Bytes(part), encoding: 'base64' } },
+        });
+      }
+    }
+    updates.push({
+      topic: wmTopic,
+      command: 'installPackage',
+      input: {
+        command: 'installPackage',
+        arguments: remove
+          ? { name: pkgId, base, remove: true }
+          : { name: pkgId, build, title: title || pkgId, base, bytes: bytes.byteLength },
+      },
+    });
+    const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
+    const sub = await session.submit({ domain, operationId: opId, attest: true, updates });
+    const done = await sub.materialized();
+    if (typeof session.sync === 'function') await session.sync();
+    if (done.outcome !== 'accepted') {
+      throw Object.assign(new Error(`installPackage refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
+    }
+    return { ...plan, preview: false, installed: true, operationId: opId };
+  }
+
+  // kind === 'cli': WASI CLI binary bound into os/<name> under /pkg/<name>
+  if (!/^[a-zA-Z0-9._-]{1,64}$/u.test(cleanName)) {
+    throw Object.assign(new Error(`Invalid CLI binary name "${cleanName}".`), { code: 'invalid_package' });
+  }
+  const osTopic = topic || (await discoverLogTools(session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop';
+  const bytes = remove ? new Uint8Array(0) : decodeBase64Bytes(wasmBase64 || '');
+  if (!remove && !bytes.byteLength) throw Object.assign(new Error('wasmBase64 is required to install a CLI WASI binary.'), { code: 'invalid_package' });
+  const digest = remove ? null : await sha256Hex(bytes);
+  const plan = { kind: 'cli', topic: osTopic, name: cleanName, targetPath: `/pkg/${cleanName}`, sha256: digest, bytes: bytes.byteLength, remove: Boolean(remove), preview: preview !== false };
+  if (preview !== false) return plan;
+
+  let ref = null;
+  if (!remove) {
+    if (typeof session.content?.put !== 'function') {
+      throw Object.assign(new Error('Session does not support content.put for WASI binary upload.'), { code: 'content_unsupported' });
+    }
+    const stored = await session.content.put(bytes, { domain, deduplicate: true, mediaType: 'application/wasm' });
+    ref = typeof stored === 'string' ? stored : (stored?.ref ?? `cas:sha256-${digest}`);
+  }
+  const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-cli.${globalThis.crypto.randomUUID()}`;
+  const sub = await session.submit({
+    domain,
+    operationId: opId,
+    attest: true,
+    updates: [{
+      topic: osTopic,
+      command: 'applyEnv',
+      input: {
+        command: 'applyEnv',
+        arguments: remove
+          ? { removePackages: [cleanName] }
+          : { packages: { [cleanName]: ref } },
+      },
+    }],
+  });
+  const done = await sub.materialized();
+  if (typeof session.sync === 'function') await session.sync();
+  if (done.outcome !== 'accepted') {
+    throw Object.assign(new Error(`CLI package install refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
+  }
+  return { ...plan, ref, preview: false, installed: true, operationId: opId };
+}

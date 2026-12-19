@@ -52,12 +52,12 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
   const link = /^\/s\/([A-Za-z0-9_-]+)\//u.exec(window.location.pathname);
   const base = new URL(link ? `/s/${link[1]}/_tendril/` : '/_tendril/', window.location.origin);
   return async request => {
-    assertValid('pageForkRequest', request);
+    const { publicWrite: _publicWrite, carryPrivateState: _carryPrivateState, cleanWindows: _cleanWindows, ...allocateRequest } = request;
+    assertValid('pageForkRequest', allocateRequest);
     const popup = openWindow('about:blank', `tendriller-fork-${request.requestId}`);
     if (!popup) throw failure('PAGE_FORK_POPUP_BLOCKED', 'Allow this page to open the new copy in another tab, then retry.');
     let allocated;
     try {
-      const { publicWrite: _publicWrite, ...allocateRequest } = request;
       const response = await fetcher(new URL('forks', base), { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(allocateRequest) });
       allocated = await response.json();
@@ -85,7 +85,8 @@ export function createBrowserPageForkProvider({ session, configuration, fetch: f
             preparing ??= session.extensions.call('page.branch.prepare', [{ requestId: request.requestId, publicKey: data.publicKey,
               wrapKey: data.wrapKey, starter: request.starter, mode: request.mode, ...(request.publicWrite === true ? { publicWrite: true } : {}),
               ...(request.publicRead === true ? { publicRead: true } : {}),
-              ...(request.transitory === true ? { cleanWindows: true } : {}),
+              ...(request.transitory === true || request.cleanWindows === true ? { cleanWindows: true } : {}),
+              ...(request.carryPrivateState === true ? { carryPrivateState: true } : {}),
               ...(request.transitory === true || request.style || request.description ? {
                 desktopMeta: {
                   name: request.name,

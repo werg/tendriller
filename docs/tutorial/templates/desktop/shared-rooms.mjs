@@ -24,7 +24,11 @@ export function mountSharedRooms({
   currentStyle,
   currentName,
   isInSharedRoom = () => false,
+  isPrivateMode = () => false,
   getRoomMeta = () => null,
+  onClaimPermanent = null,
+  isSignedIn = () => false,
+  getSignInUrl = () => null,
   onDirectoryUpdate = null,
   activity = null,
 }) {
@@ -110,6 +114,26 @@ export function mountSharedRooms({
       peerTab.rel = 'noopener';
       peerTab.textContent = 'Open 2nd peer tab ↗';
       btns.append(cp, peerTab);
+      if (onClaimPermanent) {
+        const claimBtn = document.createElement('button');
+        claimBtn.type = 'button';
+        claimBtn.className = 'os-btn sm';
+        claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
+        claimBtn.onclick = () => {
+          if (!isSignedIn()) {
+            const url = getSignInUrl?.();
+            if (url) { location.href = url; return; }
+          }
+          claimBtn.disabled = true;
+          claimBtn.textContent = 'Claiming…';
+          void Promise.resolve(onClaimPermanent()).catch(err => {
+            claimBtn.disabled = false;
+            claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
+            if (createStatusEl) createStatusEl.textContent = err?.message || 'Could not claim permanent VM.';
+          });
+        };
+        btns.append(claimBtn);
+      }
       currentCard.append(copy, btns);
     }
 
@@ -252,6 +276,7 @@ export function mountSharedRooms({
           keepParentWriters: false,
           lifetime: 'ephemeral',
           transitory: true,
+          carryPrivateState: Boolean(isPrivateMode?.()),
           visibility,
           participantCap: DEFAULT_CAP,
           ...(style ? { style } : {}),

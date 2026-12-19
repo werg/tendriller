@@ -210,7 +210,14 @@ export function servePageWorker({
               // session checks its hash: the host can withhold it, never substitute it)
               const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', pageApiBase(configuration)))).arrayBuffer());
               const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier });
-            const forks = forkExtensions(opened.app, { configuration, store }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
+            const local = typeof localSandbox === 'function' ? localSandbox({ app: opened.app, names: opened.names }) : null;
+            const exportPrivateTopics = local?.exportTopicToApp
+              ? async () => {
+                  const vfs = await local.exportTopicToApp('os', 'vfs').catch(() => null);
+                  return vfs ? { vfs } : null;
+                }
+              : null;
+            const forks = forkExtensions(opened.app, { configuration, store, exportPrivateTopics }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app);
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
             if (forks.follower && opened.app.can('admin')) {
@@ -221,7 +228,6 @@ export function servePageWorker({
             }
             // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
             const rtc = logPeerExtensions(opened.app, { ice: opened.ice });
-            const local = typeof localSandbox === 'function' ? localSandbox({ app: opened.app, names: opened.names }) : null;
             // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
             // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)

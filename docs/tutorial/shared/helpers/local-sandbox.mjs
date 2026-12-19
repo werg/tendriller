@@ -572,6 +572,29 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     methods,
     // Shared promotion additionally checks the signer and is committed through normal admission.
     access: Object.fromEntries(Object.keys(methods).map(name => [name, 'read'])),
+    /** Export persisted local topic state + its local-only CAS nodes into `app.cas` for Private → Shared/Permanent VM promotion. */
+    async exportTopicToApp(domain = 'os', topic = 'vfs') {
+      const branch = await get(domain);
+      const state = branch.topicState?.(topic) ?? null;
+      if (!state || typeof state !== 'object') return null;
+      const hashes = new Set();
+      const collect = value => {
+        if (typeof value === 'string') {
+          const m = /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(value);
+          if (m) hashes.add(m[1]);
+        } else if (Array.isArray(value)) {
+          for (const item of value) collect(item);
+        } else if (value && typeof value === 'object') {
+          for (const v of Object.values(value)) collect(v);
+        }
+      };
+      collect(state);
+      if (hashes.size > 0 && typeof branch.exportCas === 'function') {
+        const nodes = await branch.exportCas([...hashes], { maxNodes: 4096, maxBytes: 32 * 1024 * 1024 });
+        if (nodes?.length) await app.cas.putManyVerified(nodes);
+      }
+      return state;
+    },
     async close() {
       for (const controller of aborts.values()) controller.abort();
       await Promise.all(resets.values());

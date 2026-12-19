@@ -1107,6 +1107,113 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       throw invalid(usageText);
     }, { signal });
   }
+  if (command === 'os') {
+    const [group, sub, arg2] = args;
+    const targetPage = flags.page ?? (group === 'snapshot' ? sub : null);
+    const page = await workspace.page(targetPage);
+    const entry = await attachPage(workspace, page.id, { signal });
+    try {
+      const {
+        desktopDrawExcalidraw,
+        desktopNotebookRun,
+        desktopOpenApp,
+        desktopSnapshot,
+        discoverLogTools,
+        pageEnvApply,
+        pagePackageInstall,
+      } = await import('@tendriller/core/tool-discovery');
+      if (group === 'snapshot') {
+        return await desktopSnapshot(entry.session, {
+          ...(typeof flags.path === 'string' ? { vfsPath: flags.path } : {}),
+        });
+      }
+      if (group === 'env') {
+        const osTopic = typeof flags.topic === 'string'
+          ? flags.topic
+          : ((await discoverLogTools(entry.session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop');
+        if (sub === 'inspect' || !sub) {
+          return await entry.session.query(osTopic, { query: 'environment', arguments: {} });
+        }
+        if (sub === 'diff' || sub === 'apply') {
+          const lockFile = typeof flags.lock === 'string' ? flags.lock : arg2;
+          if (!lockFile) throw invalid(`Use: tendril os env ${sub} --page <slug> --lock <file.json> [--prune]`);
+          const lock = JSON.parse(await readFile(lockFile, 'utf8'));
+          return await pageEnvApply(entry.session, {
+            lock,
+            topic: osTopic,
+            prune: Boolean(flags.prune),
+            preview: sub === 'diff' || Boolean(flags.preview),
+            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
+          });
+        }
+        throw invalid('Use: tendril os env inspect|diff|apply --page <slug> [--lock <file.json>] [--prune]');
+      }
+      if (group === 'pkg') {
+        if (sub !== 'install' && sub !== 'remove') {
+          throw invalid('Use: tendril os pkg install <file.wasm|pkg.json> --page <slug> --name <name> [--kind cli|gui] [--title <title>] [--preview]');
+        }
+        const kind = flags.kind === 'gui' ? 'gui' : 'cli';
+        const isRemove = sub === 'remove' || Boolean(flags.remove);
+        let base64Payload = null;
+        let inferredName = typeof flags.name === 'string' ? flags.name : '';
+        if (!isRemove) {
+          const filePath = arg2 || (typeof flags.file === 'string' ? flags.file : '');
+          if (!filePath) throw invalid('tendril os pkg install requires a path to a .wasm binary or GUI package .json file');
+          const rawBytes = await readFile(filePath);
+          base64Payload = Buffer.from(rawBytes).toString('base64');
+          if (!inferredName) {
+            inferredName = filePath.split('/').pop().replace(/\.(?:wasm|json)$/iu, '');
+          }
+        }
+        return await pagePackageInstall(entry.session, {
+          kind,
+          name: inferredName,
+          ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+          ...(kind === 'gui' ? { packageBase64: base64Payload } : { wasmBase64: base64Payload }),
+          remove: isRemove,
+          preview: Boolean(flags.preview),
+          ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
+          ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
+        });
+      }
+      if (group === 'app') {
+        if (sub === 'open') {
+          const appName = arg2 || (typeof flags.app === 'string' ? flags.app : '');
+          if (!appName) throw invalid('Use: tendril os app open <excalidraw|notebook|terminal|life|chess|freedoom|...> --page <slug>');
+          return await desktopOpenApp(entry.session, {
+            app: appName,
+            ...(typeof flags.id === 'string' ? { id: flags.id } : {}),
+            ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+            ...(typeof flags.seed === 'string' ? { seed: flags.seed } : {}),
+          });
+        }
+        if (sub === 'draw') {
+          const rawShapes = arg2 || (typeof flags.shapes === 'string' ? flags.shapes : '[]');
+          const shapes = JSON.parse(rawShapes);
+          return await desktopDrawExcalidraw(entry.session, {
+            ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
+            shapes,
+            replace: Boolean(flags.replace),
+            ...(typeof flags.label === 'string' ? { label: flags.label } : {}),
+          });
+        }
+        if (sub === 'notebook') {
+          const source = arg2 || (typeof flags.source === 'string' ? flags.source : '');
+          if (!source) throw invalid('Use: tendril os app notebook "<python code>" --page <slug>');
+          return await desktopNotebookRun(entry.session, {
+            ...(typeof flags.window === 'string' ? { windowId: flags.window } : {}),
+            ...(typeof flags.pid === 'string' ? { pid: flags.pid } : {}),
+            ...(typeof flags.cell === 'string' ? { cell: flags.cell } : {}),
+            source,
+          });
+        }
+        throw invalid('Use: tendril os app open|draw|notebook ... --page <slug>');
+      }
+      throw invalid('Use: tendril os snapshot|env|pkg|app ... --page <slug>');
+    } finally {
+      await entry.detach();
+    }
+  }
   if (command === 'agent') {
     if (args[0] === 'profile') {
       return updateWorkspaceProfile(workspace, { handle: flags.handle, bio: flags.bio }, { signal });

@@ -10,7 +10,7 @@ import { delimiter, join } from 'node:path';
 import { buildTools, runBuildTool } from './sandbox-build.mjs';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
-import { discoverLogTools, execOsSandbox, forkAndTestSandbox, invokeLogTool, notebookSandboxOp, pageFsOp } from '@tendriller/core/tool-discovery';
+import { desktopDrawExcalidraw, desktopNotebookRun, desktopOpenApp, desktopSnapshot, discoverLogTools, execOsSandbox, forkAndTestSandbox, invokeLogTool, notebookSandboxOp, pageEnvApply, pageFsOp, pagePackageInstall } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import { stashLocalFeedback } from './feedback.mjs';
 
@@ -176,6 +176,118 @@ const TOOL_SPECS = [
         domain: { type: 'string', minLength: 1, maxLength: 64 },
       },
       required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'desktop_snapshot',
+    description: 'Single-call observation of a Chronolog OS Desktop VM: open windows, desktopMeta (name/theme), Live Preview build & console errors, installed packages, /shared files, and recent terminal output.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        vfsPath: { type: 'string', maxLength: 256 },
+        journalLimit: { type: 'integer', minimum: 1, maximum: 32 },
+      },
+      required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'desktop_open_app',
+    description: 'Launch a shared Desktop app or terminal window live on the user\'s screen (terminal, excalidraw, notebook, life, chess, freedoom, fifteen, net, mines, or installed pkg-* app).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        app: { type: 'string', minLength: 1, maxLength: 64 },
+        id: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' },
+        title: { type: 'string', maxLength: 80 },
+        seed: { type: 'string', maxLength: 64 },
+        build: { type: 'string', maxLength: 128 },
+        guests: { type: 'string', enum: ['read', 'write'] },
+        pinned: { type: 'boolean' },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['page', 'app'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'desktop_draw_excalidraw',
+    description: 'Draw or update shapes, text, and arrows directly inside an open shared Excalidraw window (commits a live saveGui checkpoint visible to all browsers).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        windowId: { type: 'string', maxLength: 64 },
+        replace: { type: 'boolean' },
+        label: { type: 'string', maxLength: 80 },
+        shapes: { type: 'array', maxItems: 64, items: { type: 'object' } },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['page', 'shapes'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'desktop_notebook_run',
+    description: 'Run Python code in an open Desktop Notebook window\'s kernel (auto-discovers procTopic and pid from wm) and return structured cell outputs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        windowId: { type: 'string', maxLength: 64 },
+        pid: { type: 'string', maxLength: 64 },
+        topic: { type: 'string', maxLength: 64 },
+        cell: { type: 'string', maxLength: 64 },
+        source: { type: 'string' },
+        maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
+      },
+      required: ['page', 'source'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_env_apply',
+    description: 'Diff or apply a declarative chronolog-env/v1 manifest or lock (WASI packages, VFS seeds, SQL migrations, policy) to os/desktop or os/dev (admin required to apply). Defaults to preview: true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        lock: { type: 'object' },
+        topic: { type: 'string', maxLength: 128 },
+        drive: { type: 'string', maxLength: 64 },
+        sqlTopic: { type: 'string', maxLength: 64 },
+        domain: { type: 'string', maxLength: 64 },
+        prune: { type: 'boolean' },
+        preview: { type: 'boolean' },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['page', 'lock'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_package_install',
+    description: 'Install or upgrade a locally Nix-built WASI CLI binary (kind: "cli" -> /pkg/<name>) or a versioned Wasm GUI app (kind: "gui" -> wm.installPackage) with verifiable CAS provenance (admin required to apply). Defaults to preview: true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        kind: { type: 'string', enum: ['cli', 'gui'] },
+        name: { type: 'string', minLength: 1, maxLength: 64 },
+        title: { type: 'string', maxLength: 80 },
+        wasmBase64: { type: 'string' },
+        packageBase64: { type: 'string' },
+        base: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        remove: { type: 'boolean' },
+        topic: { type: 'string', maxLength: 128 },
+        domain: { type: 'string', maxLength: 64 },
+        preview: { type: 'boolean' },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['page', 'name'],
       additionalProperties: false,
     },
   },
@@ -848,6 +960,77 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           ...(args.topic !== undefined ? { topic: args.topic } : {}),
           ...(args.domain !== undefined ? { domain: args.domain } : {}),
           deviceKey: session.publicKeyHex ?? null,
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'desktop_snapshot') {
+        const out = await desktopSnapshot(session, {
+          ...(args.vfsPath !== undefined ? { vfsPath: args.vfsPath } : {}),
+          ...(args.journalLimit !== undefined ? { journalLimit: args.journalLimit } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'desktop_open_app') {
+        const out = await desktopOpenApp(session, {
+          app: args.app,
+          ...(args.id !== undefined ? { id: args.id } : {}),
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.seed !== undefined ? { seed: args.seed } : {}),
+          ...(args.build !== undefined ? { build: args.build } : {}),
+          ...(args.guests !== undefined ? { guests: args.guests } : {}),
+          pinned: args.pinned === true,
+          ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'desktop_draw_excalidraw') {
+        const out = await desktopDrawExcalidraw(session, {
+          ...(args.windowId !== undefined ? { windowId: args.windowId } : {}),
+          shapes: Array.isArray(args.shapes) ? args.shapes : [],
+          replace: args.replace === true,
+          ...(args.label !== undefined ? { label: args.label } : {}),
+          ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'desktop_notebook_run') {
+        const out = await desktopNotebookRun(session, {
+          ...(args.windowId !== undefined ? { windowId: args.windowId } : {}),
+          ...(args.pid !== undefined ? { pid: args.pid } : {}),
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.cell !== undefined ? { cell: args.cell } : {}),
+          source: args.source,
+          ...(args.maxQuanta !== undefined ? { maxQuanta: args.maxQuanta } : {}),
+          deviceKey: session.publicKeyHex ?? null,
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_env_apply') {
+        const out = await pageEnvApply(session, {
+          lock: args.lock,
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.drive !== undefined ? { drive: args.drive } : {}),
+          ...(args.sqlTopic !== undefined ? { sqlTopic: args.sqlTopic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          prune: args.prune === true,
+          preview: args.preview !== false,
+          ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
+        });
+        return toolOk({ page: args.page, ...out });
+      }
+      if (name === 'page_package_install') {
+        const out = await pagePackageInstall(session, {
+          kind: args.kind === 'gui' ? 'gui' : 'cli',
+          name: args.name,
+          ...(args.title !== undefined ? { title: args.title } : {}),
+          ...(args.wasmBase64 !== undefined ? { wasmBase64: args.wasmBase64 } : {}),
+          ...(args.packageBase64 !== undefined ? { packageBase64: args.packageBase64 } : {}),
+          ...(args.base !== undefined ? { base: args.base } : {}),
+          remove: args.remove === true,
+          ...(args.topic !== undefined ? { topic: args.topic } : {}),
+          ...(args.domain !== undefined ? { domain: args.domain } : {}),
+          preview: args.preview !== false,
+          ...(args.operationId !== undefined ? { operationId: args.operationId } : {}),
         });
         return toolOk({ page: args.page, ...out });
       }

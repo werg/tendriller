@@ -82,7 +82,11 @@ export function buildPreviewDocument(rawHtml, {
 
   const bridgeScript = `<script>(function(){
 const CH=${JSON.stringify(BRIDGE_CHANNEL)},BID=${JSON.stringify(bridgeId)},PFX=${JSON.stringify(apiPrefix)};
+function reportTelemetry(level,msg){
+  try{parent.postMessage({channel:CH,bridgeId:BID,kind:'telemetry',level:level==='warn'?'warn':'error',message:String(msg||'').slice(0,500),at:Date.now()},'*');}catch{}
+}
 function showPreviewError(msg){
+  reportTelemetry('error',msg);
   const run=()=>{
     const host=document.getElementById('app')||document.body||document.documentElement;
     if(!host)return;
@@ -96,6 +100,14 @@ function showPreviewError(msg){
   else run();
 }
 window.__tendrilPreviewError=showPreviewError;
+for(const lvl of ['error','warn']){
+  const orig=console[lvl]?.bind(console);
+  console[lvl]=function(...args){
+    const text=args.map(a=>{if(typeof a==='string')return a;try{return JSON.stringify(a);}catch{return String(a);}}).join(' ');
+    if(text)reportTelemetry(lvl,text);
+    if(orig)orig(...args);
+  };
+}
 window.addEventListener('error',ev=>{showPreviewError('Preview error: '+(ev.error?.message||ev.message||'Script failed to load'));});
 window.addEventListener('unhandledrejection',ev=>{showPreviewError('Unhandled rejection: '+(ev.reason?.message||String(ev.reason||'Unknown error')));});
 const origFetch=globalThis.fetch?globalThis.fetch.bind(globalThis):null;
@@ -234,6 +246,7 @@ export function createLivePreview(container, {
   canWrite = () => true,
   initialDir = '/shared/app',
   onOpenFile = null,
+  onTelemetry = null,
 } = {}) {
   const bridgeId = `lp-${Math.random().toString(36).slice(2, 10)}`;
   let appDir = initialDir;
@@ -243,6 +256,22 @@ export function createLivePreview(container, {
   let lastAutoBuildDigest = '';
   let loading = false;
   const reqLog = [];
+  let consoleErrors = [];
+  let telemetryTimer = null;
+  let lastTelemetrySig = '';
+  const emitTelemetry = (payload, { immediate = false } = {}) => {
+    if (!onTelemetry) return;
+    const sig = JSON.stringify([payload.appDir, payload.status, payload.buildError ?? null, payload.consoleErrors]);
+    if (sig === lastTelemetrySig) return;
+    clearTimeout(telemetryTimer);
+    const send = () => {
+      telemetryTimer = null;
+      lastTelemetrySig = sig;
+      try { void onTelemetry(payload); } catch {}
+    };
+    if (immediate) send();
+    else telemetryTimer = setTimeout(send, 450);
+  };
 
   const root = document.createElement('div');
   root.className = 'lp-wrap';
@@ -364,6 +393,7 @@ export function createLivePreview(container, {
       if (!html) {
         statusEl.textContent = `No index.html in ${appDir}`;
         iframe.srcdoc = `<!doctype html><html style="color-scheme:light dark"><body style="margin:0;font-family:system-ui,sans-serif;padding:18px;background:Canvas;color:CanvasText"><p>No <code>${appDir}/index.html</code> found yet.</p><p style="opacity:.75">Create one in Files or Terminal, then click Reload.</p></body></html>`;
+        emitTelemetry({ appDir, status: 'missing', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] }, { immediate: true });
         return;
       }
       const assets = {};
@@ -380,12 +410,15 @@ export function createLivePreview(container, {
         await runBuildAndReload();
         return;
       }
+      consoleErrors = [];
       iframe.srcdoc = buildPreviewDocument(html, { assets, apiPrefix: '/api', bridgeId });
       statusEl.textContent = handlerPath
         ? `Live · ${appDir} + ${handlerPath.split('/').pop()}`
         : `Live · ${appDir}`;
+      emitTelemetry({ appDir, status: 'ok', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] });
     } catch (err) {
       statusEl.textContent = `Preview error: ${err?.message ?? err}`;
+      emitTelemetry({ appDir, status: 'runtime_error', handlerPath: handlerPath || null, buildError: null, consoleErrors: [{ level: 'error', message: String(err?.message ?? err), at: Date.now() }] }, { immediate: true });
     } finally {
       loading = false;
     }
@@ -405,6 +438,7 @@ export function createLivePreview(container, {
           const detail = String(res?.stderr || res?.reason || 'Build failed');
           statusEl.textContent = `Build failed: ${detail.slice(0, 80)}`;
           iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for ${src}</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
+          emitTelemetry({ appDir, status: 'build_error', handlerPath: handlerPath || null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
           return;
         }
       }
@@ -416,8 +450,19 @@ export function createLivePreview(container, {
 
   const onMessage = async ev => {
     const data = ev.data;
-    if (!data || data.channel !== BRIDGE_CHANNEL || data.bridgeId !== bridgeId || data.kind !== 'request') return;
+    if (!data || data.channel !== BRIDGE_CHANNEL || data.bridgeId !== bridgeId) return;
     if (ev.source !== iframe.contentWindow) return;
+    if (data.kind === 'telemetry') {
+      const msg = String(data.message || '').trim().slice(0, 500);
+      if (msg) {
+        consoleErrors = [...consoleErrors.slice(-15), { level: data.level === 'warn' ? 'warn' : 'error', message: msg, at: Number(data.at) || Date.now() }];
+        const hasErr = consoleErrors.some(e => e.level === 'error');
+        if (hasErr) statusEl.textContent = `Runtime error · ${msg.slice(0, 72)}`;
+        emitTelemetry({ appDir, status: hasErr ? 'runtime_error' : 'ok', handlerPath: handlerPath || null, buildError: null, consoleErrors });
+      }
+      return;
+    }
+    if (data.kind !== 'request') return;
     handlerPath = await detectHandler(appDir);
     const out = await dispatchPreviewRequest(os, data, { appDir, handlerPath, apiPrefix: '/api' });
     reqLog.unshift({ method: data.method, url: data.url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 140) });
@@ -470,6 +515,7 @@ export function createLivePreview(container, {
       if (onOpenFile) void onOpenFile(path);
     },
     destroy() {
+      clearTimeout(telemetryTimer);
       window.removeEventListener('message', onMessage);
       iframe.srcdoc = '';
     },

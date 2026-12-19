@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#165c43" />
   <link rel="icon" type="image/png" sizes="192x192" href="./chronolog-icon.png" />
   <link rel="apple-touch-icon" href="./chronolog-icon.png" />
+  <link rel="alternate" type="text/markdown" href="./AGENTS.md" title="Chronolog OS Agent Guide" />
+  <link rel="service-desc" type="application/json" href="./desktop-agent.json" title="Chronolog OS Agent Discovery" />
   <!-- Added to the Home Screen, the Desktop opens on its own, without the browser's bars. -->
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -485,10 +487,19 @@
     .proc-table th, .proc-table td { text-align: left; padding: .35rem .45rem; border-bottom: 1px solid var(--deck-line); }
     .proc-table th { color: var(--deck-muted); font-weight: 600; }
 
-    .connect-pane { padding: .75rem; overflow: auto; height: 100%; }
+    .connect-pane { padding: .85rem; overflow: auto; height: 100%; }
     .connect-intro strong { display: block; font-size: .92rem; color: var(--deck-ink); margin-bottom: .18rem; }
     .connect-intro p { margin: 0; font-size: 12.2px; color: var(--deck-muted); line-height: 1.45; }
-    .connect-grid { display: flex; flex-direction: column; gap: .65rem; }
+    .connect-grid { display: flex; flex-direction: column; gap: .7rem; }
+    .connect-mode-tabs { display: inline-grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 10px; background: var(--os-surface-2, var(--deck-surface-2)); border: 1px solid var(--os-line, var(--deck-line)); }
+    .connect-tab { border: 0; border-radius: 7px; padding: 6px 10px; background: transparent; color: var(--os-muted, var(--deck-muted)); font: 660 12px/1.25 var(--sans); cursor: pointer; text-align: center; }
+    .connect-tab.active { background: var(--os-surface, var(--deck-surface)); color: var(--os-ink, var(--deck-ink)); box-shadow: 0 1px 4px rgba(0,0,0,.16); }
+    .connect-platform-tabs { display: flex; flex-wrap: wrap; gap: 5px; }
+    .connect-platform-btn { border: 1px solid var(--os-line-strong, var(--deck-line)); border-radius: 99px; padding: 5px 11px; background: var(--os-surface-2, var(--deck-surface-2)); color: var(--os-muted, var(--deck-muted)); font: 650 12px/1.2 var(--sans); cursor: pointer; }
+    .connect-platform-btn.active { border-color: var(--os-accent, var(--mint)); background: var(--os-accent-soft, var(--mint-soft)); color: var(--os-accent, var(--mint)); }
+    .connect-caps { display: grid; gap: 4px; font-size: 11.5px; color: var(--os-muted, var(--deck-muted)); padding-top: 4px; border-top: 1px solid var(--os-line, var(--deck-line)); }
+    .connect-caps a { color: var(--os-accent, var(--mint)); text-decoration: underline; }
+    .connect-invite-ready { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--os-accent-soft, var(--mint-soft)); border: 1px solid color-mix(in srgb, var(--os-accent, var(--mint)) 35%, transparent); }
     .connect-card {
       display: flex; flex-direction: column; gap: .45rem;
       padding: .75rem .85rem; border-radius: 12px;
@@ -1884,6 +1895,27 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 :root[data-theme=dark][data-os-mode=private] #topbar #open-shared-rooms:hover:not(:disabled) { color: #1b1106; }
 #topbar #copy-room-invite { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 99px; border: 1px solid var(--os-line-strong); background: var(--os-surface-2); color: var(--os-ink); font: 600 11.5px/1 var(--os-font-sans); cursor: pointer; }
 #topbar #copy-room-invite:hover:not(:disabled) { background: var(--os-surface-3); border-color: var(--os-accent); }
+#topbar #open-connect-agent-top { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--os-accent) 44%, transparent); background: var(--os-surface-2); color: var(--os-ink); font: 650 11.5px/1 var(--os-font-sans); cursor: pointer; }
+#topbar #open-connect-agent-top:hover:not(:disabled) { background: var(--os-accent-soft); color: var(--os-accent); border-color: var(--os-accent); }
+#topbar .agent-activity-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 4px 0 9px; border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--os-accent) 45%, transparent);
+  background: var(--os-accent-soft); color: var(--os-ink); font: 640 11.5px/1 var(--os-font-sans); max-width: 340px;
+}
+#topbar .agent-activity-pill[hidden] { display: none; }
+#topbar .agent-activity-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#topbar .agent-pill-btn {
+  height: 18px; padding: 0 7px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--os-accent) 36%, transparent);
+  background: var(--os-surface); color: var(--os-ink); font: 650 10.5px/1 var(--os-font-sans); cursor: pointer; flex: none;
+}
+#topbar .agent-pill-btn[aria-pressed="true"] { background: var(--os-accent); color: var(--os-on-accent); border-color: transparent; }
+.wm-agent-badge {
+  display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 99px;
+  background: var(--os-accent-soft); border: 1px solid color-mix(in srgb, var(--os-accent) 38%, transparent);
+  color: var(--os-accent); font: 660 11px/1 var(--os-font-sans); white-space: nowrap; max-width: 170px; overflow: hidden; text-overflow: ellipsis;
+}
+.wm-agent-badge[hidden] { display: none; }
+@media (max-width: 960px) { #topbar #open-connect-agent-top { display: none; } }
 
 /* Shared VMs Hub dialog */
 .shared-rooms-dialog { width: min(40rem, calc(100vw - 24px)); max-height: calc(100dvh - 36px); }
@@ -2089,6 +2121,12 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <div class="sb-tray">
           <span id="status" role="status">Opening private desktop…</span>
           <span id="room-pill" class="local">Private VM · Saved locally</span>
+          <span id="agent-activity-pill" class="agent-activity-pill" data-shared-only hidden>
+            <span id="agent-activity-text" class="agent-activity-text">🤖 Agent active</span>
+            <button type="button" id="agent-follow-btn" class="agent-pill-btn" aria-pressed="false" title="Follow the active agent across windows & files">Follow</button>
+            <button type="button" id="agent-rewind-btn" class="agent-pill-btn" title="Open Chronolog Time Travel to inspect or rewind before agent edits">↺ Rewind</button>
+          </span>
+          <button type="button" id="open-connect-agent-top" title="Connect Claude Code, Antigravity, Codex, or any MCP agent directly to this VM">🤖 Connect Agent</button>
           <button type="button" id="open-shared-rooms" title="Launch a live multiplayer Shared VM or join a public one">⚡ Try a Shared VM</button>
           <button type="button" id="copy-room-invite" hidden title="Copy invite link to this Shared VM">Copy Invite</button>
           <button type="button" class="sb-icon sb-refused" id="sb-refused" popovertarget="refused-pop" aria-label="Refused changes" hidden><svg viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"/></svg><b id="refused-count">0</b></button>
@@ -2208,6 +2246,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               </div>
               <div class="widget-actions">
                 <button type="button" class="widget-chip primary" data-launch="open-local-shell">Terminal</button>
+                <button type="button" class="widget-chip" id="widget-connect-agent">🤖 Connect Agent</button>
                 <button type="button" class="widget-chip" id="widget-customize">Customize</button>
                 <button type="button" class="widget-chip" id="widget-shared-rooms-alt" data-shared-only>Shared VMs</button>
               </div>
@@ -2360,7 +2399,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                   </div>
                   <p>Launch your own Shared VM in one click or join an open public VM — collaborate live on POSIX terminals, Python, files, Excalidraw &amp; 4-player Freedoom.</p>
                 </div>
-                <button type="button" id="welcome-choose-shared-vm" class="btn-hero-shared">⚡ Choose a Shared VM →</button>
+                <div class="welcome-vm-callout-actions" style="display:flex;gap:.55rem;flex-wrap:wrap;align-items:center">
+                  <button type="button" id="welcome-choose-shared-vm" class="btn-hero-shared">⚡ Choose a Shared VM →</button>
+                  <button type="button" id="welcome-connect-agent" class="btn-hero-sec">🤖 Connect your Agent</button>
+                </div>
               </section>
               <section class="proof-strip" aria-label="Core architecture">
                 <div class="proof-item">
