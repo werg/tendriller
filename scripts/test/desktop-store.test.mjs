@@ -381,19 +381,20 @@ test('createDesktopSnapshotReader batches all changed topics in one view.queryMa
   });
 
   const reader = createDesktopSnapshotReader();
-  const s1 = await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', vfs: 'v1' }));
+  const s1 = await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', 'proc-tree/closed-old': 'old1', vfs: 'v1' }));
   assert.equal(queryCalls, 0);
-  assert.equal(queryManyBatches.length, 1, 'initial snapshot uses exactly 1 queryMany RPC');
+  assert.equal(queryManyBatches.length, 2, 'initial snapshot uses base batch + open-window followUp batch');
+  assert.ok(!queryManyBatches.flat().includes('proc-tree/closed-old'), 'cold boot must never hydrate closed historical proc-tree topics');
   assert.deepEqual(s1.trees['proc-tree/p1'].p1.stepHistory, [{ step: 1 }]);
 
   // Identical stateRoot -> 0 RPCs
-  await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', vfs: 'v1' }));
-  assert.equal(queryManyBatches.length, 1);
+  await reader.read(makeView('r1', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p1', 'proc-tree/closed-old': 'old1', vfs: 'v1' }));
+  assert.equal(queryManyBatches.length, 2);
 
   // Only proc-tree/p1 moved -> 1 batch containing only proc-tree/p1
-  await reader.read(makeView('r2', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p2', vfs: 'v1' }));
-  assert.equal(queryManyBatches.length, 2);
-  assert.deepEqual(queryManyBatches[1], ['proc-tree/p1']);
+  await reader.read(makeView('r2', { wm: 'w1', 'os/desktop': 'o1', 'os/journals': 'j1', 'proc-tree/p1': 'p2', 'proc-tree/closed-old': 'old1', vfs: 'v1' }));
+  assert.equal(queryManyBatches.length, 3);
+  assert.deepEqual(queryManyBatches[2], ['proc-tree/p1']);
 });
 
 test('closed process trees invalidate once and stay idle until their window reopens', async () => {
