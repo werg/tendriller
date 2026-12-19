@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
+import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
+import { buildPreviewDocument } from '../../docs/tutorial/templates/desktop/live-preview.mjs';
+import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 
 test('scaffoldNixWasiPackage creates a complete Nix + Rust wasm32-wasip1 starter and validateWasmBinary enforces magic bytes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'tendril-nix-wasi-'));
@@ -89,4 +92,120 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
   assert.equal(published.length, 2);
   assert.equal(published[1].branch, 'main');
   assert.equal(published[1].treeRoot, staged.treeRoot);
+});
+
+test('every Desktop browser bare specifier resolves in defaultRuntimeImportmap and buildPreviewDocument rewrites SDK origins', async () => {
+  const { imports } = defaultRuntimeImportmap();
+  const desktopDir = resolve(import.meta.dirname, '../../docs/tutorial/templates/desktop');
+  const nodeOnly = new Set(['setup.mjs', 'build.mjs', 'agent.mjs']);
+  const missing = [];
+  for (const name of await readdir(desktopDir)) {
+    if (!name.endsWith('.mjs') || nodeOnly.has(name)) continue;
+    const src = await readFile(join(desktopDir, name), 'utf8');
+    for (const match of src.matchAll(/(?:from\s+|import\s*\(\s*)["'](@(?:tendriller|chronolog)\/[^"']+)["']/gu)) {
+      if (!Object.hasOwn(imports, match[1])) missing.push(`${name}: ${match[1]}`);
+    }
+  }
+  assert.deepEqual(missing, [], `Unmapped Desktop bare specifiers in defaultRuntimeImportmap: ${missing.join(', ')}`);
+
+  const doc = buildPreviewDocument(
+    '<!doctype html><html><head><script type="importmap">{"imports":{"@tendriller/core":"/_tendril/sdk/core.mjs"}}</script></head><body><script type="module" src="./page.mjs"></script></body></html>',
+    {
+      assets: { 'page.mjs': 'import { x } from "/_tendril/sdk/core.mjs"; console.log(x);' },
+      sdkOrigin: 'https://chronolog-os.tendriller.site',
+    },
+  );
+  assert.match(doc, /"https:\/\/chronolog-os\.tendriller\.site\/_tendril\/sdk\/core\.mjs"/u);
+  assert.match(doc, /from "https:\/\/chronolog-os\.tendriller\.site\/_tendril\/sdk\/core\.mjs"/u);
+});
+
+test('captureForkSeed and seedForkLog preserve interpreter: native for native-only domains', async () => {
+  const nativeBinding = {
+    domain: 'os',
+    module: 'native:vfs/v1',
+    exportName: 'default',
+    imports: {},
+    builtins: {},
+    interpreter: 'native',
+  };
+  const fakeParent = {
+    logId: 'b'.repeat(64),
+    genesis: {
+      domains: [
+        { domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['wm'] },
+        { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: false, topics: ['vfs'] },
+      ],
+    },
+    cas: { has: async () => false, get: async () => null },
+    groupOfTopic: () => null,
+    holdsGroup: () => true,
+    topic: t => (t === 'vfs' ? { root: 'r1' } : undefined),
+    session: {
+      authority: { latest: () => ({ registers: { bindings: new Map([['vfs', nativeBinding]]) } }) },
+      finality: () => ({ settledThroughMs: 0 }),
+      getEngine: () => ({}),
+    },
+  };
+  const captured = await captureForkSeed(fakeParent, {
+    starter: 'state',
+    parentUrl: 'https://chronolog-os.tendriller.site/',
+  });
+  assert.equal(captured.publicBindings.vfs.interpreter, 'native');
+
+  const boundBatches = [];
+  const storeMap = new Map();
+  const fakeStore = {
+    get: async k => storeMap.get(k) ?? null,
+    put: async (k, v) => { storeMap.set(k, v); },
+    delete: async k => { storeMap.delete(k); },
+  };
+  const fakeChild = {
+    logId: 'c'.repeat(64),
+    genesis: fakeParent.genesis,
+    cas: { putManyVerified: async () => {}, put: async () => '0'.repeat(64) },
+    groupOfTopic: () => null,
+    holdsGroup: () => true,
+    session: {
+      domainOfTopic: t => (t === 'vfs' ? 'os' : 'app'),
+      bindTopics: async batch => {
+        boundBatches.push(batch);
+        return batch.map(() => ({ ok: true }));
+      },
+    },
+  };
+  await seedForkLog(fakeChild, fakeStore, captured, {
+    contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }),
+  });
+  assert.equal(boundBatches.length, 1);
+  assert.equal(boundBatches[0][0].topic, 'vfs');
+  assert.equal(boundBatches[0][0].interpreter, 'native');
+
+  // Legacy two-domain (`app` + `os`) parent forked into unified single-domain (`app`) child remaps `os` topics to `app`.
+  const unifiedBatches = [];
+  const unifiedStoreMap = new Map();
+  const unifiedChild = {
+    logId: 'd'.repeat(64),
+    genesis: {
+      domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['wm', 'vfs'] }],
+    },
+    cas: { putManyVerified: async () => {}, put: async () => '0'.repeat(64) },
+    groupOfTopic: () => null,
+    holdsGroup: () => true,
+    session: {
+      domainOfTopic: () => undefined,
+      bindTopics: async batch => {
+        unifiedBatches.push(batch);
+        return batch.map(() => ({ ok: true }));
+      },
+    },
+  };
+  await seedForkLog(
+    unifiedChild,
+    { get: async k => unifiedStoreMap.get(k) ?? null, put: async (k, v) => { unifiedStoreMap.set(k, v); }, delete: async k => { unifiedStoreMap.delete(k); } },
+    captured,
+    { contentImports: async () => ({ 'fork/seed': 'cas:sha256-' + '1'.repeat(64) }) },
+  );
+  assert.equal(unifiedBatches.length, 1);
+  assert.equal(unifiedBatches[0][0].domain, 'app');
+  assert.equal(unifiedBatches[0][0].interpreter, 'native');
 });

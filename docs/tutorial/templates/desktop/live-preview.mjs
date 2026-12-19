@@ -46,13 +46,31 @@ export function buildPreviewDocument(rawHtml, {
   assets = {},
   apiPrefix = '/api',
   bridgeId = 'preview',
+  sdkOrigin = '',
 } = {}) {
   let html = String(rawHtml ?? '<!doctype html><html><body><p>Empty index.html</p></body></html>');
+  const originBase = typeof sdkOrigin === 'string' && /^https?:\/\//iu.test(sdkOrigin)
+    ? sdkOrigin.replace(/\/+$/u, '')
+    : '';
   const assetMap = new Map();
   for (const [k, v] of Object.entries(assets)) {
     const clean = k.replace(/^\.\//u, '').replace(/^\/+/u, '');
-    assetMap.set(clean, String(v ?? ''));
-    assetMap.set(`./${clean}`, String(v ?? ''));
+    const text = originBase && /\.(?:mjs|js|json)$/iu.test(clean)
+      ? String(v ?? '').replace(/(['"])(\/_tendril\/sdk\/[^'"]+)\1/gu, (_, q, p) => `${q}${originBase}${p}${q}`)
+      : String(v ?? '');
+    assetMap.set(clean, text);
+    assetMap.set(`./${clean}`, text);
+  }
+
+  // Rewrite relative `/_tendril/sdk/*` targets inside inline importmaps so opaque srcdoc iframes resolve host SDK modules.
+  if (originBase) {
+    html = html.replace(
+      /<script\b([^>]*\btype=["']importmap["'][^>]*)>([\s\S]*?)<\/script>/giu,
+      (full, attrs, jsonBody) => {
+        const rewritten = jsonBody.replace(/(")(\/_tendril\/sdk\/[^"]+)(")/gu, (_, q1, p, q2) => `${q1}${originBase}${p}${q2}`);
+        return `<script${attrs}>${rewritten}</script>`;
+      },
+    );
   }
 
   // Inline relative <link rel="stylesheet" href="./..."> from VFS assets (supporting either attribute order)
@@ -484,7 +502,8 @@ export function createLivePreview(container, {
         return;
       }
       consoleErrors = [];
-      iframe.srcdoc = buildPreviewDocument(html, { assets, apiPrefix: '/api', bridgeId });
+      const sdkOrigin = typeof location !== 'undefined' && /^https?:$/u.test(location.protocol) ? location.origin : '';
+      iframe.srcdoc = buildPreviewDocument(html, { assets, apiPrefix: '/api', bridgeId, sdkOrigin });
       statusEl.textContent = handlerPath
         ? `Live · ${appDir} + ${handlerPath.split('/').pop()}`
         : `Live · ${appDir}`;
@@ -538,8 +557,21 @@ export function createLivePreview(container, {
     try {
       if (rawDir === '/src') {
         const commitSha = await currentSourceHeadSha();
+        let importmapArg = '/pkg/tendriller-sdk/lib/importmap.json';
+        try {
+          if (typeof fetch === 'function' && typeof location !== 'undefined' && /^https?:$/u.test(location.protocol)) {
+            const resp = await fetch(`${location.origin}/_tendril/sdk/importmap.json`, { credentials: 'same-origin' });
+            if (resp.ok) {
+              const mapText = await resp.text();
+              if (mapText.includes('"imports"')) {
+                await os.file('/shared/builds/.sdk-importmap.json').writeText(mapText);
+                importmapArg = '/mnt/shared/builds/.sdk-importmap.json';
+              }
+            }
+          }
+        } catch { /* offline fallback to /pkg/tendriller-sdk/lib/importmap.json */ }
         const res = await os.run(
-          `tendril-build page /src --out /mnt${SRC_PREVIEW_OUT} --importmap /pkg/tendriller-sdk/lib/importmap.json --incremental`,
+          `tendril-build page /src --out /mnt${SRC_PREVIEW_OUT} --importmap ${importmapArg} --incremental`,
           { mode: canWrite() ? 'commit' : 'ephemeral' },
         );
         const buildMs = Math.round(performance.now() - started);

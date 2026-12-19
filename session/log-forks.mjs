@@ -244,8 +244,12 @@ async function privateLayout(app, { publicCopy = false } = {}) {
   for (const [topic, b] of app.session.authority?.latest().registers.bindings ?? new Map()) {
     if (isReleasesTopic(topic) || !keptDomains.has(b.domain)) continue;
     // The initial state comes along: a topic the copy does not seed (a clean copy) starts from it
-    bindings[topic] = { domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports ?? {}, builtins: b.builtins ?? {},
-      ...(b.initialState !== undefined ? { initialState: b.initialState } : {}), ...(b.config !== undefined ? { config: b.config } : {}) };
+    bindings[topic] = {
+      domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports ?? {}, builtins: b.builtins ?? {},
+      ...(b.interpreter && b.interpreter !== 'quickjs' ? { interpreter: b.interpreter } : {}),
+      ...(b.initialState !== undefined ? { initialState: b.initialState } : {}),
+      ...(b.config !== undefined ? { config: b.config } : {}),
+    };
     for (const ref of [b.module, ...Object.values(b.imports ?? {})]) {
       const hash = CAS_REF_RE.exec(ref ?? '')?.[1];
       if (!hash || Object.hasOwn(modules, hash)) continue;
@@ -403,8 +407,11 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
           if (HEX64.test(hash ?? '')) casHashes.add(hash);
         }
         collectPublicCasHashes(b.config, casHashes);
-        const binding = { domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports, builtins: b.builtins,
-          ...(b.config !== undefined ? { config: b.config } : {}) };
+        const binding = {
+          domain: b.domain, module: b.module, exportName: b.exportName, imports: b.imports, builtins: b.builtins,
+          ...(b.interpreter && b.interpreter !== 'quickjs' ? { interpreter: b.interpreter } : {}),
+          ...(b.config !== undefined ? { config: b.config } : {}),
+        };
         total += textEncoder.encode(JSON.stringify(binding)).byteLength;
         if (total > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page is too large to copy. Start a clean copy instead.');
         publicBindings[topic] = binding;
@@ -495,7 +502,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     ...(releases.length > 0 ? { releases } : {}),
     // A private page's tabs know its topics only from its sealed app: the copy's come from its log
     ...(app.genesis.domains.some(d => domainLabel(d) === 'public') ? {} : { layout: await privateLayout(app, { publicCopy }) }),
-    ...(parentUrl && publicCasRoots.length > 0 ? { parentUrl, publicCasRoots, publicBindings, ...(inlineCas.length > 0 ? { inlineCas } : {}) } : {}),
+    ...(parentUrl && (publicCasRoots.length > 0 || Object.keys(publicBindings).length > 0) ? { parentUrl, publicCasRoots, publicBindings, ...(inlineCas.length > 0 ? { inlineCas } : {}) } : {}),
     // A public copy opens to readers (the host serves it to anyone once its log says so); one with
     // anonymous participation also takes anyone's writes, as guests (`writer` on each public domain
     // for `@anyone`, which also lets them decide derivations there)
@@ -594,6 +601,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   // parent's programs, from the sources the seed carries (each checked against its hash)
   const layoutBindings = bindLayout ? pending.layout?.bindings ?? {} : {};
   const copyDomains = new Set(app.genesis.domains.map(d => d.domain));
+  const defaultDomain = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? app.genesis.domains[0]?.domain;
   if (bindLayout) {
     for (const [hash, bytes] of Object.entries(pending.layout?.modules ?? {})) {
       if (await app.cas.put(bytes, [], 'public') !== hash) throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
@@ -613,7 +621,8 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
     const layoutDomain = copyDomains.has(layoutBindings[topic]?.domain) ? layoutBindings[topic].domain : undefined;
-    const domain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutDomain;
+    const candidateDomain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutDomain;
+    const domain = candidateDomain && copyDomains.has(candidateDomain) ? candidateDomain : defaultDomain;
     const group = app.groupOfTopic(topic);
     if (!domain || (group !== null && !app.holdsGroup(group))) continue;
     const pubBinding = pending.publicBindings?.[topic] ?? layoutBindings[topic];
@@ -622,6 +631,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     if (canBatch && group === null && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
       const initialState = topicSeed ? topicSeed.state : pubBinding.initialState;
       const useTarget = Boolean(targetBinding && targetBinding.domain === domain);
+      const interpreter = useTarget ? (targetBinding.interpreter ?? pubBinding.interpreter) : pubBinding.interpreter;
       const spec = {
         domain,
         topic,
@@ -629,6 +639,7 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
         exportName: useTarget ? targetBinding.exportName : pubBinding.exportName,
         imports: useTarget ? targetBinding.imports : pubBinding.imports,
         builtins: useTarget ? targetBinding.builtins : pubBinding.builtins,
+        ...(interpreter && interpreter !== 'quickjs' ? { interpreter } : {}),
         ...(initialState !== undefined ? { initialState } : {}),
         ...(pubBinding.config !== undefined ? { config: pubBinding.config } : targetBinding?.config !== undefined ? { config: targetBinding.config } : {}),
       };
@@ -659,25 +670,42 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   }
 
   for (const { topic, domain, pubBinding, topicSeed } of remaining) {
-    if (topicSeed) {
-      const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
-      if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
-      // The seed is this copy's alone: never offered to the family (a merge back carries only later work).
-      const result = await (await app.write(topic, 'seed', topicSeed, { target: 'log' })).materialized();
-      if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
-    }
-    if (pubBinding) {
-      const rebound = await app.session.bindTopic({
+    const isNative = pubBinding?.interpreter && pubBinding.interpreter !== 'quickjs';
+    if (isNative && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
+      const bound = await app.session.bindTopic({
         domain,
         topic,
         module: pubBinding.module,
         exportName: pubBinding.exportName,
         imports: pubBinding.imports,
         builtins: pubBinding.builtins,
-        ...(pubBinding.initialState !== undefined ? { initialState: pubBinding.initialState } : {}),
+        interpreter: pubBinding.interpreter,
+        ...(topicSeed ? { initialState: topicSeed.state } : pubBinding.initialState !== undefined ? { initialState: pubBinding.initialState } : {}),
         ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
       });
-      if (!rebound.ok) throw refused(rebound.code, `Rebinding ${topic} was refused: ${rebound.code}`);
+      if (!bound.ok) throw refused(bound.code, `Binding native ${topic} was refused: ${bound.code}`);
+    } else {
+      if (topicSeed) {
+        const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
+        if (!bound.ok) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
+        // The seed is this copy's alone: never offered to the family (a merge back carries only later work).
+        const result = await (await app.write(topic, 'seed', topicSeed, { target: 'log' })).materialized();
+        if (result.outcome !== 'accepted') throw refused(result.rejectionCode ?? 'PAGE_FORK_SEED_REJECTED', `Seeding ${topic} was rejected: ${result.rejectionCode}`);
+      }
+      if (pubBinding) {
+        const rebound = await app.session.bindTopic({
+          domain,
+          topic,
+          module: pubBinding.module,
+          exportName: pubBinding.exportName,
+          imports: pubBinding.imports,
+          builtins: pubBinding.builtins,
+          ...(isNative ? { interpreter: pubBinding.interpreter } : {}),
+          ...(pubBinding.initialState !== undefined ? { initialState: pubBinding.initialState } : {}),
+          ...(pubBinding.config !== undefined ? { config: pubBinding.config } : {}),
+        });
+        if (!rebound.ok) throw refused(rebound.code, `Rebinding ${topic} was refused: ${rebound.code}`);
+      }
     }
     pending.done = [...(pending.done ?? []), topic];
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));

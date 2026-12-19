@@ -170,3 +170,123 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
     await browser.close().catch(() => {});
   }
 });
+
+test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-server Direct P2P (clrtc1.*) with host paused', async () => {
+  const browser = await launchBrowser();
+  const ctxA = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 900 } });
+  const ctxB = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 900 } });
+  const errorsA = [];
+  const errorsB = [];
+  const notFound = [];
+
+  try {
+    const pageA = await ctxA.newPage();
+    const pageB = await ctxB.newPage();
+    pageA.on('pageerror', err => errorsA.push(err.message || String(err)));
+    pageB.on('pageerror', err => errorsB.push(err.message || String(err)));
+    pageA.on('response', res => { if (res.status() === 404) notFound.push(`A:${res.url()}`); });
+    pageB.on('response', res => { if (res.status() === 404) notFound.push(`B:${res.url()}`); });
+
+    // 1. Peer A opens Desktop and launches a fresh transitory Shared VM (1-click instant fork)
+    await pageA.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await pageA.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 30_000 });
+    const closeWelcomeA = pageA.locator('#welcome-close');
+    if (await closeWelcomeA.isVisible().catch(() => false)) await closeWelcomeA.click();
+
+    await pageA.locator('#open-shared-rooms').click();
+    await pageA.locator('#shared-rooms-dialog').waitFor({ state: 'visible', timeout: 15_000 });
+    const popupPromise = ctxA.waitForEvent('page', { timeout: 30_000 });
+    await pageA.locator('#sr-instant-start').click();
+    const popupA = await popupPromise;
+    popupA.on('pageerror', err => errorsA.push(`popup:${err.message || String(err)}`));
+    popupA.on('response', res => { if (res.status() === 404) notFound.push(`popupA:${res.url()}`); });
+    const enterLink = pageA.locator('.sr-invite-result a', { hasText: 'Enter Shared VM' }).first();
+    try {
+      await enterLink.waitFor({ state: 'visible', timeout: 90_000 });
+    } catch (err) {
+      const statusText = await pageA.locator('#shared-rooms-dialog [role="status"]').first().innerText().catch(() => '');
+      throw new Error(`Shared VM creation did not finish (status: "${statusText}", popupUrl: "${popupA.url()}"): ${err.message}`);
+    }
+    const sharedVmUrl = new URL(await enterLink.getAttribute('href'), pageA.url()).href;
+    // Popup tab IS Peer A's live Shared VM tab; wait for its session-ready directly (0 redundant reload!)
+    await popupA.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 60_000 });
+    const sharedA = popupA;
+
+    // 2. Peer B (independent browser profile + ML-DSA-65 identity) joins the exact same Shared VM URL
+    await pageB.goto(sharedVmUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await pageB.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 60_000 });
+
+    // 3. Verify live Shared VM window replication (Peer A opens a shared Terminal -> appears on Peer B)
+    const beforeWinsB = await pageB.locator('.wm-window').count();
+    await launchApp(sharedA, 'open-local-shell');
+    await sharedA.locator('.wm-window').first().waitFor({ state: 'visible', timeout: 25_000 });
+    await pageB.waitForFunction(
+      min => document.querySelectorAll('.wm-window').length > min,
+      beforeWinsB,
+      { timeout: 30_000 },
+    );
+
+    // 4. Browser-to-Browser Zero-Server Direct P2P handshake (signed ML-DSA-65 + ML-KEM-768 clrtc1.* tokens)
+    const openManualP2p = async page => {
+      const pill = page.locator('#net-pill');
+      await pill.waitFor({ state: 'visible', timeout: 25_000 });
+      await pill.click();
+      const details = page.locator('#net-pop details[data-net="manual-p2p"]');
+      await details.waitFor({ state: 'visible', timeout: 10_000 });
+      await details.locator('summary').click();
+      return details;
+    };
+
+    const p2pA = await openManualP2p(sharedA);
+    await p2pA.locator('button', { hasText: 'Create Offer Token' }).click();
+    const outBoxA = p2pA.locator('textarea[aria-label="Generated P2P token"]');
+    try {
+      await outBoxA.waitFor({ state: 'visible', timeout: 25_000 });
+    } catch (err) {
+      const p2pStatus = await p2pA.locator('p').last().innerText().catch(() => '');
+      throw new Error(`Manual P2P offer failed (status: "${p2pStatus}"): ${err.message}`);
+    }
+    const offerToken = (await outBoxA.inputValue()).trim();
+    assert.ok(offerToken.startsWith('clrtc1.'), `Expected clrtc1.* offer token, got: ${offerToken.slice(0, 32)}`);
+
+    const p2pB = await openManualP2p(pageB);
+    await p2pB.locator('textarea[aria-label="Peer P2P token"]').fill(offerToken);
+    await p2pB.locator('button', { hasText: 'Apply Peer Token' }).click();
+    const outBoxB = p2pB.locator('textarea[aria-label="Generated P2P token"]');
+    await outBoxB.waitFor({ state: 'visible', timeout: 25_000 });
+    const answerToken = (await outBoxB.inputValue()).trim();
+    assert.ok(answerToken.startsWith('clrtc1.'), `Expected clrtc1.* answer token, got: ${answerToken.slice(0, 32)}`);
+
+    await p2pA.locator('textarea[aria-label="Peer P2P token"]').fill(answerToken);
+    await p2pA.locator('button', { hasText: 'Apply Peer Token' }).click();
+    await sharedA.waitForFunction(() => {
+      const wire = document.querySelector('#net-pop [data-net="wire"]')?.textContent || '';
+      return /zero-server P2P/u.test(wire);
+    }, { timeout: 25_000 });
+    await pageB.waitForFunction(() => {
+      const wire = document.querySelector('#net-pop [data-net="wire"]')?.textContent || '';
+      return /zero-server P2P/u.test(wire);
+    }, { timeout: 25_000 });
+
+    // 5. Pause host sync ("Go offline") on both browsers and verify zero errors
+    for (const page of [sharedA, pageB]) {
+      const pauseBtn = page.locator('#net-pop [data-net="pause"]');
+      if (await pauseBtn.isVisible().catch(() => false)) {
+        await pauseBtn.click();
+        await page.waitForFunction(
+          () => document.querySelector('#net-pop [data-net="pause"]')?.getAttribute('aria-pressed') === 'true',
+          { timeout: 10_000 },
+        );
+      }
+    }
+
+    assert.equal(errorsA.length, 0, `Peer A page errors: ${errorsA.join('; ')}`);
+    assert.equal(errorsB.length, 0, `Peer B page errors: ${errorsB.join('; ')}`);
+    assert.equal(notFound.length, 0, `HTTP 404s during 2-peer Shared VM + P2P test: ${notFound.join('; ')}`);
+    console.log(`[desktop-unified-e2e] 2-PEER SHARED VM + ZERO-SERVER P2P PASS (${sharedVmUrl}) | errorsA=0 | errorsB=0 | 404s=0`);
+  } finally {
+    await ctxA.close().catch(() => {});
+    await ctxB.close().catch(() => {});
+    await browser.close().catch(() => {});
+  }
+});
