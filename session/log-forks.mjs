@@ -707,8 +707,16 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
     // Also honor openRole already granted at genesis so resumed seeds never emit duplicate facts.
     const filtered = needed.filter(a => !(a.relation === 'grant' && a.subject === ANYONE && a.role === 'reader' && a.target === PAGE && grantsTo(regs, ANYONE, PAGE).includes('reader')));
     if (filtered.length > 0) await submitAssertions(app, filtered);
-    if (pending.publicAccess.anyoneWrites === true && !grantsTo(registersOf(app), ANYONE, PAGE).includes(DECIDER_ROLE)) {
-      await submitAssertions(app, [{ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE }]);
+    if (pending.publicAccess.anyoneWrites === true) {
+      const extra = [];
+      if (!grantsTo(registersOf(app), ANYONE, PAGE).includes(DECIDER_ROLE)) {
+        extra.push({ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE });
+      }
+      extra.push({
+        relation: 'guest_limits',
+        limits: { windowMs: 60_000, perKey: 120, perAccount: 180, perLog: 1200, maxFactBytes: 64 * 1024, perNewKey: 60, newKeyMs: 0 },
+      });
+      await submitAssertions(app, extra);
     }
     pending.publicAccessApplied = true;
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));

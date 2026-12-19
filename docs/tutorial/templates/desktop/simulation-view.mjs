@@ -845,7 +845,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     let lastTarget = committedEnd, sampled = committedEnd - 1, busy = false, sent = 0;
     const own = new Map();
     let committed = seat >= 0 ? Math.floor((committedEnd + profile.delay) / S) : Infinity, lastMark = 0;
-    let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false;
+    let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false, uploadCooldownUntil = 0;
     canvas.dataset.input = (seat >= 0 && overlayDismissed) ? 'on' : 'off';
     if (focusOnBoot && seat >= 0 && overlayDismissed) {
       focusOnBoot = false;
@@ -910,6 +910,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         await op.materialized();
         lastSnapDigest = packed.digest;
         hadInputSinceSnap = false;
+      } catch (err) {
+        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 20_000;
+        throw err;
       } finally { snapping = false; }
     };
     const compact = async () => {
@@ -923,6 +926,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           wm: { command: 'simTape', arguments: { id: current.id, from: sim.base, to: sim.base + count,
             point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();
+      } catch (err) {
+        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 20_000;
+        throw err;
       } finally { compacting = false; }
     };
 
@@ -1015,10 +1021,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         const sim = current.sim, interval = (app.snapshotSeconds ?? 60) * profile.hz;
         const latest = [...finals.keys()].at(-1) ?? 0;
         const backup = writer() ? 1 : 2;
-        if (seat >= 0 && !snapping && !document.hidden && (hadInputSinceSnap || lastSnapDigest === null) &&
+        const canUploadNow = performance.now() >= uploadCooldownUntil;
+        if (seat >= 0 && canUploadNow && !snapping && !document.hidden && (hadInputSinceSnap || lastSnapDigest === null) &&
             latest - lastSnapTick >= interval * backup && latest > sim.start * S)
           void snapshot(latest).catch(() => {});
-        if (seat >= 0 && !compacting && sim.sealed - sim.base >= 8 * backup) void compact().catch(() => {});
+        if (seat >= 0 && canUploadNow && !compacting && sim.sealed - sim.base >= 12 * backup) void compact().catch(() => {});
         renderStatus(step, peers.length, held);
         const now = performance.now();
         if (step.rolledBack) rollbacks.push([now, step.rolledBack]);
