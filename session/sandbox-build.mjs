@@ -36,6 +36,8 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
       '@tendriller/core': `${b}/core.mjs`,
       '@tendriller/core/browser-owner': `${b}/core-browser-owner.mjs`,
       '@tendriller/core/browser-forks': `${b}/core-browser-forks.mjs`,
+      '@tendriller/core/log-admission': `${b}/core-log-admission.mjs`,
+      '@tendriller/core/source': `${b}/core-source.mjs`,
       '@tendriller/core/worker-owner': `${b}/core-worker-owner.mjs`,
       '@tendriller/core/tool-discovery': `${b}/core-tool-discovery.mjs`,
       '@tendriller/core/sandbox-build': `${b}/core-sandbox-build.mjs`,

@@ -113,11 +113,32 @@ const LAZY_SESSION_MODULES = [
   'content-mirror', 'finality-certificate', 'page-observation', 'release-observation', 'reducer-worker-serve',
 ];
 const DEFER_SESSION_CHUNKS = new RegExp(`(?:${LAZY_SESSION_MODULES.join('|')})`, 'u');
-const PRESERVE_DYNAMIC_IMPORT = new RegExp(
-  `\\bimport\\(\\s*['"](?:node:|https?:|data:|binaryen['"]|\\.\\/sandbox-build\\.mjs['"]|\\.\\/page-compute\\.mjs['"]|@tendriller\\/core\\/sandbox-build['"])|` +
-  `\\bimport\\(\\s*['"][^'"]*(?:${LAZY_SESSION_MODULES.join('|')})[^'"]*['"]\\s*\\)`,
-  'u',
+const PRESERVED_IMPORT_CALL = new RegExp(
+  `\\bimport\\(\\s*(?:/\\*[^*]*\\*/\\s*)*(['"](?:node:|https?:|data:|binaryen|\\.\\/sandbox-build\\.mjs|\\.\\/page-compute\\.mjs|@tendriller\\/core\\/sandbox-build|[^'"]*(?:${LAZY_SESSION_MODULES.join('|')})[^'"]*)['"])\\s*\\)`,
+  'gu',
 );
+
+/**
+ * Lower internal tiny dynamic `import()` boundaries inside bundled runtime packages into
+ * synchronous chunks while preserving every external and heavy on-demand `import(...)`
+ * (`sqlite-cas`, `log-rtc`, `sequence-verifier`, `wasi-proc-v3`, etc.).
+ */
+async function lowerEagerDynamicImports(source, esbuild) {
+  if (!source.includes('import(')) return null;
+  const saved = [];
+  const masked = source.replace(PRESERVED_IMPORT_CALL, match => {
+    const idx = saved.push(match) - 1;
+    return `__TENDRIL_KEEP_IMPORT_${idx}__()`;
+  });
+  if (!masked.includes('import(')) return null;
+  const { code } = await esbuild.transform(masked, {
+    format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
+    legalComments: 'none', charset: 'utf8',
+  });
+  return saved.length
+    ? code.replace(/__TENDRIL_KEEP_IMPORT_(\d+)__\(\)/gu, (_, i) => saved[Number(i)])
+    : code;
+}
 /** The session's lazy chunks reachable from `entry` that it does not load statically. */
 function sessionChunks(outputs, entry, defer) {
   if (!outputs.has(entry)) return [];
@@ -256,13 +277,8 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   if (params.runtimeGroups === 1 && !imports) {
     await Promise.all([...vfs].map(async ([path, bytes]) => {
       if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
-      const source = new TextDecoder().decode(bytes);
-      if (!source.includes('import(') || PRESERVE_DYNAMIC_IMPORT.test(source)) return;
-      const { code } = await esbuild.transform(source, {
-        format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
-        legalComments: 'none', charset: 'utf8',
-      });
-      vfs.set(path, new TextEncoder().encode(code));
+      const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), esbuild);
+      if (lowered !== null) vfs.set(path, new TextEncoder().encode(lowered));
     }));
   }
   const entries = entriesOf(params);

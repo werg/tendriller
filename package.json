@@ -26,6 +26,7 @@
     "test:contract": "node scripts/test-cache/run.mjs contract",
     "test:collaboration": "node scripts/test-cache/run.mjs collaboration",
     "test:desktop-peers": "node scripts/test-desktop-peers.mjs",
+    "test:desktop-e2e": "node --test scripts/test/browser/desktop-unified-e2e.test.mjs",
     "test:onboarding": "node --test scripts/test/onboarding.test.mjs",
     "test:first-app": "node scripts/test-first-app.mjs",
     "test:browser": "npm run build:artifacts && node scripts/test-browser.mjs",

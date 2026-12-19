@@ -23,6 +23,12 @@ on:
       - 'scripts/test/simulation-runtime.test.mjs'
       - 'scripts/test/desktop-links.test.mjs'
       - 'scripts/test/desktop-build-note.test.mjs'
+      - 'scripts/test/nix-wasi-and-p2p.test.mjs'
+      - 'scripts/test/desktop-agentic.test.mjs'
+      - 'scripts/test/desktop-assets.test.mjs'
+      - 'scripts/test/desktop-ux-helpers.test.mjs'
+      - 'tools/cli/lib/nix-wasi.mjs'
+      - 'tools/cli/lib/page-derivation.mjs'
       - 'test/artifacts/chronolog-peer-session-*'
       - '.github/workflows/desktop-peers.yml'
 
@@ -49,7 +55,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx playwright install --with-deps chromium
       - run: npm run build:artifacts
-      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload,sim-lobby,simulation-runtime,desktop-links,desktop-build-note,frame-history,doom-sound,turn-seats}.test.mjs
+      - run: node --test --test-concurrency=1 scripts/test/{desktop-domain,desktop-assets,desktop-agentic,desktop-ux-helpers,nix-wasi-and-p2p,gui-runtime,provisional-process,canvas-view,boot-fetch,page-build-preload,sim-lobby,simulation-runtime,desktop-links,desktop-build-note,frame-history,doom-sound,turn-seats}.test.mjs
       - run: npm run test:desktop-peers
       - uses: actions/upload-artifact@v4
         if: always()
