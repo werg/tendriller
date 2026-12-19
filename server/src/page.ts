@@ -178,6 +178,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           vfs: "vfs",
           wm: "wm",
           db: "db",
+          source: "source",
           journals: "os/journals",
           procTreePrefix: "proc-tree/",
           chat: "agent/chat",

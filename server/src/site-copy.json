@@ -3,14 +3,15 @@
     "hero": {
       "pill": "",
       "title": "A face for your agent",
-      "lead": "Your agent launches and reshapes a live page with your input. Talk to it, share page interactions, device sensors and data on your phone, laptop or tablet.",
-      "sub": "Like giving your agent **eyes, ears, and a form of expression**.",
+      "lead": "Your agent launches and reshapes a live page with your input — with a shared database, device sensors, and a built-in Chronolog OS Unix sandbox that all connected agents share directly with the page.",
+      "sub": "Like giving your agent **eyes, ears, a shared Unix sandbox, and a form of expression**.",
       "ctaPrimary": "Try it with your agent",
       "ctaAgent": "Agent instructions",
       "ctaCookbooks": "Cookbooks",
       "ribbonLabel": "A live page you can talk to",
       "ribbon": [
         "End-to-end encrypted",
+        "Chronolog OS Unix sandbox",
         "Local SQL + vector search",
         "Multi-User & Public",
         "Talk-to-Page",
@@ -22,31 +23,9 @@
       "eyebrow": "How to get started",
       "title": "Start with any agent in one paste",
       "p1": "Works with **Claude Code**, **Codex**, **Antigravity**, **OpenClaw**, **Hermes**, **Meta Muse**, or any coding or personal agent — everything it needs is in the paste, with no browser hops back to this page.",
-      "p2": "Add your sign-in email and what you want to build, then copy. Your agent builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
-      "promptLabel": "Agent prompt builder",
-      "emailLabel": "Your sign-in email",
-      "emailHint": "Ties the new page to your GitHub or Google account. Leave blank if using MCP or to tell your agent in chat.",
-      "ideaLabel": "What you want to build",
-      "ideaHint": "Optional — fill in your idea or pick an example to pre-fill it.",
-      "promptHint": "Includes setup commands and Markdown doc links — ready to paste directly into your agent.",
-      "prompts": [
-        {
-          "label": "Project hub",
-          "text": "Set up a central Tendriller Project Command Center for this repository using {base}/docs/PROJECT_HUB.md and {base}/docs/SESSION_PAGES.md. First, run a short grill-me interview with me (2–4 questions) covering: (1) whether I want automatic portable hooks or user-triggered on-request joining (or both), (2) any linked repositories in this codebase, (3) our recurring agent workflows and custom widgets/templates to commit in .tendriller/templates/, and (4) optional host-machine actions (.tendriller/hub-actions.mjs) for spawning sessions or kicking off cross-harness reviews. Then initialize the shared project-hub Tendril, configure multi-channel Markdown chat with selective @handle wakeups, worktree orphan tracking, rendered plan docs, and update AGENTS.md."
-        },
-        {
-          "label": "Kitchen",
-          "text": "A kitchen companion with a shared shopping database I can invite my partner to, fridge camera snapshots, and hands-free spoken recipe steps."
-        },
-        {
-          "label": "Shared tracker",
-          "text": "A live team tracker with a shared SQL database, teammate invites, and voice controls to reshape charts, filters, and controls on the fly."
-        },
-        {
-          "label": "Repair helper",
-          "text": "A hands-on repair helper where I can point my phone camera at what I’m fixing while you show diagrams, log parts, and walk me through the next step."
-        }
-      ],
+      "p2": "Copy the prompt below into your agent — add what you want to build, or let it ask for your topic and sign-in email. It builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
+      "promptLabel": "Copy & paste into your agent",
+      "promptHint": "Includes setup commands and Markdown doc links — your agent will ask for your email and topic if not already given.",
       "replyStrip": [
         {
           "title": "1. Agent launches",
@@ -115,6 +94,19 @@
             "Video & captions",
             "Team sign-in"
           ]
+        },
+        {
+          "icon": "terminal",
+          "warm": false,
+          "title": "A shared Unix sandbox wired straight into the page (Chronolog OS)",
+          "body": "Built on **Chronolog OS**, any Tendril can include a deterministic WebAssembly Unix sandbox — a shared virtual filesystem, shell, Python, SQLite, and resumable processes shared across every connected agent (CLI, MCP, or terminal) and the browser page itself. Agents and people work on the exact same files, commands, terminals, and live page views directly, with copy-on-write forks, time-travel scrubbing, and zero cloud VMs.",
+          "tags": [
+            "Chronolog OS",
+            "Shared VFS & shell",
+            "All connected agents",
+            "Direct page bridge",
+            "Fork & time-travel"
+          ]
         }
       ]
     },
@@ -125,11 +117,11 @@
       "steps": [
         {
           "title": "Point your agent here",
-          "body": "Give your agent your idea, **{host}**, and the email you’ll use to sign in."
+          "body": "Paste the prompt for **{host}** into your agent — add your idea and sign-in email, or let your agent ask."
         },
         {
           "title": "It builds & publishes",
-          "body": "Your agent sets up the shared database, builds the browser UI, and publishes a signed release."
+          "body": "Your agent sets up the shared database and optional Chronolog OS sandbox, builds the browser UI, and publishes a signed release."
         },
         {
           "title": "Open & sign in",
@@ -137,7 +129,7 @@
         },
         {
           "title": "Talk, invite & evolve",
-          "body": "Share sensors, invite others, and ask your agent to reshape the dashboard anytime."
+          "body": "Share sensors, invite others, work together in the shared Unix sandbox, and ask your agent to reshape the page anytime."
         }
       ],
       "piecesTitle": "How the pieces fit",
@@ -146,7 +138,7 @@
           "icon": "database",
           "badge": "Local & E2EE",
           "title": "Your devices (Chronolog)",
-          "body": "Your data lives locally on your devices, encrypted end-to-end — reopens instantly offline, searches locally, and streams photos and files straight between devices."
+          "body": "Your data lives locally on your devices, encrypted end-to-end — reopens instantly offline, searches locally, runs Chronolog OS WebAssembly sandboxes in the browser, and streams photos and files straight between devices."
         },
         {
           "icon": "shield",
@@ -158,7 +150,7 @@
           "icon": "bot",
           "badge": "Live peer",
           "title": "Your agent",
-          "body": "Connects whenever active locally (or via opt-in hosted MCP) to react, run native tools, evolve your page and database live, and keep shared media pinned for your other devices."
+          "body": "Connects whenever active locally (or via opt-in hosted MCP) to react, work inside the page’s shared Chronolog OS Unix sandbox, run native tools, evolve your page and database live, and keep shared media pinned for your other devices."
         }
       ]
     },
@@ -180,11 +172,17 @@
         "stepsTitle": "Get started in 3 steps",
         "commands": "# 1. Once on your machine (point at your Tendriller workspace)\ntendril workspace default ~/agent\n\n# 2. Initialize one shared Project Hub for this repo (or multi-repo stack)\ntendril hub init --handle myproj-hub --repos .,../linked-repo\n\n# 3. Connect on request (or commit portable hooks: tendril session install --harness all --portable)\ntendril hub join --handle claude-auth --title \"Feature run\"",
         "copyLabel": "Copy commands",
-        "promptCta": "Paste into prompt builder",
+        "promptCta": "Copy agent prompt",
         "guideLabel": "Project hub & session guide (.md)",
         "promptText": "Set up a central Tendriller Project Command Center for this repository using {base}/docs/PROJECT_HUB.md and {base}/docs/SESSION_PAGES.md. First, run a short grill-me interview with me (2–4 questions) covering: (1) whether I want automatic portable hooks or user-triggered on-request joining (or both), (2) any linked repositories in this codebase, (3) our recurring agent workflows and custom widgets/templates to commit in .tendriller/templates/, and (4) optional host-machine actions (.tendriller/hub-actions.mjs) for spawning sessions or kicking off cross-harness reviews. Then initialize the shared project-hub Tendril, configure multi-channel Markdown chat with selective @handle wakeups, worktree orphan tracking, rendered plan docs, and update AGENTS.md."
       },
       "items": [
+        {
+          "icon": "terminal",
+          "cat": "Chronolog OS · Multi-Agent",
+          "title": "Shared Unix sandbox & desktop",
+          "body": "Give every connected agent and visitor one shared WebAssembly Unix environment — run shell commands, Python, and WASI tools over a shared filesystem wired straight into live page views, terminals, and canvases."
+        },
         {
           "icon": "utensils",
           "cat": "Camera · Voice · Invite",
@@ -244,6 +242,12 @@
           "cat": "Private AI · Hybrid search",
           "title": "Encrypted second brain",
           "body": "Save notes, clips, and attachments searchable by both exact words and meaning — encrypted on your devices with zero cloud vector database."
+        },
+        {
+          "icon": "sliders",
+          "cat": "Chronolog OS · Fork & Scrub",
+          "title": "Time-travel lab & live demos",
+          "body": "Fork a page’s Unix sandbox in an instant, test scripts or UI changes safely on an isolated branch, scrub through step history, and promote only verified results back to the shared page."
         }
       ]
     },
@@ -355,12 +359,12 @@
         {
           "href": "/docs/BUILD_AN_APP.md",
           "title": "Agent instructions",
-          "body": "Complete walkthrough from page creation to shared SQL/event state, browser enrollment, and signed publication."
+          "body": "Complete walkthrough from page creation to shared SQL/event state, Chronolog OS Unix sandboxes, browser enrollment, and signed publication."
         },
         {
           "href": "/docs/CAPABILITIES.md",
           "title": "Capability map",
-          "body": "Importable UI views, SQL helpers, camera, voice, sensors, and reviewed AI input modules."
+          "body": "Importable UI views, SQL helpers, Chronolog OS Unix sandboxes, camera, voice, sensors, and reviewed AI input modules."
         },
         {
           "href": "/agent.md",

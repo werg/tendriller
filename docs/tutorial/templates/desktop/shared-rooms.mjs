@@ -126,7 +126,13 @@ export function mountSharedRooms({
           }
           claimBtn.disabled = true;
           claimBtn.textContent = 'Claiming…';
-          void Promise.resolve(onClaimPermanent()).catch(err => {
+          void Promise.resolve(onClaimPermanent()).then(() => {
+            claimBtn.textContent = 'Claimed ✓';
+            setTimeout(() => {
+              claimBtn.disabled = false;
+              claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
+            }, 2500);
+          }, err => {
             claimBtn.disabled = false;
             claimBtn.textContent = isSignedIn() ? '★ Claim permanent VM' : '★ Sign in & Claim VM';
             if (createStatusEl) createStatusEl.textContent = err?.message || 'Could not claim permanent VM.';

@@ -166,24 +166,25 @@ describe('public application onboarding', () => {
     const primaryAction = /<a\b[^>]*\bclass="button"[^>]*>/.exec(html)?.[0];
     expect(primaryAction).toContain(`href="${BASE}${guidePath}"`);
     expect(html).toContain('Agent instructions');
-    // Homepage replaces the per-agent link grid with a direct prompt builder (no dummy email, no homepage hop).
-    expect(html).toContain('id="prompt-email"');
-    expect(html).toContain('id="prompt-idea"');
+    // Homepage provides a direct copy/paste prompt (no form inputs, no dummy email, no homepage hop).
+    expect(html).not.toContain('id="prompt-email"');
+    expect(html).not.toContain('id="prompt-idea"');
     expect(html).toContain('id="prompt-text"');
+    expect(html).toContain('id="copy-prompt"');
     expect(html).toContain(`href="${BASE}/agents"`);
     expect(html).not.toContain('firstApp.release.archive, .manifest and .checksums');
     expect(html).not.toContain("./packages/*.tgz");
-    expect(html.match(/recipe below uses the standalone `tendril` binary \(no Node or npm needed\)/g)).toHaveLength(2);
-    expect(html.match(/curl -fsSL \S*install\.sh \| sh/g)).toHaveLength(2);
-    expect(html.match(/irm \S*install\.ps1 \| iex/g)).toHaveLength(2);
-    expect(html.match(/docs\/tools\/CLI\.md#install/g)).toHaveLength(2);
+    expect(html.match(/recipe below uses the standalone `tendril` binary \(no Node or npm needed\)/g)).toHaveLength(1);
+    expect(html.match(/curl -fsSL \S*install\.sh \| sh/g)).toHaveLength(1);
+    expect(html.match(/irm \S*install\.ps1 \| iex/g)).toHaveLength(1);
+    expect(html.match(/docs\/tools\/CLI\.md#install/g)).toHaveLength(1);
     expect(html).not.toMatch(/Node 22|npx tendril|npm run (?:page:new|init|deploy|agent)/);
-    expect(html.match(/connect a real agent receive route by default/g)).toHaveLength(2);
-    expect(html.match(/Browser-first changes who creates the data, not whether the agent listens/g)).toHaveLength(2);
-    expect(html.match(/a running process or published URL does not prove receipt/g)).toHaveLength(2);
-    expect(html.match(/Identify your current harness, then open its setup guide/g)).toHaveLength(2);
-    expect(html.match(/CONVERSATION_DELIVERY\.md#qualify-the-host-during-setup/g)).toHaveLength(2);
-    expect(html.match(/CHATGPT_INTEGRATION\.md#scheduled-listener-for-dots/g)).toHaveLength(2);
+    expect(html.match(/connect a real agent receive route by default/g)).toHaveLength(1);
+    expect(html.match(/Browser-first changes who creates the data, not whether the agent listens/g)).toHaveLength(1);
+    expect(html.match(/a running process or published URL does not prove receipt/g)).toHaveLength(1);
+    expect(html.match(/Identify your current harness, then open its setup guide/g)).toHaveLength(1);
+    expect(html.match(/CONVERSATION_DELIVERY\.md#qualify-the-host-during-setup/g)).toHaveLength(1);
+    expect(html.match(/CHATGPT_INTEGRATION\.md#scheduled-listener-for-dots/g)).toHaveLength(1);
     expect(html).toContain(`${BASE}/api/readiness`);
     expect(html).toContain(`${BASE}/.well-known/tendriller.json`);
     expect(html).not.toContain('you@example.com');

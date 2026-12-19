@@ -830,8 +830,9 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       const baseCommit = base ? await requireCommit(base) : null;
       // Seed `trees` & `objects` from `baseCommit` for both `patch` AND full `files` commits
       // so unchanged blobs and subtrees skip re-uploading completely (O(changed) uploads).
+      const preloadLimit = createLimiter(SOURCE_CAS_CONCURRENCY);
       const preloadBase = async (sha, treeRef) => {
-        const node = await readTree(sha, treeRef);
+        const node = await preloadLimit(() => readTree(sha, treeRef));
         await Promise.all(node.entries.filter(e => e.mode === TREE_MODE && e.ref).map(e => preloadBase(e.sha, e.ref)));
       };
       const next = patch ? await flatFiles(baseCommit) : new Map();

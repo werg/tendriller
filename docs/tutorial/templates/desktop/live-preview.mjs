@@ -55,12 +55,16 @@ export function buildPreviewDocument(rawHtml, {
     assetMap.set(`./${clean}`, String(v ?? ''));
   }
 
-  // Inline relative <link rel="stylesheet" href="./..."> from VFS assets
+  // Inline relative <link rel="stylesheet" href="./..."> from VFS assets (supporting either attribute order)
   html = html.replace(
-    /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/giu,
-    (full, href) => {
+    /<link\b([^>]*)>/giu,
+    (full, attrs) => {
+      if (!/\brel=["']stylesheet["']/iu.test(attrs)) return full;
+      const hm = /\bhref=["']([^"']+)["']/iu.exec(attrs);
+      if (!hm) return full;
+      const href = hm[1];
       const css = assetMap.get(href) ?? assetMap.get(href.replace(/^\.\//u, ''));
-      return css !== undefined ? `<style data-vfs-href="${href}">${css}</style>` : full;
+      return css !== undefined ? `<style data-vfs-href="${href.replace(/"/gu, '&quot;')}">${css}</style>` : full;
     },
   );
 
@@ -307,10 +311,12 @@ export function createLivePreview(container, {
   const buildBtn = mkBtn('Build & Reload', 'Compile TypeScript/JSX or self-hosted /src with Oxc Wasm (tendril-build) and reload');
   const reloadBtn = mkBtn('↻ Reload', 'Reload preview from VFS');
   const srcToggleBtn = mkBtn('/src', 'Switch between /shared/app and self-hosted /src page preview');
+  srcToggleBtn.setAttribute('aria-pressed', String(initialDir === '/src'));
   srcToggleBtn.onclick = () => {
     const next = dirIn.value.trim() === '/src' ? '/shared/app' : '/src';
     dirIn.value = next;
     srcToggleBtn.textContent = next === '/src' ? '/shared/app' : '/src';
+    srcToggleBtn.setAttribute('aria-pressed', String(next === '/src'));
     void runBuildAndReload();
   };
   const editBtn = onOpenFile ? mkBtn('Edit code', 'Open this app’s source file in File Explorer') : null;
@@ -364,7 +370,18 @@ export function createLivePreview(container, {
       const row = document.createElement('div');
       row.style.cssText = 'padding:2px 0;border-bottom:1px solid #ffffff12;display:flex;gap:8px;align-items:baseline';
       const tone = item.status >= 500 ? '#f28b82' : item.status >= 400 ? '#e3b45a' : '#6ed39f';
-      row.innerHTML = `<span style="color:${tone};font-weight:600">${item.status}</span><span>${item.method} ${item.url}</span><span style="color:#9bb2a6">${item.mode} · ${item.ms}ms</span><span style="color:#b8cfc4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${String(item.preview ?? '').replace(/</gu, '&lt;')}</span>`;
+      const statusSpan = document.createElement('span');
+      statusSpan.style.cssText = `color:${tone};font-weight:600`;
+      statusSpan.textContent = String(item.status);
+      const reqSpan = document.createElement('span');
+      reqSpan.textContent = `${item.method} ${item.url}`;
+      const metaSpan = document.createElement('span');
+      metaSpan.style.color = '#9bb2a6';
+      metaSpan.textContent = `${item.mode} · ${item.ms}ms`;
+      const prevSpan = document.createElement('span');
+      prevSpan.style.cssText = 'color:#b8cfc4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1';
+      prevSpan.textContent = String(item.preview ?? '');
+      row.append(statusSpan, reqSpan, metaSpan, prevSpan);
       return row;
     }));
   }
@@ -390,6 +407,7 @@ export function createLivePreview(container, {
     const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
     appDir = effectiveServeDir(rawDir);
     srcToggleBtn.textContent = rawDir === '/src' ? '/shared/app' : '/src';
+    srcToggleBtn.setAttribute('aria-pressed', String(rawDir === '/src'));
     try {
       const entries = await os.tree(appDir).list().catch(() => []);
       const digest = entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
@@ -403,9 +421,13 @@ export function createLivePreview(container, {
         ...assetEntries.map(entry => os.file(entry.path).readText().catch(() => null)),
       ]);
       if (!html) {
-        statusEl.textContent = `No index.html in ${appDir}`;
-        iframe.srcdoc = `<!doctype html><html style="color-scheme:light dark"><body style="margin:0;font-family:system-ui,sans-serif;padding:18px;background:Canvas;color:CanvasText"><p>No <code>${appDir}/index.html</code> found yet.</p><p style="opacity:.75">Create one in Files or Terminal, then click Reload.</p></body></html>`;
-        emitTelemetry({ appDir, status: 'missing', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] }, { immediate: true });
+        const displayDir = rawDir === '/src' ? '/src' : appDir;
+        statusEl.textContent = rawDir === '/src' ? '/src not built yet' : `No index.html in ${appDir}`;
+        const hint = rawDir === '/src'
+          ? 'Click <strong>Build &amp; Reload</strong> to compile <code>/src</code> with Oxc Wasm (<code>tendril-build</code>).'
+          : 'Create one in Files or Terminal, then click Reload.';
+        iframe.srcdoc = `<!doctype html><html style="color-scheme:light dark"><body style="margin:0;font-family:system-ui,sans-serif;padding:18px;background:Canvas;color:CanvasText"><p>No built <code>${displayDir.replace(/</gu, '&lt;')}/index.html</code> found yet.</p><p style="opacity:.75">${hint}</p></body></html>`;
+        emitTelemetry({ appDir: displayDir, status: 'missing', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] }, { immediate: true });
         return;
       }
       const assets = {};
@@ -512,10 +534,15 @@ export function createLivePreview(container, {
   buildBtn.onclick = () => void runBuildAndReload();
   if (editBtn) {
     editBtn.onclick = async () => {
-      appDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
-      const candidates = [`${appDir}/page.tsx`, `${appDir}/page.ts`, `${appDir}/page.mjs`, `${appDir}/index.html`];
+      const rawDir = dirIn.value.trim().replace(/\/+$/u, '') || '/shared/app';
+      if (rawDir === '/src') {
+        void onOpenFile('/src/page.mjs');
+        return;
+      }
+      const targetDir = effectiveServeDir(rawDir);
+      const candidates = [`${targetDir}/page.tsx`, `${targetDir}/page.ts`, `${targetDir}/page.mjs`, `${targetDir}/index.html`];
       const stats = await Promise.all(candidates.map(p => os.file(p).stat().catch(() => null)));
-      const found = candidates[stats.findIndex(Boolean)] ?? `${appDir}/index.html`;
+      const found = candidates[stats.findIndex(Boolean)] ?? `${targetDir}/index.html`;
       void onOpenFile(found);
     };
   }
@@ -523,13 +550,18 @@ export function createLivePreview(container, {
   apiIn.onchange = () => void loadApp({ force: true });
   apiForm.onsubmit = async ev => {
     ev.preventDefault();
-    handlerPath = await detectHandler(appDir);
-    const method = methodSel.value;
-    const url = routeIn.value.trim() || '/api/health';
-    const out = await dispatchPreviewRequest(os, { method, url, headers: {}, body: '' }, { appDir, handlerPath, apiPrefix: '/api' });
-    reqLog.unshift({ method, url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 200) });
-    apiDrawer.open = true;
-    renderLog();
+    sendBtn.disabled = true;
+    try {
+      handlerPath = await detectHandler(appDir);
+      const method = methodSel.value;
+      const url = routeIn.value.trim() || '/api/health';
+      const out = await dispatchPreviewRequest(os, { method, url, headers: {}, body: '' }, { appDir, handlerPath, apiPrefix: '/api' });
+      reqLog.unshift({ method, url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 200) });
+      apiDrawer.open = true;
+      renderLog();
+    } finally {
+      sendBtn.disabled = false;
+    }
   };
 
   void loadApp({ force: true });
