@@ -70,8 +70,8 @@ export async function buildDirectoryWithSandboxWasm({
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true },
-    jetRegistry: process.env.CHRONOLOG_WASI_JET
-      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets()
+    jetRegistry: (process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
+      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined)
       : undefined,
   });
 

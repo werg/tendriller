@@ -1,5 +1,5 @@
 import { INLINE_BYTES, PAGE_READ_PARALLEL, STAGE_WRITE_PARALLEL, transact, lastNotaryKey, notaryLogBytes, sweepNotaryGarbage } from '../src/log-r2-store';
-import { readLogPull } from '../src/log-edge';
+import { invalidateLogBoot, readLogPull } from '../src/log-edge';
 import { env } from 'cloudflare:workers';
 import { expect, it, vi } from 'vitest';
 import {
@@ -837,4 +837,37 @@ it('packs small CAS batches and bulk CAS checkpoints without bloating the mutabl
   expect(await coldCas.getMany!(smallPages.map(p => p.key))).toEqual(smallPages.map(p => p.value));
   await cas.delete!(smallPages[0]!.key);
   expect(await coldCas.get(smallPages[0]!.key)).toBeNull();
+});
+
+it('a write invalidates anonymous boot across page links and empty cursor encodings', async () => {
+  const base = 'https://service.test', page = crypto.randomUUID(), logId = crypto.randomUUID();
+  let revision = 1;
+  const read = async (link: string, request: object) => {
+    const url = new URL('/log/boot', base);
+    url.searchParams.set('a', encodeLogWire([request]));
+    const response = await readLogPull(base, page, link, url, '', undefined,
+      async () => new Response(String(revision), { headers: { 'cache-control': 'public, max-age=300' } }), logId);
+    return response.text();
+  };
+  expect(await read('', { logId, cursors: {} })).toBe('1');
+  revision++;
+  expect(await read('', { logId, cursors: {} })).toBe('1');
+  await invalidateLogBoot(base, page, logId);
+  expect(await read('', { logId, cursors: {} })).toBe('2');
+  revision++;
+  expect(await read('reader', { logId })).toBe('2');
+  expect(await read('', { logId, checkpoints: false })).toBe('3');
+});
+
+it('a boot begun before a write cannot refill the invalidated entry', async () => {
+  const base = 'https://service.test', page = crypto.randomUUID(), logId = crypto.randomUUID();
+  const url = new URL('/log/boot', base);
+  url.searchParams.set('a', encodeLogWire([{ logId }]));
+  const read = (load: () => Promise<Response>) => readLogPull(base, page, '', url, '', undefined, load, logId);
+  const answer = (value: string) => new Response(value, { headers: { 'cache-control': 'public, max-age=300' } });
+  await read(async () => {
+    await invalidateLogBoot(base, page, logId);
+    return answer('old');
+  });
+  expect(await (await read(async () => answer('new'))).text()).toBe('new');
 });

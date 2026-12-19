@@ -4,12 +4,24 @@ import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
 const PULL_CACHE = 'tendriller-notary-pulls-v1';
 
+// Only the two default anonymous boot requests share a response. The page
+// router validates each incoming link before this cache is consulted.
+function bootKey(base: string, pageId: string, logId: string): Request {
+  return new Request(new URL(`/_tendril/_log-boots/v1/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
+}
+
 /** Share immutable content across open rooms only after validating the complete query. */
 async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept: string, publicLogId: string | null): Promise<Request | null> {
   const isContent = url.pathname.endsWith('/getContent');
-  const isBoot = url.pathname.endsWith('/boot');
+  if (url.pathname.endsWith('/boot')) {
+    if (!publicLogId) return null;
+    const args = url.searchParams.get('a');
+    const logId = publicLogId;
+    if (args !== encodeLogWire([{ logId }]) && args !== encodeLogWire([{ logId, cursors: {} }])) return null;
+    return bootKey(base, pageId, logId);
+  }
   if (isContent && !accept.includes('application/cbor')) return null;
-  const op = isContent ? 'getContent-cbor' : isBoot ? 'boot' : 'pullAfter';
+  const op = isContent ? 'getContent-cbor' : 'pullAfter';
   if (isContent && publicLogId !== null) {
     const args = decodeCompactContentQuery(url);
     if (!args || args[0] !== publicLogId) return null;
@@ -20,24 +32,19 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
 }
 
 /** Drop the edge-cached public cold-start `boot` entry for this page after a write lands. */
-export async function invalidateLogBoot(base: string, pageId: string, pageKey: string, logId: string | null): Promise<void> {
+export async function invalidateLogBoot(base: string, pageId: string, logId: string | null): Promise<void> {
   if (!logId) return;
   try {
-    const cache = await caches.open(PULL_CACHE);
-    const keyHash = await sha256Hex(pageKey);
-    const basePath = `/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${keyHash}/boot`;
-    const variants = [
-      encodeLogWire([{ logId }]),
-      encodeLogWire([{ logId, cursors: {} }]),
-    ];
-    await Promise.all(variants.map(a => cache.delete(new Request(new URL(`${basePath}?a=${encodeURIComponent(a)}`, base))).catch(() => false)));
+    const key = bootKey(base, pageId, logId);
+    fills.delete(key.url);
+    await (await caches.open(PULL_CACHE)).delete(key);
   } catch { /* best-effort edge invalidation */ }
 }
 
 // Wait only on this request's own timers. A Worker cannot safely await a
 // different request's I/O. The map holds no bodies, credentials or promises.
 // A failed or evicted fill falls back to the ordinary handler.
-const fills = new Map<string, number>();
+const fills = new Map<string, { startedAt: number }>();
 const maxFills = 512;
 
 // A change wakes many replicas for the same tiny, immutable CAS objects.
@@ -87,10 +94,10 @@ export async function readLogPull(
   // request. For public reads the full cursor and notice stay in the key.
   const share = content || boot || url.searchParams.has('s');
   const id = key.url;
-  const stamp = Date.now();
+  const stamp = { startedAt: Date.now() };
   // A disconnected leader may disappear without running finally.
   for (const [k, t] of fills) {
-    if (t > stamp - 2000) break;
+    if (t.startedAt > stamp.startedAt - 2000) break;
     fills.delete(k);
   }
   const started = share ? fills.get(id) : undefined;
@@ -120,6 +127,8 @@ export async function readLogPull(
       if (hit?.status === 200) return hit;
     } catch { return load(); }
     const res = await load();
+    // An intervening write invalidates an older in-flight boot as well.
+    if (boot && fills.get(id) !== stamp) return res;
     if (res.status === 200 && /\bpublic\b/u.test(res.headers.get('cache-control') ?? '') && !res.headers.has('set-cookie')) {
       const copy = new Response(res.clone().body, res);
       copy.headers.delete('Server-Timing');

@@ -131,6 +131,10 @@ export function validatePageManifest(value) {
   if (worker !== null && (typeof worker !== 'string' || !worker.length)) throw new Error('tendril.json "worker" must be a relative file path or null.');
   const reducers = value.reducers ?? {};
   if (typeof reducers !== 'object' || Array.isArray(reducers)) throw new Error('tendril.json "reducers" must be an object mapping topic -> module path or spec.');
+  const modules = value.modules ?? [];
+  if (!Array.isArray(modules) || modules.some(m => typeof m !== 'string' || !m.length)) {
+    throw new Error('tendril.json "modules" must be an array of relative file or directory paths.');
+  }
   return Object.freeze({
     format: PAGE_MANIFEST_FORMAT,
     name: value.name,
@@ -140,6 +144,7 @@ export function validatePageManifest(value) {
     html: normalizeSourcePath(html),
     worker: worker ? normalizeSourcePath(worker) : null,
     reducers: Object.freeze({ ...reducers }),
+    ...(modules.length ? { modules: Object.freeze(modules.map(m => normalizeSourcePath(m))) } : {}),
     ...(value.icon ? { icon: String(value.icon) } : {}),
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),

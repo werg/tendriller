@@ -35,6 +35,7 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
     imports: {
       '@tendriller/core': `${b}/core.mjs`,
       '@tendriller/core/browser-owner': `${b}/core-browser-owner.mjs`,
+      '@tendriller/core/browser-forks': `${b}/core-browser-forks.mjs`,
       '@tendriller/core/worker-owner': `${b}/core-worker-owner.mjs`,
       '@tendriller/core/tool-discovery': `${b}/core-tool-discovery.mjs`,
       '@tendriller/core/sandbox-build': `${b}/core-sandbox-build.mjs`,
@@ -45,25 +46,59 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
       '@tendriller/kit/connection': `${b}/kit-connection.mjs`,
       '@tendriller/kit/helpers/page-worker': `${b}/kit-page-worker.mjs`,
       '@tendriller/kit/helpers/view-renderer': `${b}/kit-view-renderer.mjs`,
+      '@tendriller/kit/helpers/gui-reconcile': `${b}/kit-gui-reconcile.mjs`,
+      '@tendriller/kit/helpers/gui-runtime': `${b}/kit-gui-runtime.mjs`,
       '@tendriller/kit/helpers/xterm-terminal': `${b}/kit-xterm-terminal.mjs`,
+      '@tendriller/kit/helpers/code-editor': `${b}/kit-code-editor.mjs`,
+      '@tendriller/kit/helpers/local-llm-server': `${b}/kit-local-llm-server.mjs`,
+      '@tendriller/kit/helpers/local-sandbox': `${b}/kit-local-sandbox.mjs`,
+      '@tendriller/kit/helpers/pkg-registry': `${b}/kit-pkg-registry.mjs`,
+      '@tendriller/kit/helpers/wasm-builder': `${b}/kit-wasm-builder.mjs`,
+      '@tendriller/kit/helpers/build-plan': `${b}/kit-build-plan.mjs`,
+      '@tendriller/kit/helpers/builds-session': `${b}/kit-builds-session.mjs`,
+      '@tendriller/kit/helpers/provisional-proc': `${b}/kit-provisional-proc.mjs`,
+      '@tendriller/kit/helpers/process-scheduler': `${b}/kit-process-scheduler.mjs`,
       '@tendriller/kit/helpers/canvas-view': `${b}/kit-canvas-view.mjs`,
       '@tendriller/kit/helpers/vfs-bridge': `${b}/kit-vfs-bridge.mjs`,
+      '@tendriller/kit/helpers/room-agents': `${b}/kit-room-agents.mjs`,
+      '@tendriller/kit/helpers/agent-connect': `${b}/kit-agent-connect.mjs`,
+      '@tendriller/kit/helpers/agent-pipe': `${b}/kit-agent-pipe.mjs`,
       '@tendriller/kit/helpers/boot-fetch': `${b}/kit-boot-fetch.mjs`,
       '@tendriller/kit/helpers/browser-profile': `${b}/kit-browser-profile.mjs`,
+      '@tendriller/kit/helpers/deep-link': `${b}/kit-deep-link.mjs`,
+      '@tendriller/kit/helpers/demand': `${b}/kit-demand.mjs`,
+      '@tendriller/kit/helpers/derived-binding': `${b}/kit-derived-binding.mjs`,
+      '@tendriller/kit/helpers/derived-command': `${b}/kit-derived-command.mjs`,
+      '@tendriller/kit/helpers/http-egress': `${b}/kit-http-egress.mjs`,
+      '@tendriller/kit/helpers/lazy-media': `${b}/kit-lazy-media.mjs`,
+      '@tendriller/kit/helpers/live-presence': `${b}/kit-live-presence.mjs`,
+      '@tendriller/kit/helpers/network-status': `${b}/kit-network-status.mjs`,
+      '@tendriller/kit/helpers/os-settlement': `${b}/kit-os-settlement.mjs`,
       '@tendriller/kit/helpers/page-element': `${b}/kit-page-element.mjs`,
       '@tendriller/kit/helpers/pinned-interface': `${b}/kit-pinned-interface.mjs`,
+      '@tendriller/kit/helpers/presence': `${b}/kit-presence.mjs`,
+      '@tendriller/kit/helpers/previews': `${b}/kit-previews.mjs`,
       '@tendriller/kit/helpers/markdown': `${b}/kit-markdown.mjs`,
       '@tendriller/kit/helpers/member-names': `${b}/kit-member-names.mjs`,
       '@tendriller/kit/helpers/name-line': `${b}/kit-name-line.mjs`,
       '@tendriller/kit/helpers/page-storage': `${b}/kit-page-storage.mjs`,
       '@tendriller/kit/helpers/persisted-view': `${b}/kit-persisted-view.mjs`,
+      '@tendriller/kit/helpers/simulation-runtime': `${b}/kit-simulation-runtime.mjs`,
+      '@tendriller/kit/helpers/step-link': `${b}/kit-step-link.mjs`,
       '@tendriller/kit/helpers/submission-state': `${b}/kit-submission-state.mjs`,
+      '@tendriller/kit/helpers/trust': `${b}/kit-trust.mjs`,
+      '@tendriller/kit/helpers/virtual-http-effects': `${b}/kit-virtual-http-effects.mjs`,
+      '@tendriller/kit/helpers/window-group': `${b}/kit-window-group.mjs`,
+      '@tendriller/kit/helpers/interaction': `${b}/kit-interaction.mjs`,
+      '@tendriller/kit/helpers/operation': `${b}/kit-operation.mjs`,
       '@tendriller/kit/helpers/operation-view': `${b}/kit-operation-view.mjs`,
       '@tendriller/kit/helpers/devices-view': `${b}/kit-devices-view.mjs`,
       '@tendriller/kit/helpers/forks-view': `${b}/kit-forks-view.mjs`,
       '@tendriller/kit/helpers/diagnostics-panel': `${b}/kit-diagnostics-panel.mjs`,
       '@tendriller/kit/helpers/router': `${b}/kit-router.mjs`,
       '@tendriller/kit/helpers/branch-view': `${b}/kit-branch-view.mjs`,
+      '@tendriller/kit/helpers/inline-copy': `${b}/kit-inline-copy.mjs`,
+      '@tendriller/kit/helpers/activity-progress': `${b}/kit-activity-progress.mjs`,
       '@tendriller/kit/starter-bar': `${b}/kit-starter-bar.mjs`,
       '@tendriller/kit/ui/foundation': `${b}/kit-ui-foundation.mjs`,
       '@tendriller/kit/ui/design': `${b}/kit-ui-design.mjs`,
@@ -71,6 +106,22 @@ export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImport
       '@chronolog/peer-session': `${b}/chronolog-browser.mjs`,
       '@chronolog/peer-session/browser': `${b}/chronolog-browser.mjs`,
       '@chronolog/peer-session/kernel': `${b}/chronolog-kernel.mjs`,
+      '@chronolog/peer-session/sequence-verifier.wasm': `${b}/chronolog-sequence-verifier.mjs`,
+      '@chronolog/wasm-os/browser': `${b}/wasm-os-browser.mjs`,
+      '@chronolog/wasm-os/build-claims': `${b}/wasm-os-build-claims.mjs`,
+      '@chronolog/wasm-os/effect-jobs': `${b}/wasm-os-effect-jobs.mjs`,
+      '@chronolog/wasm-os/fork': `${b}/wasm-os-fork.mjs`,
+      '@chronolog/wasm-os/friendly-errors': `${b}/wasm-os-friendly-errors.mjs`,
+      '@chronolog/wasm-os/http': `${b}/wasm-os-http.mjs`,
+      '@chronolog/wasm-os/jobs': `${b}/wasm-os-jobs.mjs`,
+      '@chronolog/wasm-os/notebook-kernel': `${b}/wasm-os-notebook-kernel.mjs`,
+      '@chronolog/wasm-os/notebook-outputs': `${b}/wasm-os-notebook-outputs.mjs`,
+      '@chronolog/wasm-os/proc-coprocessor': `${b}/wasm-os-proc-coprocessor.mjs`,
+      '@chronolog/wasm-os/proc-interactions': `${b}/wasm-os-proc-interactions.mjs`,
+      '@chronolog/wasm-os/proc-templates': `${b}/wasm-os-proc-templates.mjs`,
+      '@chronolog/wasm-os/provenance': `${b}/wasm-os-provenance.mjs`,
+      '@chronolog/wasm-os/timeline': `${b}/wasm-os-timeline.mjs`,
+      '@chronolog/wasm-os/zk-verifier': `${b}/wasm-os-zk-verifier.mjs`,
       ...extraImports,
     },
   };
@@ -347,6 +398,52 @@ export const inspectPageAst = (session, opts) => inspectPageAstOnSandbox(session
 export async function buildPageOnSandbox(session, options = {}) {
   return runSandboxPageBuild(session, options, {
     prepareEntries: preparePublication,
+    readBranchRefs: async (branch, { blobHashes = [], treeRefs = [] } = {}) => {
+      const { ContentAddressedStore, MemoryBytesStore, readBlobDag } = await import('@chronolog/peer-session/kernel');
+      let cas = session.cas ?? null;
+      const exportInto = async (mem, roots) => {
+        const CHUNK = 32;
+        for (let i = 0; i < roots.length; i += CHUNK) {
+          const nodes = await branch.exportCas(roots.slice(i, i + CHUNK), { maxBytes: 32 * 1024 * 1024, maxNodes: 8192 });
+          if (Array.isArray(nodes) && nodes.length > 0) await mem.putManyVerified(nodes);
+        }
+      };
+      const initialRoots = [...new Set([...blobHashes, ...treeRefs.map(t => t.hash)])];
+      if (!initialRoots.length) return { blobs: new Map(), files: new Map() };
+      if (typeof branch?.exportCas === 'function') {
+        const mem = new ContentAddressedStore({ store: new MemoryBytesStore() });
+        await exportInto(mem, initialRoots);
+        cas = mem;
+      }
+      if (!cas) return null;
+      const blobs = new Map();
+      const files = new Map();
+      const dec = new TextDecoder();
+      const pendingTreeFiles = [];
+      for (const { prefix, hash } of treeRefs) {
+        const listBytes = await readBlobDag(cas, hash, 'public').catch(() => null);
+        if (!listBytes) continue;
+        const parsed = JSON.parse(dec.decode(listBytes));
+        for (const entry of Array.isArray(parsed?.files) ? parsed.files : []) {
+          const [rel, ref] = entry;
+          if (typeof rel === 'string' && typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
+            pendingTreeFiles.push({ rel: prefix ? `${prefix}/${rel}` : rel, hash: ref.slice('cas:sha256-'.length) });
+          }
+        }
+      }
+      if (typeof branch?.exportCas === 'function' && pendingTreeFiles.length > 0) {
+        await exportInto(cas, [...new Set(pendingTreeFiles.map(f => f.hash))]);
+      }
+      for (const h of blobHashes) {
+        const bytes = await readBlobDag(cas, h, 'public').catch(() => null);
+        if (bytes) blobs.set(h, bytes);
+      }
+      for (const { rel, hash } of pendingTreeFiles) {
+        const bytes = await readBlobDag(cas, hash, 'public').catch(() => null);
+        if (bytes) files.set(rel, bytes);
+      }
+      return { blobs, files };
+    },
     persistCas: session.cas && typeof session.cas.put === 'function'
       ? async pub => {
           const { putBlobDag } = await import('@chronolog/peer-session/kernel');

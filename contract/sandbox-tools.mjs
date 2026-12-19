@@ -91,6 +91,57 @@ export async function discoverLogTools(session) {
   return described.filter(Boolean);
 }
 
+const MUTATING_BINS = new Set([
+  'mkdir', 'rmdir', 'rm', 'mv', 'cp', 'touch', 'chmod', 'chown', 'ln', 'install', 'dd', 'tee',
+  'patch', 'tar', 'unzip', 'zip', 'gzip', 'gunzip', 'xz', 'unxz', 'bzip2', 'bunzip2', 'zstd', 'unzstd', 'lz4', 'brotli',
+  'dos2unix', 'unix2dos', 'make', 'cmake', 'ninja',
+  'cc', 'clang', 'clang++', 'c++', 'gcc', 'g++', 'wcc', 'ld', 'wasm-ld', 'ar', 'ranlib', 'strip', 'objcopy',
+]);
+const MUTATING_SUBCMDS = {
+  git: new Set(['init', 'clone', 'add', 'rm', 'mv', 'commit', 'checkout', 'switch', 'merge', 'rebase', 'reset', 'cherry-pick', 'revert', 'apply', 'stash', 'tag', 'branch', 'clean', 'config', 'pull', 'fetch']),
+  npm: new Set(['install', 'i', 'ci', 'uninstall', 'update', 'init', 'pkg', 'link', 'unlink', 'prune']),
+  pip: new Set(['install', 'uninstall', 'wheel']),
+  pip3: new Set(['install', 'uninstall', 'wheel']),
+  cargo: new Set(['build', 'check', 'test', 'run', 'init', 'new', 'add', 'remove', 'update', 'clean']),
+  'tendril-build': new Set(['page', 'transpile', 'bundle']),
+  oxc: new Set(['page', 'transpile', 'bundle']),
+  'wasm-tools': new Set(['parse', 'strip']),
+  chronolog: new Set(['pkg', 'preview', 'env']),
+};
+
+/**
+ * Conservative static hint for whether a shell command is likely to mutate VFS or staged state.
+ * Skipping the speculative `session.simulate()` pass on known-mutating compiler/build commands
+ * avoids executing heavy Wasm toolchains (Clang, wcc, make, tendril-build) twice.
+ */
+export function likelyMutatingShellCommand(cmd = null, argv = null) {
+  if (Array.isArray(argv) && argv.length > 0) {
+    const bin = String(argv[0]).split('/').at(-1);
+    if (MUTATING_BINS.has(bin)) return true;
+    if (bin === 'sed' && argv.some(a => a === '-i' || String(a).startsWith('-i'))) return true;
+    const sub = MUTATING_SUBCMDS[bin];
+    if (sub && argv.length > 1 && sub.has(String(argv[1]))) return true;
+    return false;
+  }
+  const text = String(cmd ?? '').trim();
+  if (!text) return false;
+  // Shell output redirection (`>`, `>>`, `1>`, `2>`, `&>`, `>|`) excluding comparison ops / `/dev/null`.
+  if (/(?:^|[\s\w])(?:[12&]?>[>|]?)\s*(?!\/dev\/null\b|&[12]\b)\S/u.test(text)) return true;
+  for (const seg of text.split(/[;&|\n]/u)) {
+    const tokens = seg.trim().split(/\s+/u).filter(Boolean);
+    if (tokens.length === 0) continue;
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[idx])) idx++;
+    if (idx >= tokens.length) continue;
+    const bin = tokens[idx].split('/').at(-1);
+    if (MUTATING_BINS.has(bin)) return true;
+    if (bin === 'sed' && tokens.slice(idx + 1).some(a => a === '-i' || a.startsWith('-i'))) return true;
+    const sub = MUTATING_SUBCMDS[bin];
+    if (sub && tokens[idx + 1] && sub.has(tokens[idx + 1])) return true;
+  }
+  return false;
+}
+
 /**
  * Invoke any `chronolog-tool/v1` topic (`os/<name>`, `procs`, `proc/<id>`, `vm/<name>`).
  * Defaults to `preview: true` on an isolated ephemeral `session.branch({ domain })`.
@@ -166,7 +217,11 @@ export async function invokeLogTool(session, {
     }
   }
 
-  if (isOs && command === 'run' && (ephemeral === 'auto' || ephemeral === 'always') && typeof session.simulate === 'function') {
+  const shouldTryEphemeral = isOs && command === 'run' && typeof session.simulate === 'function' && (
+    ephemeral === 'always' ||
+    ((ephemeral === 'auto' || ephemeral === 'smart') && !likelyMutatingShellCommand(cmd, argv))
+  );
+  if (shouldTryEphemeral) {
     const sim = await session.simulate({ updates });
     const topicState = sim.states?.[topic];
     const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
@@ -234,23 +289,38 @@ async function resolveOsTopic(session, topic) {
   return osTool.topic;
 }
 
-async function execOsCmd(target, { topic, domain, drive, cmd, isBranch }) {
+async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
   const opId = `build.${globalThis.crypto.randomUUID()}`;
+  const commandInput = Array.isArray(argv) ? { argv: argv.map(String) } : { cmd };
   const updates = [
-    { topic, command: 'run', input: { command: { cmd } } },
-    ...(drive ? [{ topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
+    { topic, command: 'run', input: { command: commandInput } },
+    ...(applyDrive && drive ? [{ topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
   ];
   if (isBranch) {
     const res = await target.submit({ operationId: opId, updates });
     const topicState = res.states?.[topic] ?? await target.query(topic, null).catch(() => null);
     const result = Array.isArray(topicState?.results) ? topicState.results[topicState.results.length - 1]?.result ?? null : null;
-    return { accepted: res.accepted, result };
+    const rejectionCode = res.accepted ? null : (res.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? 'refused');
+    return {
+      accepted: res.accepted,
+      rejectionCode,
+      result,
+      driveCommands: Array.isArray(topicState?.driveOutput?.commands) ? topicState.driveOutput.commands : [],
+    };
   }
   const op = await target.submit({ domain, operationId: opId, attest: true, updates });
   const done = await op.materialized();
   if (typeof target.sync === 'function') await target.sync();
-  const found = await target.query(topic, { query: 'result', operationId: opId }).catch(() => null);
-  return { accepted: done.outcome === 'accepted', result: found?.result ?? null };
+  const [found, topicState] = await Promise.all([
+    target.query(topic, { query: 'result', operationId: opId }).catch(() => null),
+    target.query(topic, null).catch(() => null),
+  ]);
+  return {
+    accepted: done.outcome === 'accepted',
+    rejectionCode: done.rejectionCode ?? null,
+    result: found?.result ?? null,
+    driveCommands: Array.isArray(topicState?.driveOutput?.commands) ? topicState.driveOutput.commands : [],
+  };
 }
 
 async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch }) {
@@ -308,9 +378,23 @@ export async function inspectPageAstOnSandbox(session, { topic = undefined, doma
   return { ok: true, topic: osTopic, path, ast: JSON.parse(run.result.stdout) };
 }
 
+function normalizeLintReport(rawLint) {
+  if (!rawLint || typeof rawLint !== 'object') return null;
+  const files = Array.isArray(rawLint.files) ? rawLint.files : [];
+  const builtins = [...new Set(files.flatMap(f => Array.isArray(f.builtins) ? f.builtins : []))].sort();
+  const diagnostics = files.flatMap(f => Array.isArray(f.violations) ? f.violations.map(v => ({ path: f.path, ...v })) : []);
+  return { ...rawLint, builtins, diagnostics };
+}
+
 /**
  * Core portable on-sandbox Tendriller page build runner (`tendriller-page-build/v3-wasm`).
  * `prepareEntries(entries)` builds `{ files, assets, treeRoot, tree, blobs }`.
+ *
+ * Optimizations:
+ * - Combines `domain.mjs` reducer lint and page build into a single `tendril-build page --lint` boot.
+ * - Uses `--incremental` on persistent builds so unchanged files are reused without re-parsing or VFS churn.
+ * - In `preview: true` mode, skips `vfs.applyFrom` completely and reads emitted bytes straight from
+ *   `os/<name>` `driveOutput.commands` (zero VFS fold fuel and zero per-file VFS readback RPCs).
  */
 export async function runSandboxPageBuild(session, {
   topic = undefined,
@@ -322,9 +406,10 @@ export async function runSandboxPageBuild(session, {
   minify = true,
   lint = true,
   lintOnly = false,
+  incremental = undefined,
   preview = true,
   sourceFiles = null,
-} = {}, { prepareEntries, persistCas = null } = {}) {
+} = {}, { prepareEntries, persistCas = null, readBranchRefs = null } = {}) {
   const started = Date.now();
   const osTopic = await resolveOsTopic(session, topic);
   const target = preview ? await session.branch({ domain }) : session;
@@ -333,28 +418,26 @@ export async function runSandboxPageBuild(session, {
       await stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch: preview });
     }
 
-    let lintResult = null;
+    const cleanPageDir = pageDir.replace(/\/+$/u, '');
+    let domainOsPath = null;
     if (lint !== false) {
-      const domainVfs = toVfsPath(`${pageDir.replace(/\/+$/u, '')}/domain.mjs`);
+      const domainVfs = toVfsPath(`${cleanPageDir}/domain.mjs`);
       const domainStat = await target.query(drive, { query: 'stat', arguments: { path: domainVfs } }).catch(() => null);
-      if (domainStat) {
-        const domainOsPath = `${pageDir.replace(/\/+$/u, '')}/domain.mjs`;
+      if (domainStat) domainOsPath = `${cleanPageDir}/domain.mjs`;
+    }
+
+    if (lintOnly) {
+      let lintResult = null;
+      if (domainOsPath) {
         const lintRun = await execOsCmd(target, {
           topic: osTopic,
           domain,
           drive,
-          cmd: `tendril-build lint ${shellQuote(domainOsPath)}`,
+          argv: ['tendril-build', 'lint', domainOsPath],
           isBranch: preview,
+          applyDrive: false,
         });
-        try {
-          const rawLint = JSON.parse(lintRun.result?.stdout ?? 'null');
-          if (rawLint && typeof rawLint === 'object') {
-            const files = Array.isArray(rawLint.files) ? rawLint.files : [];
-            const builtins = [...new Set(files.flatMap(f => Array.isArray(f.builtins) ? f.builtins : []))].sort();
-            const diagnostics = files.flatMap(f => Array.isArray(f.violations) ? f.violations.map(v => ({ path: f.path, ...v })) : []);
-            lintResult = { ...rawLint, builtins, diagnostics };
-          }
-        } catch {}
+        try { lintResult = normalizeLintReport(JSON.parse(lintRun.result?.stdout ?? 'null')); } catch {}
         if (!lintRun.accepted || lintRun.result?.exitCode !== 0 || lintResult?.ok === false) {
           return {
             ok: false,
@@ -364,13 +447,11 @@ export async function runSandboxPageBuild(session, {
             pageDir,
             preview,
             buildMs: Date.now() - started,
+            rejectionCode: lintRun.rejectionCode ?? null,
             lint: lintResult ?? { ok: false, stderr: lintRun.result?.stderr ?? '' },
           };
         }
       }
-    }
-
-    if (lintOnly) {
       return {
         ok: true,
         protocol: SANDBOX_BUILD_PROTOCOL,
@@ -383,23 +464,65 @@ export async function runSandboxPageBuild(session, {
       };
     }
 
-    const cmdParts = ['tendril-build', 'page', shellQuote(pageDir), '--out', shellQuote(outDir)];
-    if (minify !== false) cmdParts.push('--minify');
-    const buildCmd = importmapPath
-      ? `if test -f ${shellQuote(importmapPath)}; then ${cmdParts.join(' ')} --importmap ${shellQuote(importmapPath)}; else ${cmdParts.join(' ')}; fi`
-      : cmdParts.join(' ');
+    const useIncremental = incremental !== undefined ? Boolean(incremental) : !preview;
+    // Check once if the importmap package is installed on os/<name> so we can invoke `tendril-build` directly via argv (no `sh -c` wrapper!).
+    let hasImportmap = false;
+    let useDirectArgv = false;
+    if (!importmapPath) {
+      useDirectArgv = true;
+    } else if (importmapPath.startsWith('/pkg/')) {
+      const pkgName = importmapPath.slice(5).split('/')[0];
+      const osEnv = await target.query(osTopic, { query: 'environment' }).catch(() => null);
+      if (osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
+        hasImportmap = true;
+        useDirectArgv = true;
+      }
+    } else if (importmapPath.startsWith('/mnt/')) {
+      const st = await target.query(drive, { query: 'stat', arguments: { path: toVfsPath(importmapPath) } }).catch(() => null);
+      hasImportmap = Boolean(st && st.kind === 'file');
+      useDirectArgv = true;
+    }
 
-    const buildRun = await execOsCmd(target, { topic: osTopic, domain, drive, cmd: buildCmd, isBranch: preview });
-    if (!buildRun.accepted || buildRun.result?.exitCode !== 0) {
+    const argv = ['tendril-build', 'page', pageDir, '--out', outDir];
+    if (minify !== false) argv.push('--minify');
+    if (useIncremental) argv.push('--incremental');
+    if (domainOsPath) argv.push('--lint', domainOsPath);
+    if (useDirectArgv && hasImportmap && importmapPath) argv.push('--importmap', importmapPath);
+
+    const canSkipBranchVfsApply = Boolean(preview && typeof readBranchRefs === 'function' && typeof target.exportCas === 'function');
+    const buildRun = useDirectArgv
+      ? await execOsCmd(target, {
+          topic: osTopic,
+          domain,
+          drive,
+          argv,
+          isBranch: preview,
+          applyDrive: !canSkipBranchVfsApply,
+        })
+      : await execOsCmd(target, {
+          topic: osTopic,
+          domain,
+          drive,
+          cmd: `if test -f ${shellQuote(importmapPath)}; then ${argv.map(shellQuote).join(' ')} --importmap ${shellQuote(importmapPath)}; else ${argv.map(shellQuote).join(' ')}; fi`,
+          isBranch: preview,
+          applyDrive: !canSkipBranchVfsApply,
+        });
+
+    let report = null;
+    try { report = JSON.parse(buildRun.result?.stdout ?? 'null'); } catch {}
+    let lintResult = report?.lint ? normalizeLintReport(report.lint) : null;
+
+    if (!buildRun.accepted || buildRun.result?.exitCode !== 0 || report?.ok === false) {
       return {
         ok: false,
         protocol: SANDBOX_BUILD_PROTOCOL,
-        stage: 'build',
+        stage: report?.stage === 'lint' ? 'lint' : 'build',
         topic: osTopic,
         pageDir,
         outDir,
         preview,
         buildMs: Date.now() - started,
+        rejectionCode: buildRun.rejectionCode ?? null,
         exitCode: buildRun.result?.exitCode ?? 1,
         stderr: buildRun.result?.stderr ?? '',
         stdout: buildRun.result?.stdout ?? '',
@@ -407,16 +530,92 @@ export async function runSandboxPageBuild(session, {
       };
     }
 
-    const report = JSON.parse(buildRun.result.stdout);
-    const vfsOutBase = toVfsPath(outDir);
-    const relPaths = Object.keys(report.files ?? {}).sort();
-    const entries = await Promise.all(relPaths.map(async relPath => {
-      const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
-      const chunk = await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } });
-      if (!chunk || typeof chunk.base64 !== 'string') {
-        throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath}`), { code: 'sandbox_build_output_missing' });
+    // Fallback for older installed `tendril-build.wasm` binaries that do not support combined `--lint`:
+    if (domainOsPath && lintResult === null) {
+      const lintRun = await execOsCmd(target, {
+        topic: osTopic,
+        domain,
+        drive,
+        argv: ['tendril-build', 'lint', domainOsPath],
+        isBranch: preview,
+        applyDrive: false,
+      });
+      try { lintResult = normalizeLintReport(JSON.parse(lintRun.result?.stdout ?? 'null')); } catch {}
+      if (!lintRun.accepted || lintRun.result?.exitCode !== 0 || lintResult?.ok === false) {
+        return {
+          ok: false,
+          protocol: SANDBOX_BUILD_PROTOCOL,
+          stage: 'lint',
+          topic: osTopic,
+          pageDir,
+          outDir,
+          preview,
+          buildMs: Date.now() - started,
+          rejectionCode: lintRun.rejectionCode ?? null,
+          lint: lintResult ?? { ok: false, stderr: lintRun.result?.stderr ?? '' },
+        };
       }
-      return { path: relPath, bytes: decodeBase64Bytes(chunk.base64), type: publicationMediaType(relPath) };
+    }
+
+    const vfsOutBase = toVfsPath(outDir);
+    const outPrefix = vfsOutBase === '/' ? '/' : `${vfsOutBase}/`;
+    const relPaths = Object.keys(report.files ?? {}).sort();
+
+    // Fast path: index files written directly by this build's `driveOutput.commands` (both per-file
+    // `writeFile` and bulk Merkle `writeTree`) so we avoid redundant VFS `stat` + `readRange` roundtrips
+    // (and in `preview: true`, skip `vfs.applyFrom` altogether!).
+    const emittedWrites = new Map();
+    const blobHashes = [];
+    const treeRefs = [];
+    for (const cmd of buildRun.driveCommands ?? []) {
+      if (cmd?.command === 'writeFile' && typeof cmd.arguments?.path === 'string' && cmd.arguments.path.startsWith(outPrefix)) {
+        const rel = cmd.arguments.path.slice(outPrefix.length);
+        emittedWrites.set(rel, cmd.arguments);
+        const ref = cmd.arguments.casRef ?? cmd.arguments.ref;
+        if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
+          blobHashes.push(ref.slice('cas:sha256-'.length));
+        }
+      } else if (cmd?.command === 'writeTree' && typeof cmd.arguments?.path === 'string' && typeof cmd.arguments?.tree === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(cmd.arguments.tree)) {
+        const treePath = cmd.arguments.path.replace(/\/+$/u, '') || '/';
+        if (treePath === vfsOutBase || treePath.startsWith(outPrefix)) {
+          const prefix = treePath === vfsOutBase ? '' : treePath.slice(outPrefix.length);
+          treeRefs.push({ prefix, hash: cmd.arguments.tree.slice('cas:sha256-'.length) });
+        }
+      }
+    }
+    const unpacked = (typeof readBranchRefs === 'function' && (blobHashes.length > 0 || treeRefs.length > 0))
+      ? await readBranchRefs(preview ? target : null, { blobHashes: [...new Set(blobHashes)], treeRefs }).catch(() => null)
+      : null;
+
+    const contentApi = target.content ?? session.content;
+    const entries = new Array(relPaths.length);
+    const READ_CONCURRENCY = 4;
+    let nextIdx = 0;
+    await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, relPaths.length) }, async () => {
+      while (nextIdx < relPaths.length) {
+        const i = nextIdx++;
+        const relPath = relPaths[i];
+        let bytes = unpacked?.files?.get(relPath) ?? null;
+        const written = emittedWrites.get(relPath);
+        if (!bytes && written) {
+          const ref = written.casRef ?? written.ref;
+          if (typeof written.base64 === 'string') {
+            bytes = decodeBase64Bytes(written.base64);
+          } else if (typeof written.text === 'string') {
+            bytes = UTF8_ENCODER.encode(written.text);
+          } else if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
+            const hash = ref.slice('cas:sha256-'.length);
+            bytes = unpacked?.blobs?.get(hash) ?? (typeof contentApi?.get === 'function' ? await contentApi.get(hash).catch(() => null) : null);
+          }
+        }
+        if (!bytes) {
+          const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
+          bytes = await readVfsBinary(target, drive, vfsPath, contentApi).catch(err => {
+            throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath} (${err?.message ?? err})`), { code: 'sandbox_build_output_missing', cause: err });
+          });
+        }
+        entries[i] = { path: relPath, bytes, type: publicationMediaType(relPath) };
+      }
     }));
 
     const pub = await prepareEntries(entries);
@@ -465,9 +664,18 @@ function normalizeSafeVfsPath(rawPath) {
 async function readVfsTextAndStat(target, drive, vfsPath) {
   const st = await target.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null);
   if (!st || st.kind !== 'file') return { stat: st, text: null };
+  if (!st.pageRoot && typeof st.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(st.ref) && typeof target.content?.get === 'function') {
+    const raw = await target.content.get(st.ref.slice('cas:sha256-'.length));
+    if (raw) return { stat: st, text: UTF8_DECODER.decode(raw) };
+  }
   const chunk = await target.query(drive, { query: 'readRange', arguments: { path: vfsPath } }).catch(() => null);
-  if (!chunk || typeof chunk.base64 !== 'string') return { stat: st, text: null };
-  return { stat: st, text: UTF8_DECODER.decode(decodeBase64Bytes(chunk.base64)) };
+  if (!chunk) return { stat: st, text: null };
+  if (typeof chunk.base64 === 'string') return { stat: st, text: UTF8_DECODER.decode(decodeBase64Bytes(chunk.base64)) };
+  if (typeof chunk.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(chunk.ref) && typeof target.content?.get === 'function') {
+    const raw = await target.content.get(chunk.ref.slice('cas:sha256-'.length));
+    if (raw) return { stat: st, text: UTF8_DECODER.decode(raw) };
+  }
+  return { stat: st, text: null };
 }
 
 /**
@@ -743,27 +951,10 @@ export async function searchSandboxCode(session, {
   return { mode: 'search', pattern, path: guestPath, matches, count: matches.length, stderr: out.stderr };
 }
 
-async function listVfsSnapshot(target, drive, dir = '/', out = new Map()) {
-  const res = await target.query(drive, { query: 'readdir', arguments: { path: dir } }).catch(() => null);
-  const entries = Array.isArray(res?.entries) ? res.entries : Array.isArray(res) ? res : [];
-  for (const entry of entries) {
-    const name = typeof entry === 'string' ? entry : entry.name;
-    if (!name || name === '.' || name === '..') continue;
-    const full = dir === '/' ? `/${name}` : `${dir}/${name}`;
-    const st = await target.query(drive, { query: 'stat', arguments: { path: full } }).catch(() => null);
-    if (!st) continue;
-    if (st.kind === 'dir') {
-      await listVfsSnapshot(target, drive, full, out);
-    } else if (st.kind === 'file') {
-      out.set(full, { size: st.size ?? 0, version: st.version ?? null, contentHash: st.contentHash ?? st.sha256 ?? null });
-    }
-  }
-  return out;
-}
-
 /**
  * Run optional edits and a shell command speculatively inside an O(1) branch, compute the exact
- * VFS file diff, and optionally publish on pass or save a reviewable proposal under `/shared/proposals/`.
+ * VFS file diff in O(touched paths) (never crawling the entire VFS!), and optionally publish on
+ * pass or save a reviewable proposal under `/shared/proposals/`.
  */
 export async function forkAndTestSandbox(session, {
   cmd = '',
@@ -776,10 +967,11 @@ export async function forkAndTestSandbox(session, {
   proposalPath = null,
 } = {}) {
   const osTopic = await resolveOsTopic(session, topic);
-  const beforeMap = await listVfsSnapshot(session, drive);
   const branch = await session.branch({ domain });
   try {
     const branchUpdates = [];
+    const touchedPaths = new Map(); // vfsPath -> { kind: 'write' | 'delete', base64?, ref?, text?, bytes? }
+    const createdDirs = new Set();
     for (const edit of Array.isArray(edits) ? edits : []) {
       const vfsPath = normalizeSafeVfsPath(edit.path);
       let afterText;
@@ -796,12 +988,18 @@ export async function forkAndTestSandbox(session, {
         afterText = edit.replaceAll ? before.split(edit.oldText).join(edit.newText ?? '') : before.slice(0, idx) + (edit.newText ?? '') + before.slice(idx + edit.oldText.length);
       }
       const parent = vfsPath.slice(0, vfsPath.lastIndexOf('/')) || '/';
-      if (parent !== '/') branchUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+      if (parent !== '/' && !createdDirs.has(parent)) {
+        createdDirs.add(parent);
+        branchUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+      }
+      const bytes = UTF8_ENCODER.encode(afterText);
+      const b64 = encodeBase64Bytes(bytes);
       branchUpdates.push({
         topic: drive,
         command: 'writeFile',
-        input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(UTF8_ENCODER.encode(afterText)) } },
+        input: { command: 'writeFile', arguments: { path: vfsPath, base64: b64 } },
       });
+      touchedPaths.set(vfsPath, { kind: 'write', base64: b64, size: bytes.byteLength });
     }
     if (branchUpdates.length) {
       const staged = await branch.submit({ operationId: `fork-edit.${globalThis.crypto.randomUUID()}`, updates: branchUpdates });
@@ -809,32 +1007,77 @@ export async function forkAndTestSandbox(session, {
     }
     let execResult = { ok: true, exitCode: 0, stdout: '', stderr: '' };
     if (typeof cmd === 'string' && cmd.trim()) {
-      const ran = await execOsCmd(branch, { topic: osTopic, domain, drive, cmd, isBranch: true });
+      const ran = await execOsCmd(branch, { topic: osTopic, domain, drive, cmd, isBranch: true, applyDrive: false });
       const res = ran.result ?? {};
       const exitCode = Number.isInteger(res.exitCode) ? res.exitCode : (ran.accepted ? 0 : 1);
       execResult = { ok: Boolean(ran.accepted) && exitCode === 0, exitCode, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
-    }
-    const afterMap = await listVfsSnapshot(branch, drive);
-    const diff = [];
-    const publishUpdates = [];
-    for (const [p, afterMeta] of afterMap) {
-      const prev = beforeMap.get(p);
-      const changed = !prev || prev.size !== afterMeta.size || prev.version !== afterMeta.version || prev.contentHash !== afterMeta.contentHash;
-      if (changed) {
-        diff.push({ path: p, change: prev ? 'modified' : 'added', size: afterMeta.size });
-        const chunk = await branch.query(drive, { query: 'readRange', arguments: { path: p } }).catch(() => null);
-        if (chunk?.base64) {
-          const parent = p.slice(0, p.lastIndexOf('/')) || '/';
-          if (parent !== '/') publishUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
-          publishUpdates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: p, base64: chunk.base64 } } });
+      for (const dc of ran.driveCommands ?? []) {
+        const c = dc?.command;
+        const a = dc?.arguments ?? {};
+        if (c === 'writeFile' && typeof a.path === 'string') {
+          const p = normalizeSafeVfsPath(a.path);
+          const ref = a.casRef ?? a.ref;
+          touchedPaths.set(p, {
+            kind: 'write',
+            ...(typeof a.base64 === 'string' ? { base64: a.base64, size: decodeBase64Bytes(a.base64).byteLength } : {}),
+            ...(typeof a.text === 'string' ? { text: a.text, size: UTF8_ENCODER.encode(a.text).byteLength } : {}),
+            ...(typeof ref === 'string' ? { ref, size: Number(a.size ?? 0) } : {}),
+          });
+        } else if (c === 'delete' && typeof a.path === 'string') {
+          touchedPaths.set(normalizeSafeVfsPath(a.path), { kind: 'delete' });
+        } else if (c === 'rename' && typeof a.from === 'string' && typeof a.to === 'string') {
+          const from = normalizeSafeVfsPath(a.from);
+          const to = normalizeSafeVfsPath(a.to);
+          const prev = touchedPaths.get(from);
+          touchedPaths.set(from, { kind: 'delete' });
+          touchedPaths.set(to, prev && prev.kind === 'write' ? prev : { kind: 'write', fromBranch: true });
         }
       }
     }
-    for (const p of beforeMap.keys()) {
-      if (!afterMap.has(p)) {
-        diff.push({ path: p, change: 'deleted' });
-        publishUpdates.push({ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: p, recursive: false } } });
+
+    // Compute exact diff in O(touchedPaths) instead of crawling the entire VFS!
+    const diff = [];
+    const publishUpdates = [];
+    const pubDirs = new Set();
+    const touchedList = [...touchedPaths.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const priorStats = await Promise.all(touchedList.map(([p]) =>
+      session.query(drive, { query: 'stat', arguments: { path: p } }).catch(() => null),
+    ));
+
+    for (let i = 0; i < touchedList.length; i++) {
+      const [p, entry] = touchedList[i];
+      const prior = priorStats[i];
+      if (entry.kind === 'delete') {
+        if (prior) {
+          diff.push({ path: p, change: 'deleted' });
+          publishUpdates.push({ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: p, recursive: false } } });
+        }
+        continue;
       }
+      let base64 = entry.base64 ?? null;
+      let size = entry.size ?? 0;
+      if (!base64) {
+        const contentApi = branch.content ?? session.content;
+        if (typeof entry.text === 'string') {
+          const b = UTF8_ENCODER.encode(entry.text);
+          base64 = encodeBase64Bytes(b);
+          size = b.byteLength;
+        } else if (typeof entry.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(entry.ref) && typeof contentApi?.get === 'function') {
+          const b = await contentApi.get(entry.ref.slice('cas:sha256-'.length)).catch(() => null);
+          if (b) { base64 = encodeBase64Bytes(b); size = b.byteLength; }
+        } else {
+          const b = await readVfsBinary(branch, drive, p, contentApi).catch(() => null);
+          if (b) { base64 = encodeBase64Bytes(b); size = b.byteLength; }
+        }
+      }
+      if (!base64) continue;
+      diff.push({ path: p, change: prior ? 'modified' : 'added', size });
+      const parent = p.slice(0, p.lastIndexOf('/')) || '/';
+      if (parent !== '/' && !pubDirs.has(parent)) {
+        pubDirs.add(parent);
+        publishUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+      }
+      publishUpdates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: p, base64 } } });
     }
 
     let published = false;
@@ -1459,17 +1702,32 @@ export async function pageEnvApply(session, {
 
   const updates = [];
   if (addedPackages.length || updatedPackages.length || removedPackages.length || lock.policy) {
+    const addMap = {};
+    const expectedMap = {};
+    for (const [name, spec] of Object.entries(desiredPkgs)) {
+      const desiredRef = typeof spec === 'string' ? spec : (spec?.ref ?? spec?.root ?? null);
+      const curRef = typeof currentPkgs[name] === 'string' ? currentPkgs[name] : (currentPkgs[name]?.ref ?? currentPkgs[name]?.root ?? null);
+      if (desiredRef && desiredRef !== curRef) {
+        addMap[name] = {
+          ref: desiredRef,
+          ...(typeof spec?.description === 'string' ? { description: spec.description } : {}),
+        };
+        expectedMap[name] = curRef ?? null;
+      }
+    }
+    for (const name of removedPackages) {
+      const curRef = typeof currentPkgs[name] === 'string' ? currentPkgs[name] : (currentPkgs[name]?.ref ?? currentPkgs[name]?.root ?? null);
+      expectedMap[name] = curRef ?? null;
+    }
     updates.push({
       topic: osTopic,
       command: 'applyEnv',
       input: {
-        command: 'applyEnv',
-        arguments: {
-          packages: desiredPkgs,
-          ...(prune ? { prune: true } : {}),
-          ...(lock.policy ? { policy: lock.policy } : {}),
-          ...(current?.revision !== undefined ? { expectedRevision: current.revision } : {}),
-        },
+        packages: addMap,
+        expected: expectedMap,
+        remove: removedPackages,
+        ...(lock.policy ? { policy: lock.policy } : {}),
+        ...(current?.envRevision !== undefined ? { expectedRevision: current.envRevision } : {}),
       },
     });
   }
@@ -1502,16 +1760,97 @@ export async function pageEnvApply(session, {
   return { ...plan, preview: false, applied: true, operationId: opId };
 }
 
+const ALLOWED_WASI_EXT_IMPORTS = new Set([
+  'dup2', 'pipe', 'posix_spawn', 'proc_ids', 'fd_stat', 'path_stat', 'sig_next', 'tty_get', 'tty_set', 'waitpid',
+]);
+
+function stripCustomWasmSections(bytes) {
+  if (bytes.length < 8 || bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
+    return bytes;
+  }
+  const kept = [bytes.subarray(0, 8)];
+  let pos = 8;
+  while (pos < bytes.length) {
+    const start = pos;
+    const id = bytes[pos++];
+    let size = 0, shift = 0;
+    while (pos < bytes.length) {
+      const b = bytes[pos++];
+      size |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) break;
+      shift += 7;
+      if (shift > 35) return bytes;
+    }
+    const end = pos + size;
+    if (end > bytes.length) return bytes;
+    if (id !== 0) kept.push(bytes.subarray(start, end));
+    pos = end;
+  }
+  const total = kept.reduce((s, c) => s + c.byteLength, 0);
+  if (total === bytes.byteLength) return bytes;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of kept) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
+  const contentApi = contentOverride ?? session.content;
+  const vfsPath = normalizeSafeVfsPath(rawPath);
+  const st = await session.query(drive, { query: 'stat', arguments: { path: vfsPath } }).catch(() => null);
+  if (!st || st.kind !== 'file') {
+    throw Object.assign(new Error(`Compiled Wasm file not found in VFS: ${vfsPath}`), { code: 'file_not_found' });
+  }
+  const size = Number(st.size ?? 0);
+  if (size <= 0 || size > 16 * 1024 * 1024) {
+    throw Object.assign(new Error(`VFS binary size out of bounds (${size} bytes): ${vfsPath}`), { code: 'package_too_large' });
+  }
+  // Large files written by OS commands (e.g. Clang-compiled Wasm binaries) are stored by CAS ref.
+  if (!st.pageRoot && typeof st.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(st.ref)) {
+    if (typeof contentApi?.get === 'function') {
+      const blob = await contentApi.get(st.ref.slice('cas:sha256-'.length));
+      if (blob instanceof Uint8Array && blob.byteLength > 0) return blob;
+    }
+  }
+  // Read full file (in chunks when larger than a single readRange response)
+  const chunks = [];
+  let offset = 0;
+  while (offset < size) {
+    const res = await session.query(drive, { query: 'readRange', arguments: { path: vfsPath, offset, length: Math.min(256 * 1024, size - offset) } });
+    if (!res) break;
+    if (!res.pageRoot && typeof res.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(res.ref) && typeof contentApi?.get === 'function') {
+      const blob = await contentApi.get(res.ref.slice('cas:sha256-'.length));
+      if (blob instanceof Uint8Array && blob.byteLength > 0) return blob;
+    }
+    if (typeof res.base64 !== 'string') break;
+    const part = decodeBase64Bytes(res.base64);
+    if (part.byteLength === 0) break;
+    chunks.push(part);
+    offset += part.byteLength;
+    if (res.eof === true) break;
+  }
+  if (chunks.length === 1) return chunks[0];
+  const merged = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
+  let pos = 0;
+  for (const c of chunks) { merged.set(c, pos); pos += c.byteLength; }
+  return merged;
+}
+
 /**
- * Install or upgrade a WASI CLI binary (`kind: 'cli'`) into `os/<name>` `/pkg/<name>` OR a versioned
- * Wasm GUI app (`kind: 'gui'`) into `wm.installPackage` (with CAS content upload and `preview: true` default).
+ * Install or upgrade a WASI CLI binary (`kind: 'cli'`) into `os/<name>` `/pkg/<name>` — either
+ * from local `wasmBase64` OR directly from an in-VM compiled file (`vfsPath`, e.g. built with
+ * `/pkg/cc`, `/pkg/wcc`, or `make`) — OR a versioned Wasm GUI app (`kind: 'gui'`) into
+ * `wm.installPackage` (with CAS content upload and `preview: true` default).
  */
 export async function pagePackageInstall(session, {
   kind = 'cli',
   name,
   title = null,
+  description = null,
+  vfsPath = null,
   wasmBase64 = null,
   packageBase64 = null,
+  strip = true,
   base = null,
   remove = false,
   topic = null,
@@ -1528,11 +1867,15 @@ export async function pagePackageInstall(session, {
     if (!/^pkg-[a-z][a-z0-9-]{0,47}$/u.test(pkgId)) {
       throw Object.assign(new Error(`Invalid GUI package name "${pkgId}" (expected pkg-[a-z0-9-]+).`), { code: 'invalid_package' });
     }
-    const bytes = remove ? new Uint8Array(0) : decodeBase64Bytes(packageBase64 || wasmBase64 || '');
-    if (!remove && !bytes.byteLength) throw Object.assign(new Error('packageBase64 is required to install a GUI package.'), { code: 'invalid_package' });
+    const bytes = remove
+      ? new Uint8Array(0)
+      : (typeof vfsPath === 'string' && vfsPath.trim()
+          ? await readVfsBinary(session, drive, vfsPath)
+          : decodeBase64Bytes(packageBase64 || wasmBase64 || ''));
+    if (!remove && !bytes.byteLength) throw Object.assign(new Error('packageBase64 or vfsPath is required to install a GUI package.'), { code: 'invalid_package' });
     if (bytes.byteLength > 1048576) throw Object.assign(new Error('GUI package exceeds 1 MiB limit.'), { code: 'package_too_large' });
     const build = remove ? null : await sha256Hex(bytes);
-    const plan = { kind: 'gui', name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, remove: Boolean(remove), preview: preview !== false };
+    const plan = { kind: 'gui', name: pkgId, title: title || pkgId, build, bytes: bytes.byteLength, ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}), remove: Boolean(remove), preview: preview !== false };
     if (preview !== false) return plan;
     const updates = [];
     if (!remove) {
@@ -1571,34 +1914,73 @@ export async function pagePackageInstall(session, {
     throw Object.assign(new Error(`Invalid CLI binary name "${cleanName}".`), { code: 'invalid_package' });
   }
   const osTopic = topic || (await discoverLogTools(session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop';
-  const bytes = remove ? new Uint8Array(0) : decodeBase64Bytes(wasmBase64 || '');
-  if (!remove && !bytes.byteLength) throw Object.assign(new Error('wasmBase64 is required to install a CLI WASI binary.'), { code: 'invalid_package' });
+  let rawBytes = remove
+    ? new Uint8Array(0)
+    : (typeof vfsPath === 'string' && vfsPath.trim()
+        ? await readVfsBinary(session, drive, vfsPath)
+        : decodeBase64Bytes(wasmBase64 || ''));
+  if (!remove && !rawBytes.byteLength) {
+    throw Object.assign(new Error('wasmBase64 or vfsPath is required to install a CLI WASI binary.'), { code: 'invalid_package' });
+  }
+  const rawLen = rawBytes.byteLength;
+  const bytes = (!remove && strip !== false) ? stripCustomWasmSections(rawBytes) : rawBytes;
+  let abi = null;
+  if (!remove && typeof WebAssembly?.compile === 'function') {
+    const mod = await WebAssembly.compile(bytes);
+    const exports = WebAssembly.Module.exports(mod);
+    const imports = WebAssembly.Module.imports(mod);
+    const hasStart = exports.some(e => e.name === '_start' && e.kind === 'function');
+    const hasMem = exports.some(e => e.name === 'memory' && e.kind === 'memory');
+    const badImport = imports.find(i =>
+      i.kind !== 'function' || (i.module !== 'wasi_snapshot_preview1' && !(i.module === 'wasi_ext' && ALLOWED_WASI_EXT_IMPORTS.has(i.name)))
+    );
+    if (!hasStart || !hasMem || badImport) {
+      throw Object.assign(
+        new Error(`WASI ABI invalid for ${cleanName}: expected _start, memory, and only wasi_snapshot_preview1/wasi_ext imports${badImport ? ` (unexpected ${badImport.module}.${badImport.name})` : ''}.`),
+        { code: 'wasi_abi_invalid' },
+      );
+    }
+    const usesPosixExt = imports.some(i => i.module === 'wasi_ext');
+    abi = { format: 'wasi-proc-v3', posixExt: usesPosixExt, importCount: imports.length, exportCount: exports.length };
+  }
   const digest = remove ? null : await sha256Hex(bytes);
-  const plan = { kind: 'cli', topic: osTopic, name: cleanName, targetPath: `/pkg/${cleanName}`, sha256: digest, bytes: bytes.byteLength, remove: Boolean(remove), preview: preview !== false };
+  const plan = {
+    kind: 'cli',
+    topic: osTopic,
+    name: cleanName,
+    targetPath: `/pkg/${cleanName}`,
+    ...(vfsPath ? { vfsPath: normalizeSafeVfsPath(vfsPath) } : {}),
+    sha256: digest,
+    bytes: bytes.byteLength,
+    ...(rawLen !== bytes.byteLength ? { rawBytes: rawLen, savedBytes: rawLen - bytes.byteLength } : {}),
+    ...(abi ? { abi } : {}),
+    remove: Boolean(remove),
+    preview: preview !== false,
+  };
   if (preview !== false) return plan;
 
   let ref = null;
+  let contentHashes = [];
   if (!remove) {
     if (typeof session.content?.put !== 'function') {
       throw Object.assign(new Error('Session does not support content.put for WASI binary upload.'), { code: 'content_unsupported' });
     }
     const stored = await session.content.put(bytes, { domain, deduplicate: true, mediaType: 'application/wasm' });
-    ref = typeof stored === 'string' ? stored : (stored?.ref ?? `cas:sha256-${digest}`);
+    ref = typeof stored === 'string' ? stored : (stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : `cas:sha256-${digest}`));
+    if (ref.startsWith('cas:sha256-')) contentHashes = [ref.slice('cas:sha256-'.length)];
   }
   const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-cli.${globalThis.crypto.randomUUID()}`;
   const sub = await session.submit({
     domain,
+    ...(contentHashes.length ? { content: contentHashes } : {}),
     operationId: opId,
     attest: true,
     updates: [{
       topic: osTopic,
-      command: 'applyEnv',
-      input: {
-        command: 'applyEnv',
-        arguments: remove
-          ? { removePackages: [cleanName] }
-          : { packages: { [cleanName]: ref } },
-      },
+      command: remove ? 'removePackage' : 'installPackage',
+      input: remove
+        ? { name: cleanName }
+        : { name: cleanName, ref, ...(description ? { description } : {}) },
     }],
   });
   const done = await sub.materialized();

@@ -11,9 +11,10 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 
 | Topic | Domain | Purpose |
 | --- | --- | --- |
-| `os/desktop` | `os` | WASI POSIX shell & `/pkg/*` binaries (`sh`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `tendril-build`, `lua`, `cmark`, etc.) |
-| `vfs` | `os` | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/proposals`, `/system`) |
+| `os/desktop` | `os` | WASI POSIX shell & `/pkg/*` binaries (`sh`, `cc`/`clang`/`c++`/`ar`/`wasm-ld` Clang 23 + wasi-sdk 34 + `libchronolog-posix`, `wcc`, `make`, `tendril-build`, `wasm-tools`, `python3`, `js`/`node`, `git`, `sqlite3`, `jq`, `rg`, `fd`, `lua`, `cmark`, `gawk`, `sed`, `bison`, `m4`, `curl`, `tar`, `xz`, `zstd`, etc.) |
+| `vfs` | `os` | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
 | `wm` | `os` | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
+| `source` | `os` | Self-hosted `chronolog-source/v2` Git repository for the Desktop UI itself (clone/edit, rebuild inside the VM with `tendril-build` / `page_build`, and publish preview branches `P~<branch>/`) |
 | `db` | `os` | Shared SQLite topic (FTS5 + vector queries via `query_sql` / `propose_sql_branch`) |
 | `proc-tree/<id>` | `os` | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `os` | Recent terminal command history & stdout/stderr receipts |
@@ -44,7 +45,35 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 - **Run Python Notebook cells:** Use MCP `desktop_notebook_run` (or `page_notebook`) to run Python code in the shared Notebook kernel and append outputs visibly for all peers.
 - **Restyle / Redecorate the VM:** Call `setDesktopMeta` with `{ name, description, style: { wallpaper, accent, theme, chrome } }`.
 
-### 3. Upgrade the OS Environment & Install Nix-Built WASI Packages (Admin / Owned VMs)
+### 3. Build & Convert Nix / C / C++ Packages to Wasm Inside the VM
+The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`** (`cc`, `clang`, `c++`, `ar`, `strip`, `wasm-ld`, `make`) AND **`wcc`** (349 KiB instant C compiler) plus `wasm-tools`, `curl`, `tar`, `gzip`, `xz`, `zstd`, `sed`, `gawk`, `m4`, and `bison`:
+- **Fast single-file C → WASI CLI (`wcc` or `cc`):**
+  ```sh
+  # Instant C compile (wcc) or full POSIX/C++ compile (cc / clang):
+  cc -O2 /mnt/shared/apps/wordstats-c/main.c -o /mnt/shared/builds/wordstats.wasm
+  wasm-tools validate /mnt/shared/builds/wordstats.wasm
+  ```
+- **Multi-file C / nixpkgs upstream source tarball → Wasm inside the VM:**
+  ```sh
+  # Unpack source (or edit under /mnt/shared/src/<pkg>), build with cc/make:
+  make -C /mnt/shared/src/<pkg> CC=cc AR=ar CFLAGS="-O2" LDFLAGS="-Wl,--strip-all"
+  wasm-tools validate /mnt/shared/src/<pkg>/<tool>.wasm
+  ```
+- **Hot-install directly from VM VFS into `/pkg/<name>` (zero base64 round-trip!):**
+  - MCP `page_package_install` with `{ kind: "cli", name: "<tool>", vfsPath: "/mnt/shared/builds/<tool>.wasm", preview: false }`
+  - Or CLI: `tendril os pkg install --page <slug> --vfs-path /mnt/shared/builds/<tool>.wasm --name <tool>`
+  - Once installed, `/pkg/<tool>` is immediately executable by every human, browser tab, and agent in the VM!
+
+### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
+The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, `worker: "worker.mjs"`, `modules: ["sim"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
+- **Check out / edit Desktop UI source** (from the page's `source` Git repo via `tendril source clone <slug>` or inside `/mnt/shared/desktop-ui`).
+- **Build inside the VM (incremental!):**
+  ```sh
+  tendril-build page /mnt/shared/desktop-ui --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --minify --incremental
+  ```
+  Or call MCP `page_build` (returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
+
+### 5. Upgrade the OS Environment & Install Local Nix Packages (Admin / Owned VMs)
 When connected as an administrator on a claimed/permanent owned VM:
 - **Inspect installed environment:** `page_env_inspect` or `tendril os env inspect --page <slug>`
 - **Apply declarative `chronolog-env/v1` manifest/lock:** MCP `page_env_apply` (defaults to `preview: true`; pass `preview: false` + `operationId` to commit) or CLI:
@@ -52,9 +81,9 @@ When connected as an administrator on a claimed/permanent owned VM:
   tendril os env diff --page <slug> --lock chronolog.lock.json
   tendril os env apply --page <slug> --lock chronolog.lock.json
   ```
-- **Compile & hot-install a Nix WASI binary or custom Wasm GUI app from your local machine:**
+- **Compile & hot-install a Nix WASI binary from your local machine:**
   ```sh
-  nix build .#wasi.<tool>
+  nix build .#autoport.wasi.<tool>
   tendril os pkg install ./result/bin/<tool>.wasm --page <slug> --name <tool> --kind cli
   # Or install a custom Wasm GUI app into the Apps drawer:
   tendril os pkg install ./my-app.json --page <slug> --kind gui

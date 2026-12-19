@@ -324,3 +324,42 @@ test('Desktop OS templates wire the unified >1s progress HUD across subsystems',
   assert.match(workspaceApps, /saveHandle = activity\?\.start\(/u);
   assert.match(sharedRooms, /sr-create-progress/u);
 });
+
+test('a live download survives a short foreground task and detaches on teardown', () => {
+  const clock = makeFakeClock();
+  const tracker = createActivityTracker(clock);
+  let progress, removed = 0;
+  const off = tracker.attachContentProgress(fn => { progress = fn; return () => { removed++; }; });
+  progress({ ref: 'a', received: 10, total: 40 });
+  clock.advance(1100);
+  const action = tracker.start('Save');
+  assert.equal(tracker.snapshot().primary?.fraction, 0.25);
+  action.done();
+  assert.equal(tracker.snapshot().primary?.elapsedMs, 1100);
+  const longer = tracker.start('Run', { delayMs: 0 });
+  assert.equal(tracker.snapshot().visible.length, 1);
+  assert.equal(tracker.snapshot().primary.title, 'Run');
+  longer.done();
+  assert.equal(tracker.snapshot().primary?.implicit, true);
+  tracker.destroy();
+  assert.equal(removed, 1);
+  off();
+  assert.equal(removed, 1);
+});
+
+test('independent readers of the same ref detach without erasing each other', () => {
+  const clock = makeFakeClock();
+  const tracker = createActivityTracker(clock);
+  const observe = received => tracker.attachContentProgress(fn => {
+    fn({ ref: 'a', received, total: 100 });
+  });
+  const first = observe(30);
+  const second = observe(50);
+  clock.advance(1000);
+  assert.equal(tracker.snapshot().primary.fraction, 0.4);
+  first();
+  assert.equal(tracker.snapshot().primary.fraction, 0.5);
+  second();
+  assert.equal(tracker.snapshot().primary, null);
+  tracker.destroy();
+});

@@ -863,7 +863,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     };
     // The connection readout: honest numbers from the live link and the engine's corrections
     const rollbacks = [];
-    let netAt = 0, heldNow = false, lastSnapDigest = null, hadInputSinceSnap = true;
+    let netAt = 0, heldNow = false, lastSnapDigest = null, hadInputSinceSnap = false, lastActiveSegment = -Infinity;
     const isNeutralInput = vector => Array.isArray(vector) && vector.every((v, i) => v === profile.neutral[i]);
     // Whether this seat writes the shared snapshots and tapes: the lowest seat whose holder is here
     const writer = () => {
@@ -875,6 +875,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const commit = k => {
       const vectors = Array.from({ length: S }, (_, i) => own.get(k * S + i) ?? profile.neutral);
       for (let i = 0; i < S; i++) own.delete(k * S + i);
+      const hasRealInput = vectors.some(v => !isNeutralInput(v));
+      if (hasRealInput) lastActiveSegment = Math.max(lastActiveSegment, k);
+      // Skip committing empty all-neutral segments once prior active segments are sealed (and no
+      // remote peer has an unsealed open segment waiting to freeze). Omitted seats automatically
+      // contribute neutral inputs under the freeze rule, so idle play writes 0 durable log facts.
+      const peerHasOpen = current.sim.open.some(([seg]) => seg >= current.sim.sealed);
+      if (!hasRealInput && !peerHasOpen && k > lastActiveSegment + profile.lag) return;
       const mark = [...finals].filter(([t]) => t > lastMark).at(-1);
       if (mark) lastMark = mark[0];
       const args = { id: current.id, seat, k, runs: encodeRuns(vectors), ...(mark && { mark }) };
@@ -888,8 +895,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
             status.textContent = done.rejectionCode === 'wm:sim_sealed'
               ? 'Your inputs reached the log after the segment sealed; the others see you idle there.'
               : 'Input refused · ' + (done.rejectionCode ?? 'refused');
+        } catch (e) {
+          if (/RATE_LIMITED/u.test(String(e?.code ?? e?.message ?? e))) uploadCooldownUntil = performance.now() + 60_000;
+          if (valid()) report(e);
         } finally { inFlightCommits--; }
-      })().catch(e => { if (valid()) report(e); });
+      })();
     };
     const snapshot = async tick => {
       snapping = true;
@@ -901,17 +911,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (packed.blob.size > 4194304) return;
         if (packed.digest === lastSnapDigest) { hadInputSinceSnap = false; return; }
         const file = 'sim-' + crypto.randomUUID();
-        // A small picture of the view as this player sees it, signed with the snapshot write; a
-        // visitor's window summary shows it before running anything (previews.mjs). Never state.
-        const preview = canvas.hidden ? null : await previewAttachment(canvas).catch(() => null);
-        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(), preview, visibility,
+        // Omit redundant PNG preview blob on automatic background snapshots to halve CAS uploads.
+        const op = await writeChunked({ os, session, operationId: 'sim.snap.' + file, file, blob: packed.blob, closed: () => !valid(), preview: null, visibility,
           wm: { command: 'simSnapshot', arguments: { id: current.id, tick, state: state.digest,
             point: { file, size: packed.blob.size, length: state.bytes.length, digest: packed.digest, gzip: packed.gzip } } } });
         await op.materialized();
         lastSnapDigest = packed.digest;
         hadInputSinceSnap = false;
       } catch (err) {
-        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 20_000;
+        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
         throw err;
       } finally { snapping = false; }
     };
@@ -927,7 +935,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
             point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();
       } catch (err) {
-        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 20_000;
+        if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
         throw err;
       } finally { compacting = false; }
     };
@@ -1014,18 +1022,17 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           // while still honoring the relay rate cap so background ticks never flood the Worker.
           void group.signals.send('sim', link.packet(step.tick, step.sealed), { bypassAloneGate: true }).catch(() => {});
         }
-        if (seat >= 0) {
+        if (seat >= 0 && canUploadNow) {
           committed = Math.max(committed, current.sim.sealed);
           while (inFlightCommits < 2 && (committed + 1) * S <= step.tick && committed <= current.sim.sealed + profile.lag) commit(committed++);
         }
-        const sim = current.sim, interval = (app.snapshotSeconds ?? 60) * profile.hz;
+        const sim = current.sim, interval = (app.snapshotSeconds ?? 240) * profile.hz;
         const latest = [...finals.keys()].at(-1) ?? 0;
         const backup = writer() ? 1 : 2;
-        const canUploadNow = performance.now() >= uploadCooldownUntil;
-        if (seat >= 0 && canUploadNow && !snapping && !document.hidden && (hadInputSinceSnap || lastSnapDigest === null) &&
+        if (seat >= 0 && canUploadNow && !snapping && !document.hidden && hadInputSinceSnap &&
             latest - lastSnapTick >= interval * backup && latest > sim.start * S)
           void snapshot(latest).catch(() => {});
-        if (seat >= 0 && canUploadNow && !compacting && sim.sealed - sim.base >= 12 * backup) void compact().catch(() => {});
+        if (seat >= 0 && canUploadNow && !compacting && sim.sealed - sim.base >= 24 * backup) void compact().catch(() => {});
         renderStatus(step, peers.length, held);
         const now = performance.now();
         if (step.rolledBack) rollbacks.push([now, step.rolledBack]);

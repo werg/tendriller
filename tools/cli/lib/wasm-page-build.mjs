@@ -22,8 +22,8 @@ async function startBuilder(root, workspaceRoot) {
     { domain: 'build', isDefaultDomain: true, topics: ['os/build', 'vfs'] },
   ] });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
-    jetRegistry: process.env.CHRONOLOG_WASI_JET
-      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets()
+    jetRegistry: (process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
+      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined)
       : undefined,
     syncIntervalMs: 0, derive: { policy: { mode: 'execute' }, attest: false } });
   try {
@@ -59,7 +59,11 @@ async function linkModules(built, runtime) {
       if (node.type === 'ImportExpression' || node.type === 'ImportDeclaration' ||
           node.type === 'ExportAllDeclaration' || (node.type === 'ExportNamedDeclaration' && node.source)) {
         const spec = node.source.value;
-        if (typeof spec !== 'string') throw error('Dynamic import needs a literal path in ' + path);
+        if (typeof spec !== 'string') {
+          // Allow relative self-hosted worker engine loads like `import(new URL('../' + ..., import.meta.url).href)`.
+          if (node.type === 'ImportExpression') continue;
+          throw error('Dynamic import needs a literal path in ' + path);
+        }
         const mapped = Object.hasOwn(runtime.imports, spec) ? runtime.imports[spec] : spec;
         // Served chunks are absolute URLs from the host's fixed SDK map. A Worker
         // resolves them without a document import map or a host-side bundler.
@@ -117,18 +121,56 @@ async function compile({ app, ref }, { files, runtime, configuration, signal }) 
     const report = JSON.parse(result.stdout);
     if (report.ok !== true || report.protocol !== WASM_PAGE_PROTOCOL) throw error('Unexpected compiler report.');
     const built = new Map();
-    for (const { command, arguments: args } of state.driveOutput.commands) {
-      if (command === 'mkdir') continue;
-      if (command !== 'writeFile' || !args.path.startsWith('/dist/')) throw error('Unexpected compiler write.');
-      const path = args.path.slice(6);
+    const recordBuiltFile = (path, bytes) => {
+      if (path === '.tendril-build-cache.json') return;
       if (path.split('/').some(part => !part || part === '.' || part === '..') ||
           /^(?:_tendril|_publications|runtime)(?:\/|$)|^~/u.test(path) || runtime.files.has(path) || built.has(path)) {
         throw error('Invalid output path ' + path);
       }
-      const bytes = Buffer.from(args.base64, 'base64');
       const file = report.files[path];
       if (file?.bytes !== bytes.length || file.sha256 !== sha(bytes)) throw error('Invalid compiler output ' + path);
       built.set(path, bytes);
+    };
+    const casRefFiles = [];
+    const writeTrees = [];
+    for (const { command, arguments: args } of state.driveOutput.commands) {
+      if (command === 'mkdir') continue;
+      if (command === 'writeTree' && (args.path === '/dist' || args.path?.startsWith('/dist/')) && typeof args.tree === 'string' && args.tree.startsWith('cas:sha256-')) {
+        writeTrees.push({ prefix: args.path === '/dist' ? '' : args.path.slice(6), hash: args.tree.slice(11) });
+        continue;
+      }
+      if (command !== 'writeFile' || !args.path.startsWith('/dist/')) throw error('Unexpected compiler write.');
+      const path = args.path.slice(6);
+      if (path === '.tendril-build-cache.json') continue;
+      if (typeof args.base64 === 'string') {
+        recordBuiltFile(path, Buffer.from(args.base64, 'base64'));
+      } else if (typeof args.casRef === 'string' && args.casRef.startsWith('cas:sha256-')) {
+        casRefFiles.push({ path, hash: args.casRef.slice(11) });
+      } else {
+        throw error('Unexpected compiler write payload for ' + path);
+      }
+    }
+    if (writeTrees.length > 0 || casRefFiles.length > 0) {
+      const { ContentAddressedStore, MemoryBytesStore, readBlobDag } = await import('@chronolog/peer-session/kernel');
+      const mem = new ContentAddressedStore({ store: new MemoryBytesStore() });
+      const exportBatch = async hashes => {
+        for (let i = 0; i < hashes.length; i += 32) {
+          const nodes = await branch.exportCas(hashes.slice(i, i + 32), { maxBytes: 32 * 1024 * 1024, maxNodes: 8192 });
+          if (nodes?.length) await mem.putManyVerified(nodes);
+        }
+      };
+      await exportBatch([...new Set([...writeTrees.map(t => t.hash), ...casRefFiles.map(f => f.hash)])]);
+      const treeFiles = [];
+      for (const { prefix, hash } of writeTrees) {
+        const list = JSON.parse(dec.decode(await readBlobDag(mem, hash, 'public')));
+        for (const [rel, ref] of list.files ?? []) {
+          treeFiles.push({ path: prefix ? `${prefix}/${rel}` : rel, hash: ref.slice(11) });
+        }
+      }
+      if (treeFiles.length > 0) await exportBatch([...new Set(treeFiles.map(f => f.hash))]);
+      for (const { path, hash } of [...casRefFiles, ...treeFiles]) {
+        recordBuiltFile(path, await readBlobDag(mem, hash, 'public'));
+      }
     }
     if (built.size !== Object.keys(report.files).length || !['index.html', 'worker.mjs', 'page.mjs', 'configuration.json'].every(p => built.has(p))) {
       throw error('Incomplete page or Worker output.');
