@@ -96,7 +96,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_fs',
-    description: 'Unified shared-drive filesystem & code-intelligence tool: read, write, optimistic edit (expectedVersion), list, rm, AST symbols, or zero-commit ripgrep search across /mnt.',
+    description: 'Unified Chronolog POSIX filesystem & code-intelligence tool: read, write, optimistic edit, list, rm, AST symbols, or zero-commit ripgrep search across /mnt (shared drive), /src (live Git source repo), /db (schema.sql, tables/*.jsonl|csv, writable /db/exec), /www (served bundle), /proc, and /sys/topics/*.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -140,6 +140,22 @@ const implementation = {
     const who = principalOf(tx);
     const admin = isAdmin(ctx, tx);
 
+    if (input.action === 'applyFrom') {
+      const from = typeof input.topic === 'string' ? input.topic : '';
+      if (!from) return { ok: false, code: 'wm:invalid_input' };
+      const staged = ctx.topic(from)?.staged;
+      const list = staged && staged.opId === tx.opId && staged.topics && Array.isArray(staged.topics.wm) ? staged.topics.wm : [];
+      if (list.length === 0) return { ok: true, state: cur };
+      let next = cur;
+      for (const item of list) {
+        if (!item || typeof item.command !== 'string' || item.command === 'applyFrom') return { ok: false, code: 'wm:invalid_input' };
+        const res = implementation.reduce(next, { ...tx, payload: { ...(item.arguments ?? {}), action: item.command } }, ctx);
+        if (!res.ok) return res;
+        next = res.state;
+      }
+      return { ok: true, state: next };
+    }
+
     if (input.action === 'installPackage') {
       const { name, build, title, bytes } = input;
       if (typeof name !== 'string' || !/^pkg-[a-z][a-z0-9-]{0,47}$/.test(name) ||
@@ -872,6 +888,19 @@ export const definition = defineApplication({
       },
       topic: 'wm',
       command: 'closeWindow',
+    }),
+    applyFrom: defineCommand({
+      description: 'Apply wm commands staged by an OS topic in the same atomic fact (e.g. via /sys/topics/wm/ctl).',
+      input: {
+        type: 'object',
+        properties: {
+          topic: { type: 'string', description: 'Source OS topic name (e.g. os/desktop).' },
+        },
+        required: ['topic'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'applyFrom',
     }),
     setDesktopMeta: defineCommand({
       description: 'Update the VM instance name, description, and visual style (wallpaper, accent, theme, chrome) live for all peers.',

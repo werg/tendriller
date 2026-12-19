@@ -342,7 +342,7 @@ const tools = [
       attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
     },
     ['applicationId', 'topic'], false),
-  tool('page_os_exec', 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Read-only commands stay ephemeral by default (ephemeral: "auto"); writes commit atomically to the shared drive. Pass preview: true for an isolated O(1) dry-run.',
+  tool('page_os_exec', 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Unified Chronolog POSIX/Plan 9 mounts are live at /mnt (shared drive), /src (writable Git source repo), /db (zero-copy /db/main.sqlite + /db/<topic>/tables/*.{jsonl,csv} + writable /db/exec), /www (served $publications bundle), /proc (live processes), and /sys (topics JSON + writable /sys/topics/<t>/ctl). Read-only commands stay ephemeral by default (ephemeral: "auto"); writes commit atomically.',
     'applications:write',
     {
       ...app,
@@ -358,7 +358,7 @@ const tools = [
       operationId: { type: 'string', minLength: 1, maxLength: 128 },
     },
     ['applicationId'], false),
-  tool('page_fs', 'Unified shared-drive filesystem & code-intelligence tool: read, write, optimistic edit (expectedVersion), list, rm, AST symbols, or zero-commit ripgrep search across /mnt.',
+  tool('page_fs', 'Unified Chronolog POSIX filesystem & code-intelligence tool: read, write, optimistic edit, list, rm, AST symbols, or zero-commit ripgrep search across /mnt (shared drive), /src (live Git source repo), /db (schema.sql, tables/*.jsonl|csv, writable /db/exec), /www (served bundle), /proc, and /sys/topics/*.',
     'applications:write',
     {
       ...app,
@@ -420,7 +420,7 @@ const tools = [
       domain: { type: 'string', minLength: 1, maxLength: 64 },
     },
     ['applicationId'], false),
-  tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
+  tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Supports building directly from /src (the mounted Git source repo), /mnt/shared/app, or pageDir: "auto". Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
     'applications:write',
     {
       ...app,

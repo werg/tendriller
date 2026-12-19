@@ -20,6 +20,19 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `os/journals` | `os` | Recent terminal command history & stdout/stderr receipts |
 | `agent/chat` | `os` | Room Chat (`agent_feed` / `agent_message`) |
 
+## Unified Chronolog POSIX / Plan 9 Namespace
+
+Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and `page_fs` call shares **one unified Unix filesystem** backed directly by CAS and Chronolog topics (zero copies, 100% deterministic):
+
+| Mount | Backed By | Mode | Examples |
+| --- | --- | --- | --- |
+| `/mnt` | `chronolog/vfs` | **RW** | Shared demand-paged workspace (`/mnt/shared/app`, `/mnt/shared/apps`) |
+| `/src` | `source` / `source/desktop` (`chronolog/source`) | **RW** | Live Git source repository! `rg openWindow /src`, `sed -i ... /src/page.mjs` (auto-commits a deterministic Git commit!), `/src/.branches/<branch>/...`, `tendril-build page /src --out /tmp/dist` |
+| `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` (`sqlite3 /db/main.sqlite "SELECT ..."` and Python `sqlite3.connect('/db/main.sqlite')`), live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and writable SQL control file `/db/exec` (`echo "INSERT ..." > /db/exec`) |
+| `/www` | `$publications` | **RO** | Currently served UI bundle (`cat /www/index.html`, `/www/.branches/<branch>/...`, `/www/.meta.json`) |
+| `/proc` | `proc-tree/*` | **RO** | Live running Chronolog processes (`/proc/<pid>/status.json`, `/proc/<pid>/cmdline`, `/proc/<pid>/stdout`, `/proc/self/info.json`) |
+| `/sys` | All log topics & admitted CAS | **RO/RW** | Live JSON topic state (`/sys/topics/wm.json`, `/sys/topics/os/desktop/state.json`), writable Plan 9 command channel (`/sys/topics/wm/ctl`), `/sys/log/topics.json`, `/sys/cas/<sha256>` |
+
 ## First Turn Checklist (Recommended)
 
 1. **Announce live presence** so the human sees your badge on the desktop (with Follow & Time-Travel Rewind controls):
@@ -66,12 +79,12 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
 The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, `worker: "worker.mjs"`, `modules: ["sim"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
-- **Check out / edit Desktop UI source** (from the page's `source` Git repo via `tendril source clone <slug>` or inside `/mnt/shared/desktop-ui`).
-- **Build inside the VM (incremental!):**
+- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using standard Unix tools (`rg`, `sed`, `nano`, `python3`) or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit!
+- **Build directly from `/src` inside the VM (incremental!):**
   ```sh
-  tendril-build page /mnt/shared/desktop-ui --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --minify --incremental
+  tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.mjs --minify --incremental
   ```
-  Or call MCP `page_build` (returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
+  Or call MCP `page_build` (`pageDir: "/src"` or `"auto"`, returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
 
 ### 5. Upgrade the OS Environment & Install Local Nix Packages (Admin / Owned VMs)
 When connected as an administrator on a claimed/permanent owned VM:

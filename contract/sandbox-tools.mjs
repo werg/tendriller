@@ -114,6 +114,51 @@ const MUTATING_SUBCMDS = {
  * Skipping the speculative `session.simulate()` pass on known-mutating compiler/build commands
  * avoids executing heavy Wasm toolchains (Clang, wcc, make, tendril-build) twice.
  */
+const CHRONOLOG_VIRTUAL_ROOTS = new Set(['src', 'db', 'www', 'proc', 'sys']);
+
+/** Whether `path` targets the unified Chronolog POSIX / Plan 9 namespace (`/src`, `/db`, `/www`, `/proc`, `/sys`). */
+export function isChronologVirtualPath(path) {
+  const raw = String(path ?? '').trim();
+  if (!raw.startsWith('/')) return false;
+  const seg = raw.slice(1).split('/')[0];
+  return CHRONOLOG_VIRTUAL_ROOTS.has(seg);
+}
+
+/**
+ * Infer Chronolog topics written by a shell command via the unified POSIX / Plan 9 mounts
+ * (`/src/...`, `/db/exec`, `/db/<topic>/exec`, `/sys/topics/<topic>/ctl`).
+ */
+export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, availableTopics = null) {
+  const found = new Set();
+  const text = Array.isArray(argv) ? argv.map(String).join(' ') : String(cmd ?? '');
+  const available = Array.isArray(availableTopics) ? new Set(availableTopics) : null;
+  const add = (t) => {
+    if (!t) return;
+    if (available && !available.has(t)) return;
+    found.add(t);
+  };
+  const hasWriteOp = likelyMutatingShellCommand(cmd, argv);
+  for (const m of text.matchAll(/(?:^|[\s"'=<>])\/db\/(?:([A-Za-z0-9_.-]+)\/)?exec(?=$|[\s"'|;&])/gu)) {
+    const t = m[1] || (available?.has('db') ? 'db' : available?.has('sql') ? 'sql' : 'db');
+    add(t);
+  }
+  for (const m of text.matchAll(/(?:^|[\s"'=<>])\/sys\/topics\/([A-Za-z0-9_./-]+)\/ctl(?=$|[\s"'|;&])/gu)) {
+    add(m[1]);
+  }
+  if (hasWriteOp && (/(?:^|[\s"'=<>])\/src(?:\/|$|[\s"'|;&])/u.test(text) || String(cwd ?? '').startsWith('/src'))) {
+    if (available) {
+      if (available.has('source')) add('source');
+      else {
+        const scoped = [...available].find(t => t.startsWith('source/'));
+        if (scoped) add(scoped);
+      }
+    } else {
+      found.add('source');
+    }
+  }
+  return [...found].sort();
+}
+
 export function likelyMutatingShellCommand(cmd = null, argv = null) {
   if (Array.isArray(argv) && argv.length > 0) {
     const bin = String(argv[0]).split('/').at(-1);
@@ -167,6 +212,12 @@ export async function invokeLogTool(session, {
   const isProcTree = !isOsOrVm && (command === 'spawn' || command === 'step' || command === 'deliver' || command === 'signal' || command === 'fork');
   const opId = `tool.${globalThis.crypto.randomUUID()}`;
 
+  const domainTopics = session.genesis?.domains?.find?.(d => d.domain === domain)?.topics ?? null;
+  const inferredWrites = isOs && command === 'run'
+    ? inferChronologWriteTopics(cmd, argv, cwd, domainTopics)
+    : [];
+  const effectiveWrites = [...new Set([...writes, ...inferredWrites])];
+
   let payload;
   if (isOsOrVm && command === 'run' && input === undefined) {
     payload = {
@@ -175,7 +226,7 @@ export async function invokeLogTool(session, {
         ...(typeof cwd === 'string' ? { cwd } : {}),
         ...(typeof stdin === 'string' ? { stdin } : {}),
       },
-      ...(writes.length > 0 ? { writes } : {}),
+      ...(effectiveWrites.length > 0 ? { writes: effectiveWrites } : {}),
     };
   } else if (isProcTree && input !== undefined && input.command === undefined) {
     payload = { command, arguments: input };
@@ -186,7 +237,7 @@ export async function invokeLogTool(session, {
   const updates = [
     { topic, command, input: payload },
     ...(isOsOrVm && command === 'run'
-      ? [drive, ...writes].filter(Boolean).map(t => ({
+      ? [drive, ...effectiveWrites].filter(Boolean).map(t => ({
           topic: t,
           command: 'applyFrom',
           input: { command: 'applyFrom', arguments: { topic } },
@@ -418,12 +469,36 @@ export async function runSandboxPageBuild(session, {
       await stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch: preview });
     }
 
-    const cleanPageDir = pageDir.replace(/\/+$/u, '');
+    let resolvedPageDir = pageDir;
+    if (resolvedPageDir === 'auto' && (!sourceFiles || Object.keys(sourceFiles).length === 0)) {
+      const probe = await execOsCmd(target, {
+        topic: osTopic,
+        domain,
+        drive,
+        cmd: 'if [ -f /src/tendril.json ]; then echo /src; elif [ -f /mnt/src/tendril.json ]; then echo /mnt/src; elif [ -f /mnt/shared/app/tendril.json ]; then echo /mnt/shared/app; else echo /mnt; fi',
+        isBranch: preview,
+        applyDrive: false,
+      });
+      resolvedPageDir = String(probe.result?.stdout ?? '').trim() || '/mnt';
+    }
+    const cleanPageDir = resolvedPageDir.replace(/\/+$/u, '');
     let domainOsPath = null;
     if (lint !== false) {
-      const domainVfs = toVfsPath(`${cleanPageDir}/domain.mjs`);
-      const domainStat = await target.query(drive, { query: 'stat', arguments: { path: domainVfs } }).catch(() => null);
-      if (domainStat) domainOsPath = `${cleanPageDir}/domain.mjs`;
+      if (isChronologVirtualPath(cleanPageDir)) {
+        const probe = await execOsCmd(target, {
+          topic: osTopic,
+          domain,
+          drive,
+          cmd: `[ -f ${shellQuote(`${cleanPageDir}/domain.mjs`)} ] && echo yes || true`,
+          isBranch: preview,
+          applyDrive: false,
+        });
+        if (String(probe.result?.stdout ?? '').trim() === 'yes') domainOsPath = `${cleanPageDir}/domain.mjs`;
+      } else {
+        const domainVfs = toVfsPath(`${cleanPageDir}/domain.mjs`);
+        const domainStat = await target.query(drive, { query: 'stat', arguments: { path: domainVfs } }).catch(() => null);
+        if (domainStat) domainOsPath = `${cleanPageDir}/domain.mjs`;
+      }
     }
 
     if (lintOnly) {
@@ -483,7 +558,7 @@ export async function runSandboxPageBuild(session, {
       useDirectArgv = true;
     }
 
-    const argv = ['tendril-build', 'page', pageDir, '--out', outDir];
+    const argv = ['tendril-build', 'page', cleanPageDir, '--out', outDir];
     if (minify !== false) argv.push('--minify');
     if (useIncremental) argv.push('--incremental');
     if (domainOsPath) argv.push('--lint', domainOsPath);
@@ -518,7 +593,7 @@ export async function runSandboxPageBuild(session, {
         protocol: SANDBOX_BUILD_PROTOCOL,
         stage: report?.stage === 'lint' ? 'lint' : 'build',
         topic: osTopic,
-        pageDir,
+        pageDir: cleanPageDir,
         outDir,
         preview,
         buildMs: Date.now() - started,
@@ -625,7 +700,7 @@ export async function runSandboxPageBuild(session, {
       ok: true,
       protocol: SANDBOX_BUILD_PROTOCOL,
       topic: osTopic,
-      pageDir,
+      pageDir: cleanPageDir,
       outDir,
       preview,
       buildMs: Date.now() - started,
@@ -818,6 +893,91 @@ export async function pageFsOp(session, {
   domain = 'os',
   operationId,
 } = {}) {
+  // Unified Chronolog POSIX / Plan 9 virtual mounts (`/src`, `/db`, `/www`, `/proc`, `/sys`):
+  // route seamlessly through the OS topic so agents use the exact same `page_fs` interface across
+  // shared VFS, Git source, SQLite DBs, published bundles, processes, and Plan 9 control files!
+  if (isChronologVirtualPath(path)) {
+    const clean = String(path).trim().replace(/\/+$/u, '') || '/';
+    if (clean.split('/').includes('..')) throw Object.assign(new Error(`Invalid path: ${path}`), { code: 'invalid_path' });
+    const osTopic = await resolveOsTopic(session, topic);
+    if (op === 'read') {
+      const run = await invokeLogTool(session, {
+        topic: osTopic, domain, drive, preview: false, ephemeral: 'always',
+        argv: ['cat', clean],
+      });
+      if (!run.accepted || run.result?.exitCode !== 0) {
+        throw Object.assign(new Error(run.result?.stderr?.trim() || `File not found: ${clean}`), { code: 'file_not_found' });
+      }
+      const text = String(run.result?.stdout ?? '');
+      return { op: 'read', path: clean, version: null, bytes: UTF8_ENCODER.encode(text).byteLength, content: text };
+    }
+    if (op === 'list') {
+      const run = await invokeLogTool(session, {
+        topic: osTopic, domain, drive, preview: false, ephemeral: 'always',
+        cmd: `ls -1ap ${shellQuote(clean)}`,
+      });
+      if (!run.accepted || run.result?.exitCode !== 0) {
+        throw Object.assign(new Error(run.result?.stderr?.trim() || `Directory not found: ${clean}`), { code: 'dir_not_found' });
+      }
+      const entries = String(run.result?.stdout ?? '')
+        .split('\n')
+        .map(s => s.trim())
+        .filter(s => s && s !== './' && s !== '../')
+        .map(s => {
+          const isDir = s.endsWith('/');
+          const name = isDir ? s.slice(0, -1) : s;
+          return { name, path: `${clean === '/' ? '' : clean}/${name}`, kind: isDir ? 'dir' : 'file' };
+        });
+      return { op: 'list', path: clean, entries };
+    }
+    if (op === 'write') {
+      if (typeof content !== 'string') throw Object.assign(new Error('content must be a string.'), { code: 'invalid_write' });
+      const parent = clean.slice(0, clean.lastIndexOf('/')) || '/';
+      const mk = clean.startsWith('/src/') && parent !== '/src' ? `mkdir -p ${shellQuote(parent)} && ` : '';
+      const run = await invokeLogTool(session, {
+        topic: osTopic, domain, drive, preview: false, ephemeral: 'never',
+        cmd: `${mk}cat > ${shellQuote(clean)}`,
+        stdin: content,
+      });
+      if (!run.accepted || run.result?.exitCode !== 0) {
+        throw Object.assign(new Error(run.result?.stderr?.trim() || `Write refused (${run.rejectionCode ?? 'error'}): ${clean}`), { code: run.rejectionCode ?? 'write_refused' });
+      }
+      return { ok: true, op: 'write', path: clean, bytes: UTF8_ENCODER.encode(content).byteLength, operationId: run.operationId };
+    }
+    if (op === 'edit') {
+      if (typeof oldText !== 'string' || typeof newText !== 'string') {
+        throw Object.assign(new Error('oldText and newText must be strings.'), { code: 'invalid_edit' });
+      }
+      const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain });
+      if (!cur.content.includes(oldText)) {
+        throw Object.assign(new Error(`oldText not found in ${clean}`), { code: 'edit_target_not_found' });
+      }
+      const updated = replaceAll ? cur.content.replaceAll(oldText, newText) : cur.content.replace(oldText, newText);
+      const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, domain, operationId });
+      return { ...written, op: 'edit' };
+    }
+    if (op === 'rm') {
+      const run = await invokeLogTool(session, {
+        topic: osTopic, domain, drive, preview: false, ephemeral: 'never',
+        cmd: `rm ${recursive ? '-rf' : '-f'} ${shellQuote(clean)}`,
+      });
+      if (!run.accepted || run.result?.exitCode !== 0) {
+        throw Object.assign(new Error(run.result?.stderr?.trim() || `Delete refused: ${clean}`), { code: run.rejectionCode ?? 'delete_refused' });
+      }
+      return { ok: true, op: 'rm', path: clean, operationId: run.operationId };
+    }
+    if (op === 'symbols') {
+      const cur = await pageFsOp(session, { op: 'read', path: clean, drive, topic: osTopic, domain });
+      return { op: 'symbols', path: clean, symbols: extractCodeSymbols(cur.content, clean) };
+    }
+    if (op === 'search') {
+      const run = await invokeLogTool(session, {
+        topic: osTopic, domain, drive, preview: false, ephemeral: 'always',
+        argv: ['rg', '-n', ...(ignoreCase ? ['-i'] : []), ...(glob ? ['-g', String(glob)] : []), String(pattern ?? ''), clean],
+      });
+      return { op: 'search', path: clean, pattern: String(pattern ?? ''), stdout: String(run.result?.stdout ?? '') };
+    }
+  }
   if (op === 'read') {
     const vfsPath = normalizeSafeVfsPath(path);
     const { stat, text } = await readVfsTextAndStat(session, drive, vfsPath);
