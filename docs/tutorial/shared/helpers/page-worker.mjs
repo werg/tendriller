@@ -13,6 +13,7 @@ import {
   createBuiltinRuntime,
   fetchWasmModule,
   machineProvider,
+  notaryPolicy,
   perfCounters,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
@@ -126,8 +127,23 @@ const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.topicState', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
 ]);
 
+// Inline copy of `@chronolog/wasm-os/browser` `osSettlement` so cold-booting a Worker with
+// `settlement: 'os'` never pulls in `/_tendril/sdk/kit-os-settlement.mjs` and its 50 shared SDK chunks.
+const OS_SETTLEMENT_WINDOW_MS = 120_000;
+const OS_OWNER_SETTLEMENT = Object.freeze({
+  signers: Object.freeze({ roles: Object.freeze(['owner', 'admin']) }),
+  quorum: 'majority',
+  slackMs: OS_SETTLEMENT_WINDOW_MS,
+  intervalMs: 10_000,
+});
+function defaultOsSettlement(info, overrides = {}) {
+  const key = info?.anchorKeyHex;
+  if (typeof key !== 'string' || !key) return Object.keys(overrides).length ? { ...OS_OWNER_SETTLEMENT, ...overrides } : OS_OWNER_SETTLEMENT;
+  return notaryPolicy(key, { slackMs: OS_SETTLEMENT_WINDOW_MS, intervalMs: 10_000, ...overrides });
+}
+
 /**
- * Load an optional helper (`local-sandbox`, `os-settlement`, `wasm-os/browser`, `wasm-os/zk-verifier`)
+ * Load an optional helper (`local-sandbox`, `wasm-os/browser`, `wasm-os/zk-verifier`)
  * lazily without forcing minimal consumers (such as isolated review bundles) to install or bundle Wasm OS.
  */
 async function importOptionalHelper(sdkFile, fallbackSpec) {
@@ -287,9 +303,7 @@ export function servePageWorker({
             const sandbox = new QuickJsSandbox({ wasmModule: await quickJsWasmPromise, builtins });
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
-            const resolvedSettlement = effSettlement === 'os'
-              ? (await importOptionalHelper('kit-os-settlement.mjs', './os-settlement.mjs')).osSettlement
-              : effSettlement;
+            const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
             const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', base))).arrayBuffer());
             const resolvedProcessProofs = effProcessProofs === true
               ? {
