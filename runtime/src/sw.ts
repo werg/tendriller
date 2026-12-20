@@ -536,6 +536,26 @@ async function recoverAssetFromClients(
   return null;
 }
 
+/**
+ * Whether the host no longer serves retained publication `id`: it answers for its current
+ * publication, which is another one, and the release's own entry document is 404/410 there too.
+ * Any other answer (offline, a server error, the entry still served) keeps the release.
+ */
+async function publicationPruned(id: string): Promise<boolean> {
+  const publication = (await readRegistry()).publications[id];
+  if (!publication) return false;
+  try {
+    const info = await fetch(SCOPE + "_tendril/info", { cache: "no-store" });
+    if (!info.ok) return false;
+    const current = (await info.json())?.publication?.id;
+    if (typeof current !== "string" || current === id) return false;
+    const entry = await fetch(absolute(encodePublicationPath(publication.entry), absolute(publication.base)), { cache: "no-store", credentials: "same-origin" });
+    return entry.status === 404 || entry.status === 410;
+  } catch {
+    return false;
+  }
+}
+
 async function staticAsset(event: FetchEvent): Promise<Response> {
   const url = event.request.url;
   const meta = await readRegistry();
@@ -631,18 +651,20 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
     }
   }
   if (networkResponse) {
-    // A declared asset of a retained publication is missing locally and 404/410 on the host
-    // (pruned release) and unrecovered from peers: stop serving that release's cached HTML so
-    // the next navigation fetches the current publication instead of looping on broken scripts.
+    // A declared asset of a retained publication is missing locally and 404/410 on the host, and
+    // no peer had it. One such answer can be transient (a host restoring, an edge cache miss): the
+    // release is dropped only once the host says it is gone, so the next navigation then fetches
+    // the current publication instead of looping on broken scripts. Otherwise it stays retained
+    // and the next request asks again.
     if (matchedPubAsset && (networkResponse.status === 404 || networkResponse.status === 410)) {
       const brokenId = matchedPubAsset.publicationId;
-      event.waitUntil(queued(async () => {
+      event.waitUntil(publicationPruned(brokenId).then(pruned => !pruned ? undefined : queued(async () => {
         const next = await readRegistry();
         if (next.complete.includes(brokenId)) {
           next.complete = next.complete.filter(id => id !== brokenId);
           await writeRegistry(next);
         }
-      }).catch(() => {}));
+      })).catch(() => {}));
     }
     return networkResponse;
   }
