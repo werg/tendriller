@@ -2,7 +2,8 @@
 // publication are owner-side decisions. Source code cannot opt itself into a host build hook.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { pageConfiguration, pageStartupReport, runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
+import { pageConfiguration, pageStartupReport, writePageOutput } from './page-config.mjs';
+import { runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.mjs';
 import { buildPureRuntimePage, createWasmPageExecutor, servedRuntime, buildRuntimeBundle, buildRuntimePage, loadRuntimeDirectory, recordRuntimeBuild, RUNTIME_PAGE_PROTOCOL } from './runtime-bundle.mjs';
 
 const failure = (code, message) => Object.assign(Error(message), { code });
@@ -13,10 +14,11 @@ const ref = { type: 'string', minLength: 1, maxLength: 256 };
 export const buildTools = [
   {
     name: 'page_os_preview',
-    description: 'Inspect outputs staged by chronolog preview on a public page. Supply the reviewed treeRoot to sign that exact branch release.',
+    description: 'Inspect outputs staged by chronolog preview on a public or private page. Supply the reviewed treeRoot to publish that exact branch release (encrypted automatically on private pages).',
     inputSchema: { type: 'object', properties: {
       osName: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
       branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
+      group: { type: 'string', minLength: 1, maxLength: 128 },
       treeRoot: { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' },
     }, required: ['branch'], additionalProperties: false },
   },
@@ -64,19 +66,21 @@ export function workspaceRuntime(workspaceRoot) {
   })().catch(error => { ready = undefined; throw error; });
 }
 
-// Workspace builds and public commit builds use the same Oxc inputs.
+// Workspace builds and commit builds use the same Oxc inputs (public AND two-layer encrypted).
 export function usePortableBuild(plan) {
   const { source, mode } = plan;
+  const pub = source.manifest?.publication;
+  const pubOk = pub == null || pub === 'public' || pub === 'auto' || pub === 'encrypted'
+    || (typeof pub === 'object' && !Array.isArray(pub) && !(Array.isArray(pub.sharedDependencies) && pub.sharedDependencies.length > 0));
   return mode === 'bundle' && source.kind === 'declarative' && !source.origin &&
     !existsSync(join(source.directory, 'build.mjs')) && !existsSync(join(source.directory, 'publish.mjs')) &&
     /^page\.(mjs|jsx|tsx?)$/u.test(source.manifest.entry ?? 'page.mjs') &&
-    (!source.manifest.worker || source.manifest.worker === 'worker.mjs') &&
+    (!source.manifest.worker || typeof source.manifest.worker === 'object' || source.manifest.worker === 'worker.mjs') &&
     (existsSync(join(source.directory, 'worker.mjs')) || existsSync(join(source.directory, 'domain.mjs'))) &&
-    [undefined, null, 'public', 'auto'].includes(source.manifest.publication);
+    pubOk;
 }
 
-export async function buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal }) {
-  const { writePageOutput } = await import('./page-derivation.mjs');
+export async function buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal, writeOutput = true, allowEncrypted = false }) {
   const source = await import('@tendriller/core/source');
   const wasm = createWasmPageExecutor(undefined, workspaceRoot);
   try {
@@ -91,24 +95,96 @@ export async function buildPortablePage({ workspaceRoot, plan, context, commitFi
     }
     const result = await buildPublicSnapshot({
       commitFiles: new Map([...commitFiles].map(([path, bytes]) => [path, { bytes }])),
-      runtime: servedRuntime, context, source, wasm, signal, configuration: plan.params.configuration,
+      runtime: servedRuntime, context, source, wasm, signal, configuration: plan.params.configuration, allowEncrypted,
     });
+    if (result.built.has('index.html') && plan.params?.html) {
+      const { interpolateHtml } = await import('@tendriller/core/sandbox-build');
+      const filled = interpolateHtml(decoder.decode(result.built.get('index.html')), plan.params.html.params ?? {}, plan.params.html.pageName ?? '');
+      result.built.set('index.html', Buffer.from(filled, 'utf8'));
+    }
+    if (commitFiles.has('worker-extensions.mjs') && !result.built.has('worker-extensions.mjs')) {
+      result.built.set('worker-extensions.mjs', commitFiles.get('worker-extensions.mjs'));
+    }
     const { preparePublication } = await import('@tendriller/core/publication');
-    const { treeRoot } = await preparePublication([...result.built].map(([path, bytes]) => ({ path, bytes })));
+    const entries = [...result.built].map(([path, bytes]) => ({ path, bytes }));
+    const { treeRoot } = await preparePublication(entries);
     signal?.throwIfAborted();
-    await writePageOutput(plan.source.output, result.built);
+    if (writeOutput) await writePageOutput(plan.source.output, result.built);
     return { mode: plan.mode, verifiable: true, protocol: result.protocol, engine: 'tendril-build.wasm',
-      treeRoot, runtimeRoot: result.runtimeRoot, compilerRef: result.compilerRef, startup: pageStartupReport(result.built) };
+      treeRoot, runtimeRoot: result.runtimeRoot, compilerRef: result.compilerRef, startup: pageStartupReport(result.built),
+      built: result.built, entries, commitFiles };
   } catch (cause) {
-    const { rm } = await import('node:fs/promises');
-    await rm(plan.source.output, { recursive: true, force: true });
+    if (writeOutput) {
+      const { rm } = await import('node:fs/promises');
+      await rm(plan.source.output, { recursive: true, force: true });
+    }
     throw cause;
   } finally {
     await wasm.close();
   }
 }
 
-export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal, configuration: prepared, cache }) {
+/**
+ * Shared two-layer encrypted packager for both in-log (`buildPageOnSandbox`) and offline
+ * (`buildPortablePage`) Oxc Wasm builds. Reads any extra copied/encrypted assets and
+ * on-demand `encryptedBlobs` from the commit/directory and delegates to `packageEncryptedSandboxBuild`.
+ */
+export async function packageEncryptedPlanBuild(plan, built, { commitFiles = null, paranoid = false, sourceDerivation = null } = {}) {
+  const { readFile } = await import('node:fs/promises');
+  const { packageEncryptedSandboxBuild } = await import('@tendriller/core/sandbox-build');
+  const rootDir = plan.collect?.rootDir ?? plan.pageDir;
+  const filesMap = commitFiles instanceof Map ? commitFiles : null;
+  const rawHtmlBytes = filesMap?.get('index.html');
+  const rawHtml = rawHtmlBytes
+    ? decoder.decode(rawHtmlBytes instanceof Uint8Array ? rawHtmlBytes : rawHtmlBytes.bytes)
+    : (existsSync(join(rootDir, 'index.html')) ? await readFile(join(rootDir, 'index.html'), 'utf8') : null);
+  const builtPaths = new Set((built.entries ?? []).map(e => e.path));
+  const extraEncryptedFiles = [];
+  for (const relPath of [...(plan.params.copy ?? []), ...(plan.publication?.encryptedAssets ?? [])]) {
+    if (builtPaths.has(relPath)) continue;
+    const fromCommit = filesMap?.get(relPath);
+    if (fromCommit) {
+      extraEncryptedFiles.push({ path: relPath, bytes: fromCommit instanceof Uint8Array ? fromCommit : fromCommit.bytes });
+      continue;
+    }
+    const abs = existsSync(join(plan.pageDir, relPath)) ? join(plan.pageDir, relPath) : join(rootDir, relPath);
+    if (existsSync(abs)) extraEncryptedFiles.push({ path: relPath, bytes: new Uint8Array(await readFile(abs)) });
+  }
+  const externalBlobs = [];
+  for (const [name, relPath] of Object.entries(plan.publication?.encryptedBlobs ?? {})) {
+    const abs = existsSync(join(plan.pageDir, relPath)) ? join(plan.pageDir, relPath) : join(rootDir, relPath);
+    if (existsSync(abs)) externalBlobs.push({ name, path: relPath, bytes: new Uint8Array(await readFile(abs)) });
+  }
+  return packageEncryptedSandboxBuild(built, {
+    configuration: plan.params.configuration,
+    params: plan.params.html?.params ?? {},
+    pageName: plan.params.html?.pageName ?? '',
+    publication: plan.publication ?? {},
+    paranoid,
+    sourceDerivation,
+    rawHtml,
+    entry: plan.params.entry ?? 'page.mjs',
+    extraEncryptedFiles,
+    externalBlobs,
+  });
+}
+
+/**
+ * Offline/local Oxc Wasm two-layer encrypted build: compiles with `buildPortablePage` (zero esbuild)
+ * and packages into `{ publicFiles, encryptedFiles, externalBlobs, entry, css, encryptedParams, receipt }`
+ * via the shared `packageEncryptedPlanBuild` helper.
+ */
+export async function buildPortableEncryptedPage({ workspaceRoot, plan, context, commitFiles, paranoid = false, sourceDerivation = null, signal }) {
+  const portable = await buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal, writeOutput: false, allowEncrypted: true });
+  const packaged = await packageEncryptedPlanBuild(
+    plan,
+    { ok: true, entries: portable.entries, treeRoot: portable.treeRoot },
+    { commitFiles: portable.commitFiles, paranoid, sourceDerivation },
+  );
+  return { ...packaged, protocol: portable.protocol, compilerRef: portable.compilerRef, runtimeRoot: portable.runtimeRoot };
+}
+
+export async function buildPublicSnapshot({ commitFiles, runtime, context, source, wasm, signal, configuration: prepared, cache, allowEncrypted = false }) {
   source.assertPublicSourceSafe(commitFiles.keys());
   for (const path of ['build.mjs', 'publish.mjs', 'instance.json']) {
     if (commitFiles.has(path)) throw failure('page_build_unsupported', 'Use the workspace CLI for ' + path + '.');
@@ -120,16 +196,17 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
   }
   const raw = JSON.parse(decoder.decode(files.get('page/tendril.json')));
   const manifest = source.validatePageManifest(raw);
-  if (raw.publication != null && raw.publication !== 'public' && raw.publication !== 'auto') {
+  if (!allowEncrypted && raw.publication != null && raw.publication !== 'public' && raw.publication !== 'auto') {
     throw failure('publication_mode_unsupported', 'Use the workspace CLI for custom publication policies.');
   }
   // The SDK bundles arbitrary committed entries to fixed release names. Oxc preserves
   // source paths, so it still needs the conventional page and Worker names.
-  if (wasm && (!/^page\.(mjs|jsx|tsx?)$/u.test(manifest.entry) || (manifest.worker && manifest.worker !== 'worker.mjs'))) {
+  const workerConfig = manifest.worker && typeof manifest.worker === 'object' && !Array.isArray(manifest.worker) ? { ...manifest.worker } : null;
+  const workerPath = typeof manifest.worker === 'string' ? manifest.worker : null;
+  if (wasm && (!/^page\.(mjs|jsx|tsx?)$/u.test(manifest.entry) || (workerPath && workerPath !== 'worker.mjs'))) {
     throw failure('page_build_unsupported', 'Use the SDK engine for custom module names.');
   }
-  for (const key of ['html', 'entry', 'worker']) {
-    const path = manifest[key];
+  for (const [key, path] of [['html', manifest.html], ['entry', manifest.entry], ['worker', workerPath]]) {
     // Oxc synthesizes the default index when no HTML path or file was supplied.
     if (path == null || (wasm && key === 'html' && raw.html == null)) continue;
     const supported = key === 'html' ? /\.html$/u : /\.(m?js|jsx|tsx?)$/u;
@@ -146,14 +223,18 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     }
     return path;
   });
+  const effectiveWorker = workerConfig || commitFiles.has('worker-extensions.mjs')
+    ? { ...(workerConfig ?? {}), ...(commitFiles.has('worker-extensions.mjs') && !workerConfig?.extensions ? { extensions: './worker-extensions.mjs' } : {}) }
+    : null;
   const configuration = prepared ?? await pageConfiguration(context, { configuration: {
     ...(manifest.starter ? { starter: manifest.starter } : {}),
     ...(manifest.upstreamUrl ? { upstreamUrl: manifest.upstreamUrl } : {}),
+    ...(effectiveWorker ? { worker: effectiveWorker } : {}),
   } });
   const sdk = await runtime();
   const params = {
     protocol: RUNTIME_PAGE_PROTOCOL, entry: manifest.entry, root: 'page', copy, configuration,
-    workerEntry: manifest.worker ?? (files.has('page/worker.mjs') ? 'worker.mjs' : null),
+    workerEntry: workerPath ?? (!workerConfig && files.has('page/worker.mjs') ? 'worker.mjs' : null),
     html: { pageName: context.page.name ?? '', ...(manifest.html !== 'index.html' ? { path: manifest.html } : {}) },
   };
   if (wasm) {
@@ -204,7 +285,10 @@ export async function runBuildTool(name, args, { repo, context, runtime, session
     const { handleOsPreview } = await import('@tendriller/core/sandbox-build');
     const result = await handleOsPreview(session, { ...args, signal,
       request: (path, init) => context.host.request(path, { ...init, signal }) });
-    return { ...result, ...(result.published ? { url: new URL('~' + result.branch + '/', context.page.pageUrl).href } : {}) };
+    const url = result.published
+      ? (result.encrypted ? new URL(`#~${result.branch}`, context.page.pageUrl).href : new URL('~' + result.branch + '/', context.page.pageUrl).href)
+      : undefined;
+    return { ...result, ...(url ? { url } : {}) };
   }
   if (await repo.isPrivateLog() !== false) throw failure('private_source', 'Use the encrypted workspace publication workflow for private pages.');
   const preview = name === 'page_preview';

@@ -99,7 +99,7 @@
           "icon": "terminal",
           "warm": false,
           "title": "A shared Unix sandbox wired straight into the page (Chronolog OS)",
-          "body": "Built on **Chronolog OS**, any Tendril can include a deterministic WebAssembly Unix sandbox — a shared virtual filesystem, shell, Python, SQLite, and resumable processes shared across every connected agent (CLI, MCP, or terminal) and the browser page itself. Agents and people work on the exact same files, commands, terminals, and live page views directly, with copy-on-write forks, time-travel scrubbing, and zero cloud VMs.",
+          "body": "Built on **Chronolog OS**, every Tendril includes a lazy-loaded deterministic WebAssembly Unix sandbox (zero bytes downloaded until opened) — a shared virtual filesystem, shell, Python, SQLite, and resumable processes shared across every connected agent (CLI, MCP, or terminal) and the browser page itself. Agents and people work on the exact same `/src`, `/db`, commands, terminals, and live page views directly, with copy-on-write forks, time-travel scrubbing, and zero cloud VMs.",
           "tags": [
             "Chronolog OS",
             "Shared VFS & shell",
@@ -121,7 +121,7 @@
         },
         {
           "title": "It builds & publishes",
-          "body": "Your agent sets up the shared database and optional Chronolog OS sandbox, builds the browser UI, and publishes a signed release."
+          "body": "Your agent sets up the shared database and Chronolog OS sandbox, compiles the browser UI inside the page’s own log, and publishes a signed release."
         },
         {
           "title": "Open & sign in",

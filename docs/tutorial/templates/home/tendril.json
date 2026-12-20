@@ -2,6 +2,10 @@
   "format": "tendriller-page/v1",
   "name": "home",
   "title": "{{title}}",
+  "sandbox": false,
+  "worker": {
+    "home": true
+  },
   "groups": {
     "access": {
       "members": [

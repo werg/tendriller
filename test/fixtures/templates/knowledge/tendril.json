@@ -1,0 +1,7 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "knowledge",
+  "title": "Knowledge page",
+  "entry": "page.mjs",
+  "html": "index.html"
+}

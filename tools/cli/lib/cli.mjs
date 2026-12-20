@@ -21,7 +21,7 @@ import { sessionCommand } from './companion.mjs';
 import { hubCommand } from './hub.mjs';
 import { tunnelCommand } from './tunnel.mjs';
 import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from './home.mjs';
-import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
+import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './page-publish.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
 import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
@@ -277,7 +277,7 @@ const flagsByCommand = {
   handoff: ['project'],
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref'], source: ['set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'base', 'head', 'prefix', 'cursor', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'kind', 'read', 'owner-account', 'owner-key', 'read-accounts', 'read-links', 'read-keys', 'read-groups', 'hidden', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': [], pages: ['archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -705,7 +705,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       // The standard page build already loads its own domain. This is a
       // best-effort diagnostic, not a second requirement for publication.
       const declared = await (async () => {
-        const { pageSource } = await import('./templates.mjs');
+        const { pageSource } = await import('./page-publish.mjs');
         const { pathToFileURL } = await import('node:url');
         const source = await pageSource(workspace.root, slug);
         const domain = await import(pathToFileURL(join(source.directory, 'domain.mjs')).href);
@@ -725,6 +725,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         } : {}),
         conversationDelivery,
       };
+    }
+    if (action === 'verify-build' && args.length === 2) {
+      return withSession(options => attachPage(workspace, slug, options), async ({ session }) => {
+        const { verifyReleaseBuild } = await import('@tendriller/core/sandbox-build');
+        return {
+          slug,
+          ...await verifyReleaseBuild(session, {
+            ...(flags.branch ? { branch: String(flags.branch).trim() } : {}),
+            ...(flags.group ? { group: String(flags.group).trim() } : {}),
+            ...(flags.ref ? { ref: String(flags.ref).trim() } : {}),
+          }),
+        };
+      }, { signal });
     }
     if (action === 'eject' && args.length === 2) return ejectInstance(workspace.root, slug);
     if (action === 'new' && args.length === 2) {
@@ -868,6 +881,26 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { slug, ...await repo.summary(), publication: await repo.publication({ ...pick(['ref', 'branch']), ...(branch && !flags.branch ? { branch } : {}) }) };
       }
       if (action === 'init') return { slug, ...await repo.init() };
+      if (action === 'check') {
+        const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
+        const { checkReducerModule } = await import('./reducer-publish.mjs');
+        const targetRef = flags.ref ?? flags.branch ?? maybeArg ?? null;
+        const checked = await runSourceCheck(session, {
+          ...(targetRef ? { ref: targetRef } : {}),
+          ...(flags.cmd ? { cmd: String(flags.cmd) } : {}),
+          lint: !flags['no-lint'],
+          build: !flags['no-build'],
+        }, {
+          async dryRunReducer(path, source) {
+            const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
+            if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+          },
+        });
+        if (!checked.ok) {
+          throw Object.assign(new Error(`In-log source check failed on ${slug} (${checked.ref}).`), { code: 'source_check_failed', details: checked });
+        }
+        return { slug, ...checked };
+      }
       if (action === 'refs') return runSourceTool('source_refs', repo, pick(['prefix', 'cursor', 'limit']));
       if (action === 'tree') return runSourceTool('source_tree', repo, pick(['ref', 'cursor', 'limit']));
       if (action === 'log') return runSourceTool('source_log', repo, pick(['ref', 'cursor', 'limit']));
@@ -918,10 +951,29 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { slug, branch: maybeArg, deleted: true };
       }
       if (action === 'route') {
-        if (!maybeArg) throw invalid('Use source route <slug> <account:ID|pk:HEX|invite:HEX|link:ID> <branch | --clear>');
+        if (!maybeArg) throw invalid('Use source route <slug> <account:ID|pk:HEX|invite:HEX|link:ID> <branch | --clear> [--group G]');
         const clear = Boolean(flags.clear);
         const targetBranch = extraArg ?? flags.branch;
         if (!clear && !targetBranch) throw invalid('Supply a branch name or --clear');
+        const privMeta = await session.extensions.call('privatePub.meta', [], { timeoutMs: 30_000 }).catch(() => null);
+        if (privMeta?.privateLog === true) {
+          let routeGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
+          if (!routeGroup && targetBranch) {
+            const listed = await session.extensions.call('privatePub.list', [], { timeoutMs: 30_000 }).catch(() => null);
+            const entries = Object.entries(listed?.publicationsByGroup ?? {});
+            const found = entries.find(([g, st]) => g !== 'default' && st?.branches?.[targetBranch]?.current)
+              ?? entries.find(([, st]) => st?.branches?.[targetBranch]?.current);
+            routeGroup = found?.[0] ?? 'default';
+          }
+          routeGroup ??= 'default';
+          if (maybeArg === 'default') {
+            if (clear) throw invalid('Default branch cannot be cleared; specify a branch name.');
+            await session.extensions.call('privatePub.defaultBranch', [{ branch: targetBranch, group: routeGroup }], { timeoutMs: 120_000 });
+          } else {
+            await session.extensions.call('privatePub.route', [{ target: maybeArg, branch: clear ? null : targetBranch, group: routeGroup }], { timeoutMs: 120_000 });
+          }
+          return { slug, target: maybeArg, branch: clear ? null : targetBranch, group: routeGroup, encrypted: true };
+        }
         await session.extensions.call('branches.route', [maybeArg, clear ? null : targetBranch], { timeoutMs: 120_000 });
         return { slug, target: maybeArg, branch: clear ? null : targetBranch };
       }
@@ -933,9 +985,19 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
       if (action === 'default-branch') {
         if (!maybeArg) throw invalid('Use source default-branch <slug> <branch>');
         await repo.setDefaultBranch(maybeArg, ...(flags.operation ? [{ operationId: flags.operation }] : []));
-        // Also serve that branch at the page's root when the page publishes it (the log's `default` route)
-        const listed = await session.extensions.call('branches.list', [], { timeoutMs: 60_000 });
+        // Also serve that branch at the page's root when the page publishes it
+        const privMeta = await session.extensions.call('privatePub.meta', [], { timeoutMs: 30_000 }).catch(() => null);
         let publicationsUpdated = false;
+        if (privMeta?.privateLog === true) {
+          const listed = await session.extensions.call('privatePub.list', [], { timeoutMs: 30_000 }).catch(() => null);
+          const group = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : 'default';
+          if (listed?.publicationsByGroup?.[group]?.branches?.[maybeArg]?.current) {
+            await session.extensions.call('privatePub.defaultBranch', [{ branch: maybeArg, group }], { timeoutMs: 120_000 });
+            publicationsUpdated = true;
+          }
+          return { slug, defaultBranch: maybeArg, publicationsUpdated, encrypted: true };
+        }
+        const listed = await session.extensions.call('branches.list', [], { timeoutMs: 60_000 });
         if (listed.branches.some(b => b.name === maybeArg && b.treeRoot)) {
           await session.extensions.call('branches.route', ['default', maybeArg], { timeoutMs: 120_000 });
           publicationsUpdated = true;
@@ -992,6 +1054,25 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         return { slug, commitSha: pushed.commitSha, treeSha: pushed.treeSha, treeHash: pushed.treeHash, outcome: pushed.outcome };
       }
       if (action === 'publish') {
+        if (flags['require-check']) {
+          const { runSourceCheck } = await import('@tendriller/core/tool-discovery');
+          const { checkReducerModule } = await import('./reducer-publish.mjs');
+          const checkRef = flags.ref ?? flags.branch ?? null;
+          const checked = await runSourceCheck(session, {
+            ...(checkRef ? { ref: checkRef } : {}),
+            ...(flags.cmd ? { cmd: String(flags.cmd) } : {}),
+            lint: !flags['no-lint'],
+            build: !flags['no-build'],
+          }, {
+            async dryRunReducer(path, source) {
+              const dry = await checkReducerModule({ specifier: `@app/${path}`, source });
+              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error ?? 'invalid module'}`), { code: 'reducer_dry_run_failed' });
+            },
+          });
+          if (!checked.ok) {
+            throw Object.assign(new Error(`Refusing publish: in-log source check failed on ${slug}.`), { code: 'source_check_failed', details: checked });
+          }
+        }
         const fromDir = Boolean(flags['from-dir']);
         const pubOpts = {
           ...(flags.group !== undefined ? { group: flags.group.trim() } : {}),
@@ -1154,7 +1235,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         desktopNotebookRun,
         desktopOpenApp,
         desktopSnapshot,
-        discoverLogTools,
+        findOsTopic,
         pageEnvApply,
         pagePackageInstall,
       } = await import('@tendriller/core/tool-discovery');
@@ -1177,9 +1258,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         });
       }
       if (group === 'env') {
-        const osTopic = typeof flags.topic === 'string'
-          ? flags.topic
-          : ((await discoverLogTools(entry.session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop');
+        const osTopic = (await findOsTopic(entry.session, typeof flags.topic === 'string' ? flags.topic : null)) || 'os/desktop';
         if (sub === 'inspect' || !sub) {
           return await entry.session.query(osTopic, { query: 'environment', arguments: {} });
         }
@@ -1602,11 +1681,28 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
   const readLinkToken = `invite:${created.inviteId}`;
   const restrictBranch = Boolean(flags.restricted || flags.hidden);
   if (restrictBranch && !branch) throw invalid('--restricted and --hidden require --branch <name>');
+  let encryptedRouteGroup = null;
   if (branch) {
-    // Route the invite to the branch (and restrict the branch's reads to it) in one page log fact
     const owned = await attachPage(workspace, slug, { signal });
     try {
-      await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }], { timeoutMs: 120_000 });
+      const privMeta = await owned.session.extensions.call('privatePub.meta', [], { timeoutMs: 30_000 }).catch(() => null);
+      if (privMeta?.privateLog === true) {
+        // Private page: keep the prepared branch route encrypted inside `tendriller.releases`
+        // so the branch name never leaks to the host.
+        let routeGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
+        if (!routeGroup) {
+          const listed = await owned.session.extensions.call('privatePub.list', [], { timeoutMs: 30_000 }).catch(() => null);
+          const entries = Object.entries(listed?.publicationsByGroup ?? {});
+          const found = entries.find(([g, st]) => g !== 'default' && st?.branches?.[branch]?.current)
+            ?? entries.find(([, st]) => st?.branches?.[branch]?.current);
+          routeGroup = found?.[0] ?? 'default';
+        }
+        await owned.session.extensions.call('privatePub.route', [{ target: readLinkToken, branch, group: routeGroup }], { timeoutMs: 120_000 });
+        encryptedRouteGroup = routeGroup;
+      } else {
+        // Public page: route the invite to the branch (and restrict the branch's reads to it) in one page log fact.
+        await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }], { timeoutMs: 120_000 });
+      }
     } finally {
       await owned.detach();
     }
@@ -1616,13 +1712,20 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
     inviteId: created.inviteId,
     role: created.role,
     binding: created.binding,
-    ...(branch ? { branch, readLinkToken, ...(restrictBranch ? { restricted: true, hidden: Boolean(flags.hidden) } : {}) } : {}),
+    ...(branch ? {
+      branch,
+      readLinkToken,
+      ...(encryptedRouteGroup ? { encryptedRoute: true, group: encryptedRouteGroup } : {}),
+      ...(restrictBranch && !encryptedRouteGroup ? { restricted: true, hidden: Boolean(flags.hidden) } : {}),
+    } : {}),
     expiresAtMs: String(created.expiresAtMs),
     link,
     note: branch
-      ? restrictBranch
-        ? `The link fragment carries the invite secret; share it only with the invitee. Branch '${branch}' is restricted${flags.hidden ? ' and hidden' : ''} to this invite and auto-routed on sign-in. Revoke with page revoke-invite.`
-        : `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. Pass --restricted [--hidden] (or run \`tendril source branch-policy\`) to restrict branch reads. Revoke with page revoke-invite.`
+      ? encryptedRouteGroup
+        ? `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and confidentially routed to encrypted branch '${branch}' (group '${encryptedRouteGroup}') without revealing the branch name to the host. Revoke with page revoke-invite.`
+        : restrictBranch
+          ? `The link fragment carries the invite secret; share it only with the invitee. Branch '${branch}' is restricted${flags.hidden ? ' and hidden' : ''} to this invite and auto-routed on sign-in. Revoke with page revoke-invite.`
+          : `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. Pass --restricted [--hidden] (or run \`tendril source branch-policy\`) to restrict branch reads. Revoke with page revoke-invite.`
       : 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.',
   };
 }

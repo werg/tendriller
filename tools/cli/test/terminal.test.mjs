@@ -551,6 +551,11 @@ test('direct interactive exec, disabled history and explicit wait retain foregro
 
 test('confirmed foreground exit preserves a partially typed shell command and editing cursor',async t=>{
   await tempHome(t);
+  const prevTerm = process.env.TERM;
+  if (!prevTerm || prevTerm === 'dumb') {
+    process.env.TERM = 'xterm-256color';
+    t.after(() => { if (prevTerm === undefined) delete process.env.TERM; else process.env.TERM = prevTerm; });
+  }
   const h=pendingShell();
   await h.start();
   h.input.write('pd\x1b[D');

@@ -140,16 +140,23 @@ function waitForRetry(ms, signal) {
   });
 }
 
+function resolveWorkerUrl(workerUrl) {
+  if (workerUrl !== undefined && workerUrl !== null) return workerUrl;
+  const base = globalThis.location?.href;
+  return base ? new URL('./worker.mjs', base) : './worker.mjs';
+}
+
 async function openOwnerOnce(options) {
   const tabId = crypto.randomUUID();
   const openedAt = now();
   let readyAt = openedAt;
   mark('owner:open');
   const runtime = options.runtime === undefined ? globalThis.tendril : options.runtime;
+  const workerUrl = resolveWorkerUrl(options.workerUrl);
   // The page runtime's prestarted Worker for this URL, taken right before the synchronous part
   // of connectTabWorkerOwner attaches its listeners (the take replays buffered messages after).
   let worker;
-  try { worker = runtime?.takeWorker?.(options.workerUrl); } catch {}
+  try { worker = runtime?.takeWorker?.(workerUrl); } catch {}
   // A Worker that stops answering is given up (a transient `BOOT_TIMEOUT`, retried with backoff);
   // one that keeps answering, however long its open takes, is waited for
   const silent = new AbortController();
@@ -159,7 +166,7 @@ async function openOwnerOnce(options) {
   let attachment;
   try { attachment = await connectTabWorkerOwner({
     profileId: options.profileId,
-    workerUrl: options.workerUrl,
+    workerUrl,
     ...(options.configuration !== undefined ? { configuration: options.configuration } : {}),
     protocol: TAB_OWNER_PROTOCOL,
     workerName: `tendriller-tab-${tabId}`,
@@ -257,7 +264,7 @@ async function openOwnerOnce(options) {
 export function createBrowserIdentity(options) {
   return createTabWorkerIdentity({
     profileId: options.profileId,
-    workerUrl: options.workerUrl,
+    workerUrl: resolveWorkerUrl(options.workerUrl),
     protocol: TAB_OWNER_PROTOCOL,
     ...(options.configuration !== undefined ? { configuration: options.configuration } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),

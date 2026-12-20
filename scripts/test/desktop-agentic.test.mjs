@@ -246,8 +246,11 @@ test('desktop simulation catalog uses light durable cadences and declarative ten
   const manifest = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop/tendril.json', import.meta.url), 'utf8'));
   assert.equal(manifest.format, 'tendriller-page/v1');
   assert.equal(manifest.entry, 'page.mjs');
-  assert.equal(manifest.worker, 'worker.mjs');
-  assert.deepEqual(manifest.modules, ['sim']);
+  assert.equal(typeof manifest.worker, 'object');
+  assert.equal(manifest.worker.derive, 'submitters');
+  assert.equal(manifest.worker.settlement, 'os');
+  assert.equal(manifest.worker.osTools?.osTopic, 'os/desktop');
+  assert.deepEqual(manifest.modules, ['sim', 'worker-extensions.mjs']);
 
   // Verify File Explorer does not reference sqlBar in TDZ before initialization
   const wsApps = readFileSync(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');

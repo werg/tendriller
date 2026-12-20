@@ -33,9 +33,14 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   let privateLog = false;
   const calls = [];
   const session = {
-    extensions: { async call(name) {
+    extensions: { async call(name, args = []) {
       if (name === 'source.meta') return { log: true, privateLog };
       if (name === 'branches.list') return { defaultBranch: 'stable', branches: [], routes: {} };
+      if (name === 'privatePub.meta') return { privateLog, hasPublicShell: true, paranoid: false };
+      if (name === 'privatePub.publish') {
+        calls.push(['privateRelease', args[0]]);
+        return { treeRoot: 'cas:sha256-' + 'c'.repeat(64), revision: 1 };
+      }
       throw Error(name);
     } },
     query: (...args) => app.query(...args),
@@ -58,8 +63,18 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   assert.ok(!review.assets);
   assert.equal((await call({ branch: 'stable' })).code, 'preview_branch_required');
   assert.equal((await call({ treeRoot: 'cas:sha256-' + 'a'.repeat(64) })).code, 'preview_tree_mismatch');
-  privateLog = true;
+  privateLog = null;
   assert.equal((await call({ treeRoot: review.treeRoot })).code, 'private_source');
+  // Private encrypted pages can also publish staged OS previews into encrypted branches!
+  privateLog = true;
+  const privPublished = await call({ treeRoot: review.treeRoot });
+  assert.equal(privPublished.published, true, JSON.stringify(privPublished));
+  assert.equal(privPublished.encrypted, true);
+  assert.equal(privPublished.url, 'https://page.example/#~review');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'privateRelease');
+  assert.equal(calls[0][1].branch, 'review');
+  calls.length = 0;
   privateLog = false;
   assert.deepEqual(calls, []);
   const published = await call({ treeRoot: review.treeRoot });

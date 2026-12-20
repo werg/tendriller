@@ -67,13 +67,62 @@ async function mountInServiceWorker(releaseId, filesMap, controller) {
   });
 }
 
+const LIST_CONTEXT = new WeakMap();
+
+async function readPrivateList(session) {
+  const listed = await session.extensions.call('privatePub.list', []);
+  const publicationsByGroup = listed && typeof listed.publicationsByGroup === 'object' ? listed.publicationsByGroup : {};
+  const ctx = {
+    selfPublicKey: typeof listed?.selfPublicKey === 'string' ? listed.selfPublicKey : undefined,
+    selfAccountId: typeof listed?.selfAccountId === 'string' ? listed.selfAccountId : undefined,
+    selfInviteId: typeof listed?.selfInviteId === 'string' ? listed.selfInviteId : undefined,
+    selfInviteIds: Array.isArray(listed?.selfInviteIds) ? listed.selfInviteIds : undefined,
+  };
+  if (publicationsByGroup && typeof publicationsByGroup === 'object') {
+    LIST_CONTEXT.set(publicationsByGroup, ctx);
+  }
+  return { publicationsByGroup, ...ctx };
+}
+
+function resolveIdentityContext(session, ctx = {}, explicit = {}) {
+  const runtimeIdentity = typeof window !== 'undefined' ? window.tendril?.identity : null;
+  const selfPublicKey = explicit.selfPublicKey ?? ctx.selfPublicKey
+    ?? (typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : undefined);
+  const selfAccountId = explicit.selfAccountId ?? ctx.selfAccountId
+    ?? (typeof session?.identity?.accountId === 'string' ? session.identity.accountId : undefined)
+    ?? (typeof runtimeIdentity?.accountId === 'string' ? runtimeIdentity.accountId : undefined);
+  const inviteIds = [...new Set([
+    ...(Array.isArray(explicit.selfInviteIds) ? explicit.selfInviteIds : []),
+    ...(explicit.selfInviteId ? [explicit.selfInviteId] : []),
+    ...(Array.isArray(ctx.selfInviteIds) ? ctx.selfInviteIds : []),
+    ...(ctx.selfInviteId ? [ctx.selfInviteId] : []),
+    ...(typeof runtimeIdentity?.invite === 'string' && runtimeIdentity.invite ? [runtimeIdentity.invite] : []),
+  ])];
+  const selfLinkId = explicit.selfLinkId
+    ?? (typeof runtimeIdentity?.linkId === 'string' ? runtimeIdentity.linkId : undefined)
+    ?? (typeof runtimeIdentity?.link === 'string' ? runtimeIdentity.link : undefined);
+  return {
+    selfPublicKey,
+    selfAccountId,
+    selfInviteId: inviteIds[0],
+    selfInviteIds: inviteIds,
+    selfLinkId,
+  };
+}
+
+function hasAnyRoutes(publicationsByGroup) {
+  for (const state of Object.values(publicationsByGroup ?? {})) {
+    if (state?.routes && typeof state.routes === 'object' && Object.keys(state.routes).length > 0) return true;
+  }
+  return false;
+}
+
 /**
  * Every private releases state this session's Worker can read, by key group (`default` plus any
  * declared group it holds).
  */
 export async function readDecryptedPublications(session) {
-  const listed = await session.extensions.call('privatePub.list', []);
-  return listed && typeof listed.publicationsByGroup === 'object' ? listed.publicationsByGroup : {};
+  return (await readPrivateList(session)).publicationsByGroup;
 }
 
 /**
@@ -98,8 +147,9 @@ export async function waitForEncryptedPublication(session, { timeoutMs = 60_000,
       do {
         dirty = false;
         try {
-          const publicationsByGroup = await readDecryptedPublications(session);
-          if (resolveEncryptedBranch({publicationsByGroup, selfPublicKey:session.identity?.publicKey, fragmentBranch:parseFragmentBranch()})) {
+          const { publicationsByGroup, ...listCtx } = await readPrivateList(session);
+          const idCtx = resolveIdentityContext(session, listCtx);
+          if (resolveEncryptedBranch({ publicationsByGroup, ...idCtx, fragmentBranch: parseFragmentBranch() })) {
             finish(publicationsByGroup);
           }
         } catch { /* Retry when state or connectivity changes. */ }
@@ -375,16 +425,35 @@ export async function bootPrivateApp({
   sharedModules = {},
   context = {},
   publicationsByGroup: providedPublications = null,
+  selfPublicKey: providedPublicKey = null,
+  selfAccountId: providedAccountId = null,
+  selfInviteId: providedInviteId = null,
+  selfInviteIds: providedInviteIds = null,
+  selfLinkId: providedLinkId = null,
 } = {}) {
   const absBaseUrl = resolveAbsoluteBase(baseUrl);
   // A cold service worker can claim this tab while publication selection and
   // verified content reads run, rather than adding a fresh wait after them.
   const controller = ensureServiceWorkerController();
-  const publicationsByGroup = providedPublications ?? await readDecryptedPublications(session);
-  const selfPublicKey = typeof session.identity?.publicKey === 'string' ? session.identity.publicKey : undefined;
+  let publicationsByGroup = providedPublications;
+  let listCtx = providedPublications ? (LIST_CONTEXT.get(providedPublications) ?? null) : null;
+  if (!publicationsByGroup) {
+    const listed = await readPrivateList(session);
+    publicationsByGroup = listed.publicationsByGroup;
+    listCtx = listed;
+  } else if (!listCtx && hasAnyRoutes(publicationsByGroup) && typeof session?.extensions?.call === 'function') {
+    listCtx = await readPrivateList(session).catch(() => ({}));
+  }
+  const idCtx = resolveIdentityContext(session, listCtx ?? {}, {
+    ...(providedPublicKey ? { selfPublicKey: providedPublicKey } : {}),
+    ...(providedAccountId ? { selfAccountId: providedAccountId } : {}),
+    ...(providedInviteId ? { selfInviteId: providedInviteId } : {}),
+    ...(providedInviteIds ? { selfInviteIds: providedInviteIds } : {}),
+    ...(providedLinkId ? { selfLinkId: providedLinkId } : {}),
+  });
   const resolved = resolveEncryptedBranch({
     publicationsByGroup,
-    selfPublicKey,
+    ...idCtx,
     fragmentBranch: parseFragmentBranch(),
   });
   if (!resolved) return null;
@@ -455,6 +524,11 @@ export async function bootPrivateApp({
     switchBranch,
     get definition() { return registeredDefinition; },
     registerDefinition(def) { registeredDefinition = def; },
+    registerObservations(obs) {
+      if (obs && typeof obs === 'object') {
+        void session.extensions?.call?.('observations.configure', [obs]).catch(() => {});
+      }
+    },
     takeOwner(opts) {
       if (!attachment || ownerHandedOff) return null;
       if (opts?.applicationId && session.applicationId && opts.applicationId !== session.applicationId) return null;
@@ -470,7 +544,7 @@ export async function bootPrivateApp({
     if (window.tendril && typeof window.tendril === 'object' && Object.isExtensible(window.tendril)) {
       window.tendril.privateApp = api;
     }
-    const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, selfPublicKey })?.branch ?? null;
+    const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, ...idCtx })?.branch ?? null;
     window.addEventListener('hashchange', () => {
       const next = parseFragmentBranch();
       const target = next ? (available.some(b => b.branch === next) ? next : null) : defaultBranchTarget;
@@ -506,14 +580,48 @@ export async function bootPrivateApp({
   if (swMounted) {
     entryUrl = new URL(`_tendril/private/${opened.rootHash}/${opened.entry}`, absBaseUrl).href;
   } else {
-    const entryFile = opened.files.get(opened.entry);
-    if (entryFile) {
-      // Relative `new URL('./...', import.meta.url)` fails against `blob:` URLs; rewrite to
-      // `window.__TENDRIL_PRIVATE__.moduleBaseUrl` when running without a controlling SW.
-      const patched = new TextDecoder().decode(entryFile.bytes).replaceAll('import.meta.url', 'window.__TENDRIL_PRIVATE__.moduleBaseUrl');
-      entryUrl = URL.createObjectURL(new Blob([patched], { type: 'text/javascript; charset=utf-8' }));
-      blobUrls.set(`__entry__:${opened.entry}`, entryUrl);
-    }
+    // Support multi-file relative ESM trees (e.g. Oxc `tendril-build.wasm` output) even on cold
+    // visits before the Service Worker has claimed: recursively rewrite relative module imports
+    // inside `opened.files` to Blob URLs.
+    const resolveRelativePath = (fromFile, spec) => {
+      const baseParts = fromFile.split('/').slice(0, -1);
+      for (const seg of spec.split('/')) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') baseParts.pop();
+        else baseParts.push(seg);
+      }
+      return baseParts.join('/');
+    };
+    const moduleUrls = new Map();
+    const buildBlobModule = (filePath, visiting = new Set()) => {
+      if (moduleUrls.has(filePath)) return moduleUrls.get(filePath);
+      const file = opened.files.get(filePath);
+      if (!file) return null;
+      if (visiting.has(filePath)) return null;
+      visiting.add(filePath);
+      const raw = new TextDecoder().decode(file.bytes);
+      const rewriteSpec = spec => {
+        if (spec.startsWith('/')) {
+          try { return new URL(spec, absBaseUrl).href; } catch { return spec; }
+        }
+        if (!spec.startsWith('./') && !spec.startsWith('../')) return spec;
+        const resolved = resolveRelativePath(filePath, spec);
+        if (!opened.files.has(resolved)) {
+          try { return new URL(spec, absBaseUrl).href; } catch { return spec; }
+        }
+        return buildBlobModule(resolved, visiting) ?? spec;
+      };
+      const patched = raw
+        .replaceAll('import.meta.url', 'window.__TENDRIL_PRIVATE__.moduleBaseUrl')
+        .replace(/(\b(?:from|import)\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"])/gu, (_, pre, spec, post) => `${pre}${rewriteSpec(spec)}${post}`)
+        .replace(/(\bimport\s*\(\s*['"])((?:\.\.?\/|\/)[^'"]+)(['"]\s*\))/gu, (_, pre, spec, post) => `${pre}${rewriteSpec(spec)}${post}`);
+      visiting.delete(filePath);
+      const url = URL.createObjectURL(new Blob([patched], { type: 'text/javascript; charset=utf-8' }));
+      moduleUrls.set(filePath, url);
+      blobUrls.set(`__mod__:${filePath}`, url);
+      return url;
+    };
+    entryUrl = buildBlobModule(opened.entry);
   }
   if (!entryUrl) {
     throw Object.assign(new Error(`Encrypted entry ${opened.entry} was not found`), { code: 'private_app_entry_missing' });

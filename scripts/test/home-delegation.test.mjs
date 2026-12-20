@@ -60,10 +60,10 @@ function host({ owner = 'acct:owner', home = null, team = false } = {}) {
       }
       // The owner's Home log, as the page's host forwards it (server/src/home-delegation.ts)
       const homeCall = /^\/_tendril\/log\/home\/([a-zA-Z]+)$/u.exec(url.pathname);
-      if (homeCall) return home.handler(new Request(new URL(`/_tendril/log/${homeCall[1]}`, HOME), { method: 'POST', headers: request.headers, body: await request.text() }));
+      if (homeCall) return home.handler(new Request(new URL(`/_tendril/log/${homeCall[1]}${url.search}`, HOME), { method: request.method, headers: request.headers, ...(request.method === 'GET' ? {} : { body: await request.text() }) }));
       // The team's roster log, next to the team Home's own (on a team's page, forwarded to Home's)
       const rosterCall = /^\/_tendril\/log\/roster\/([a-zA-Z]+)$/u.exec(url.pathname);
-      if (rosterCall) return (home ?? self).handler(new Request(new URL(`/_tendril/log/${rosterCall[1]}`, HOME), { method: 'POST', headers: request.headers, body: await request.text() }));
+      if (rosterCall) return (home ?? self).handler(new Request(new URL(`/_tendril/log/${rosterCall[1]}${url.search}`, HOME), { method: request.method, headers: request.headers, ...(request.method === 'GET' ? {} : { body: await request.text() }) }));
       const res = await handler(request);
       if (url.pathname === '/_tendril/log/openLog' && res.ok) logId = JSON.parse(await res.clone().text()).result?.logId ?? logId;
       return res;
@@ -130,7 +130,7 @@ test('a linked page follows Home\'s list: listed accounts join with Home\'s role
         return Response.json({ logId: pageHost.logId, admissionMode: regs.admissionMode, members, requests, homeLinked: true, defaultJoinRole: signedInRoleOf(regs),
           homeDelegation: d && imp ? { sourceLogId: imp.sourceLogId, maxRole: d.max, cutTimeMs: imp.cutTimeMs, grants: imp.grants?.size ?? 0 } : null });
       }
-      return pageHost.handler(new Request(new URL(`/_tendril/log/${sub}`, PAGE), { method: init.method, headers: init.headers, body: init.body }));
+      return pageHost.handler(new Request(new URL(`/_tendril/log/${sub}${url.search}`, PAGE), { method: init.method, headers: init.headers, ...(init.method === 'GET' ? {} : { body: init.body }) }));
     }) }).methods;
 
   // Home lists two more people: an administrator and a writer (each holds a Home device)

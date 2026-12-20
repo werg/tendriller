@@ -15,8 +15,9 @@ export const BOOLEAN = new Set([
   "paranoid", "no-paranoid", "browser-first", "bootstrap", "init", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
-  // source
+  // source & os
   "publish-preview", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
+  "cargo", "preview", "prune", "remove", "replace", "no-build", "no-lint", "require-check",
 ]);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
 export const REPEATABLE = new Set(["param"]);

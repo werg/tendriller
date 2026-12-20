@@ -286,14 +286,19 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
     t.diagnostic(`the setup sent ${sent.length} nodes, ${bytes} bytes of content`);
     assert.ok(bytes < 400_000, `the setup sent ${bytes} bytes of content`);
 
-    // The tools run from the host's copy: a command that reads rg's module, and the builder's package
+    // The tools run from the host's copy on both public and private encrypted pages!
+    const sentBeforeRun = sent.length;
     const run = await step('shell command', () => os.runOnOs(app, { name: 'desktop', cmd: 'echo kit-content-ok | rg -c ok' }));
+    assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run));
     if (encrypted) {
-      // Results, reads and checkpoints lack encryption. A private page must
-      // still refuse execution even though installing the public kit works.
-      assert.equal(run.result, null);
-      assert.match(run.code, /DERIVE_PRIVATE_DOMAIN_UNSUPPORTED/u);
-    } else assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run));
+      const runNodes = sent.slice(sentBeforeRun);
+      for (const node of runNodes) {
+        const text = Buffer.from(node.encoded).toString('utf8');
+        assert.equal(text.includes('kit-content-ok'), false, 'private encrypted OS run must not leak plaintext command/output in uploaded CAS nodes');
+        assert.equal(text.includes('chronolog-drv/v2'), false, 'private encrypted OS run must not publish unsealed derivation nodes to host');
+        assert.equal(text.includes('chronolog-tree/v1'), false, 'private encrypted OS run must not publish unsealed tree nodes to host');
+      }
+    }
     const packages = (await app.query('os/desktop', null)).packages;
     for (const name of ['tendril-build', 'rg', 'jq', 'wcc']) assert.ok(packages[name], `/pkg/${name} is installed`);
   } finally {

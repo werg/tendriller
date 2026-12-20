@@ -1,22 +1,20 @@
 # Wasm OS, Chronolog Desktop & Interactive Apps
 
-Desktop runs Wasm in a browser worker or Node participant. The page log
-shares state and the host supplies content by hash. A **private window** is
-a local workspace. A **private page** encrypts its log. Shared shell and
-Python execution require a public domain because the runtime stores results
-and checkpoints unencrypted. `DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` means the
-domain cannot run that derivation. Keep private data private. Never widen
-access as a workaround.
+Every Tendril includes a full-featured, lazy-loaded **Chronolog OS** Unix sandbox (`os/dev`, `source`, `vfs`, `procs`, `/src`, `/db`, `/www`, `/sys`) on its unified `app` domain by default — provisioned both on CLI creation/publish (with `/src` auto-seeded from the page's source files on first publish) and on browser-first log creation via `/_tendril/shared/roots` (`provisionBrowserOsFromHost`, zero OS bytes uploaded). Opt out with `"sandbox": false` in `tendril.json` (e.g. Home). Nothing downloads or compiles on cold page open until a command actually runs.
+
+Chronolog OS runs Wasm in a browser Worker or Node participant on **both public and private/encrypted pages**. On a **private page**, shell runs, Python, `/src` Git reads/writes (epoch-pinned convergent sealing across epoch rotations), `/db` SQLite, in-log `tendril-build.wasm` builds, `page_os_preview`, sealed private execution claims (`derive: 'submitters'`), group-scoped pure WASI memoization, and checkpoints stay sealed inside the page's encrypted domain and private CAS — zero plaintext or unsealed private CAS hashes ever reach the host. A **private window** is an unshared local browser workspace. (`DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` applies only to public-only continuation chains.)
 
 For interactive use from a native terminal, see [Run a shared Chronolog OS terminal](tools/CLI.md#run-a-shared-chronolog-os-terminal).
 
 ## Quick start (for Tendriller agents)
 
 Start from a [registered workspace](BUILD_AN_APP.md). Check `tendril status`
-and `tendril template list`. Each command below creates and publishes a
-**publicly readable** page. Choose one only when public access is intended.
+and `tendril template list`. Every template (`notes`, `session`, `project-hub`, `desktop`, `commons`) includes the shared OS sandbox (full `wasm-eh-v1` Nixpkgs image when shared by the host, plus `/pkg/tendril-build`, `/pkg/tendriller-sdk`, `js`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, `wcc`, `chronolog-tools`, `sqlite3`, and `pi`).
 
 ```sh
+# Private encrypted Desktop (only invited members hold keys)
+tendril page new my-private-desktop --template desktop --access private
+
 # Public reading, writes restricted to granted participants
 tendril page new my-desktop --template desktop --access read
 
@@ -34,7 +32,7 @@ binds the window manager. Opening a demo link or publishing a new UI on an
 existing room leaves its policy unchanged.
 
 The Desktop `--preset demo` also selects anonymous writing. For a private page use `--access private`
-and plan around the execution constraint above. In each case verify the
+(the default for `notes`, `session`, and `project-hub`). In each case verify the
 returned page URL and try the intended access level in a fresh profile.
 
 ## Check an existing Desktop

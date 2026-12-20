@@ -240,29 +240,35 @@ export function observationExtensions(app, { declared = null, store = null, fetc
       await useVerifier();
       return plainVerdict(await app.observations.attachProof(String(name), { bundle: decodePageProofBundle(bundle) }));
     },
+    /** Apply declarative observations discovered after open (e.g. from an encrypted private release). */
+    'observations.configure': async next => {
+      if (next && typeof next === 'object') await applyDeclared(next);
+      return { ok: true };
+    },
     'outbox.deliveries': target => app.outbox.deliveries(typeof target === 'string' && target ? target : undefined),
   };
 
   // Apply the declaration once the session is open: idempotent on every open of every device
   const ready = (async () => {
-    if (declared && typeof declared === 'object') await applyDeclared();
+    if (declared && typeof declared === 'object') await applyDeclared(declared);
     // Connections made at run time with a page address resume following
     const known = await pages();
     for (const name of Object.keys(known)) if (!followers.has(name)) await follow(name).catch(() => {});
   })().catch(() => {});
 
-  async function applyDeclared() {
+  async function applyDeclared(specSet = declared) {
+    if (!specSet || typeof specSet !== 'object') return;
     const have = new Map((await app.observations.exports()).map(e => [e.name, JSON.stringify(e)]));
-    for (const raw of declared.exports ?? []) {
+    for (const raw of specSet.exports ?? []) {
       const spec = normalizeObservationExport(app, raw);
       if (have.get(spec.name) !== JSON.stringify(spec)) await app.observations.defineExport(spec);
     }
-    if (declared.outbox && app.can?.('admin')) {
-      const domain = typeof declared.outbox === 'string' ? declared.outbox : publicDomainOf(app.genesis);
+    if (specSet.outbox && app.can?.('admin')) {
+      const domain = typeof specSet.outbox === 'string' ? specSet.outbox : publicDomainOf(app.genesis);
       if (domain && !app.session.authority?.latest().registers.bindings.has('chronolog.outbox')) await app.outbox.install(domain).catch(() => {});
       // Declared recipients become the log's signed consent (an administrator's device writes it once)
       const { pageExportDigest } = await library();
-      for (const raw of declared.exports ?? []) {
+      for (const raw of specSet.exports ?? []) {
         const to = consentTargets(app, raw.to);
         if (to === null) continue;
         const spec = normalizeObservationExport(app, raw);
@@ -271,7 +277,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
         await app.observations.consent(spec.name, to).catch(() => { /* The next administrator open retries. */ });
       }
     }
-    for (const raw of declared.connections ?? []) {
+    for (const raw of specSet.connections ?? []) {
       await connect(raw).catch(() => { /* The page shows the connection's state; the next open retries. */ });
     }
   }
@@ -285,7 +291,7 @@ export function observationExtensions(app, { declared = null, store = null, fetc
       'observations.get': 'read', 'observations.evidence': 'read', 'observations.follow': 'read',
       'outbox.install': 'admin', 'outbox.send': 'write', 'outbox.deliveries': 'read',
       'observations.consent': 'admin', 'observations.withdrawConsent': 'admin', 'observations.consentOf': 'read',
-      'observations.witnesses': 'admin', 'observations.attachProof': 'admin',
+      'observations.witnesses': 'admin', 'observations.attachProof': 'admin', 'observations.configure': 'read',
     },
     subscribe(emit) { listeners.add(emit); return () => listeners.delete(emit); },
     ready,

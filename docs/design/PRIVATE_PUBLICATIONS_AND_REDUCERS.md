@@ -124,7 +124,7 @@ The host learns the number of opaque objects a release has and their sizes; it n
      - Exposes `window.tendril.privateApp` (`params`, `branch`, `files`, `lazy`, `readAsset(path)`, `assetUrl(path)`).
 4. When a newer release arrives over Chronolog sync, `shell.mjs` opens and remounts it without a server round-trip for HTML.
 
-### 4.5 Build & Authoring Tooling (`tendril.json` & `defineStandardBuild`)
+### 4.5 Build & Authoring Tooling (`tendril.json`)
 
 Declarative `tendril.json` fields (all optional with safe defaults):
 
@@ -151,11 +151,11 @@ Declarative `tendril.json` fields (all optional with safe defaults):
   - `privateLog: true` → `publication.mode` defaults to `'encrypted'`, `publicBranding` defaults to `false` (generic shell title/icon; set `{ title, icon, themeColor }` or `true` to opt in), `publicDependencies` defaults to `true` (shared `@tendriller/kit` + standard npm deps preload from R2; `false` pulls non-kit deps into the encrypted layer).
   - `privateLog: false` (`openRead`) → `publication.mode` defaults to `'public'`.
   - **Paranoid Mode:** Forces `publicBranding: false` and `publicDependencies: false` (only the standard Tendriller shell, Worker, WASM, and `@tendriller/kit` are public; all page-specific deps and assets are encrypted).
-- **Custom pages (`defineStandardBuild`):** Adds `publication`, `encryptedAssets`, and `publicAssets` options alongside `modules` and `copy`.
+- **Declarative assets & standalone modules:** Declare `publication`, `encryptedAssets`, `publicAssets`, `modules`, `copy`, and `worker` options directly in `tendril.json`, and place any custom Worker RPC handlers in `worker-extensions.mjs` (loaded automatically after decrypt on encrypted releases).
 
 ---
 
 ## 5. Where it lives
 
 - Chronolog: content groups (`packages/peer-session/src/content.ts`, `ContentPutOptions.group`), the `contentGroup` config and `retain` action of `chronolog/publications:signedReleases` (`packages/materializer/src/std-modules.ts`), the implicit `chronolog.publications.<g>` binding (`kernel.ts`), and the CAS-mirror content source (`content-mirror.ts`).
-- Tendriller: `@tendriller/core/private-publication` (`session/private-publication.mjs`: prepare, publish, open, republish, keeper), the retained CAS store (`server/src/retained-cas.ts`, wired into `cas-mirror.ts`), the page Worker's `privatePub.*` extension (`docs/tutorial/shared/helpers/page-worker.mjs`), the loader (`private-app-loader.mjs`), the build (`tools/cli/lib/page-derivation.mjs`) and `publishEncryptedPage` (`docs/tutorial/shared/publish.mjs`).
+- Tendriller: `@tendriller/core/private-publication` (`contract/private-publication.mjs`, re-exported via `session/private-publication.mjs`: prepare, publish, open, republish, keeper), `contract/sandbox-package.mjs` (`generateEncryptedPublicShell`, `packageEncryptedSandboxBuild`), the retained CAS store (`server/src/retained-cas.ts`, wired into `cas-mirror.ts`), the page Worker's `privatePub.*` extension (`docs/tutorial/shared/helpers/page-worker.mjs`), the 2-line shell & loader (`docs/tutorial/shared/helpers/private-shell.mjs`, `private-app-loader.mjs`), the declarative build (`tools/cli/lib/page-derivation.mjs`, `tools/cli/lib/page-config.mjs`, `tools/cli/lib/sandbox-build.mjs`) and `publishEncryptedPage` (`docs/tutorial/shared/publish.mjs`).

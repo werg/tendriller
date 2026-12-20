@@ -19,126 +19,32 @@ import {
   runSandboxPageBuild,
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.mjs';
+import {
+  BUILD_ATTESTATION_FORMAT,
+  STANDARD_SANDBOX_SPEC,
+  STANDARD_SANDBOX_TOOLS,
+  createBuildAttestation,
+  defaultRuntimeImportmap,
+  generateEncryptedPublicShell,
+  interpolateHtml,
+  packageEncryptedSandboxBuild,
+} from '../contract/sandbox-package.mjs';
 
 export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
-export { DEFAULT_SDK_IMPORTMAP_PATH, SANDBOX_BUILD_PROTOCOL };
+export {
+  BUILD_ATTESTATION_FORMAT,
+  DEFAULT_SDK_IMPORTMAP_PATH,
+  SANDBOX_BUILD_PROTOCOL,
+  STANDARD_SANDBOX_SPEC,
+  STANDARD_SANDBOX_TOOLS,
+  createBuildAttestation,
+  defaultRuntimeImportmap,
+  generateEncryptedPublicShell,
+  interpolateHtml,
+  packageEncryptedSandboxBuild,
+};
 
 const encoder = new TextEncoder();
-
-/**
- * Default shared runtime importmap pointing bare Tendriller/Chronolog specifiers at Tendriller's
- * pre-bundled `/_tendril/sdk/*` runtime chunks so page builds only compile user code (~1–50 KB).
- */
-export function defaultRuntimeImportmap({ baseUrl = '/_tendril/sdk', extraImports = {}, integrity = null, sdkTreeRoot = null } = {}) {
-  const b = String(baseUrl).replace(/\/+$/u, '');
-  const map = {
-    imports: {
-      '@tendriller/core': `${b}/core.mjs`,
-      '@tendriller/core/browser-owner': `${b}/core-browser-owner.mjs`,
-      '@tendriller/core/browser-forks': `${b}/core-browser-forks.mjs`,
-      '@tendriller/core/log-admission': `${b}/core-log-admission.mjs`,
-      '@tendriller/core/source': `${b}/core-source.mjs`,
-      '@tendriller/core/worker-owner': `${b}/core-worker-owner.mjs`,
-      '@tendriller/core/tool-discovery': `${b}/core-tool-discovery.mjs`,
-      '@tendriller/core/sandbox-build': `${b}/core-sandbox-build.mjs`,
-      '@tendriller/core/os-bridge': `${b}/core-os-bridge.mjs`,
-      '@tendriller/core/view-protocol': `${b}/core-view-protocol.mjs`,
-      '@tendriller/core/publication': `${b}/core-publication.mjs`,
-      '@tendriller/core/release-url': `${b}/core-release-url.mjs`,
-      '@tendriller/kit': `${b}/kit.mjs`,
-      '@tendriller/kit/connection': `${b}/kit-connection.mjs`,
-      '@tendriller/kit/helpers/page-worker': `${b}/kit-page-worker.mjs`,
-      '@tendriller/kit/helpers/view-renderer': `${b}/kit-view-renderer.mjs`,
-      '@tendriller/kit/helpers/gui-reconcile': `${b}/kit-gui-reconcile.mjs`,
-      '@tendriller/kit/helpers/gui-runtime': `${b}/kit-gui-runtime.mjs`,
-      '@tendriller/kit/helpers/xterm-terminal': `${b}/kit-xterm-terminal.mjs`,
-      '@tendriller/kit/helpers/code-editor': `${b}/kit-code-editor.mjs`,
-      '@tendriller/kit/helpers/local-llm-server': `${b}/kit-local-llm-server.mjs`,
-      '@tendriller/kit/helpers/local-sandbox': `${b}/kit-local-sandbox.mjs`,
-      '@tendriller/kit/helpers/pkg-registry': `${b}/kit-pkg-registry.mjs`,
-      '@tendriller/kit/helpers/wasm-builder': `${b}/kit-wasm-builder.mjs`,
-      '@tendriller/kit/helpers/build-plan': `${b}/kit-build-plan.mjs`,
-      '@tendriller/kit/helpers/builds-session': `${b}/kit-builds-session.mjs`,
-      '@tendriller/kit/helpers/provisional-proc': `${b}/kit-provisional-proc.mjs`,
-      '@tendriller/kit/helpers/process-scheduler': `${b}/kit-process-scheduler.mjs`,
-      '@tendriller/kit/helpers/canvas-view': `${b}/kit-canvas-view.mjs`,
-      '@tendriller/kit/helpers/vfs-bridge': `${b}/kit-vfs-bridge.mjs`,
-      '@tendriller/kit/helpers/room-agents': `${b}/kit-room-agents.mjs`,
-      '@tendriller/kit/helpers/agent-connect': `${b}/kit-agent-connect.mjs`,
-      '@tendriller/kit/helpers/agent-pipe': `${b}/kit-agent-pipe.mjs`,
-      '@tendriller/kit/helpers/boot-fetch': `${b}/kit-boot-fetch.mjs`,
-      '@tendriller/kit/helpers/browser-profile': `${b}/kit-browser-profile.mjs`,
-      '@tendriller/kit/helpers/deep-link': `${b}/kit-deep-link.mjs`,
-      '@tendriller/kit/helpers/demand': `${b}/kit-demand.mjs`,
-      '@tendriller/kit/helpers/derived-binding': `${b}/kit-derived-binding.mjs`,
-      '@tendriller/kit/helpers/derived-command': `${b}/kit-derived-command.mjs`,
-      '@tendriller/kit/helpers/http-egress': `${b}/kit-http-egress.mjs`,
-      '@tendriller/kit/helpers/lazy-media': `${b}/kit-lazy-media.mjs`,
-      '@tendriller/kit/helpers/live-presence': `${b}/kit-live-presence.mjs`,
-      '@tendriller/kit/helpers/network-status': `${b}/kit-network-status.mjs`,
-      '@tendriller/kit/helpers/os-settlement': `${b}/kit-os-settlement.mjs`,
-      '@tendriller/kit/helpers/page-element': `${b}/kit-page-element.mjs`,
-      '@tendriller/kit/helpers/pinned-interface': `${b}/kit-pinned-interface.mjs`,
-      '@tendriller/kit/helpers/presence': `${b}/kit-presence.mjs`,
-      '@tendriller/kit/helpers/previews': `${b}/kit-previews.mjs`,
-      '@tendriller/kit/helpers/markdown': `${b}/kit-markdown.mjs`,
-      '@tendriller/kit/helpers/member-names': `${b}/kit-member-names.mjs`,
-      '@tendriller/kit/helpers/name-line': `${b}/kit-name-line.mjs`,
-      '@tendriller/kit/helpers/page-storage': `${b}/kit-page-storage.mjs`,
-      '@tendriller/kit/helpers/persisted-view': `${b}/kit-persisted-view.mjs`,
-      '@tendriller/kit/helpers/simulation-runtime': `${b}/kit-simulation-runtime.mjs`,
-      '@tendriller/kit/helpers/step-link': `${b}/kit-step-link.mjs`,
-      '@tendriller/kit/helpers/submission-state': `${b}/kit-submission-state.mjs`,
-      '@tendriller/kit/helpers/trust': `${b}/kit-trust.mjs`,
-      '@tendriller/kit/helpers/virtual-http-effects': `${b}/kit-virtual-http-effects.mjs`,
-      '@tendriller/kit/helpers/window-group': `${b}/kit-window-group.mjs`,
-      '@tendriller/kit/helpers/interaction': `${b}/kit-interaction.mjs`,
-      '@tendriller/kit/helpers/operation': `${b}/kit-operation.mjs`,
-      '@tendriller/kit/helpers/operation-view': `${b}/kit-operation-view.mjs`,
-      '@tendriller/kit/helpers/devices-view': `${b}/kit-devices-view.mjs`,
-      '@tendriller/kit/helpers/forks-view': `${b}/kit-forks-view.mjs`,
-      '@tendriller/kit/helpers/diagnostics-panel': `${b}/kit-diagnostics-panel.mjs`,
-      '@tendriller/kit/helpers/router': `${b}/kit-router.mjs`,
-      '@tendriller/kit/helpers/branch-view': `${b}/kit-branch-view.mjs`,
-      '@tendriller/kit/helpers/inline-copy': `${b}/kit-inline-copy.mjs`,
-      '@tendriller/kit/helpers/activity-progress': `${b}/kit-activity-progress.mjs`,
-      '@tendriller/kit/helpers/release-url': `${b}/kit-release-url.mjs`,
-      '@tendriller/kit/helpers/source-preview': `${b}/kit-source-preview.mjs`,
-      '@tendriller/kit/helpers/direct-p2p': `${b}/kit-direct-p2p.mjs`,
-      '@tendriller/kit/starter-bar': `${b}/kit-starter-bar.mjs`,
-      '@tendriller/kit/ui/foundation': `${b}/kit-ui-foundation.mjs`,
-      '@tendriller/kit/ui/design': `${b}/kit-ui-design.mjs`,
-      '@tendriller/kit/ui/charts': `${b}/kit-ui-charts.mjs`,
-      '@chronolog/peer-session': `${b}/chronolog-browser.mjs`,
-      '@chronolog/peer-session/browser': `${b}/chronolog-browser.mjs`,
-      '@chronolog/peer-session/kernel': `${b}/chronolog-kernel.mjs`,
-      '@chronolog/peer-session/sequence-verifier.wasm': `${b}/chronolog-sequence-verifier.mjs`,
-      '@chronolog/wasm-os/browser': `${b}/wasm-os-browser.mjs`,
-      '@chronolog/wasm-os/build-claims': `${b}/wasm-os-build-claims.mjs`,
-      '@chronolog/wasm-os/effect-jobs': `${b}/wasm-os-effect-jobs.mjs`,
-      '@chronolog/wasm-os/fork': `${b}/wasm-os-fork.mjs`,
-      '@chronolog/wasm-os/friendly-errors': `${b}/wasm-os-friendly-errors.mjs`,
-      '@chronolog/wasm-os/http': `${b}/wasm-os-http.mjs`,
-      '@chronolog/wasm-os/jobs': `${b}/wasm-os-jobs.mjs`,
-      '@chronolog/wasm-os/notebook-kernel': `${b}/wasm-os-notebook-kernel.mjs`,
-      '@chronolog/wasm-os/notebook-outputs': `${b}/wasm-os-notebook-outputs.mjs`,
-      '@chronolog/wasm-os/proc-coprocessor': `${b}/wasm-os-proc-coprocessor.mjs`,
-      '@chronolog/wasm-os/proc-interactions': `${b}/wasm-os-proc-interactions.mjs`,
-      '@chronolog/wasm-os/proc-templates': `${b}/wasm-os-proc-templates.mjs`,
-      '@chronolog/wasm-os/provenance': `${b}/wasm-os-provenance.mjs`,
-      '@chronolog/wasm-os/timeline': `${b}/wasm-os-timeline.mjs`,
-      '@chronolog/wasm-os/zk-verifier': `${b}/wasm-os-zk-verifier.mjs`,
-      ...extraImports,
-    },
-  };
-  if (integrity && typeof integrity === 'object' && Object.keys(integrity).length > 0) {
-    map.integrity = { ...integrity };
-  }
-  if (typeof sdkTreeRoot === 'string' && sdkTreeRoot.startsWith('cas:sha256-')) {
-    map.sdkTreeRoot = sdkTreeRoot;
-  }
-  return map;
-}
 
 // Prepare content separately so provisioning can install all missing packages in one fact.
 export async function prepareSandboxBuilder(cas, {
@@ -410,7 +316,7 @@ export async function buildPageOnSandbox(session, options = {}) {
       const exportInto = async (mem, roots) => {
         const CHUNK = 32;
         for (let i = 0; i < roots.length; i += CHUNK) {
-          const nodes = await branch.exportCas(roots.slice(i, i + CHUNK), { maxBytes: 32 * 1024 * 1024, maxNodes: 8192 });
+          const nodes = await branch.exportCas(roots.slice(i, i + CHUNK), { maxBytes: 32 * 1024 * 1024, maxNodes: 8192, allowPrivate: true });
           if (Array.isArray(nodes) && nodes.length > 0) await mem.putManyVerified(nodes);
         }
       };
@@ -427,7 +333,7 @@ export async function buildPageOnSandbox(session, options = {}) {
       const dec = new TextDecoder();
       const pendingTreeFiles = [];
       for (const { prefix, hash } of treeRefs) {
-        const listBytes = await readBlobDag(cas, hash, 'public').catch(() => null);
+        const listBytes = await readBlobDag(cas, hash, 'any').catch(() => null);
         if (!listBytes) continue;
         const parsed = JSON.parse(dec.decode(listBytes));
         for (const entry of Array.isArray(parsed?.files) ? parsed.files : []) {
@@ -441,16 +347,16 @@ export async function buildPageOnSandbox(session, options = {}) {
         await exportInto(cas, [...new Set(pendingTreeFiles.map(f => f.hash))]);
       }
       for (const h of blobHashes) {
-        const bytes = await readBlobDag(cas, h, 'public').catch(() => null);
+        const bytes = await readBlobDag(cas, h, 'any').catch(() => null);
         if (bytes) blobs.set(h, bytes);
       }
       for (const { rel, hash } of pendingTreeFiles) {
-        const bytes = await readBlobDag(cas, hash, 'public').catch(() => null);
+        const bytes = await readBlobDag(cas, hash, 'any').catch(() => null);
         if (bytes) files.set(rel, bytes);
       }
       return { blobs, files };
     },
-    persistCas: session.cas && typeof session.cas.put === 'function'
+    persistCas: options.persistCas !== false && !isPrivateSession(session) && session.cas && typeof session.cas.put === 'function'
       ? async pub => {
           const { putBlobDag } = await import('@chronolog/peer-session/kernel');
           for (const blob of pub.blobs) await putBlobDag(session.cas, blob, 'public');
@@ -460,35 +366,422 @@ export async function buildPageOnSandbox(session, options = {}) {
   });
 }
 
+function isPrivateSession(session) {
+  const domains = session?.session?.domains ?? session?.domains ?? session?.genesis?.domains ?? null;
+  if (!Array.isArray(domains)) return false;
+  return domains.some(d => {
+    const label = d?.privacy?.content?.group ?? d?.label ?? null;
+    return typeof label === 'string' && /^[0-9a-f]{64}$/u.test(label);
+  });
+}
+
 /**
  * Publish an on-sandbox build result (`buildPageOnSandbox`) to a Tendriller page branch (`main`
  * or `preview` -> `P~preview/`) directly from a browser tab, Web Worker, or Node client.
+ * On private pages (`encrypted !== false`), automatically seals and publishes a two-layer
+ * encrypted release (static public boot shell + group-encrypted app release).
  */
-export async function publishSandboxBuild({ request, session, built, branch = 'main', verification }) {
+async function resolveSourceCommitMeta(session, ref = null) {
+  try {
+    const summary = await session.query('source', { kind: 'summary' });
+    if (!summary || typeof summary !== 'object') return { sourceCommit: null, sourceTreeHash: null };
+    let sha = null;
+    if (typeof ref === 'string' && ref.trim()) {
+      const resolved = await session.query('source', { kind: 'resolve', ref: ref.startsWith('refs/') ? ref : `refs/heads/${ref}`, peel: true });
+      sha = typeof resolved?.sha === 'string' ? resolved.sha : null;
+    } else if (typeof summary.head === 'string') {
+      sha = summary.head;
+    }
+    if (!sha) return { sourceCommit: null, sourceTreeHash: null };
+    const commits = await session.query('source', { kind: 'commits', shas: [sha] });
+    const head = commits?.commits?.[0] ?? null;
+    return {
+      sourceCommit: sha,
+      sourceTreeHash: typeof head?.treeHash === 'string' ? head.treeHash : null,
+    };
+  } catch {
+    return { sourceCommit: null, sourceTreeHash: null };
+  }
+}
+
+export async function publishSandboxBuild({
+  request,
+  session,
+  built,
+  branch = 'main',
+  group = 'default',
+  encrypted = undefined,
+  configuration = {},
+  params = {},
+  pageName = '',
+  publication = {},
+  skipPublicShell = false,
+  sourceCommit = null,
+  sourceTreeHash = null,
+  verification,
+}) {
   if (!built?.ok || !built.treeRoot || !Array.isArray(built.files) || !Array.isArray(built.assets)) {
     throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
+  }
+  const sourceMeta = sourceCommit ? { sourceCommit, sourceTreeHash } : await resolveSourceCommitMeta(session, branch === 'main' ? null : branch);
+  const buildAttestation = createBuildAttestation(built, {
+    branch,
+    sourceCommit: sourceMeta.sourceCommit,
+    sourceTreeHash: sourceMeta.sourceTreeHash,
+    builderKey: session?.identity?.publicKey ?? session?.publicKeyHex ?? null,
+  });
+  const meta = encrypted !== false && typeof session?.extensions?.call === 'function'
+    ? await session.extensions.call('privatePub.meta', []).catch(() => null)
+    : null;
+  const shouldEncrypt = encrypted === true || (encrypted !== false && (meta?.privateLog === true || isPrivateSession(session)));
+  if (shouldEncrypt) {
+    const paranoid = Boolean(meta?.paranoid);
+    const packaged = await packageEncryptedSandboxBuild(built, {
+      configuration,
+      params,
+      pageName,
+      publication,
+      paranoid,
+      buildAttestation,
+    });
+    const existingReleases = typeof session.releases === 'function' ? await Promise.resolve().then(() => session.releases()).catch(() => null) : null;
+    const hasPublicShell = meta?.hasPublicShell ?? Boolean(existingReleases?.main?.files?.['shell.mjs']);
+    const publishPublicShell = !skipPublicShell && typeof request === 'function' && (branch === 'main' || !hasPublicShell);
+    let publicRelease = null;
+    if (publishPublicShell) {
+      const pub = await preparePublication([...packaged.publicFiles].map(([path, bytes]) => ({ path, bytes })));
+      publicRelease = await publishPageRelease({
+        request,
+        session,
+        files: pub.files,
+        assets: pub.assets,
+        treeRoot: pub.treeRoot,
+        entry: 'index.html',
+        branch: 'main',
+      });
+    }
+    const privateRelease = typeof session?.extensions?.call === 'function'
+      ? await session.extensions.call('privatePub.publish', [{
+          files: packaged.encryptedFiles,
+          entry: packaged.entry,
+          css: packaged.css,
+          params: packaged.encryptedParams,
+          buildAttestation,
+          group,
+          branch,
+        }])
+      : await (await import('./private-publication.mjs')).publishPrivateRelease(session, {
+          files: packaged.encryptedFiles,
+          entry: packaged.entry,
+          css: packaged.css,
+          params: packaged.encryptedParams,
+          buildAttestation,
+          group,
+          branch,
+        });
+    return {
+      encrypted: true,
+      branch,
+      group,
+      treeRoot: privateRelease.treeRoot,
+      revision: privateRelease.revision,
+      buildAttestation,
+      publicShellUpdated: publishPublicShell,
+      ...(publicRelease ? { publicRelease } : {}),
+      privateRelease,
+    };
   }
   if (verification !== undefined) {
     const { publishVerifiedBuild } = await import('./page-compute.mjs');
     return publishVerifiedBuild({ request, session, built, branch, verification });
   }
-  return publishPageRelease({
+  // Attach `tendriller-build.json` attestation alongside public sandbox releases when absent.
+  let pubFiles = built.files;
+  let pubAssets = built.assets;
+  let pubTreeRoot = built.treeRoot;
+  if (!built.files.some(f => f.path === 'tendriller-build.json') && Array.isArray(built.entries)) {
+    const withAttestation = await preparePublication([
+      ...built.entries,
+      { path: 'tendriller-build.json', bytes: encoder.encode(JSON.stringify({ format: 'tendriller/bundle-receipt/v1', buildAttestation }, null, 2) + '\n') },
+    ]);
+    pubFiles = withAttestation.files;
+    pubAssets = withAttestation.assets;
+    pubTreeRoot = withAttestation.treeRoot;
+  }
+  const published = await publishPageRelease({
     request,
     session,
-    files: built.files,
-    assets: built.assets,
-    treeRoot: built.treeRoot,
+    files: pubFiles,
+    assets: pubAssets,
+    treeRoot: pubTreeRoot,
     entry: built.html ?? 'index.html',
     branch,
   });
+  return { ...published, buildAttestation };
 }
 
 /**
- * Inspect a staged chronolog preview. Only a second request that pins a reviewed
- * output tree may upload or sign. Always use the host session's branch policy.
+ * Independently verify a published page release (public OR encrypted private) by reading its
+ * `buildAttestation` (`sourceCommit` + attested output file SHA-256s / `treeRoot`), re-running
+ * `buildPageOnSandbox` on a clean ephemeral `preview: true` branch from that exact `sourceCommit`,
+ * and asserting bit-identical compiled output parity.
+ */
+export async function verifyReleaseBuild(session, {
+  branch = 'main',
+  group = 'default',
+  topic = undefined,
+  domain = null,
+  ref = null,
+} = {}) {
+  const { readPrivateReleases } = await import('./private-publication.mjs');
+  const isPrivate = isPrivateSession(session);
+  let attestation = null;
+  let releaseTreeRoot = null;
+  let releaseFileHashes = null;
+
+  if (isPrivate) {
+    const listed = typeof session?.extensions?.call === 'function'
+      ? await session.extensions.call('privatePub.list', []).catch(() => null)
+      : { publicationsByGroup: readPrivateReleases(session) };
+    const record = listed?.publicationsByGroup?.[group]?.branches?.[branch]?.current ?? null;
+    if (!record) {
+      throw Object.assign(new Error(`No encrypted release found on branch "${branch}" (group "${group}").`), { code: 'release_not_found' });
+    }
+    releaseTreeRoot = record.treeRoot;
+    attestation = record.buildAttestation ?? null;
+    releaseFileHashes = Object.fromEntries((record.files ?? []).map(f => [f.path, f.hash]));
+  } else {
+    const releases = typeof session.releases === 'function' ? await Promise.resolve().then(() => session.releases()).catch(() => null) : null;
+    const record = releases?.[branch] ?? null;
+    if (!record) {
+      throw Object.assign(new Error(`No public release found on branch "${branch}".`), { code: 'release_not_found' });
+    }
+    releaseTreeRoot = record.treeRoot ?? null;
+    releaseFileHashes = Object.fromEntries(Object.entries(record.files ?? {}).map(([p, meta]) => [p, meta?.hash]).filter(([, h]) => typeof h === 'string'));
+    const buildJsonMeta = record.files?.['tendriller-build.json'];
+    if (buildJsonMeta?.hash && session.cas) {
+      try {
+        const { readBlobDag } = await import('@chronolog/peer-session/kernel');
+        const bytes = await readBlobDag(session.cas, buildJsonMeta.hash, 'any').catch(() => null);
+        if (bytes) {
+          const parsed = JSON.parse(new TextDecoder().decode(bytes));
+          attestation = parsed?.buildAttestation ?? null;
+        }
+      } catch {}
+    }
+  }
+
+  const targetRef = ref ?? attestation?.sourceCommit ?? branch;
+  const sourceFiles = await readSourceFilesForBuild(session, targetRef);
+  const rebuilt = await buildPageOnSandbox(session, {
+    ...(topic !== undefined ? { topic } : {}),
+    ...(domain !== null ? { domain } : {}),
+    ...(sourceFiles ? { sourceFiles } : { pageDir: '/src' }),
+    preview: true,
+    minify: true,
+    lint: true,
+  });
+  if (!rebuilt?.ok) {
+    return {
+      ok: false,
+      verified: false,
+      branch,
+      group,
+      encrypted: isPrivate,
+      sourceCommit: attestation?.sourceCommit ?? null,
+      error: rebuilt?.stderr || rebuilt?.rejectionCode || 'Rebuild failed',
+      attestation,
+    };
+  }
+
+  const actualFiles = Object.fromEntries((rebuilt.files ?? []).map(f => [f.path, f.hash]));
+  const expectedFiles = attestation?.files ?? releaseFileHashes ?? {};
+  const mismatches = [];
+  let filesChecked = 0;
+  for (const [path, expectedHash] of Object.entries(expectedFiles)) {
+    if (path === 'tendriller-build.json' || path === 'app.html' || path === 'app.mjs') continue;
+    filesChecked += 1;
+    const actualHash = actualFiles[path] ?? null;
+    if (actualHash !== expectedHash) {
+      mismatches.push({ path, expectedHash, actualHash });
+    }
+  }
+  const stripTreePrefix = v => String(v ?? '').replace(/^(?:cas|build|tree):sha256-/u, '');
+  const treeMatch = !attestation?.treeRoot || stripTreePrefix(attestation.treeRoot) === stripTreePrefix(rebuilt.treeRoot);
+  const verified = filesChecked > 0 && mismatches.length === 0 && treeMatch;
+  return {
+    ok: verified,
+    verified,
+    branch,
+    group,
+    encrypted: isPrivate,
+    sourceCommit: attestation?.sourceCommit ?? null,
+    expectedTreeRoot: attestation?.treeRoot ?? releaseTreeRoot,
+    actualTreeRoot: rebuilt.treeRoot,
+    filesChecked,
+    mismatches,
+    attestation,
+  };
+}
+
+async function readSourceFilesForBuild(session, ref) {
+  try {
+    const summary = await session.query('source', { kind: 'summary' });
+    if (!summary || !summary.head) return null;
+    const targetSha = /^[0-9a-f]{40}$/u.test(String(ref ?? ''))
+      ? ref
+      : (await session.query('source', { kind: 'resolve', ref: String(ref).startsWith('refs/') ? ref : `refs/heads/${ref}`, peel: true }))?.sha ?? summary.head;
+    if (!targetSha) return null;
+    const commitsRes = await session.query('source', { kind: 'commits', shas: [targetSha] });
+    const head = commitsRes?.commits?.[0];
+    if (!head?.treeRef) return null;
+    const dec = new TextDecoder();
+    const out = {};
+    const walk = async (treeRef, prefix) => {
+      const bytes = await session.content.get(treeRef);
+      if (!bytes) return;
+      const parsed = JSON.parse(dec.decode(bytes));
+      for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
+        const [name, mode, _sha, childRef] = item;
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (mode === '40000' || mode === '040000') {
+          await walk(childRef, rel);
+        } else if (childRef) {
+          const blob = await session.content.get(childRef);
+          if (blob) out[rel] = blob;
+        }
+      }
+    };
+    await walk(head.treeRef, '');
+    return Object.keys(out).length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Autonomous self-evolving page workflow: applies optional `/src` edits (or reads current `/src`),
+ * lints `domain.mjs`, builds with Oxc Wasm on an ephemeral `preview: true` branch, optionally
+ * publishes a reviewed proposal branch (`proposal-<id>`) with a verifiable `buildAttestation`
+ * (encrypted automatically on private pages), and returns the live preview URL.
+ */
+export async function proposeUiBranch(session, {
+  branch = `proposal-${globalThis.crypto.randomUUID().slice(0, 8)}`,
+  sourceFiles = null,
+  edits = null,
+  topic = undefined,
+  domain = null,
+  group = 'default',
+  publish = true,
+  request = undefined,
+  configuration = {},
+  params = {},
+  pageName = '',
+  pageUrl = null,
+  commitSource = false,
+  message = 'Propose UI update',
+} = {}) {
+  const cleanBranch = String(branch ?? '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,47}$/u.test(cleanBranch) || cleanBranch === 'main') {
+    throw Object.assign(new Error('Proposal branch must be a non-main lowercase slug (e.g. proposal-kanban).'), { code: 'proposal_branch_invalid' });
+  }
+  const baseFiles = sourceFiles && typeof sourceFiles === 'object'
+    ? { ...sourceFiles }
+    : (await readSourceFilesForBuild(session, 'HEAD')) ?? null;
+  const mergedFiles = baseFiles ? { ...baseFiles } : {};
+  const dec = new TextDecoder();
+  if (Array.isArray(edits)) {
+    for (const edit of edits) {
+      if (!edit || typeof edit.path !== 'string') continue;
+      const cleanPath = edit.path.replace(/^\/?(?:src\/)?/u, '');
+      if (typeof edit.content === 'string') {
+        mergedFiles[cleanPath] = encoder.encode(edit.content);
+      } else if (typeof edit.oldText === 'string' && typeof edit.newText === 'string') {
+        const curRaw = mergedFiles[cleanPath];
+        const curText = curRaw instanceof Uint8Array ? dec.decode(curRaw) : typeof curRaw === 'string' ? curRaw : null;
+        if (curText === null || !curText.includes(edit.oldText)) {
+          throw Object.assign(new Error(`Edit target not found in ${cleanPath}`), { code: 'edit_target_not_found' });
+        }
+        const nextText = edit.replaceAll ? curText.split(edit.oldText).join(edit.newText) : curText.replace(edit.oldText, edit.newText);
+        mergedFiles[cleanPath] = encoder.encode(nextText);
+      }
+    }
+  }
+  const hasFiles = Object.keys(mergedFiles).length > 0;
+  let sourceCommit = null;
+  if (commitSource && hasFiles && typeof session?.extensions?.call === 'function') {
+    try {
+      const { createSourceRepo } = await import('../contract/source.mjs');
+      const committed = await createSourceRepo(session).commit({
+        ref: `refs/heads/${cleanBranch}`,
+        message,
+        files: mergedFiles,
+      });
+      sourceCommit = committed?.commitSha ?? null;
+    } catch {}
+  }
+
+  const built = await buildPageOnSandbox(session, {
+    ...(topic !== undefined ? { topic } : {}),
+    ...(domain !== null ? { domain } : {}),
+    ...(hasFiles ? { sourceFiles: mergedFiles, pageDir: '/mnt/src' } : { pageDir: 'auto' }),
+    outDir: '/mnt/dist',
+    preview: true,
+    minify: true,
+    lint: true,
+  });
+  if (!built?.ok) {
+    return {
+      ok: false,
+      branch: cleanBranch,
+      stage: built?.stage ?? 'build',
+      lint: built?.lint ?? null,
+      stderr: built?.stderr ?? null,
+      rejectionCode: built?.rejectionCode ?? null,
+    };
+  }
+
+  let published = null;
+  if (publish !== false) {
+    published = await publishSandboxBuild({
+      request,
+      session,
+      built,
+      branch: cleanBranch,
+      group,
+      configuration,
+      params,
+      pageName,
+      sourceCommit,
+    });
+  }
+  const encrypted = Boolean(published?.encrypted ?? isPrivateSession(session));
+  const baseHref = typeof pageUrl === 'string' && pageUrl ? pageUrl.replace(/\/?$/u, '/') : null;
+  const previewUrl = baseHref
+    ? (encrypted ? `${baseHref}#~${cleanBranch}` : `${baseHref}~${cleanBranch}/`)
+    : (encrypted ? `#~${cleanBranch}` : `~${cleanBranch}/`);
+
+  return {
+    ok: true,
+    branch: cleanBranch,
+    encrypted,
+    treeRoot: published?.treeRoot ?? built.treeRoot,
+    sourceCommit: sourceCommit ?? published?.buildAttestation?.sourceCommit ?? null,
+    previewUrl,
+    lint: built.lint ?? null,
+    buildAttestation: published?.buildAttestation ?? null,
+    ...(published ? { published } : {}),
+  };
+}
+
+/**
+ * Inspect or publish a staged Chronolog OS preview (`chronolog preview` / `buildPageOnSandbox`).
+ * Only a second request that pins a reviewed `treeRoot` uploads or signs. Supports BOTH public
+ * pages and private encrypted pages (delegating private publishes to `publishSandboxBuild`).
  */
 export async function handleOsPreview(session, {
-  osName = 'dev', branch = 'preview', treeRoot, request, signal,
+  osName = 'dev', branch = 'preview', treeRoot, request, signal, group = 'default', allowDefaultBranch = false,
+  configuration = {}, params = {}, pageName = '', publication = {}, skipPublicShell = false,
 } = {}) {
   const fail = code => { throw Object.assign(Error(code), { code }); };
   async function authorize() {
@@ -496,25 +789,49 @@ export async function handleOsPreview(session, {
     const [source, routes] = await Promise.all([
       session.extensions.call('source.meta', []), session.extensions.call('branches.list', []),
     ]);
-    if (source?.log !== true || source.privateLog !== false) fail('private_source');
-    if (!routes?.defaultBranch || branch === 'main' || branch === routes.defaultBranch) fail('preview_branch_required');
+    if (source?.log !== true || (source.privateLog !== false && source.privateLog !== true)) fail('private_source');
+    if (!allowDefaultBranch && (!routes?.defaultBranch || branch === 'main' || branch === routes.defaultBranch)) {
+      fail('preview_branch_required');
+    }
+    return { privateLog: source.privateLog === true };
   }
-  await authorize();
-  const [{ readPreviewTree }, { releaseFileRecord, uploadReleaseAssets }, { assertPublicSourceSafe }] = await Promise.all([
-    import('@chronolog/wasm-os/preview'), import('./publication.mjs'), import('../contract/source.mjs'),
+  const { privateLog } = await authorize();
+  const [{ readPreviewTree }, { assertPublicSourceSafe }] = await Promise.all([
+    import('@chronolog/wasm-os/preview'), import('../contract/source.mjs'),
   ]);
   const staged = await readPreviewTree(session, { osName, branch });
   const paths = Object.keys(staged.files);
-  assertPublicSourceSafe(paths);
+  if (!privateLog) assertPublicSourceSafe(paths);
   if (paths.some(path => /^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path))) fail('preview_path_invalid');
-  const release = await preparePublication(paths.map(path => ({ path, bytes: staged.files[path] })));
+  const entries = paths.map(path => ({ path, bytes: staged.files[path] }));
+  const release = await preparePublication(entries);
   if (release.treeRoot !== staged.treeRoot || (treeRoot !== undefined && treeRoot !== release.treeRoot)) fail('preview_tree_mismatch');
-  const summary = { branch, osName, treeRoot: release.treeRoot, files: release.files };
+  const summary = { branch, osName, treeRoot: release.treeRoot, files: release.files, encrypted: privateLog };
   if (treeRoot === undefined) return { ...summary, published: false };
-  if (typeof session.publishRelease !== 'function' || typeof request !== 'function') fail('preview_owner_required');
-  await authorize();
+  if (!privateLog && (typeof session.publishRelease !== 'function' || typeof request !== 'function')) fail('preview_owner_required');
+  const rechecked = await authorize();
+  if (rechecked.privateLog !== privateLog) fail('private_source');
+  if (privateLog) {
+    const built = { ok: true, treeRoot: release.treeRoot, files: release.files, assets: release.assets, entries, html: 'index.html' };
+    const published = await publishSandboxBuild({
+      request,
+      session,
+      built,
+      branch,
+      group,
+      encrypted: true,
+      configuration,
+      params,
+      pageName,
+      publication,
+      skipPublicShell,
+    });
+    return { ...summary, revision: published.revision, privateRelease: published.privateRelease, published: true };
+  }
+  const { releaseFileRecord, uploadReleaseAssets } = await import('./publication.mjs');
   const uploaded = await uploadReleaseAssets(request, release.files, release.assets);
-  await authorize();
+  const finalCheck = await authorize();
+  if (finalCheck.privateLog !== false) fail('private_source');
   await session.publishRelease({ branch, treeRoot, entry: 'index.html', files: releaseFileRecord(release.files) });
   return { ...summary, uploaded, published: true };
 }

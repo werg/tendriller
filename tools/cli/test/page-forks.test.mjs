@@ -51,7 +51,7 @@ test('parent CAS traversal counts unique reachable nodes before following more l
   const hashes = Array.from({ length: FORK_MAX_CAS_NODES }, (_, i) => i.toString(16).padStart(64, '0'));
   const links = [...hashes.slice(1), hashes[1]];
   const app = { cas: {
-    getTransferBody: async () => ({ plainByteLength: 1 }),
+    getTransferBody: async hash => ({ plainByteLength: 1, links: hash === root ? links : [] }),
     get: async hash => ({ links: hash === root ? links : [] }),
   } };
   const options = { parentLogId: 'a'.repeat(64), parentUrl: 'https://parent.example/', roots: [root, root],
@@ -68,7 +68,7 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
   let imports = 0;
   let remoteSize = 1;
   const app = { cas: {
-    getTransferBody: async hash => hash === root ? { plainByteLength: FORK_MAX_CAS_BYTES - 1 } : null,
+    getTransferBody: async hash => hash === root ? { plainByteLength: FORK_MAX_CAS_BYTES - 1, links: [remote] } : null,
     get: async hash => ({ links: hash === root ? [remote] : [] }),
     putManyVerified: async nodes => { assert.equal(nodes.length, 1); ++imports; },
   } };
@@ -78,7 +78,8 @@ test('parent CAS traversal enforces its combined cached and fetched byte budget 
       assert.equal(url.origin + url.pathname, 'https://parent.example/_tendril/log/getContent');
       assert.equal(init.method, 'GET');
       assert.equal(init.credentials, 'omit');
-      assert.deepEqual(decodeLogWire(url.searchParams.get('a')), ['a'.repeat(64), [remote]]);
+      assert.equal(url.searchParams.get('l'), 'a'.repeat(64));
+      assert.equal(url.searchParams.get('h'), Buffer.from(remote, 'hex').toString('base64url'));
       return new Response(encodeLogWire({ result: { absent: [], nodes: [
         { hash: remote, encoded: new Uint8Array(remoteSize), partition: 'public' },
       ] } }));

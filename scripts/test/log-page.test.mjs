@@ -706,7 +706,7 @@ test('an owner\'s open moves topics the app does not declare off standard progra
   // rebinds folds as a no-op
   const byFirst = counting(first.app), bySecond = counting(second.app);
   await Promise.all([first.bindTopics({ superseded }), second.bindTopics({ superseded })]);
-  assert.deepEqual(byFirst, [['rebind'], ['rebind']], 'the owner\'s open rebinds both topics');
+  assert.deepEqual(byFirst.flat(), ['rebind', 'rebind'], 'the owner\'s open rebinds both topics');
   for (const device of [first, second, member]) await device.app.sync();
   for (const device of [first, second, member]) {
     const bindings = bindingsOf(device), procs = bindings.get('procs'), repo = bindings.get('repo');
@@ -795,7 +795,7 @@ test('agent creator profile shares the initial private group fact only on a supp
     assert.equal(app.members().find(member => member.principalHex === app.publicKeyHex)?.displayName, 'maker');
     assert.ok(registersOf(app).wrapKeys.has(app.publicKeyHex));
     assert.ok(relations.includes('group_epoch'));
-    assert.equal(relations.includes('wrap_key'), creatorProfile);
+    assert.equal(relations.includes('wrap_key'), true);
     assert.equal(relations.includes('display_name'), creatorProfile);
   }
 });

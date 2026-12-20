@@ -119,13 +119,14 @@ test('the downloadable starter contains complete parseable source and no local p
     'consumers/scheduled-listener.sh', 'consumers/listener-cadence.mjs',
     'consumers/owner-chat-inbox.mjs', 'consumers/owner-chat-receipts.mjs',
     'templates/home/template.json', 'templates/home/domain.mjs', 'templates/home/page.mjs',
-    'templates/notes/agent.mjs', 'templates/notes/setup.mjs', 'templates/notes/worker.mjs',
+    'templates/notes/domain.mjs', 'templates/notes/tendril.json',
     'templates/project-hub/template.json', 'templates/project-hub/page.mjs', 'templates/project-hub/facets/stage.mjs',
     'templates/session/template.json', 'templates/session/page.mjs'])
     assert(TUTORIAL_FILES.includes(path), `The documented starter is missing ${path}`);
-  // Shared helpers ship in @tendriller/kit (not copied into every workspace), and publish.mjs shims are omitted.
+  // Shared helpers ship in @tendriller/kit (not copied into every workspace), and boilerplate shims are omitted.
   assert(!TUTORIAL_FILES.some(path => path.startsWith('shared/')), 'Shared helpers ship via @tendriller/kit, not copied shared/');
   assert(!TUTORIAL_FILES.some(path => path.endsWith('/publish.mjs')), 'Boilerplate template publish.mjs shims should not be copied');
+  assert(!TUTORIAL_FILES.some(path => path.endsWith('/worker.mjs')), 'Boilerplate template worker.mjs shims should not be copied');
   // One workspace install: no per-page package, project-level private folder or per-page long-running program.
   for (const removed of ['session.mjs', 'local.mjs', 'account-setup.mjs', 'host-adoption.mjs', 'templates/inventory/package.json', 'deploy/participant.mjs'])
     assert(!TUTORIAL_FILES.includes(removed), `Removed starter file still shipped: ${removed}`);

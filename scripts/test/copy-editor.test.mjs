@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build as esbuild } from '../lib/esbuild.mjs';
 import { createLiveView } from '@chronolog/peer-session';
-import { NODE_PREVIEW_PLUGINS, renderEditableSitePages } from '../copy-editor-app/build.mjs';
+import { NODE_PREVIEW_PLUGINS, renderEditableSitePages } from '../copy-editor-app/site-preview.mjs';
 import { definition, deriveCopyState, imports, topics } from '../copy-editor-app/domain.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
 import {

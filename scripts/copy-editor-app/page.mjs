@@ -1,12 +1,12 @@
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore } from '@chronolog/peer-session';
 import { createApplicationBackend } from '@chronolog/peer-session/browser';
-import { browserProfileId } from '../../shared/helpers/browser-profile.mjs';
-import { createOwnerConnection } from '../../shared/connection.mjs';
-import { mountConnectionView } from '../../shared/connect-view.mjs';
-import { mountDevices } from '../../shared/helpers/devices-view.mjs';
-import { createDraftGuard } from '../../shared/helpers/live-updates.mjs';
-import { escapeCopyHtml as esc, renderCopyHtml, substituteCopyVars } from '../../shared/helpers/inline-copy.mjs';
+import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
+import { createOwnerConnection } from '@tendriller/kit/connection';
+import { mountConnectionView } from '@tendriller/kit/connect-view';
+import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { createDraftGuard } from '@tendriller/kit/helpers/live-updates';
+import { escapeCopyHtml as esc, renderCopyHtml, substituteCopyVars } from '@tendriller/kit/helpers/inline-copy';
 import { deriveCopyState } from './domain.mjs';
 
 const $ = (s) => document.querySelector(s);

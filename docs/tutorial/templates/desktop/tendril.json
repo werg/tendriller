@@ -3,10 +3,46 @@
   "name": "chronolog-desktop",
   "title": "Chronolog OS",
   "entry": "page.mjs",
-  "worker": "worker.mjs",
+  "worker": {
+    "derive": "submitters",
+    "settlement": "os",
+    "localSandbox": true,
+    "osTools": {
+      "osTopic": "os/desktop",
+      "vfsTopic": "vfs",
+      "driveDirs": [
+        "/",
+        "/shared",
+        "/shared/app",
+        "/shared/demo"
+      ]
+    },
+    "processProofs": true,
+    "residentTopics": [],
+    "prefetch": [],
+    "topicAffinity": {
+      "mode": "focused",
+      "always": [
+        "wm",
+        "vfs",
+        "os/desktop",
+        "os/journals",
+        "accounts",
+        "runs",
+        "agent/message"
+      ]
+    },
+    "idlePrefetch": {
+      "budget": {
+        "totalBytes": 67108864
+      }
+    }
+  },
   "html": "index.html",
+  "compactWorker": false,
   "modules": [
-    "sim"
+    "sim",
+    "worker-extensions.mjs"
   ],
   "copy": [
     "AGENTS.md",

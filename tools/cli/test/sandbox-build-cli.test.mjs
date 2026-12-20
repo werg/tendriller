@@ -1,59 +1,297 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { buildDirectoryWithSandboxWasm } from '../lib/sandbox-directory-build.mjs';
+import { readFile } from 'node:fs/promises';
 import { BOOLEAN, parseArgs } from '../lib/args.mjs';
+import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
 
-test('CLI --sandbox flag is a boolean switch and buildDirectoryWithSandboxWasm compiles TSX + worker with zero esbuild', async () => {
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+test('CLI --sandbox flag is a boolean switch and in-log Oxc Wasm build works on BOTH public and encrypted private pages (including ephemeral preview)', async () => {
   assert.equal(BOOLEAN.has('sandbox'), true);
   const parsed = parseArgs(['page', 'build', 'demo', '--sandbox']);
   assert.equal(parsed.cmd, 'page');
   assert.deepEqual(parsed.args, ['build', 'demo']);
   assert.equal(parsed.flags.sandbox, true);
 
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-sandbox-cli-'));
-  const pageDir = join(dir, 'page');
-  const outDir = join(dir, 'dist');
-  try {
-    await mkdir(pageDir, { recursive: true });
-    await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({
+  const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
+  const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
+  const [
+    { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService },
+    { MemoryBytesStore, seedStandardModules },
+    { createOs },
+    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, packageEncryptedSandboxBuild, publishSandboxBuild },
+    { readPrivateReleases, openPrivateRelease },
+  ] = await Promise.all([
+    import('@chronolog/peer-session'),
+    import('@chronolog/peer-session/kernel'),
+    importWasmOsModule('os.mjs'),
+    import('@tendriller/core/sandbox-build'),
+    import('@tendriller/core/private-publication'),
+  ]);
+
+  const sourceFiles = {
+    'tendril.json': encoder.encode(JSON.stringify({
       format: 'tendriller-page/v1',
-      name: 'cli-sandbox-demo',
+      name: 'private-sandbox-demo',
       entry: 'page.tsx',
       html: 'index.html',
-    }));
-    await writeFile(join(pageDir, 'index.html'), '<!doctype html><html><head><title>CLI Sandbox</title></head><body><script type="module" src="./page.mjs"></script></body></html>');
-    await writeFile(join(pageDir, 'helper.ts'), 'export function tag(x: string): string { return `[${x}]`; }\n');
-    await writeFile(join(pageDir, 'page.tsx'), [
+    })),
+    'index.html': encoder.encode('<!doctype html><html><head><title>{{title}}</title></head><body><div id="root">{{secretNote}}</div><script type="module" src="./page.mjs"></script></body></html>'),
+    'helper.ts': encoder.encode('export function tag(x: string): string { return `[${x}]`; }\n'),
+    'page.tsx': encoder.encode([
       "import { openBrowserOwner } from '@tendriller/core/browser-owner';",
       "import { tag } from './helper.ts';",
       'export const label: string = tag(typeof openBrowserOwner);',
-    ].join('\n'));
-    await writeFile(join(pageDir, 'domain.mjs'), 'export const definition = { id: "cli-sandbox-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n');
+      'export function mount() { return label; }',
+    ].join('\n')),
+    'domain.mjs': encoder.encode('export const definition = { id: "private-sandbox-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
+  };
 
-    const res = await buildDirectoryWithSandboxWasm({ pageDir, output: outDir });
-    assert.equal(res.engine, 'tendril-build.wasm');
-    assert.equal(res.protocol, 'tendriller-page-build/v3-wasm');
-    assert.ok(res.treeRoot.startsWith('cas:sha256-'));
-    assert.equal(res.lint?.ok, true);
+  // 1. Encrypted private page log with private domain + Wasm OS sandbox
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity({ accountId: 'owner-private-build' });
+  const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  const epochKey = generateEpochKey();
+  const genesis = await createLog(host, {
+    creator: owner,
+    domains: [{
+      domain: 'app',
+      privacy: { content: { group: groupId } },
+      isDefaultDomain: true,
+      topics: ['vfs', 'os/dev', 'tendriller.releases'],
+    }],
+    initialGroups: [groupEpoch(groupId, epochKey)],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: owner,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: false },
+    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
+  });
 
-    const html = await readFile(join(outDir, 'index.html'), 'utf8');
-    const pageJs = await readFile(join(outDir, 'page.mjs'), 'utf8');
-    const workerJs = await readFile(join(outDir, 'worker.mjs'), 'utf8');
-    const boot = JSON.parse(await readFile(join(outDir, 'tendriller-boot.json'), 'utf8'));
+  try {
+    app.session.setGroupKey(groupId, 1, epochKey);
+    await app.sync();
+    const std = await seedStandardModules(app.cas);
+    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 
-    assert.ok(html.includes('<script type="importmap">'));
-    assert.ok(html.includes('/_tendril/sdk/core-browser-owner.mjs'));
-    assert.ok(pageJs.includes('./helper.mjs'));
-    assert.ok(pageJs.includes('/_tendril/sdk/core-browser-owner.mjs'));
-    assert.ok(!pageJs.includes(': string'));
-    assert.ok(workerJs.includes('/_tendril/sdk/kit-page-worker.mjs'));
-    assert.ok(res.startup.hintedFiles >= 3);
-    assert.ok(res.startup.hintedBytes > 0);
-    assert.equal(boot.protocol, 'tendriller-page-build/v3-wasm');
+    const countBefore = (await app.history('app')).length;
+
+    // 2. Ephemeral in-log build (preview: true) inside the private page's own Chronolog
+    const built = await buildPageOnSandbox(app, {
+      topic: 'os/dev',
+      domain: 'app',
+      pageDir: '/mnt/src',
+      outDir: '/mnt/dist',
+      preview: true,
+      minify: true,
+      lint: true,
+      sourceFiles,
+    });
+    assert.equal(built.ok, true, `Expected build ok, got: ${JSON.stringify(built)}`);
+    assert.equal(built.protocol, 'tendriller-page-build/v3-wasm');
+    assert.equal(built.lint?.ok, true);
+    assert.ok(built.treeRoot.startsWith('cas:sha256-'));
+    // Ephemeral preview commits ZERO facts to the private log!
+    assert.equal((await app.history('app')).length, countBefore, 'preview: true must commit zero facts');
+
+    const byPath = new Map(built.entries.map(e => [e.path, decoder.decode(e.bytes)]));
+    assert.ok(byPath.get('page.mjs')?.includes('./helper.mjs'));
+    assert.ok(byPath.get('page.mjs')?.includes('/_tendril/sdk/core-browser-owner.mjs'));
+    assert.ok(!byPath.get('page.mjs')?.includes(': string'));
+
+    // 3. Package as zero-esbuild two-layer encrypted release
+    const packaged = await packageEncryptedSandboxBuild(built, {
+      configuration: { applicationId: 'app-priv-1', page_url: 'https://priv.example/', params: { secretNote: 'top-secret' } },
+      params: { title: 'Private Workspace', secretNote: 'top-secret' },
+      pageName: 'Private Workspace',
+      rawHtml: decoder.decode(sourceFiles['index.html']),
+      entry: 'page.tsx',
+    });
+
+    // Public boot shell has ZERO app code, ZERO secret params, and points Worker directly at /_tendril/sdk/
+    const pubConfig = JSON.parse(decoder.decode(packaged.publicFiles.get('configuration.json')));
+    assert.equal(pubConfig.privateApp, true);
+    assert.equal('params' in pubConfig, false);
+    const pubWorker = decoder.decode(packaged.publicFiles.get('worker.mjs'));
+    assert.ok(pubWorker.includes('/_tendril/sdk/kit-page-worker.mjs'));
+    const pubHtml = decoder.decode(packaged.publicFiles.get('index.html'));
+    assert.ok(!pubHtml.includes('top-secret'));
+    assert.ok(!pubHtml.includes('Private Workspace'));
+
+    // Encrypted layer has interpolated app.html + auto-registering app.mjs + compiled TSX modules
+    const encMap = new Map(packaged.encryptedFiles.map(f => [f.path, decoder.decode(f.bytes)]));
+    assert.ok(encMap.get('app.html')?.includes('top-secret'));
+    assert.ok(encMap.get('app.html')?.includes('Private Workspace'));
+    assert.ok(encMap.get('app.mjs')?.includes('registerDefinition'));
+    assert.ok(encMap.get('app.mjs')?.includes('./page.mjs'));
+    assert.equal(packaged.receipt.engine, 'tendril-build.wasm');
+
+    // 4. Publish sealed encrypted release straight into the private page's `tendriller.releases` topic
+    const uploadedPublic = [];
+    const pubResult = await publishSandboxBuild({
+      request: async (path, init) => { uploadedPublic.push({ path, method: init?.method }); return { ok: true }; },
+      session: app,
+      built,
+      branch: 'main',
+      configuration: { applicationId: 'app-priv-1' },
+      params: { title: 'Private Workspace', secretNote: 'top-secret' },
+      pageName: 'Private Workspace',
+    });
+    assert.equal(pubResult.encrypted, true);
+    assert.ok(pubResult.treeRoot.startsWith('tree:sha256-'));
+
+    const releases = readPrivateReleases(app);
+    assert.ok(releases.default?.branches?.main?.current?.treeRoot === pubResult.treeRoot);
+    const opened = await openPrivateRelease(app, releases.default.branches.main.current);
+    const openedPaths = new Set(opened.files.map(f => f.path));
+    assert.ok(openedPaths.has('app.mjs'));
+    assert.ok(openedPaths.has('app.html'));
+    assert.ok(openedPaths.has('page.mjs'));
+    assert.ok(openedPaths.has('helper.mjs'));
+    assert.ok(openedPaths.has('tendriller-build.json'));
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await app.close();
+  }
+});
+
+test('private /src read, write-through edit, and in-log auto rebuild work end-to-end with zero sourceFiles staging', async () => {
+  const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
+  const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
+  const [
+    { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService },
+    { MemoryBytesStore, seedStandardModules },
+    { createOs },
+    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild },
+    { readPrivateReleases, openPrivateRelease },
+    { createSourceRepo },
+    { pageFsOp },
+  ] = await Promise.all([
+    import('@chronolog/peer-session'),
+    import('@chronolog/peer-session/kernel'),
+    importWasmOsModule('os.mjs'),
+    import('@tendriller/core/sandbox-build'),
+    import('@tendriller/core/private-publication'),
+    import('@tendriller/core/source'),
+    import('@tendriller/core/tool-discovery'),
+  ]);
+
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity({ accountId: 'owner-private-src' });
+  const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  const epochKey = generateEpochKey();
+  const genesis = await createLog(host, {
+    creator: owner,
+    domains: [{
+      domain: 'app',
+      privacy: { content: { group: groupId } },
+      isDefaultDomain: true,
+      topics: ['source', 'vfs', 'os/dev', 'tendriller.releases'],
+    }],
+    initialGroups: [groupEpoch(groupId, epochKey)],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: owner,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: false },
+    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
+  });
+
+  try {
+    app.session.setGroupKey(groupId, 1, epochKey);
+    await app.sync();
+    const std = await seedStandardModules(app.cas);
+    await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std });
+    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
+
+    // 1. Seed initial private source commit via createSourceRepo (sealed private content).
+    app.extensions = {
+      async call(name) {
+        if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+        throw new Error(`Unexpected extension call: ${name}`);
+      },
+    };
+    const repo = createSourceRepo(app);
+    await repo.commit({
+      ref: 'refs/heads/main',
+      message: 'Initial private source',
+      operationId: 'seed-private-src-1',
+      files: {
+        'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'priv-src', entry: 'page.tsx', html: 'index.html' })),
+        'index.html': encoder.encode('<!doctype html><html><head><title>PrivSrc</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'),
+        'page.tsx': encoder.encode("export const banner: string = 'hello-v1';\nexport function mount() { return banner; }\n"),
+        'domain.mjs': encoder.encode('export const definition = { id: "priv-src" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
+      },
+    });
+
+    // 2. Read decrypted `/src/page.tsx` seamlessly inside the private OS.
+    const readRes = await pageFsOp(app, { op: 'read', path: '/src/page.tsx', topic: 'os/dev', domain: 'app' });
+    assert.ok(readRes.content.includes('hello-v1'), `Expected decrypted /src/page.tsx, got: ${readRes.content}`);
+
+    // 3. Edit `/src/page.tsx` directly through `/src` inside the private OS -> seals & commits to private `source`.
+    const editRes = await pageFsOp(app, {
+      op: 'edit',
+      path: '/src/page.tsx',
+      oldText: 'hello-v1',
+      newText: 'hello-v2-from-private-os',
+      topic: 'os/dev',
+      domain: 'app',
+      operationId: 'edit-private-src-1',
+    });
+    assert.equal(editRes.ok, true);
+
+    // 4. Verify `chronolog/source` received an encrypted private-content commit with the updated file.
+    const { files: afterFiles } = await repo.readAllFiles('refs/heads/main');
+    assert.ok(decoder.decode(afterFiles.get('page.tsx').bytes).includes('hello-v2-from-private-os'));
+    const summary = await app.query('source', { kind: 'summary' });
+    const commitsRes = await app.query('source', { kind: 'commits', shas: [summary.head] });
+    const headCommit = commitsRes?.commits?.[0];
+    assert.equal(headCommit?.treeRef?.profile, 'authored-content-v1', `Expected sealed authored-content-v1 treeRef, got: ${JSON.stringify(headCommit?.treeRef)}`);
+    assert.ok(typeof headCommit?.treeRef?.id === 'string' && headCommit.treeRef.id.length === 64, 'Expected PrivateContentReference id');
+
+    // 5. Build directly from `/src` (pageDir: 'auto', ZERO `sourceFiles` staging!) on an ephemeral branch.
+    const countBeforeBuild = (await app.history('app')).length;
+    const built = await buildPageOnSandbox(app, {
+      topic: 'os/dev',
+      domain: 'app',
+      pageDir: 'auto',
+      outDir: '/mnt/dist',
+      preview: true,
+      minify: true,
+      lint: true,
+    });
+    assert.equal(built.ok, true, `Expected /src auto build ok, got: ${JSON.stringify(built)}`);
+    assert.equal((await app.history('app')).length, countBeforeBuild, 'preview: true build must commit zero facts');
+    const builtPage = decoder.decode(built.entries.find(e => e.path === 'page.mjs')?.bytes ?? new Uint8Array());
+    assert.ok(builtPage.includes('hello-v2-from-private-os'), `Built page.mjs should reflect live /src edit: ${builtPage}`);
+
+    // 6. Publish sealed encrypted release and verify decrypted bundle serves the live `/src` edit.
+    delete app.extensions;
+    const pub = await publishSandboxBuild({
+      request: async () => ({ ok: true }),
+      session: app,
+      built,
+      branch: 'main',
+      configuration: { applicationId: 'app-priv-src-1' },
+    });
+    assert.equal(pub.encrypted, true);
+    const opened = await openPrivateRelease(app, readPrivateReleases(app).default.branches.main.current);
+    const openedPage = decoder.decode(opened.files.find(f => f.path === 'page.mjs')?.bytes ?? new Uint8Array());
+    assert.ok(openedPage.includes('hello-v2-from-private-os'));
+  } finally {
+    await app.close();
   }
 });

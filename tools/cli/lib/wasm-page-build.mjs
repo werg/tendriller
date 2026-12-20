@@ -94,22 +94,58 @@ async function linkModules(built, runtime) {
 }
 
 async function compile({ app, ref }, { files, runtime, configuration, signal }) {
+  const { putBlobDag } = await import('@chronolog/peer-session/kernel');
   const branch = await app.branch({ domain: 'build', follow: false });
   try {
     // Canonical CBOR can reorder keys on derivation replay.
     const config = JSON.stringify(configuration, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
       ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v);
     const inputs = [...files, ['config.json', enc.encode(config)], ['importmap.json', runtime.files.get('importmap.json')]];
-    for (let start = 0; start < inputs.length; start += 16) {
+    const MAX_INLINE_FILE_BYTES = 32 * 1024;
+    const MAX_BATCH_BYTES = 36 * 1024;
+    const MAX_BATCH_FILES = 16;
+    let batch = [];
+    let batchBytes = 0;
+    const flushBatch = async () => {
+      if (!batch.length) return;
       signal?.throwIfAborted();
-      const updates = inputs.slice(start, start + 16).map(([path, bytes]) => ({
-        topic: 'vfs', input: { command: 'writeFile', arguments: {
-          path: '/' + path, base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
-        } },
-      }));
-      const staged = await branch.submit({ updates });
+      const staged = await branch.submit({ updates: batch });
       if (!staged.accepted) throw error('Could not stage build input. ' + staged.outcomes.find(item => item.reason)?.reason);
+      batch = [];
+      batchBytes = 0;
+    };
+    for (const [path, rawBytes] of inputs) {
+      signal?.throwIfAborted();
+      const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+      if (bytes.byteLength > MAX_INLINE_FILE_BYTES) {
+        // Stage large source/asset files by CAS reference so arbitrary multi-MB pages never hit per-fact byte caps.
+        const { hash } = await putBlobDag(app.cas, bytes, 'public');
+        batch.push({
+          topic: 'vfs',
+          input: { command: 'writeFile', arguments: { path: '/' + path, casRef: 'cas:sha256-' + hash } },
+        });
+        batchBytes += 128;
+      } else {
+        if (batch.length >= MAX_BATCH_FILES || (batch.length > 0 && batchBytes + bytes.byteLength > MAX_BATCH_BYTES)) {
+          await flushBatch();
+        }
+        batch.push({
+          topic: 'vfs',
+          input: {
+            command: 'writeFile',
+            arguments: {
+              path: '/' + path,
+              base64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+            },
+          },
+        });
+        batchBytes += bytes.byteLength;
+      }
+      if (batch.length >= MAX_BATCH_FILES || batchBytes >= MAX_BATCH_BYTES) {
+        await flushBatch();
+      }
     }
+    await flushBatch();
     signal?.throwIfAborted();
     // Read the compiler's write set directly. No second VFS fold or per-file read RPC.
     const argv = ['tendril-build', 'page', '/mnt/page', '--out', '/mnt/dist', '--minify',

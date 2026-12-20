@@ -1,4 +1,4 @@
-import { BOOT_HINTS_FILE, pageBootHints } from '../tools/cli/lib/page-derivation.mjs';
+import { BOOT_HINTS_FILE, pageBootHints } from '../tools/cli/lib/page-config.mjs';
 import { resolveWasmArtifact, resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.mjs';
 import { releaseSharedRoots } from "./lib/os-images.mjs";
 import { installKitWasmOs } from "./lib/kit-wasm-os.mjs";
@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { CORE_RELEASE, CONTRACT_VERSION } from "../contract/index.mjs";
+import { SHARED_SDK_ENTRIES, buildSdkImportmap } from "../contract/sdk-importmap.mjs";
 import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from "../runtime/resources.mjs";
 import { runtimeManifest } from "./runtime-manifest.mjs";
 import { buildOnboardingAssets, TUTORIAL_FILES, tutorialSource } from "./onboarding.mjs";
@@ -224,15 +225,12 @@ export async function buildPublicArtifacts() {
   const wasmOsSource = resolveWasmOsDir({ workspaceRoot: root });
 
   for (const file of [
-    'agent.mjs',
-    'build.mjs',
     'domain.mjs',
     'index.html',
     'page.mjs',
     'processes.mjs',
-    'setup.mjs',
     'template.json',
-    'worker.mjs',
+    'tendril.json',
   ]) {
     const destination = join(kit, 'templates/commons', file);
     mkdirSync(dirname(destination), { recursive: true });
@@ -357,7 +355,6 @@ export async function buildPublicArtifacts() {
       ".": "./index.mjs",
       "./package.json": "./package.json",
       "./starter-bar": "./ui/public-starter-bar.mjs",
-      "./page-build": "./page-build.mjs",
       "./publish": "./publish.mjs",
       "./native-page": "./native-page.mjs",
       "./connection": "./connection.mjs",
@@ -482,6 +479,10 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   const chunks = join(dirname(fileURLToPath(import.meta.resolve("@chronolog/peer-session/browser"))), "chunks");
   const verifierFiles = readdirSync(chunks).filter(name =>
     /^(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated)-[A-Z0-9]+\.mjs$/u.test(name)).sort();
+  const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
+  const homeWorkerOpts = tendrilManifest.worker && typeof tendrilManifest.worker === "object" && !Array.isArray(tendrilManifest.worker)
+    ? tendrilManifest.worker
+    : {};
   const tendrillerPackages = {
     name: "tendriller-packages",
     setup(builder) {
@@ -501,6 +502,12 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
         contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/quickjs-ng.wasm`)};`,
         loader: "js",
       }));
+      builder.onResolve({ filter: /^virtual:home-worker$/ }, () => ({ path: "virtual:home-worker", namespace: "home-virt" }));
+      builder.onLoad({ filter: /^virtual:home-worker$/, namespace: "home-virt" }, () => ({
+        contents: `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport { definition, groups, imports, topics } from './domain.mjs';\nservePageWorker({ definition, imports, topics, groups, ...${JSON.stringify(homeWorkerOpts)} });\n`,
+        loader: "js",
+        resolveDir: homeSrc,
+      }));
       builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
         const isCore = args.path.startsWith("@tendriller/core");
         const rest = args.path.slice(isCore ? "@tendriller/core".length : "@tendriller/kit".length).replace(/^\//, "");
@@ -510,10 +517,12 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     },
   };
   await build({
-    entryPoints: [
-      ...["page", "worker", ...homeModules].map(name => join(homeSrc, name + ".mjs")),
-      ...verifierFiles.map(name => join(chunks, name)),
-    ],
+    entryPoints: {
+      page: join(homeSrc, "page.mjs"),
+      worker: "virtual:home-worker",
+      ...Object.fromEntries(homeModules.map(name => [name, join(homeSrc, name + ".mjs")])),
+      ...Object.fromEntries(verifierFiles.map(name => [name.replace(/\.mjs$/u, ""), join(chunks, name)])),
+    },
     outdir: homeOut,
     bundle: true,
     format: "esm",
@@ -526,7 +535,7 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     loader: { ".wasm": "file" },
     plugins: [tendrillerPackages, noContinuationCompiler],
     logLevel: "silent",
-  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
+  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": `${runtimeId}:home-virt-v2`, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   // Like the page builder, start the config alongside the entry module.
   // The setup, connect and dashboard routes all use this same device module.
   const boot = pageBootHints(['page.mjs', 'home-session.mjs']);
@@ -559,7 +568,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   } finally {
     rmSync(domainTmp, { force: true });
   }
-  const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
   writeJson(join(homeOut, "definition.json"), {
     imports: domainMod.imports ?? {},
     topics: domainMod.topics ?? {},
@@ -649,101 +657,14 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   const peerSessionDir = join(root, "node_modules/@chronolog/peer-session");
   const wasmOsDir = join(root, "node_modules/@chronolog/wasm-os");
   const wasmOsPkg = JSON.parse(readFileSync(join(wasmOsDir, "package.json"), "utf8"));
-  const entryMap = {
-    "core": resolvePkgExport(sdkDir, sdkPkg, ""),
-    "core-browser-owner": resolvePkgExport(sdkDir, sdkPkg, "browser-owner"),
-    "core-browser-forks": resolvePkgExport(sdkDir, sdkPkg, "browser-forks"),
-    "core-log-admission": resolvePkgExport(sdkDir, sdkPkg, "log-admission"),
-    "core-source": resolvePkgExport(sdkDir, sdkPkg, "source"),
-    "core-worker-owner": resolvePkgExport(sdkDir, sdkPkg, "worker-owner"),
-    "core-tool-discovery": resolvePkgExport(sdkDir, sdkPkg, "tool-discovery"),
-    "core-sandbox-build": resolvePkgExport(sdkDir, sdkPkg, "sandbox-build"),
-    "core-os-bridge": resolvePkgExport(sdkDir, sdkPkg, "os-bridge"),
-    "core-view-protocol": resolvePkgExport(sdkDir, sdkPkg, "view-protocol"),
-    "core-publication": resolvePkgExport(sdkDir, sdkPkg, "publication"),
-    "core-release-url": resolvePkgExport(sdkDir, sdkPkg, "release-url"),
-    "kit": resolvePkgExport(kitDir, kitPkg, ""),
-    "kit-connection": resolvePkgExport(kitDir, kitPkg, "connection"),
-    "kit-page-worker": resolvePkgExport(kitDir, kitPkg, "helpers/page-worker"),
-    "kit-view-renderer": resolvePkgExport(kitDir, kitPkg, "helpers/view-renderer"),
-    "kit-gui-reconcile": resolvePkgExport(kitDir, kitPkg, "helpers/gui-reconcile"),
-    "kit-gui-runtime": resolvePkgExport(kitDir, kitPkg, "helpers/gui-runtime"),
-    "kit-xterm-terminal": resolvePkgExport(kitDir, kitPkg, "helpers/xterm-terminal"),
-    "kit-code-editor": resolvePkgExport(kitDir, kitPkg, "helpers/code-editor"),
-    "kit-local-llm-server": resolvePkgExport(kitDir, kitPkg, "helpers/local-llm-server"),
-    "kit-local-sandbox": resolvePkgExport(kitDir, kitPkg, "helpers/local-sandbox"),
-    "kit-pkg-registry": resolvePkgExport(kitDir, kitPkg, "helpers/pkg-registry"),
-    "kit-wasm-builder": resolvePkgExport(kitDir, kitPkg, "helpers/wasm-builder"),
-    "kit-build-plan": resolvePkgExport(kitDir, kitPkg, "helpers/build-plan"),
-    "kit-builds-session": resolvePkgExport(kitDir, kitPkg, "helpers/builds-session"),
-    "kit-provisional-proc": resolvePkgExport(kitDir, kitPkg, "helpers/provisional-proc"),
-    "kit-process-scheduler": resolvePkgExport(kitDir, kitPkg, "helpers/process-scheduler"),
-    "kit-canvas-view": resolvePkgExport(kitDir, kitPkg, "helpers/canvas-view"),
-    "kit-vfs-bridge": resolvePkgExport(kitDir, kitPkg, "helpers/vfs-bridge"),
-    "kit-room-agents": resolvePkgExport(kitDir, kitPkg, "helpers/room-agents"),
-    "kit-agent-connect": resolvePkgExport(kitDir, kitPkg, "helpers/agent-connect"),
-    "kit-agent-pipe": resolvePkgExport(kitDir, kitPkg, "helpers/agent-pipe"),
-    "kit-boot-fetch": resolvePkgExport(kitDir, kitPkg, "helpers/boot-fetch"),
-    "kit-browser-profile": resolvePkgExport(kitDir, kitPkg, "helpers/browser-profile"),
-    "kit-deep-link": resolvePkgExport(kitDir, kitPkg, "helpers/deep-link"),
-    "kit-demand": resolvePkgExport(kitDir, kitPkg, "helpers/demand"),
-    "kit-derived-binding": resolvePkgExport(kitDir, kitPkg, "helpers/derived-binding"),
-    "kit-derived-command": resolvePkgExport(kitDir, kitPkg, "helpers/derived-command"),
-    "kit-http-egress": resolvePkgExport(kitDir, kitPkg, "helpers/http-egress"),
-    "kit-lazy-media": resolvePkgExport(kitDir, kitPkg, "helpers/lazy-media"),
-    "kit-live-presence": resolvePkgExport(kitDir, kitPkg, "helpers/live-presence"),
-    "kit-network-status": resolvePkgExport(kitDir, kitPkg, "helpers/network-status"),
-    "kit-os-settlement": resolvePkgExport(kitDir, kitPkg, "helpers/os-settlement"),
-    "kit-page-element": resolvePkgExport(kitDir, kitPkg, "helpers/page-element"),
-    "kit-pinned-interface": resolvePkgExport(kitDir, kitPkg, "helpers/pinned-interface"),
-    "kit-presence": resolvePkgExport(kitDir, kitPkg, "helpers/presence"),
-    "kit-previews": resolvePkgExport(kitDir, kitPkg, "helpers/previews"),
-    "kit-markdown": resolvePkgExport(kitDir, kitPkg, "helpers/markdown"),
-    "kit-member-names": resolvePkgExport(kitDir, kitPkg, "helpers/member-names"),
-    "kit-name-line": resolvePkgExport(kitDir, kitPkg, "helpers/name-line"),
-    "kit-page-storage": resolvePkgExport(kitDir, kitPkg, "helpers/page-storage"),
-    "kit-persisted-view": resolvePkgExport(kitDir, kitPkg, "helpers/persisted-view"),
-    "kit-simulation-runtime": resolvePkgExport(kitDir, kitPkg, "helpers/simulation-runtime"),
-    "kit-step-link": resolvePkgExport(kitDir, kitPkg, "helpers/step-link"),
-    "kit-submission-state": resolvePkgExport(kitDir, kitPkg, "helpers/submission-state"),
-    "kit-trust": resolvePkgExport(kitDir, kitPkg, "helpers/trust"),
-    "kit-virtual-http-effects": resolvePkgExport(kitDir, kitPkg, "helpers/virtual-http-effects"),
-    "kit-window-group": resolvePkgExport(kitDir, kitPkg, "helpers/window-group"),
-    "kit-interaction": resolvePkgExport(kitDir, kitPkg, "helpers/interaction"),
-    "kit-operation": resolvePkgExport(kitDir, kitPkg, "helpers/operation"),
-    "kit-operation-view": resolvePkgExport(kitDir, kitPkg, "helpers/operation-view"),
-    "kit-devices-view": resolvePkgExport(kitDir, kitPkg, "helpers/devices-view"),
-    "kit-forks-view": resolvePkgExport(kitDir, kitPkg, "helpers/forks-view"),
-    "kit-diagnostics-panel": resolvePkgExport(kitDir, kitPkg, "helpers/diagnostics-panel"),
-    "kit-router": resolvePkgExport(kitDir, kitPkg, "helpers/router"),
-    "kit-branch-view": resolvePkgExport(kitDir, kitPkg, "helpers/branch-view"),
-    "kit-inline-copy": resolvePkgExport(kitDir, kitPkg, "helpers/inline-copy"),
-    "kit-activity-progress": resolvePkgExport(kitDir, kitPkg, "helpers/activity-progress"),
-    "kit-release-url": resolvePkgExport(kitDir, kitPkg, "helpers/release-url"),
-    "kit-source-preview": resolvePkgExport(kitDir, kitPkg, "helpers/source-preview"),
-    "kit-direct-p2p": resolvePkgExport(kitDir, kitPkg, "helpers/direct-p2p"),
-    "kit-starter-bar": resolvePkgExport(kitDir, kitPkg, "starter-bar"),
-    "kit-ui-foundation": resolvePkgExport(kitDir, kitPkg, "ui/foundation"),
-    "kit-ui-design": resolvePkgExport(kitDir, kitPkg, "ui/design"),
-    "kit-ui-charts": resolvePkgExport(kitDir, kitPkg, "ui/charts"),
-    "chronolog-browser": join(peerSessionDir, "browser.mjs"),
-    "chronolog-kernel": join(peerSessionDir, "kernel.mjs"),
-    "wasm-os-browser": resolvePkgExport(wasmOsDir, wasmOsPkg, "browser"),
-    "wasm-os-build-claims": resolvePkgExport(wasmOsDir, wasmOsPkg, "build-claims"),
-    "wasm-os-effect-jobs": resolvePkgExport(wasmOsDir, wasmOsPkg, "effect-jobs"),
-    "wasm-os-fork": resolvePkgExport(wasmOsDir, wasmOsPkg, "fork"),
-    "wasm-os-friendly-errors": resolvePkgExport(wasmOsDir, wasmOsPkg, "friendly-errors"),
-    "wasm-os-http": resolvePkgExport(wasmOsDir, wasmOsPkg, "http"),
-    "wasm-os-jobs": resolvePkgExport(wasmOsDir, wasmOsPkg, "jobs"),
-    "wasm-os-notebook-kernel": resolvePkgExport(wasmOsDir, wasmOsPkg, "notebook-kernel"),
-    "wasm-os-notebook-outputs": resolvePkgExport(wasmOsDir, wasmOsPkg, "notebook-outputs"),
-    "wasm-os-proc-coprocessor": resolvePkgExport(wasmOsDir, wasmOsPkg, "proc-coprocessor"),
-    "wasm-os-proc-interactions": resolvePkgExport(wasmOsDir, wasmOsPkg, "proc-interactions"),
-    "wasm-os-proc-templates": resolvePkgExport(wasmOsDir, wasmOsPkg, "proc-templates"),
-    "wasm-os-provenance": resolvePkgExport(wasmOsDir, wasmOsPkg, "provenance"),
-    "wasm-os-timeline": resolvePkgExport(wasmOsDir, wasmOsPkg, "timeline"),
-    "wasm-os-zk-verifier": resolvePkgExport(wasmOsDir, wasmOsPkg, "zk-verifier"),
-  };
+  const entryMap = Object.fromEntries(SHARED_SDK_ENTRIES.map(([bundleName, , kind, subpath]) => {
+    const resolved = kind === "core" ? resolvePkgExport(sdkDir, sdkPkg, subpath)
+      : kind === "kit" ? resolvePkgExport(kitDir, kitPkg, subpath)
+      : kind === "wasm-os" ? resolvePkgExport(wasmOsDir, wasmOsPkg, subpath)
+      : join(peerSessionDir, subpath);
+    if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
+    return [bundleName, resolved];
+  }));
   await build({
     entryPoints: entryMap,
     outdir: sdkOut,
@@ -761,105 +682,8 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
   }, { name: "shared-sdk", pluginKeys: { "tendriller-shared-sdk": runtimeId, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
   assertNoCompiler([sdkOut], root);
   writeFileSync(join(sdkOut, "chronolog-sequence-verifier.mjs"), 'export default "/_tendril/sequence-verifier.wasm";\n');
-  const importmap = {
-    imports: {
-      "@tendriller/core": "/_tendril/sdk/core.mjs",
-      "@tendriller/core/browser-owner": "/_tendril/sdk/core-browser-owner.mjs",
-      "@tendriller/core/browser-forks": "/_tendril/sdk/core-browser-forks.mjs",
-      "@tendriller/core/log-admission": "/_tendril/sdk/core-log-admission.mjs",
-      "@tendriller/core/source": "/_tendril/sdk/core-source.mjs",
-      "@tendriller/core/worker-owner": "/_tendril/sdk/core-worker-owner.mjs",
-      "@tendriller/core/tool-discovery": "/_tendril/sdk/core-tool-discovery.mjs",
-      "@tendriller/core/sandbox-build": "/_tendril/sdk/core-sandbox-build.mjs",
-      "@tendriller/core/os-bridge": "/_tendril/sdk/core-os-bridge.mjs",
-      "@tendriller/core/view-protocol": "/_tendril/sdk/core-view-protocol.mjs",
-      "@tendriller/core/publication": "/_tendril/sdk/core-publication.mjs",
-      "@tendriller/core/release-url": "/_tendril/sdk/core-release-url.mjs",
-      "@tendriller/kit": "/_tendril/sdk/kit.mjs",
-      "@tendriller/kit/connection": "/_tendril/sdk/kit-connection.mjs",
-      "@tendriller/kit/helpers/page-worker": "/_tendril/sdk/kit-page-worker.mjs",
-      "@tendriller/kit/helpers/view-renderer": "/_tendril/sdk/kit-view-renderer.mjs",
-      "@tendriller/kit/helpers/gui-reconcile": "/_tendril/sdk/kit-gui-reconcile.mjs",
-      "@tendriller/kit/helpers/gui-runtime": "/_tendril/sdk/kit-gui-runtime.mjs",
-      "@tendriller/kit/helpers/xterm-terminal": "/_tendril/sdk/kit-xterm-terminal.mjs",
-      "@tendriller/kit/helpers/code-editor": "/_tendril/sdk/kit-code-editor.mjs",
-      "@tendriller/kit/helpers/local-llm-server": "/_tendril/sdk/kit-local-llm-server.mjs",
-      "@tendriller/kit/helpers/local-sandbox": "/_tendril/sdk/kit-local-sandbox.mjs",
-      "@tendriller/kit/helpers/pkg-registry": "/_tendril/sdk/kit-pkg-registry.mjs",
-      "@tendriller/kit/helpers/wasm-builder": "/_tendril/sdk/kit-wasm-builder.mjs",
-      "@tendriller/kit/helpers/build-plan": "/_tendril/sdk/kit-build-plan.mjs",
-      "@tendriller/kit/helpers/builds-session": "/_tendril/sdk/kit-builds-session.mjs",
-      "@tendriller/kit/helpers/provisional-proc": "/_tendril/sdk/kit-provisional-proc.mjs",
-      "@tendriller/kit/helpers/process-scheduler": "/_tendril/sdk/kit-process-scheduler.mjs",
-      "@tendriller/kit/helpers/canvas-view": "/_tendril/sdk/kit-canvas-view.mjs",
-      "@tendriller/kit/helpers/vfs-bridge": "/_tendril/sdk/kit-vfs-bridge.mjs",
-      "@tendriller/kit/helpers/room-agents": "/_tendril/sdk/kit-room-agents.mjs",
-      "@tendriller/kit/helpers/agent-connect": "/_tendril/sdk/kit-agent-connect.mjs",
-      "@tendriller/kit/helpers/agent-pipe": "/_tendril/sdk/kit-agent-pipe.mjs",
-      "@tendriller/kit/helpers/boot-fetch": "/_tendril/sdk/kit-boot-fetch.mjs",
-      "@tendriller/kit/helpers/browser-profile": "/_tendril/sdk/kit-browser-profile.mjs",
-      "@tendriller/kit/helpers/deep-link": "/_tendril/sdk/kit-deep-link.mjs",
-      "@tendriller/kit/helpers/demand": "/_tendril/sdk/kit-demand.mjs",
-      "@tendriller/kit/helpers/derived-binding": "/_tendril/sdk/kit-derived-binding.mjs",
-      "@tendriller/kit/helpers/derived-command": "/_tendril/sdk/kit-derived-command.mjs",
-      "@tendriller/kit/helpers/http-egress": "/_tendril/sdk/kit-http-egress.mjs",
-      "@tendriller/kit/helpers/lazy-media": "/_tendril/sdk/kit-lazy-media.mjs",
-      "@tendriller/kit/helpers/live-presence": "/_tendril/sdk/kit-live-presence.mjs",
-      "@tendriller/kit/helpers/network-status": "/_tendril/sdk/kit-network-status.mjs",
-      "@tendriller/kit/helpers/os-settlement": "/_tendril/sdk/kit-os-settlement.mjs",
-      "@tendriller/kit/helpers/page-element": "/_tendril/sdk/kit-page-element.mjs",
-      "@tendriller/kit/helpers/pinned-interface": "/_tendril/sdk/kit-pinned-interface.mjs",
-      "@tendriller/kit/helpers/presence": "/_tendril/sdk/kit-presence.mjs",
-      "@tendriller/kit/helpers/previews": "/_tendril/sdk/kit-previews.mjs",
-      "@tendriller/kit/helpers/markdown": "/_tendril/sdk/kit-markdown.mjs",
-      "@tendriller/kit/helpers/member-names": "/_tendril/sdk/kit-member-names.mjs",
-      "@tendriller/kit/helpers/name-line": "/_tendril/sdk/kit-name-line.mjs",
-      "@tendriller/kit/helpers/page-storage": "/_tendril/sdk/kit-page-storage.mjs",
-      "@tendriller/kit/helpers/persisted-view": "/_tendril/sdk/kit-persisted-view.mjs",
-      "@tendriller/kit/helpers/simulation-runtime": "/_tendril/sdk/kit-simulation-runtime.mjs",
-      "@tendriller/kit/helpers/step-link": "/_tendril/sdk/kit-step-link.mjs",
-      "@tendriller/kit/helpers/submission-state": "/_tendril/sdk/kit-submission-state.mjs",
-      "@tendriller/kit/helpers/trust": "/_tendril/sdk/kit-trust.mjs",
-      "@tendriller/kit/helpers/virtual-http-effects": "/_tendril/sdk/kit-virtual-http-effects.mjs",
-      "@tendriller/kit/helpers/window-group": "/_tendril/sdk/kit-window-group.mjs",
-      "@tendriller/kit/helpers/interaction": "/_tendril/sdk/kit-interaction.mjs",
-      "@tendriller/kit/helpers/operation": "/_tendril/sdk/kit-operation.mjs",
-      "@tendriller/kit/helpers/operation-view": "/_tendril/sdk/kit-operation-view.mjs",
-      "@tendriller/kit/helpers/devices-view": "/_tendril/sdk/kit-devices-view.mjs",
-      "@tendriller/kit/helpers/forks-view": "/_tendril/sdk/kit-forks-view.mjs",
-      "@tendriller/kit/helpers/diagnostics-panel": "/_tendril/sdk/kit-diagnostics-panel.mjs",
-      "@tendriller/kit/helpers/router": "/_tendril/sdk/kit-router.mjs",
-      "@tendriller/kit/helpers/branch-view": "/_tendril/sdk/kit-branch-view.mjs",
-      "@tendriller/kit/helpers/inline-copy": "/_tendril/sdk/kit-inline-copy.mjs",
-      "@tendriller/kit/helpers/activity-progress": "/_tendril/sdk/kit-activity-progress.mjs",
-      "@tendriller/kit/helpers/release-url": "/_tendril/sdk/kit-release-url.mjs",
-      "@tendriller/kit/helpers/source-preview": "/_tendril/sdk/kit-source-preview.mjs",
-      "@tendriller/kit/helpers/direct-p2p": "/_tendril/sdk/kit-direct-p2p.mjs",
-      "@tendriller/kit/starter-bar": "/_tendril/sdk/kit-starter-bar.mjs",
-      "@tendriller/kit/ui/foundation": "/_tendril/sdk/kit-ui-foundation.mjs",
-      "@tendriller/kit/ui/design": "/_tendril/sdk/kit-ui-design.mjs",
-      "@tendriller/kit/ui/charts": "/_tendril/sdk/kit-ui-charts.mjs",
-      "@chronolog/peer-session": "/_tendril/sdk/chronolog-browser.mjs",
-      "@chronolog/peer-session/browser": "/_tendril/sdk/chronolog-browser.mjs",
-      "@chronolog/peer-session/kernel": "/_tendril/sdk/chronolog-kernel.mjs",
-      "@chronolog/peer-session/sequence-verifier.wasm": "/_tendril/sdk/chronolog-sequence-verifier.mjs",
-      "@chronolog/wasm-os/browser": "/_tendril/sdk/wasm-os-browser.mjs",
-      "@chronolog/wasm-os/build-claims": "/_tendril/sdk/wasm-os-build-claims.mjs",
-      "@chronolog/wasm-os/effect-jobs": "/_tendril/sdk/wasm-os-effect-jobs.mjs",
-      "@chronolog/wasm-os/fork": "/_tendril/sdk/wasm-os-fork.mjs",
-      "@chronolog/wasm-os/friendly-errors": "/_tendril/sdk/wasm-os-friendly-errors.mjs",
-      "@chronolog/wasm-os/http": "/_tendril/sdk/wasm-os-http.mjs",
-      "@chronolog/wasm-os/jobs": "/_tendril/sdk/wasm-os-jobs.mjs",
-      "@chronolog/wasm-os/notebook-kernel": "/_tendril/sdk/wasm-os-notebook-kernel.mjs",
-      "@chronolog/wasm-os/notebook-outputs": "/_tendril/sdk/wasm-os-notebook-outputs.mjs",
-      "@chronolog/wasm-os/proc-coprocessor": "/_tendril/sdk/wasm-os-proc-coprocessor.mjs",
-      "@chronolog/wasm-os/proc-interactions": "/_tendril/sdk/wasm-os-proc-interactions.mjs",
-      "@chronolog/wasm-os/proc-templates": "/_tendril/sdk/wasm-os-proc-templates.mjs",
-      "@chronolog/wasm-os/provenance": "/_tendril/sdk/wasm-os-provenance.mjs",
-      "@chronolog/wasm-os/timeline": "/_tendril/sdk/wasm-os-timeline.mjs",
-      "@chronolog/wasm-os/zk-verifier": "/_tendril/sdk/wasm-os-zk-verifier.mjs",
-    },
-  };
+  copyFileSync(join(wasmOsDir, "src/os-topic.mjs"), join(sdkOut, "os-topic.mjs"));
+  const importmap = { imports: buildSdkImportmap("/_tendril/sdk") };
   writeJson(join(sdkOut, "importmap.json"), importmap);
 }
 

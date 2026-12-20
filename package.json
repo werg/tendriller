@@ -76,8 +76,8 @@
     "sync:upstream": "node scripts/sync-upstream.mjs"
   },
   "devDependencies": {
-    "@chronolog/pack": "file:test/artifacts/chronolog-pack-71f6cf9f.tgz",
-    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-71f6cf9f.tgz",
+    "@chronolog/pack": "file:test/artifacts/chronolog-pack-90278d57.tgz",
+    "@chronolog/peer-session": "file:test/artifacts/chronolog-peer-session-90278d57.tgz",
     "@chronolog/wasm-os": "file:test/artifacts/chronolog-wasm-os-0.8.2.tgz",
     "@chronolog/wasm-os-apps": "file:test/artifacts/chronolog-wasm-os-apps-0.6.0.tgz",
     "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.1.0.tgz",

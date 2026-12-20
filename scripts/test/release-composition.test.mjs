@@ -232,10 +232,10 @@ test('release rejects a stale served starter even with a matching core version',
   mkdirSync(directory);
   for (const file of TUTORIAL_FILES) {
     mkdirSync(dirname(join(directory, file)), { recursive: true });
-    writeFileSync(join(directory, file), file === 'templates/notes/agent.mjs' ? 'stale' : readFileSync(tutorialSource(f.root, file)));
+    writeFileSync(join(directory, file), file === 'templates/notes/domain.mjs' ? 'stale' : readFileSync(tutorialSource(f.root, file)));
   }
   execFileSync('tar', ['-czf', join(f.root, 'server/public/downloads/tendriller-first-app.tgz'), '-C', directory, ...TUTORIAL_FILES]);
-  assert.throws(f.prepare, /Starter source is stale: templates\/notes\/agent.mjs/);
+  assert.throws(f.prepare, /Starter source is stale: templates\/notes\/domain\.mjs/);
 });
 
 test('first-app composition rejects dirty or non-zero-native-build companion packages', t => {

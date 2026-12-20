@@ -10,7 +10,8 @@ import { createRollback, encodeRuns, simulationProfile } from '../../docs/tutori
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
 
 const desktop = new URL('../../docs/tutorial/templates/desktop/', import.meta.url);
-const json = async name => JSON.parse(await readFile(new URL(name + '.json', desktop), 'utf8'));
+const desktopAssets = new URL('../../docs/tutorial/templates/desktop-assets/', import.meta.url);
+const json = async name => JSON.parse(await readFile(new URL(name + '.json', desktopAssets), 'utf8').catch(() => readFile(new URL(name + '.json', desktop), 'utf8')));
 
 async function appData(spec) {
   const pack = await json(spec.id);

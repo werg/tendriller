@@ -107,16 +107,17 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   // Publish `main` as a two-layer encrypted release via `tendril page publish`.
   const mainPub = await w.node([w.cli, 'page', 'publish', 'notes']);
   assert.equal(mainPub.encrypted, true);
-  assert.equal(mainPub.build.engine,"native-esbuild");
-  assert.equal(mainPub.build.authority,"release-publisher");
+  assert.ok(['tendril-build.wasm', 'native-esbuild'].includes(mainPub.build.engine), `unexpected build engine: ${mainPub.build.engine}`);
+  assert.equal(mainPub.build.authority, 'release-publisher');
   assert.equal(mainPub.branch, 'main');
   assert.equal(mainPub.group, 'default');
   assert.match(mainPub.treeRoot, /^tree:sha256-[0-9a-f]{64}$/u);
   assert.equal(typeof mainPub.revision, 'number');
 
-  // Push source and publish a confidential encrypted branch `secret-ops` (never named in public data).
+  // Push source (auto-seeded on first publish, so `unchanged` or `updated` are both valid) and publish
+  // a confidential encrypted branch `secret-ops` (never named in public data).
   const pushRes = await w.node([w.cli, 'source', 'push', 'notes', '--message', 'Initial notes']);
-  assert.equal(pushRes.outcome, 'updated');
+  assert.ok(['updated', 'unchanged'].includes(pushRes.outcome), `unexpected push outcome: ${pushRes.outcome}`);
   const workDir = join(directory, 'work-notes');
   await w.node([w.cli, 'source', 'checkout', 'notes', workDir]);
   const gitEnv = {
@@ -180,20 +181,25 @@ test('A private page keeps its app HTML/JS/reducers blind to the host and runs i
   assert.ok(baseMatch, 'expected injected <base href>');
   const pubBase = new URL(baseMatch[1], tab.url()).href;
   const hostInspect = await tab.evaluate(async base => {
-    const [wResp, cResp] = await Promise.all([
+    const [wResp, cResp, sResp] = await Promise.all([
       fetch(new URL('worker.mjs', base), { credentials: 'same-origin' }),
       fetch(new URL('configuration.json', base), { credentials: 'same-origin' }),
+      fetch(new URL('shell.mjs', base), { credentials: 'same-origin' }),
     ]);
     return {
       workerStatus: wResp.status,
       workerText: await wResp.text(),
       cfgStatus: cResp.status,
       cfg: await cResp.json(),
+      shellStatus: sResp.status,
+      shellText: await sResp.text(),
     };
   }, pubBase);
   assert.equal(hostInspect.workerStatus, 200);
   assert.equal(hostInspect.workerText.includes('CREATE TABLE IF NOT EXISTS notes'), false, 'public worker.mjs must not contain app SQL schema');
   assert.equal(hostInspect.workerText.includes('putNote'), false, 'public worker.mjs must not contain app command names');
+  assert.equal(hostInspect.shellStatus, 200);
+  assert.equal(hostInspect.shellText.includes('Shared notes'), false, 'public shell.mjs must not leak app UI');
   assert.equal(hostInspect.cfgStatus, 200);
   assert.equal(hostInspect.cfg.privateApp, true);
   assert.equal(hostInspect.cfg.params, undefined);

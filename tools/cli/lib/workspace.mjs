@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { createWorkspacePage } from './page-creation.mjs';
 import { bareUrlForPage } from './page-urls.mjs';
 import { reportProgress } from './progress.mjs';
-import { hasPageModule, pageSource } from './templates.mjs';
+import { hasPageModule, pageSource } from './template-registry.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentCredential, createAgentClient, describeReadiness, describeService, evaluateBroadcastMatch, fetchBroadcastKeys, fetchBroadcasts, fetchChangelog, joinAgent, registerAgent, requireCreationReady, requireService, requireServiceOrigin, validateClientVersions, verifyBroadcastSignature } from '@tendriller/core';
 import { compareSemver } from '@tendriller/core/broadcasts';
@@ -997,7 +997,18 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
         const nativeMod = await loadNative();
         // Verified observations the page declares (domain.mjs `observations`, else tendril.json "observations")
         const observations = domain.observations ?? source.manifest.observations ?? null;
-        return { openPage: context => nativeMod.openNativePage(context, { ...(domain.definition ? { definition: domain.definition } : {}), ...(observations ? { observations } : {}) }) };
+        const derive = source.manifest.worker?.derive;
+        return {
+          ...domain,
+          openPage: context => nativeMod.openNativePage(context, {
+            ...(domain.definition ? { definition: domain.definition } : {}),
+            ...(domain.imports ? { imports: domain.imports } : {}),
+            ...(domain.topics ? { topics: domain.topics } : {}),
+            ...(domain.groups ? { groups: domain.groups } : {}),
+            ...(observations ? { observations } : {}),
+            ...(derive ? { derive } : {}),
+          }),
+        };
       }
       const initRecord = await readJson(join(pageDirectory(page.id), 'initialized.json'), true);
       if (initRecord?.joined) {

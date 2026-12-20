@@ -9,7 +9,7 @@ import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session
 import { parseCasRef } from '@chronolog/peer-session/kernel';
 import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.mjs';
 import { onProgress } from '../lib/progress.mjs';
-import { INSTANCE_FORMAT, copyTemplateToPage, pageSource } from '../lib/templates.mjs';
+import { INSTANCE_FORMAT, copyTemplateToPage, pageSource } from '../lib/template-registry.mjs';
 
 // The pinned esbuild-wasm ships with @chronolog/pack.
 const builder = await loadPageBuilder();

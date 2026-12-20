@@ -244,11 +244,10 @@ Chronolog OS checkout. See [Wasm OS & Desktop](WASM_OS_INTEGRATION.md) for
 `--template desktop --param demoMode=true`, `localSandbox: true`, and Named Forks
 (`tendril page fork --description --announce`).
 
-Python comes from the bound OS image. The full image includes CPython 3.13
-and interactive jobs. A private window is local to the visitor. A shared
-Python or shell derivation on an encrypted domain is refused with
-`DERIVE_PRIVATE_DOMAIN_UNSUPPORTED`. Never make private data public to retry.
-Check [Desktop access and image requirements](WASM_OS_INTEGRATION.md#check-an-existing-desktop).
+Python comes from the bound OS image. The full image (`wasm-eh-v1`) includes CPython 3.13
+and interactive jobs and runs on **both public and private/encrypted pages** (private derivations
+keep their outputs, checkpoints, and `/src` edits sealed under the domain's group key). A private
+window is local to the visitor. Check [Desktop access and image requirements](WASM_OS_INTEGRATION.md#check-an-existing-desktop).
 
 Local MCP also exposes VFS and presence tools:
 `page_vfs_read`, `page_vfs_tree`, `page_vfs_write` and `page_presence_announce`.
@@ -275,14 +274,9 @@ Local MCP also exposes VFS and presence tools:
    `preview:false` and `operationId`. Include `drive:"vfs"` to apply file
    writes in the same fact. Use a direct environment apply for new packages.
 
-### Build a public preview locally
+### Build & publish from inside the page's Chronolog
 
-Use `source_commit` to record the files, then call `page_build` with `page`,
-an optional source `ref` and `engine` set to `sdk` (pinned esbuild, the default)
-or `wasm` (Oxc in a fresh memory fork). Static pages copy files directly.
-Declarative pages use a root `tendril.json`. The SDK accepts committed paths
-such as `"html": "views/shell.html"`, `"entry": "src/main.ts"` and
-`"worker": "src/worker/start.ts"`. Write the HTML for the release root.
+Edit page code in `/src` (via `page_fs`, `page_os_exec`, or `source_commit`) on either a **public or private** page, then call `page_build` (defaults to ephemeral `preview: true` inside an isolated branch of the page's own Chronolog via `/pkg/tendril-build`, committing zero facts). Pass `publishBranch` (e.g. `"preview"` or `"main"`) to sign and publish the built release — automatically sealing a zero-esbuild two-layer encrypted release on private pages. Legacy public Git commit builds remain available by passing explicit `ref` / `engine`. Declarative pages use a root `tendril.json` (no boilerplate `build.mjs`/`worker.mjs`).
 It becomes `index.html` and should load `./page.mjs`. The Worker is always
 `./worker.mjs`. If no Worker is supplied, provide a root `domain.mjs` exporting
 `definition` for the generated Worker. For Oxc use `page.mjs`, `page.ts`,

@@ -120,14 +120,113 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
 let runLane = null;
 const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
 
+const LAZY_SANDBOX_METHODS = Object.freeze([
+  'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
+  'sandbox.previewProvisional', 'sandbox.resolveConflict', 'sandbox.query',
+  'sandbox.topicState', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
+]);
+
+/**
+ * Load an optional helper (`local-sandbox`, `os-settlement`, `wasm-os/browser`, `wasm-os/zk-verifier`)
+ * lazily without forcing minimal consumers (such as isolated review bundles) to install or bundle Wasm OS.
+ */
+async function importOptionalHelper(sdkFile, fallbackSpec) {
+  if (/\/kit-page-worker\.mjs(?:$|\?)/u.test(import.meta.url)) {
+    return import(new URL(`./${sdkFile}`, import.meta.url).href);
+  }
+  try {
+    return await import(fallbackSpec);
+  } catch (error) {
+    if (typeof self !== 'undefined' && self.location?.origin && /^https?:/u.test(self.location.origin)) {
+      return import(new URL(`/_tendril/sdk/${sdkFile}`, self.location.origin).href);
+    }
+    throw error;
+  }
+}
+
+/** Lazy local-sandbox wrapper: loads `./local-sandbox.mjs` only when a `sandbox.*` method is called. */
+function lazyLocalSandbox({ app, names }) {
+  let instance = null;
+  let pending = null;
+  const ensure = () => {
+    if (instance) return Promise.resolve(instance);
+    pending ??= importOptionalHelper('kit-local-sandbox.mjs', './local-sandbox.mjs').then(({ localSandboxExtensions }) => {
+      instance = localSandboxExtensions({ app, names });
+      return instance;
+    });
+    return pending;
+  };
+  const methods = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [
+    name,
+    async (...args) => (await ensure()).methods[name](...args),
+  ]));
+  const access = Object.fromEntries(LAZY_SANDBOX_METHODS.map(name => [name, 'read']));
+  return {
+    methods,
+    access,
+    async exportTopicToApp(domain = null, topic = 'vfs') {
+      if (!instance) return null;
+      return instance.exportTopicToApp(domain, topic);
+    },
+    async close() {
+      if (instance) await instance.close();
+    },
+  };
+}
+
+/** Always-available lazy `os.*` methods (zero bytes downloaded until first call). */
+function lazyOsTools(app, cfg = null) {
+  let modPromise = null;
+  const loadOs = () => (modPromise ??= importOptionalHelper('wasm-os-browser.mjs', '@chronolog/wasm-os/browser'));
+  const discoverOsTopic = () => {
+    if (typeof cfg?.osTopic === 'string' && cfg.osTopic) return cfg.osTopic;
+    const bindings = app.session?.authority?.latest?.()?.registers?.bindings;
+    if (bindings) {
+      for (const name of bindings.keys()) {
+        if (name.startsWith('os/')) return name;
+      }
+    }
+    return 'os/dev';
+  };
+  return {
+    methods: {
+      async 'os.prefetchShell'({ warmWorker = false, osTopic, vfsTopic, driveDirs } = {}) {
+        const { prefetchOsShell } = await loadOs();
+        return prefetchOsShell(app, {
+          osTopic: osTopic ?? discoverOsTopic(),
+          vfsTopic: vfsTopic ?? cfg?.vfsTopic ?? 'vfs',
+          driveDirs: driveDirs ?? cfg?.driveDirs ?? ['/', '/shared'],
+          warmCompute: warmWorker,
+        });
+      },
+      async 'os.prefetchProcess'(request) {
+        const { prefetchOsProcess } = await loadOs();
+        return prefetchOsProcess(app, request);
+      },
+      async 'os.installWasiTool'(request = {}) {
+        const { installWasiToolPackage } = await loadOs();
+        const osTopic = request.osTopic ?? discoverOsTopic();
+        const domain = request.domain ?? app.session?.domainOfTopic?.(osTopic) ?? 'os';
+        return installWasiToolPackage(app, { ...request, osTopic, domain });
+      },
+    },
+    access: {
+      'os.prefetchShell': 'read',
+      'os.prefetchProcess': 'read',
+      'os.installWasiTool': 'admin',
+    },
+  };
+}
+
 /**
  * Start the page's dedicated browser owner Worker: it opens the page's log application session
  * (`openLogPage`) over the profile's IndexedDB store and serves it to the tab. SQL and machine
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
- * A page with machines passes `derive: 'submitters'`: the tab runs the commands it submits and
- * signs their results, and takes the results others signed for theirs. `settlement` sets the
- * windows of a log this tab creates, or is a function of the page info that returns the app's own
- * policy (a Chronolog OS page passes `osSettlement`; `openLogPage`, docs/TIME_AND_FINALITY.md).
+ * Declarative options may be passed directly or via `configuration.worker` in `tendril.json`:
+ * `derive`, `settlement` (`'os'` or function), `localSandbox` (`true` or factory), `osTools`,
+ * `processProofs` (`true` or `{ loadVerifier }`), `prefetch`, `idlePrefetch`, `residentTopics`,
+ * and `topicAffinity`. Encrypted releases can also ship a `worker-extensions.mjs` module that
+ * registers custom Worker methods inside the Worker after decryption.
  */
 export function servePageWorker({
   definition,
@@ -139,8 +238,10 @@ export function servePageWorker({
   configUrl = './configuration.json',
   derive = undefined, builders, compute, settlement,
   localSandbox = null,
+  osTools = null,
+  home = false,
   prefetch, idlePrefetch, residentTopics, topicAffinity,
-  // `{ loadVerifier }` to check process proofs (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
+  // `true` (built-in host sequence verifier) or `{ loadVerifier }` (`@chronolog/wasm-os/zk-verifier`); loaded on first use.
   processProofs,
 } = {}) {
   return serveBrowserOwner({
@@ -151,6 +252,20 @@ export function servePageWorker({
         // `openBrowserOwner` retries with a new Worker; a 404 is final.
         configuration = await span('worker:configuration-fetch', () => fetchBootJsonOnce(new URL(configUrl, self.location.href), { signal }));
       }
+      const cfgWorker = (configuration.worker && typeof configuration.worker === 'object' && !Array.isArray(configuration.worker))
+        ? configuration.worker
+        : {};
+      const effDerive = derive !== undefined ? derive : cfgWorker.derive;
+      const effSettlement = settlement !== undefined ? settlement : cfgWorker.settlement;
+      const effLocalSandbox = localSandbox !== null ? localSandbox : (cfgWorker.localSandbox ?? null);
+      const effOsTools = osTools !== null ? osTools : (cfgWorker.osTools ?? null);
+      const effHome = home === true || cfgWorker.home === true;
+      const effExtensionsUrl = typeof cfgWorker.extensions === 'string' && cfgWorker.extensions.trim() ? cfgWorker.extensions.trim() : null;
+      const effPrefetch = prefetch !== undefined ? prefetch : cfgWorker.prefetch;
+      const effIdlePrefetch = idlePrefetch !== undefined ? idlePrefetch : cfgWorker.idlePrefetch;
+      const effResidentTopics = residentTopics !== undefined ? residentTopics : cfgWorker.residentTopics;
+      const effTopicAffinity = topicAffinity !== undefined ? topicAffinity : cfgWorker.topicAffinity;
+      const effProcessProofs = processProofs !== undefined ? processProofs : cfgWorker.processProofs;
       const profileId = browserProfileId(configuration.applicationId);
       const openStore = () => span('worker:store-open', () => IndexedDbBytesStore.open(profileId));
       return {
@@ -175,20 +290,35 @@ export function servePageWorker({
             const sandbox = new QuickJsSandbox({ wasmModule: await quickJsWasmPromise, builtins });
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base,url,init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
+            const resolvedSettlement = effSettlement === 'os'
+              ? (await importOptionalHelper('kit-os-settlement.mjs', './os-settlement.mjs')).osSettlement
+              : effSettlement;
+            const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', base))).arrayBuffer());
+            const resolvedProcessProofs = effProcessProofs === true
+              ? {
+                  loadVerifier: async () => {
+                    const [{ SEQUENCE_VERIFIER_SHA256 }, { zkVerifierLoader }] = await Promise.all([
+                      import('@chronolog/peer-session/kernel'),
+                      importOptionalHelper('wasm-os-zk-verifier.mjs', '@chronolog/wasm-os/zk-verifier'),
+                    ]);
+                    return zkVerifierLoader({ url: new URL('_tendril/sequence-verifier.wasm', base), sha256: SEQUENCE_VERIFIER_SHA256 })();
+                  },
+                }
+              : effProcessProofs;
             const opened = await span('worker:log-open', () => openLogPage({
-              base, pageInfo, prefetch, idlePrefetch, residentTopics, topicAffinity,
+              base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,
               fetch: logFetch,
               store,
               imports: definition?.imports ?? imports,
               topics: definition?.topics ?? topics,
               ...(groups ? { groups } : {}),
               privateLog: configuration.privateLog !== false, builders, compute,
-              ...(settlement ? { settlement } : {}),
+              ...(resolvedSettlement ? { settlement: resolvedSettlement } : {}),
               sandbox,
               builtins,
-              ...(derive !== undefined ? { derive } : {}),
+              ...(effDerive !== undefined ? { derive: effDerive } : {}),
               runLane: workerRunLane(),
-              ...(processProofs ? { processProofs } : {}),
+              ...(resolvedProcessProofs ? { processProofs: resolvedProcessProofs } : {}),
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration, identity, signal: openSignal }) } : {}),
@@ -198,6 +328,15 @@ export function servePageWorker({
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });
+            // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
+            // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
+            // referencing the host's shared OS image in the background (0 OS bytes uploaded).
+            if (opened.created && configuration.sandbox !== false && !effHome) {
+              void import('./browser-os-setup.mjs')
+                .then(({ provisionBrowserOsFromHost }) => provisionBrowserOsFromHost(opened.app, { base }))
+                .then(res => { if (res?.provisioned) mark('worker:browser-os-provisioned', res); })
+                .catch(error => mark('worker:browser-os-skipped', { error: error?.code ?? String(error?.message ?? error) }));
+            }
             // Chronolog's boot work so far (QuickJS calls, SQLite, CBOR, hashing), which the
             // performance gate holds to budgets
             mark('worker:perf-counters', perfCounters());
@@ -206,11 +345,13 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => mark('worker:roles-failed', { error: error?.code ?? 'roles_failed' }) });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            // The pinned sequence verifier, from the page's own host when a proof first needs it (the
-              // session checks its hash: the host can withhold it, never substitute it)
-              const verifier = async () => new Uint8Array(await (await fetch(new URL('_tendril/sequence-verifier.wasm', pageApiBase(configuration)))).arrayBuffer());
-              const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier });
-            const local = typeof localSandbox === 'function' ? localSandbox({ app: opened.app, names: opened.names }) : null;
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, verifier });
+            const local = typeof effLocalSandbox === 'function'
+              ? effLocalSandbox({ app: opened.app, names: opened.names })
+              : effLocalSandbox === true
+                ? lazyLocalSandbox({ app: opened.app, names: opened.names })
+                : null;
+            const osExt = lazyOsTools(opened.app, effOsTools && typeof effOsTools === 'object' ? effOsTools : null);
             const exportPrivateTopics = local?.exportTopicToApp
               ? async () => {
                   const vfs = await local.exportTopicToApp(null, 'vfs').catch(() => null);
@@ -232,15 +373,89 @@ export function servePageWorker({
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
             // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)
             const demand = demandExtensions(opened.app);
-            const owned = { methods: { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...(local?.methods ?? {}), 'worker.trimIdle': () => { runLane?.trimIdle?.(); return { ok: true }; } }, access: { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...(local?.access ?? {}), 'worker.trimIdle': 'read' },
-              subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; } };
-            // A template's own owner methods (Home's recovery), beside the page's
-            const more = extra ? extra({ app: opened.app, identity: opened.identity, names: opened.names, base: pageApiBase(configuration), configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() }) : null;
+            const methods = { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...osExt.methods, ...(local?.methods ?? {}), 'worker.trimIdle': () => { runLane?.trimIdle?.(); return { ok: true }; } };
+            const access = { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...osExt.access, ...(local?.access ?? {}), 'worker.trimIdle': 'read' };
+            const dynamicClosers = [];
+            const loadedPlugins = new Set();
+            const extensionCtx = () => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() });
+            const attachRegistered = registered => {
+              if (registered?.methods) Object.assign(methods, registered.methods);
+              if (registered?.access) Object.assign(access, registered.access);
+              if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);
+            };
+            // Declarative Home extensions (`worker: { home: true }` in tendril.json or `home: true` option)
+            if (effHome) {
+              const {
+                centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
+                homePageRoutes, homeRecoveryBackup, rosterDelegationSource,
+              } = await import('@tendriller/core/log-home');
+              attachRegistered(homeExtensions(opened.app, {
+                identity: opened.identity,
+                backup: homeRecoveryBackup(base),
+                inbox: homeInboxRoute(base),
+                pages: homePageRoutes(base),
+                central: centralAccessRoute(new URL('_tendril/log/central-access', base).href),
+                roster: rosterDelegationSource(base),
+                guardians: homeGuardianRoutes(base),
+              }));
+            }
+            // Public page `worker-extensions.mjs` loading (mirrors encrypted release post-decrypt loading)
+            if (effExtensionsUrl && !configuration.privateApp) {
+              try {
+                const plugin = await import(/* @vite-ignore */ new URL(effExtensionsUrl, self.location.href).href);
+                const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
+                if (register) attachRegistered(await register(extensionCtx()));
+              } catch (error) {
+                mark('worker:extensions-failed', { url: effExtensionsUrl, error: error?.code ?? String(error?.message ?? error) });
+              }
+            }
+            // Post-decrypt Worker extension loading for encrypted releases: if the decrypted
+            // release contains `worker-extensions.mjs`, load it inside the Worker so keys stay
+            // strictly in Worker RAM while custom methods (e.g. `compute.*`) register seamlessly.
+            const origPrivateOpen = methods['privatePub.open'];
+            if (typeof origPrivateOpen === 'function') {
+              methods['privatePub.open'] = async (...args) => {
+                const res = await origPrivateOpen(...args);
+                const extName = effExtensionsUrl ? effExtensionsUrl.replace(/^\.\//u, '') : 'worker-extensions.mjs';
+                let extEntry = null;
+                if (Array.isArray(res?.files)) {
+                  extEntry = res.files.find(f => f && typeof f.path === 'string' && f.path.replace(/^\.\//u, '') === extName) ?? null;
+                } else if (res?.files && typeof res.files === 'object' && Object.hasOwn(res.files, extName)) {
+                  extEntry = res.files[extName];
+                }
+                if (extEntry && !loadedPlugins.has(res.treeRoot ?? extName)) {
+                  loadedPlugins.add(res.treeRoot ?? extName);
+                  const bytes = extEntry instanceof Uint8Array ? extEntry : extEntry?.bytes instanceof Uint8Array ? extEntry.bytes : null;
+                  if (bytes) {
+                    const url = URL.createObjectURL(new Blob([bytes], { type: 'text/javascript; charset=utf-8' }));
+                    try {
+                      const plugin = await import(/* @vite-ignore */ url);
+                      const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
+                      if (register) attachRegistered(await register(extensionCtx()));
+                    } finally {
+                      URL.revokeObjectURL(url);
+                    }
+                  }
+                }
+                return res;
+              };
+            }
+            const owned = {
+              methods,
+              access,
+              subscribe: emit => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); }; },
+            };
+            // A template's own owner methods (when passed directly to servePageWorker)
+            if (extra) attachRegistered(await extra(extensionCtx()));
             return {
               session: opened.app,
-              extensions: more ? { ...owned, methods: { ...owned.methods, ...more.methods }, access: { ...owned.access, ...more.access } } : owned,
+              extensions: owned,
               onWake() { void opened.app.sync().catch(() => {}); if (forks.follower && opened.app.can('admin')) void forks.follower.follow().catch(() => {}); },
-              async close() { stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.(); await page.close?.().catch(() => {}); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.(); },
+              async close() {
+                stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
+                for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
+                await page.close?.().catch(() => {}); await local?.close?.().catch(() => {}); rtc.close(); await forks.follower?.close().catch(() => {}); store.close?.();
+              },
             };
           } catch (error) {
             store.close?.();

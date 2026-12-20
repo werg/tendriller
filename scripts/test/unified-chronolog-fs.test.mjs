@@ -9,10 +9,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { computeBlobDagHash, MemoryBytesStore, seedStandardModules, wasiProcV3BuildKey } from '@chronolog/peer-session/kernel';
 import { createOs, prebuildWasiToolBuilds, putWasiToolPackage } from '@chronolog/wasm-os';
-import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage } from '../../session/sandbox-build.mjs';
+import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild } from '../../session/sandbox-build.mjs';
+import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
@@ -347,4 +348,120 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
     assets: { 'a.css': 'body{color:red}' },
   });
   assert.match(doc, /<style data-vfs-href="\.\/a\.css">body\{color:red\}<\/style>/u);
+});
+
+test('Private encrypted page: /src read/write auto-seals convergent ContentReferences and builds & publishes in-log via pageDir="auto"', { timeout: 120_000 }, async (t) => {
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity({ accountId: 'private-src-owner' });
+  const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  const epochKey = generateEpochKey();
+  const genesis = await createLog(host, {
+    creator: owner,
+    domains: [{
+      domain: 'app',
+      privacy: { content: { group: groupId } },
+      isDefaultDomain: true,
+      topics: ['vfs', 'os/dev', 'source', 'tendriller.releases'],
+    }],
+    initialGroups: [groupEpoch(groupId, epochKey)],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: owner,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: false },
+  });
+  t.after(() => app.close());
+  app.session.setGroupKey(groupId, 1, epochKey);
+  await app.sync();
+
+  const std = await seedStandardModules(app.cas);
+  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std })).ok, true);
+  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std })).ok, true);
+  await app.sync();
+
+  const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
+  const builderWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/tendril-build.wasm')));
+  await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', shellWasmBytes });
+  await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
+  await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app' });
+
+  // 1. Write source files directly into `/src` on the PRIVATE page (auto-sealed via convergent private ContentReferences!)
+  await pageFsOp(app, {
+    op: 'write',
+    path: '/src/tendril.json',
+    content: JSON.stringify({ format: 'tendriller-page/v1', entry: 'page.mjs', html: 'index.html' }, null, 2) + '\n',
+    topic: 'os/dev',
+    domain: 'app',
+  });
+  await pageFsOp(app, {
+    op: 'write',
+    path: '/src/index.html',
+    content: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>\n',
+    topic: 'os/dev',
+    domain: 'app',
+  });
+  await pageFsOp(app, {
+    op: 'write',
+    path: '/src/page.mjs',
+    content: 'export const secretBanner = "encrypted-src-v1";\n',
+    topic: 'os/dev',
+    domain: 'app',
+  });
+
+  // Verify the commit in `source` stores sealed `authored-content-v1` ContentReferences (NEVER plaintext public refs!)
+  const summary = await app.query('source', { kind: 'summary' });
+  assert.equal(summary.commitCount, 3);
+  const { commits } = await app.query('source', { kind: 'commits', shas: [summary.head] });
+  assert.equal(commits[0].treeRef?.profile, 'authored-content-v1', 'private /src treeRef must be sealed authored-content-v1');
+  assert.match(commits[0].treeRef?.id ?? '', /^[0-9a-f]{64}$/u);
+
+  // 2. Edit `/src/page.mjs` in-place via `page_fs edit` (reads encrypted `/src`, edits, seals new commit!)
+  await pageFsOp(app, {
+    op: 'edit',
+    path: '/src/page.mjs',
+    oldText: 'encrypted-src-v1',
+    newText: 'encrypted-src-v2',
+    topic: 'os/dev',
+    domain: 'app',
+  });
+  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/dev', domain: 'app' });
+  assert.match(readBack.content, /encrypted-src-v2/u);
+
+  // Verify `createSourceRepo` can ALSO read the exact same private commits written from `/src`!
+  const repo = createSourceRepo({
+    content: app.content,
+    query: (topic, input) => app.query(topic, input),
+    extensions: { call: async name => (name === 'source.meta' ? { bound: true, privateLog: true } : null) },
+  });
+  const repoRead = await repo.readAllFiles('main');
+  assert.match(new TextDecoder().decode(repoRead.files.get('page.mjs').bytes), /encrypted-src-v2/u);
+
+  // 3. Build directly from encrypted `/src` (`pageDir: 'auto'`, ephemeral `preview: true`) & publish sealed encrypted release!
+  const historyBefore = (await app.history('app')).length;
+  const built = await buildPageOnSandbox(app, {
+    topic: 'os/dev',
+    domain: 'app',
+    pageDir: 'auto',
+    preview: true,
+    minify: true,
+  });
+  assert.equal(built.ok, true, JSON.stringify(built));
+  assert.equal(built.pageDir, '/src');
+  assert.equal((await app.history('app')).length, historyBefore, 'ephemeral preview build from encrypted /src commits zero facts');
+
+  const pub = await publishSandboxBuild({
+    request: async () => ({ ok: true }),
+    session: app,
+    built,
+    branch: 'main',
+    configuration: { applicationId: 'priv-src-app' },
+  });
+  assert.equal(pub.encrypted, true);
+  const releases = readPrivateReleases(app);
+  const opened = await openPrivateRelease(app, releases.default.branches.main.current);
+  const builtPageJs = new TextDecoder().decode(opened.files.find(f => f.path === 'page.mjs').bytes);
+  assert.match(builtPageJs, /encrypted-src-v2/u);
 });

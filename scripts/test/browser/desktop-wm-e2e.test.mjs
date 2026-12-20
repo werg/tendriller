@@ -168,7 +168,7 @@ async function world(directory) {
     {
       // These controls are limited to the disposable browser fixture.
       const page = join(app,'templates/desktop/page.mjs');
-      const worker = join(app,'templates/desktop/worker.mjs');
+      const worker = join(app,'templates/desktop/worker-extensions.mjs');
       const methods = 'methods: {';
       const code = await readFile(worker,'utf8');
       assert.ok(code.includes(methods));

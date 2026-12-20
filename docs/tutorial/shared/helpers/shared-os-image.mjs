@@ -55,7 +55,7 @@ export const SHARED_IMAGE_WAIT_MS = 5 * 60_000;
  * should pin its image in the page as before: no host, an older wasm-os or host, or an image the
  * host's release does not admit.
  */
-export async function sharedOsImage(app, os, host, { exceptions, preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
+export async function sharedOsImage(app, os, host, { exceptions, preferHost = globalThis.process?.env?.TENDRIL_DESKTOP_HOST_IMAGE === '1', upload = true, waitMs = SHARED_IMAGE_WAIT_MS, pollMs = 5_000, log = message => console.error(message) } = {}) {
   if (host === null || typeof os.osImageRoot !== 'function') return null;
   const list = async () => (await host.request('/shared-images')).images;
   let images;
@@ -71,7 +71,10 @@ export async function sharedOsImage(app, os, host, { exceptions, preferHost = gl
   if (local !== null) {
     const entry = images.find(image => `cas:sha256-${image.root}` === local.ref);
     if (entry === undefined) return null;
-    if (entry.state !== 'complete') await uploadSharedImage(app.cas, host, entry.root);
+    if (entry.state !== 'complete') {
+      if (!upload) return null;
+      await uploadSharedImage(app.cas, host, entry.root);
+    }
     return local.ref;
   }
   // No image here: the host's root of this profile. A root says its own profile; it is read alone

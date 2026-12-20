@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, watch } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { NODE_PREVIEW_PLUGINS, SITE_PREVIEW_ENTRY_SOURCE } from './build.mjs';
+import { NODE_PREVIEW_PLUGINS, SITE_PREVIEW_ENTRY_SOURCE } from './site-preview.mjs';
 
 const WATCHED_EXT_RE = /\.(?:ts|tsx|js|mjs|cjs|json|css|html|svg|png|webp)$/i;
 const IGNORED_SEGMENT_RE = /(?:^|\/)(?:dist|node_modules|\.git)(?:\/|$)/;

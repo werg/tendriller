@@ -18,7 +18,7 @@ import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout
 import { discoverRepoTools, runToolAction, startRepoToolWatchers, syncRepoTools } from './hub-tools.mjs';
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.mjs';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.mjs';
-import { createPageFromTemplate, detectRepoRoot } from './templates.mjs';
+import { createPageFromTemplate, detectRepoRoot } from './page-publish.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
 

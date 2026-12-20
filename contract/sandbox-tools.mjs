@@ -382,14 +382,32 @@ export async function invokeLogTool(session, {
   };
 }
 
+/**
+ * Resolve the active `os/<name>` Chronolog OS topic on `session`.
+ * Checks explicit topic first, then authority bindings, then `discoverLogTools(session)`.
+ * Returns `null` when no OS topic is bound (unlike `resolveOsTopic`, which throws).
+ */
+export async function findOsTopic(session, explicitTopic = null) {
+  if (typeof explicitTopic === 'string' && explicitTopic.trim()) return explicitTopic.trim();
+  const bindings = session?.session?.authority?.latest?.()?.registers?.bindings
+    ?? session?.authority?.latest?.()?.registers?.bindings
+    ?? null;
+  if (bindings && typeof bindings.keys === 'function') {
+    for (const name of bindings.keys()) {
+      if (typeof name === 'string' && name.startsWith('os/')) return name;
+    }
+  }
+  const tools = await discoverLogTools(session).catch(() => []);
+  const osTool = (Array.isArray(tools) ? tools : []).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'));
+  return osTool?.topic ?? null;
+}
+
 async function resolveOsTopic(session, topic) {
-  if (typeof topic === 'string' && topic.trim()) return topic.trim();
-  const tools = await discoverLogTools(session);
-  const osTool = tools.find(t => typeof t.topic === 'string' && t.topic.startsWith('os/'));
-  if (!osTool) {
+  const found = await findOsTopic(session, topic);
+  if (!found) {
     throw Object.assign(new Error('No os/<name> Wasm OS topic is bound on this page.'), { code: 'os_topic_missing' });
   }
-  return osTool.topic;
+  return found;
 }
 
 async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
@@ -1892,7 +1910,7 @@ export async function pageEnvApply(session, {
   if (!lock || typeof lock !== 'object') {
     throw Object.assign(new Error('Expected a chronolog-env/v1 lock or manifest object.'), { code: 'invalid_env_lock' });
   }
-  const osTopic = topic || (await discoverLogTools(session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop';
+  const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
   const current = await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null);
   const currentPkgs = current?.packages && typeof current.packages === 'object' ? current.packages : {};
@@ -2140,7 +2158,7 @@ export async function pagePackageInstall(session, {
   if (!/^[a-zA-Z0-9._-]{1,64}$/u.test(cleanName)) {
     throw Object.assign(new Error(`Invalid CLI binary name "${cleanName}".`), { code: 'invalid_package' });
   }
-  const osTopic = topic || (await discoverLogTools(session)).find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop';
+  const osTopic = (await findOsTopic(session, topic)) || 'os/desktop';
   let rawBytes = remove
     ? new Uint8Array(0)
     : (typeof vfsPath === 'string' && vfsPath.trim()
@@ -2216,4 +2234,192 @@ export async function pagePackageInstall(session, {
     throw Object.assign(new Error(`CLI package install refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'install_refused' });
   }
   return { ...plan, ref, preview: false, installed: true, operationId: opId };
+}
+
+export const SOURCE_CHECK_FORMAT = 'tendriller-source-check/v1';
+
+async function defaultPrepareCheckEntries(entries) {
+  const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const files = [];
+  const manifestLines = [];
+  for (const { path, bytes, type } of sorted) {
+    const hash = await sha256Hex(bytes);
+    files.push({ path, hash, size: bytes.byteLength, type });
+    manifestLines.push(`${path}:${hash}`);
+  }
+  const treeHash = await sha256Hex(UTF8_ENCODER.encode(manifestLines.join('\n')));
+  return { files, assets: [], treeRoot: `cas:sha256-${treeHash}`, tree: { bytes: new Uint8Array(), links: [] }, blobs: [] };
+}
+
+async function readSourceSnapshotForCheck(session, ref) {
+  try {
+    const summary = await session.query('source', { kind: 'summary' });
+    if (!summary || typeof summary !== 'object') return { commitSha: null, files: null };
+    const defaultBranch = typeof summary.defaultBranch === 'string' ? summary.defaultBranch : 'main';
+    let commitSha = null;
+    if (typeof ref === 'string' && ref.trim()) {
+      const clean = ref.trim();
+      if (/^[0-9a-f]{40}$/u.test(clean)) {
+        commitSha = clean;
+      } else {
+        const resolved = await session.query('source', {
+          kind: 'resolve',
+          ref: clean.startsWith('refs/') ? clean : `refs/heads/${clean}`,
+          peel: true,
+        });
+        commitSha = typeof resolved?.sha === 'string' ? resolved.sha : null;
+      }
+    } else if (typeof summary.head === 'string') {
+      commitSha = summary.head;
+    }
+    if (!commitSha) return { commitSha: null, files: null, defaultBranch };
+    const commitsRes = await session.query('source', { kind: 'commits', shas: [commitSha] });
+    const head = commitsRes?.commits?.[0];
+    if (!head?.treeRef || typeof session.content?.get !== 'function') {
+      return { commitSha, files: null, defaultBranch };
+    }
+    const dec = new TextDecoder();
+    const files = {};
+    const walk = async (treeRef, prefix) => {
+      const bytes = await session.content.get(treeRef);
+      if (!bytes) return;
+      const parsed = JSON.parse(dec.decode(bytes));
+      for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
+        const [name, mode, _sha, childRef] = item;
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (mode === '40000' || mode === '040000') {
+          await walk(childRef, rel);
+        } else if (childRef) {
+          const blob = await session.content.get(childRef);
+          if (blob) files[rel] = blob;
+        }
+      }
+    };
+    await walk(head.treeRef, '');
+    return { commitSha, files: Object.keys(files).length > 0 ? files : null, defaultBranch };
+  } catch {
+    return { commitSha: null, files: null };
+  }
+}
+
+/**
+ * Deterministic in-log CI / pre-merge check (`tendriller-source-check/v1`).
+ * Runs completely inside an isolated ephemeral `preview: true` branch (zero log writes):
+ * 1. Resolves `ref` on `chronolog/source` (works on BOTH public and encrypted private repos)
+ * 2. Lints `domain.mjs` via `tendril-build` + optional QuickJS reducer dry-run
+ * 3. Compiles the full page with Oxc Wasm (`tendril-build.wasm`)
+ * 4. Optionally executes a shell test command (`cmd`) inside the same isolated OS sandbox
+ */
+export async function runSourceCheck(session, {
+  ref = null,
+  topic = undefined,
+  domain = null,
+  drive = 'vfs',
+  cmd = null,
+  lint = true,
+  build = true,
+  minify = true,
+  sourceFiles = null,
+} = {}, { prepareEntries = null, dryRunReducer = null } = {}) {
+  const started = Date.now();
+  const osTopic = await resolveOsTopic(session, topic);
+  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
+
+  let commitSha = null;
+  let effectiveFiles = sourceFiles && typeof sourceFiles === 'object' ? sourceFiles : null;
+  if (!effectiveFiles && ref) {
+    const snap = await readSourceSnapshotForCheck(session, ref);
+    commitSha = snap.commitSha;
+    effectiveFiles = snap.files;
+    if (!commitSha) {
+      throw Object.assign(new Error(`Source ref "${ref}" could not be resolved on chronolog/source.`), { code: 'source_ref_not_found' });
+    }
+  } else if (!effectiveFiles) {
+    const snap = await readSourceSnapshotForCheck(session, null);
+    commitSha = snap.commitSha;
+  }
+
+  let reducerDryRun = null;
+  if (typeof dryRunReducer === 'function') {
+    const domainBytes = effectiveFiles?.['domain.mjs'];
+    if (domainBytes) {
+      const domainSource = domainBytes instanceof Uint8Array ? new TextDecoder().decode(domainBytes) : String(domainBytes);
+      try {
+        await dryRunReducer('domain.mjs', domainSource);
+        reducerDryRun = { ok: true, path: 'domain.mjs' };
+      } catch (err) {
+        reducerDryRun = { ok: false, path: 'domain.mjs', error: err?.message ?? String(err) };
+      }
+    }
+  }
+
+  let buildSummary = null;
+  let lintResult = null;
+  let buildOk = true;
+  if (build !== false || lint !== false) {
+    const built = await runSandboxPageBuild(session, {
+      topic: osTopic,
+      domain: resolvedDomain,
+      drive,
+      pageDir: effectiveFiles ? '/mnt/src' : 'auto',
+      outDir: '/mnt/dist',
+      minify: minify !== false,
+      lint: lint !== false,
+      lintOnly: build === false,
+      preview: true,
+      ...(effectiveFiles ? { sourceFiles: effectiveFiles } : {}),
+    }, {
+      prepareEntries: prepareEntries ?? defaultPrepareCheckEntries,
+      persistCas: null,
+    });
+    buildOk = built.ok === true;
+    lintResult = built.lint ?? null;
+    buildSummary = {
+      ok: built.ok === true,
+      stage: built.stage ?? 'build',
+      treeRoot: built.treeRoot ?? null,
+      fileCount: Array.isArray(built.files) ? built.files.length : 0,
+      buildMs: built.buildMs ?? null,
+      ...(built.stderr ? { stderr: built.stderr } : {}),
+      ...(built.rejectionCode ? { rejectionCode: built.rejectionCode } : {}),
+    };
+  }
+
+  let tests = null;
+  let testsOk = true;
+  if (typeof cmd === 'string' && cmd.trim()) {
+    const testRun = await invokeLogTool(session, {
+      topic: osTopic,
+      domain: resolvedDomain,
+      drive,
+      cmd: cmd.trim(),
+      preview: true,
+    });
+    const exitCode = testRun.result?.exitCode ?? (testRun.accepted ? 0 : 1);
+    testsOk = Boolean(testRun.accepted && exitCode === 0);
+    tests = {
+      ok: testsOk,
+      cmd: cmd.trim(),
+      exitCode,
+      stdout: String(testRun.result?.stdout ?? ''),
+      stderr: String(testRun.result?.stderr ?? ''),
+    };
+  }
+
+  const dryRunOk = reducerDryRun ? reducerDryRun.ok === true : true;
+  const ok = buildOk && testsOk && dryRunOk;
+  return {
+    format: SOURCE_CHECK_FORMAT,
+    ok,
+    ref: ref ?? 'HEAD',
+    commitSha,
+    topic: osTopic,
+    treeRoot: buildSummary?.treeRoot ?? null,
+    lint: lintResult,
+    ...(reducerDryRun ? { reducerDryRun } : {}),
+    build: buildSummary,
+    ...(tests ? { tests } : {}),
+    checkedAtMs: Date.now(),
+    durationMs: Date.now() - started,
+  };
 }

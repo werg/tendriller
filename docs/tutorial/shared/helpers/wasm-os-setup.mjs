@@ -11,7 +11,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { prepareSandboxBuilder, prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
+import { prepareSandboxBuilder, prepareTendrillerSdkPackage, STANDARD_SANDBOX_SPEC, STANDARD_SANDBOX_TOOLS } from '@tendriller/core/sandbox-build';
+export { STANDARD_SANDBOX_SPEC, STANDARD_SANDBOX_TOOLS };
 import { setGuestDeciders } from '@tendriller/core/log-admission';
 import {
   casRef,
@@ -223,7 +224,7 @@ function resolveSandboxDomain(app, explicitDomain, drive = 'vfs', osTopicName = 
     || app?.domainOfTopic?.(drive)
     || s?.domainOfTopic?.(drive);
   if (typeof fromTopic === 'string' && fromTopic) return fromTopic;
-  const domains = app?.genesis?.domains ?? s?.genesis?.domains;
+  const domains = app?.genesis?.domains ?? s?.domains ?? s?.genesis?.domains;
   if (Array.isArray(domains)) {
     const byDrive = domains.find(d => Array.isArray(d?.topics) && d.topics.includes(drive));
     if (byDrive?.domain) return byDrive.domain;
@@ -247,7 +248,7 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
     // An upgrade never waits for a host still receiving its image: the next start picks it up
     image = await sharedOsImage(app, os, host, { ...profile, waitMs: 0, log: () => {} });
   } catch (error) {
-    if (String(error?.message).startsWith('OS_IMAGE_UNAVAILABLE')) return { upgraded: false, skipped: error.message };
+    if (/^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(error?.message))) return { upgraded: false, skipped: error.message };
     throw error;
   }
   let result;
@@ -319,11 +320,14 @@ export async function ensureWasmOsTopic(app, options) {
 
 // Prepare public package nodes independently of the OS binding. The caller
 // checks the installed names again after binding, including a concurrent create.
-async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdkReleaseChannel, tools }, packages = {}) {
+async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdkReleaseChannel, tools, allowMinimalShell = false }, packages = {}) {
   const builder = installBuilder && !packages['tendril-build'];
   const sdk = installBuilder && installSdk && !packages['tendriller-sdk'];
   const missing = [];
-  if (builder) missing.push({ pkgName: 'tendril-build', builder: true, wasmPath: wasmOsArtifact(wasmOsDir, 'tendril-build.wasm') });
+  if (builder) {
+    const builderPath = allowMinimalShell ? tryWasmOsArtifact(wasmOsDir, 'tendril-build.wasm') : wasmOsArtifact(wasmOsDir, 'tendril-build.wasm');
+    if (builderPath) missing.push({ pkgName: 'tendril-build', builder: true, wasmPath: builderPath });
+  }
   const seen = new Set(missing.map(t => t.pkgName));
   if (sdk) seen.add('tendriller-sdk');
   for (const tool of tools) {
@@ -331,8 +335,10 @@ async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdk
     const replace = typeof tool === 'object' && tool?.replace === true;
     if ((!replace && packages[pkgName]) || seen.has(pkgName)) continue;
     seen.add(pkgName);
+    const wasmPath = allowMinimalShell ? tryWasmOsArtifact(wasmOsDir, `${pkgName}.wasm`) : wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`);
+    if (!wasmPath) continue;
     missing.push({ pkgName, description: tool.description, replace,
-      wasmPath: wasmOsArtifact(wasmOsDir, `${pkgName}.wasm`), libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
+      wasmPath, libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
   }
   const [refs, sdkPackage] = await Promise.all([
     putToolPackages(app, missing),
@@ -356,6 +362,7 @@ async function prepareWasmOsTopic(app, {
   exceptions,
   callerDir = null,
   host = null,
+  allowMinimalShell = false,
   // Topics to bind with a new OS, in its fact, given its binding's config (`createOs`)
   alsoBind = null,
   policy = {},
@@ -364,17 +371,38 @@ async function prepareWasmOsTopic(app, {
   const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
   const { createOs, osTopic } = os;
   const topic = osTopic(name);
-  const image = preparedImage === undefined ? await sharedOsImage(app, os, host, { exceptions }) : preparedImage;
+  let image = preparedImage;
+  if (image === undefined) {
+    try {
+      image = await sharedOsImage(app, os, host, { exceptions, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) });
+    } catch (error) {
+      if (!allowMinimalShell || !/^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(error?.message))) throw error;
+      image = null;
+    }
+  }
 
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     // The image's /pkg commands and the job builds of its terminal programs (nano, sqlite3, bc),
-    // by one root the host shares when it does.
-    await createOs(app, { name, domain, drive, procs, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
-      ...(alsoBind ? { alsoBind } : {}) });
+    // by one root the host shares when it does. On optional standard sandboxes (`allowMinimalShell`),
+    // if the host does not yet hold the shared image, bind the lightweight shell instead of uploading
+    // ~150 MiB of Nixpkgs directly into the page log during `tendril page new`.
+    if (allowMinimalShell && !image) {
+      const shellWasmBytes = new Uint8Array(readFileSync(join(wasmOsDir, 'artifacts', 'chronolog-shell.wasm')));
+      await createOs(app, { name, domain, drive, procs, claimedAccounts, anonymousNames, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
+    } else {
+      try {
+        await createOs(app, { name, domain, drive, procs, claimedAccounts, anonymousNames, ...(exceptions ? { exceptions } : {}), ...(image ? { image } : {}),
+          ...(alsoBind ? { alsoBind } : {}) });
+      } catch (error) {
+        if (!allowMinimalShell || !String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
+        const shellWasmBytes = new Uint8Array(readFileSync(join(wasmOsDir, 'artifacts', 'chronolog-shell.wasm')));
+        await createOs(app, { name, domain, drive, procs, claimedAccounts, anonymousNames, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
+      }
+    }
   } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
     await os.upgradeOs(app, { name, domain, image, ...(exceptions ? { exceptions } : {}) });
-  } else {
+  } else if (!allowMinimalShell) {
     await upgradeWasmOsTopic(app, { name, domain, exceptions }, { callerDir });
   }
   // The tools' and the builder's modules are the kit's content (kit-content.mjs): a host that
@@ -622,12 +650,18 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     installSdk: spec.installSdk !== false,
     sdkReleaseChannel: spec.sdkReleaseChannel ?? null,
     tools: Array.isArray(spec.tools) ? spec.tools : [],
+    allowMinimalShell: Boolean(spec.allowMinimalShell),
   };
+  const allowMinimalShell = packageOptions.allowMinimalShell;
   const creating = !bindings()?.has(osTopic(name));
   const [prepared, preparedImage, preparedPackages] = await Promise.all([
     creating && !bindings()?.has(procOptions.topic) && (procDomain === domain || (procDomain === undefined && wantsProcs([])))
       ? traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null,
-    sharedOsImage(app, os, host, { exceptions: spec.exceptions }),
+    sharedOsImage(app, os, host, { exceptions: spec.exceptions, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
+      .catch(error => {
+        if (allowMinimalShell && /^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(error?.message))) return null;
+        throw error;
+      }),
     creating && (packageOptions.installBuilder || packageOptions.tools.length)
       ? traceSpan('sandbox:packages', () => preparePackages(app, wasmOsDir, packageOptions)) : undefined,
   ]);
@@ -654,6 +688,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     ...(spec.exceptions ? { exceptions: spec.exceptions } : {}),
     callerDir,
     host,
+    allowMinimalShell,
     ...(alsoBind ? { alsoBind } : {}),
   }, { preparedImage, preparedPackages }));
 

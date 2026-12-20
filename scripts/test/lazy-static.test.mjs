@@ -25,10 +25,10 @@ const EAGER_IMAGES = new Map([
 
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === 'vendor' || name.startsWith('.')) continue;
+    if (name === 'node_modules' || name === 'vendor' || name === 'desktop-assets' || name.startsWith('.')) continue;
     const path = join(dir, name);
     if (statSync(path).isDirectory()) walk(path, out);
-    else if (/\.(mjs|html)$/u.test(name)) out.push(path);
+    else if (/\.(mjs|html)$/u.test(name) || name === 'tendril.json') out.push(path);
   }
   return out;
 }
@@ -51,6 +51,14 @@ export function lazyFindings(sources) {
       found.push(`${path}: counts guests with its own WebAssembly proxy`);
     if (/servePageWorker\(\{[^)]*derive:\s*'submitters'/su.test(text) && !/prefetch:\s*(?:false|\[\])/u.test(text))
       found.push(`${path}: a trusting page Worker leaves builtin prefetch on`);
+    if (name === 'tendril.json') {
+      try {
+        const parsed = JSON.parse(text);
+        const w = parsed?.worker;
+        if (w && typeof w === 'object' && w.derive === 'submitters' && w.prefetch !== false && !(Array.isArray(w.prefetch) && w.prefetch.length === 0))
+          found.push(`${path}: a trusting page Worker leaves builtin prefetch on`);
+      } catch {}
+    }
     if (path.endsWith('.html')) {
       for (const tag of text.match(/<img\b[^>]*>/gu) ?? []) {
         const id = /\b(?:id|class)="([^" ]+)/u.exec(tag)?.[1];
@@ -100,7 +108,7 @@ test('the templates do no work their visitor did not ask for', () => {
 
 // A static mutation: `file` with `from` replaced by `to` must give the finding that starts with `expect`.
 const STATIC_MUTATIONS = [
-  ['commons/worker.mjs', ", prefetch: false", '', 'commons/worker.mjs: a trusting page Worker leaves builtin prefetch on'],
+  ['commons/tendril.json', ',\n    "prefetch": false', '', 'commons/tendril.json: a trusting page Worker leaves builtin prefetch on'],
   ['desktop/page.mjs', "  performance.mark('desktop.interactive');\n", "  performance.mark('desktop.interactive');\n  void warmLocalApp('fifteen');\n", 'desktop/page.mjs: warms an app at start'],
   ['desktop/page.mjs', 'controller = partHere(win) ? live() :', 'controller = true ? live() :', 'desktop/page.mjs: a shared app window loads without'],
   ['desktop/app-timeline.mjs', "document.hidden) return 'later';", 'document.hidden) return false;', 'desktop/app-timeline.mjs: an off-screen window remounts'],
@@ -230,7 +238,7 @@ const BEHAVIOUR_MUTATIONS = [
   },
   {
     name: 'a private release opens with at most 2 MiB of small files',
-    file: 'session/private-publication.mjs',
+    file: 'contract/private-publication.mjs',
     from: 'if (f.size > eagerBytes || f.size > budget) return false;', to: 'if (f.size > eagerBytes) return false;',
     probe: async m => {
       const files = [];

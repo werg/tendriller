@@ -224,8 +224,9 @@ test('all official tendriller-contrib global templates bundle cleanly against bu
 
   for (const tpl of templates) {
     const dir = join(contribDir, 'templates', tpl.name);
-    const entryPoints = ['page.mjs', 'worker.mjs'].map(f => join(dir, f)).filter(existsSync);
-    assert.ok(entryPoints.length >= 2, `${tpl.name} must have page.mjs and worker.mjs`);
+    const entryPoints = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs'].map(f => join(dir, f)).filter(existsSync);
+    assert.ok(existsSync(join(dir, 'page.mjs')), `${tpl.name} must have page.mjs`);
+    assert.ok(existsSync(join(dir, 'worker.mjs')) || existsSync(join(dir, 'tendril.json')), `${tpl.name} must have tendril.json or worker.mjs`);
     const result = await build({
       entryPoints,
       outdir: join(outRoot, tpl.name),

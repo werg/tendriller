@@ -1,5 +1,6 @@
 export declare const CHRONOLOG_TOOL_FORMAT = 'chronolog-tool/v1';
 export declare const SANDBOX_BUILD_PROTOCOL = 'tendriller-page-build/v3-wasm';
+export declare const SOURCE_CHECK_FORMAT = 'tendriller-source-check/v1';
 export declare const DEFAULT_SDK_IMPORTMAP_PATH = '/pkg/tendriller-sdk/lib/importmap.json';
 export declare function publicationMediaType(path: string): string;
 export declare function decodeBase64Bytes(b64: string): Uint8Array;
@@ -11,6 +12,7 @@ export declare function isChronologVirtualPath(path: unknown): boolean;
 export declare function inferChronologWriteTopics(cmd?: string | null, argv?: readonly unknown[] | null, cwd?: string | null, availableTopics?: readonly string[] | null): string[];
 export declare function likelyMutatingShellCommand(cmd?: string | null, argv?: readonly unknown[] | null): boolean;
 export declare function discoverLogTools(session: unknown): Promise<Array<Record<string, unknown>>>;
+export declare function findOsTopic(session: unknown, explicitTopic?: string | null): Promise<string | null>;
 export declare function invokeLogTool(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function execOsSandbox(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function editVfsFile(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
@@ -26,6 +28,7 @@ export declare function desktopNotebookRun(session: unknown, options?: Record<st
 export declare function pageEnvApply(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function pagePackageInstall(session: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export declare function inspectPageAstOnSandbox(session: unknown, options: { topic?: string; domain?: string; path: string }): Promise<Record<string, unknown>>;
+export declare function runSourceCheck(session: unknown, options?: Record<string, unknown>, hooks?: { prepareEntries?: unknown; dryRunReducer?: ((path: string, source: string) => Promise<void>) | null }): Promise<Record<string, unknown>>;
 export declare function runSandboxPageBuild(
   session: unknown,
   options?: Record<string, unknown>,

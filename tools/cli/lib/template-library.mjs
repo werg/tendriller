@@ -11,7 +11,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/p
 import { dirname, join, relative, resolve } from 'node:path';
 import { unpackTarGz } from '@tendriller/core/archive';
 import { DEFAULT_GLOBAL_TEMPLATE_CATALOG } from '@tendriller/core/onboarding';
-import { builtinTemplatesDir, detectRepoRoot, listTemplates, loadTemplate, installedTemplateNames, installedTemplateDir, TEMPLATE_FILE, validateManifest } from './templates.mjs';
+import { builtinTemplatesDir, detectRepoRoot, listTemplates, loadTemplate, installedTemplateNames, installedTemplateDir, TEMPLATE_FILE, validateManifest } from './template-registry.mjs';
 
 export { DEFAULT_GLOBAL_TEMPLATE_CATALOG };
 

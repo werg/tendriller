@@ -90,7 +90,7 @@ test('lazy builtins, compressed content, private derivations and refused writes 
     assert.doesNotMatch(action(code), GENERIC, code);
     assert.equal(diagnosticFinding(Error(`${code}: detail`)).nextAction, action(code), code);
   }
-  assert.match(action('DERIVE_PRIVATE_DOMAIN_UNSUPPORTED'), /^Machine runs aren't available on private pages yet/u);
+  assert.match(action('DERIVE_PRIVATE_DOMAIN_UNSUPPORTED'), /cannot run on a private domain/u);
   assert.match(action('BUILTIN_FETCH_FAILED'), /Nothing was refused/u); assert.match(action('BUILTIN_FETCH_FAILED'), /Try again/u);
   assert.match(action('INVALID_SIGNATURE'), /finalizes as rejected/u);
   assert.match(action('CAS_BODY_INVALID'), /Do not clear the profile/u);

@@ -21,7 +21,7 @@ import {
   TEMPLATE_SOURCE_LOCK_FILE,
   writeInstalledTemplate,
 } from '../lib/template-library.mjs';
-import { loadTemplate } from '../lib/templates.mjs';
+import { loadTemplate } from '../lib/page-publish.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -257,7 +257,7 @@ test('template update stays on its enrolled source page when the account Home ch
 
 test('Home setup sends the owner to the service without publishing a template or setting a pointer', async () => {
   const { homeCommand } = await import('../lib/home.mjs');
-  const { createPageFromTemplate } = await import('../lib/templates.mjs');
+  const { createPageFromTemplate } = await import('../lib/page-publish.mjs');
   const workspace = { config: { service: 'https://service.example/' }, client: () => assert.fail('unexpected agent request') };
   for (const flags of [{handle:'home-keeper'}, {org:'studio'}]) {
     const result = await homeCommand(workspace, ['init'], flags);

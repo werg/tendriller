@@ -80,6 +80,10 @@ export const EXACT = Object.freeze({
   LOG_RTC_CLOSED: 'The page closed before the other member answered, so no direct connection was made. Open the page again; the call asks for the connection again by itself.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
   LOG_RTC_PEER_RESTARTED: 'The other member reopened the page while the direct connection was coming up, so this attempt ended. The page links to its new session by itself; nothing needs doing.',
+  LOG_RTC_MANUAL_UNKNOWN_OFFER: 'The manual WebRTC answer does not match any pending offer on this device (it may have expired, already completed, or come from another device). Create a fresh manual offer and exchange the pair again.',
+  BRANCH_PERSIST_CONFLICTS_SCRATCHPAD: 'A local branch cannot be both a persistent overlay and an ephemeral scratchpad. Remove either the persistId or scratchpad option and open the branch again.',
+  BRANCH_PERSIST_INVALID_ID: 'A persistent local branch requires a non-empty persistId of safe characters (letters, digits, dot, underscore, hyphen). Pass a valid persistId and try again.',
+  PERSISTENT_OVERLAY_INVALID_PREFIX: 'The persistent overlay store prefix is invalid or malformed. Pass a valid storage prefix for the branch overlay store and reopen the branch.',
   LOG_PEERS_DISABLED: 'This session runs without the peer mesh (no WebRTC here, or the page turned it off), so it makes no direct connections. Everything still syncs through the page\'s service; open the page in a browser with WebRTC to link directly.',
   SIGNAL_TOPIC_RESERVED: 'Topics starting with `chronolog:` (and the connection topic) belong to Chronolog itself: presence and direct-connection setup. Send or join an application topic of your own instead.',
   AUTHORITY_RECOVERY_NOT_SET: 'This log names no trusted contacts, so there is nothing to recover with. Use another recovery method, or set trusted contacts from a device that manages the log (Home settings, Recovery).',
@@ -289,8 +293,8 @@ export const EXACT = Object.freeze({
   // service's code (`finalized()` -> { outcome: 'rejected', rejectionCode }); later writes go on.
   INVALID_SIGNATURE: 'A signature did not verify, so the signed write or request was refused; a write refused for good leaves this device and finalizes as rejected. Do not resubmit the same bytes: write it again from this device (its key signs it anew), and if a peer or host sent it, report that sender.',
   BIND_CONFIG_INVALID: 'The topic\'s config is not plain JSON within bounds (at most 64 KiB and 32 levels deep, no bytes or non-finite numbers), so the bind was refused for good. Fix the topic\'s config in tendril.json (or the bind call) and bind again.',
-  // Derivations on private pages (Chronolog refuses them until their outputs can be sealed).
-  DERIVE_PRIVATE_DOMAIN_UNSUPPORTED: 'Machine runs aren\'t available on private pages yet: a run\'s output, read set and machine checkpoints would be stored unencrypted, so every device refuses a derivation bound to a private domain alike. Bind the machine topic on a public page (or a public domain of this page), or keep machine runs off this page for now.',
+  // Continuation chains require public domains (Wasm OS `wasi-proc-v3` derivations run on private domains natively).
+  DERIVE_PRIVATE_DOMAIN_UNSUPPORTED: 'This derivation profile (such as a public-only continuation chain) cannot run on a private domain. Use standard Wasm OS (`wasi-proc-v3`) derivations on private domains, or bind continuation chains on a public domain.',
   // Heavy builtins (SQLite-CAS, the Linux machine) load the first time a program needs one.
   BUILTIN_FETCH_FAILED: 'This device could not download a builtin the page\'s programs need (SQL or the Linux machine; the HTTP status follows the code). Nothing was refused: the page waits at the fact that needs it and tries again on the next sync. Check your connection, then select Try again on the page\'s loading line, or reload.',
   BUILTIN_PROVIDER_ID_MISMATCH: 'The builtin this device loaded is another build than the one the page\'s programs pin, so it was not used and the fact that needs it waits. Reload to get the page\'s current build; if it repeats, update the app or kit so its Chronolog version matches the page\'s.',
@@ -456,6 +460,8 @@ export const FAMILIES = Object.freeze([
   family(/^CLEAN_FORK_/u, code => `Clean-fork SQLite-CAS reconstruction failed (${words(code)}). Verify the source database root and permitted table list, then retry reconstruction.`),
   family(/^CBOR_/u, code => `Canonical CBOR encoding or decoding refused this value (${words(code)}). Ensure all values are finite canonical types and repeat the operation.`, true),
   family(/^LOG_WIRE_/u, code => `The Log Service wire codec refused this payload (${words(code)}). Keep payloads within the supported nesting and encoding bounds, then retry.`, true),
+  family(/^PROOF_CERT_V2_/u, code => `The v2 proof certificate was rejected (${words(code)}). Rebuild or re-fetch the certificate from its verified prover and retry.`, true),
+  family(/^VERIFY_ENGINE_/u, code => `The verification engine rejected its input (${words(code)}). Verify the pinned engine artifact and file hash before retrying.`, true),
 ]);
 
 /** What each state-bearing suffix of a code says happened, and the action it asks for. */

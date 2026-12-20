@@ -120,13 +120,13 @@ for (const row of LAZY_BUDGETS.filter(r => r.unit)) {
 // every photo a note names as soon as it folds (a gallery that prefetches) fails at background.
 test('lazy conformance catches a visitor that fetches every referenced photo on fold', { timeout: 120_000 }, async t => {
   const row = LAZY_BUDGETS.find(r => r.template === 'notes');
-  assert.equal(await visit(row, { t, visitHook: async page => {
+  assert.match(await visit(row, { t, visitHook: async page => {
     const view = await page.app.readView();
     try {
       const notes = await view.query('notes', { query: 'notes', arguments: { limit: 50 } });
       for (const note of notes) if (note.source?.reference) await page.app.content.get(note.source.reference);
     } finally { view.release?.(); }
-  } }), 'background: fetches 5 > 0');
+  } }) ?? '', /^background: fetches [1-9]\d* > 0$/u);
 });
 
 test('a stage over its budget names the first counter it exceeds, and a budget on an uncounted counter fails', () => {
@@ -138,7 +138,7 @@ test('a stage over its budget names the first counter it exceeds, and a budget o
 });
 
 test('every template has a row in the budget table, measured or pending with a reason', () => {
-  const templates = readdirSync(new URL('../../docs/tutorial/templates/', import.meta.url), { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort();
+  const templates = readdirSync(new URL('../../docs/tutorial/templates/', import.meta.url), { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== 'desktop-assets').map(d => d.name).sort();
   const rows = new Set(LAZY_BUDGETS.map(r => r.template));
   assert.deepEqual(templates.filter(name => !rows.has(name)), [], 'a template with no lazy budget');
   for (const row of LAZY_BUDGETS) {

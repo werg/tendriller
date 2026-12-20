@@ -29,6 +29,8 @@ const contractCodecImports = new Map([
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   ['contract/source.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
+  ['contract/private-publication.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
+  ['contract/private-publication.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   // Reducer dry runs load a module as the page log runs programs
   ['contract/source-tools.mjs', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/source-tools.d.mts', new Set(['@chronolog/peer-session/log-service'])],

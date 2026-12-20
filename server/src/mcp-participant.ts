@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { computeBlobDagHash, computeCasHash, encodeTreeNode, putBlobDag } from '@chronolog/peer-session/kernel';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -30,22 +30,16 @@ import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, v
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
 import {
-  desktopDrawExcalidraw,
-  desktopNotebookRun,
-  desktopOpenApp,
-  desktopSnapshot,
   discoverLogTools,
   encodeBase64Bytes,
-  execOsSandbox,
-  forkAndTestSandbox,
   inspectPageAstOnSandbox,
-  invokeLogTool,
-  notebookSandboxOp,
-  pageEnvApply,
-  pageFsOp,
-  pagePackageInstall,
   runSandboxPageBuild,
 } from '../../contract/sandbox-tools.mjs';
+import {
+  dispatchSandboxMcpTool,
+  isSandboxMcpTool,
+  sandboxMcpToolAccess,
+} from '../../contract/sandbox-mcp.mjs';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -660,251 +654,17 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       });
     }
 
-    if (method === 'page_tool_run') {
-      const preview = params.preview !== false;
-      await checkGrant(preview ? 'applications:read' : 'applications:write');
-      if (!preview) await requireWritesOpen(t.env);
-      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(preview ? 'read' : 'write');
+    if (isSandboxMcpTool(method)) {
+      const access = sandboxMcpToolAccess(method, params);
+      const isRead = access === 'read';
+      await checkGrant(isRead ? 'applications:read' : 'applications:write');
+      if (!isRead) await requireWritesOpen(t.env);
+      if (!(isRead ? caps.read : caps.write)) throw new HttpError(403, isRead ? 'read_not_permitted' : 'write_not_permitted');
+      requireRawAccess(access);
       meterCall();
-      const topic = string(params.topic, 128);
+      if (method === 'page_tool_run') string(params.topic, 128);
       return hosted(async ({ app }) => {
-        const out = await invokeLogTool(app, {
-          topic,
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          ...(typeof params.command === 'string' ? { command: params.command } : {}),
-          ...(typeof params.cmd === 'string' ? { cmd: params.cmd } : {}),
-          ...(Array.isArray(params.argv) ? { argv: params.argv } : {}),
-          ...(typeof params.cwd === 'string' ? { cwd: params.cwd } : {}),
-          ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
-          ...(isPlainObject(params.input) ? { input: params.input } : {}),
-          ...(Array.isArray(params.writes) ? { writes: params.writes } : {}),
-          preview,
-          ...(typeof params.ephemeral === 'string' ? { ephemeral: params.ephemeral } : {}),
-          ...(params.attest !== undefined ? { attest: params.attest } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'page_os_exec') {
-      const preview = params.preview === true || params.ephemeral === 'always';
-      await checkGrant(preview ? 'applications:read' : 'applications:write');
-      if (!preview) await requireWritesOpen(t.env);
-      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(preview ? 'read' : 'write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await execOsSandbox(app, {
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          ...(typeof params.cmd === 'string' ? { cmd: params.cmd } : {}),
-          ...(Array.isArray(params.argv) ? { argv: params.argv } : {}),
-          ...(typeof params.cwd === 'string' ? { cwd: params.cwd } : {}),
-          ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
-          preview: params.preview === true,
-          ...(typeof params.ephemeral === 'string' ? { ephemeral: params.ephemeral } : {}),
-          ...(params.attest !== undefined ? { attest: params.attest } : {}),
-          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'page_fs') {
-      const op = typeof params.op === 'string' ? params.op : 'read';
-      const readOnly = op === 'read' || op === 'list' || op === 'symbols' || op === 'search';
-      await checkGrant(readOnly ? 'applications:read' : 'applications:write');
-      if (!readOnly) await requireWritesOpen(t.env);
-      if (!(readOnly ? caps.read : caps.write)) throw new HttpError(403, readOnly ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(readOnly ? 'read' : 'write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await pageFsOp(app, {
-          op,
-          ...(typeof params.path === 'string' ? { path: params.path } : {}),
-          ...(typeof params.content === 'string' ? { content: params.content } : {}),
-          ...(typeof params.oldText === 'string' ? { oldText: params.oldText } : {}),
-          ...(typeof params.newText === 'string' ? { newText: params.newText } : {}),
-          replaceAll: params.replaceAll === true,
-          recursive: params.recursive === true,
-          ...(typeof params.pattern === 'string' ? { pattern: params.pattern } : {}),
-          ...(typeof params.glob === 'string' ? { glob: params.glob } : {}),
-          ignoreCase: params.ignoreCase === true,
-          ...(typeof params.drive === 'string' ? { drive: params.drive } : {}),
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'page_fork_and_test') {
-      const needsWrite = params.publishOnPass === true || (typeof params.proposeTitle === 'string' && params.proposeTitle.trim().length > 0);
-      await checkGrant(needsWrite ? 'applications:write' : 'applications:read');
-      if (needsWrite) await requireWritesOpen(t.env);
-      if (!(needsWrite ? caps.write : caps.read)) throw new HttpError(403, needsWrite ? 'write_not_permitted' : 'read_not_permitted');
-      requireRawAccess(needsWrite ? 'write' : 'read');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await forkAndTestSandbox(app, {
-          ...(typeof params.cmd === 'string' ? { cmd: params.cmd } : {}),
-          ...(Array.isArray(params.edits) ? { edits: params.edits } : {}),
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          ...(typeof params.drive === 'string' ? { drive: params.drive } : {}),
-          publishOnPass: params.publishOnPass === true,
-          ...(typeof params.proposeTitle === 'string' ? { proposeTitle: params.proposeTitle } : {}),
-          ...(typeof params.proposalPath === 'string' ? { proposalPath: params.proposalPath } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'page_notebook') {
-      const op = typeof params.op === 'string' ? params.op : 'status';
-      const readOnly = op === 'status' || op === 'outputs';
-      await checkGrant(readOnly ? 'applications:read' : 'applications:write');
-      if (!readOnly) await requireWritesOpen(t.env);
-      if (!(readOnly ? caps.read : caps.write)) throw new HttpError(403, readOnly ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(readOnly ? 'read' : 'write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await notebookSandboxOp(app, {
-          op,
-          ...(typeof params.pid === 'string' ? { pid: params.pid } : {}),
-          ...(typeof params.cell === 'string' ? { cell: params.cell } : {}),
-          ...(typeof params.source === 'string' ? { source: params.source } : {}),
-          ...(typeof params.childPid === 'string' ? { childPid: params.childPid } : {}),
-          ...(typeof params.maxQuanta === 'number' ? { maxQuanta: params.maxQuanta } : {}),
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          deviceKey: conn.public_key ?? null,
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'desktop_snapshot') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      requireRawAccess('read');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await desktopSnapshot(app, {
-          ...(typeof params.vfsPath === 'string' ? { vfsPath: params.vfsPath } : {}),
-          ...(typeof params.journalLimit === 'number' ? { journalLimit: params.journalLimit } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'desktop_open_app') {
-      await checkGrant('applications:write');
-      await requireWritesOpen(t.env);
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      requireRawAccess('write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await desktopOpenApp(app, {
-          app: typeof params.app === 'string' ? params.app : 'terminal',
-          ...(typeof params.id === 'string' ? { id: params.id } : {}),
-          ...(typeof params.title === 'string' ? { title: params.title } : {}),
-          ...(typeof params.seed === 'string' ? { seed: params.seed } : {}),
-          ...(typeof params.build === 'string' ? { build: params.build } : {}),
-          ...(typeof params.guests === 'string' ? { guests: params.guests } : {}),
-          pinned: params.pinned === true,
-          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'desktop_draw_excalidraw') {
-      await checkGrant('applications:write');
-      await requireWritesOpen(t.env);
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      requireRawAccess('write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await desktopDrawExcalidraw(app, {
-          ...(typeof params.windowId === 'string' ? { windowId: params.windowId } : {}),
-          shapes: Array.isArray(params.shapes) ? params.shapes : [],
-          replace: params.replace === true,
-          ...(typeof params.label === 'string' ? { label: params.label } : {}),
-          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'desktop_notebook_run') {
-      await checkGrant('applications:write');
-      await requireWritesOpen(t.env);
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      requireRawAccess('write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await desktopNotebookRun(app, {
-          ...(typeof params.windowId === 'string' ? { windowId: params.windowId } : {}),
-          ...(typeof params.pid === 'string' ? { pid: params.pid } : {}),
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.cell === 'string' ? { cell: params.cell } : {}),
-          source: typeof params.source === 'string' ? params.source : '',
-          ...(typeof params.maxQuanta === 'number' ? { maxQuanta: params.maxQuanta } : {}),
-          deviceKey: conn.public_key ?? null,
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'page_env_apply') {
-      const preview = params.preview !== false;
-      await checkGrant(preview ? 'applications:read' : 'applications:write');
-      if (!preview) await requireWritesOpen(t.env);
-      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(preview ? 'read' : 'write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await pageEnvApply(app, {
-          lock: isPlainObject(params.lock) ? params.lock : null,
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.drive === 'string' ? { drive: params.drive } : {}),
-          ...(typeof params.sqlTopic === 'string' ? { sqlTopic: params.sqlTopic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          prune: params.prune === true,
-          preview,
-          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
-        });
-        return json({ value: { applicationId, ...out } });
-      });
-    }
-
-    if (method === 'page_package_install') {
-      const preview = params.preview !== false;
-      await checkGrant(preview ? 'applications:read' : 'applications:write');
-      if (!preview) await requireWritesOpen(t.env);
-      if (!(preview ? caps.read : caps.write)) throw new HttpError(403, preview ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(preview ? 'read' : 'write');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const out = await pagePackageInstall(app, {
-          kind: params.kind === 'gui' ? 'gui' : 'cli',
-          name: typeof params.name === 'string' ? params.name : '',
-          ...(typeof params.title === 'string' ? { title: params.title } : {}),
-          ...(typeof params.description === 'string' ? { description: params.description } : {}),
-          ...(typeof params.vfsPath === 'string' ? { vfsPath: params.vfsPath } : {}),
-          ...(typeof params.wasmBase64 === 'string' ? { wasmBase64: params.wasmBase64 } : {}),
-          ...(typeof params.packageBase64 === 'string' ? { packageBase64: params.packageBase64 } : {}),
-          ...(typeof params.strip === 'boolean' ? { strip: params.strip } : {}),
-          ...(params.base !== undefined ? { base: typeof params.base === 'string' ? params.base : null } : {}),
-          remove: params.remove === true,
-          ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
-          ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
-          preview,
-          ...(typeof params.operationId === 'string' ? { operationId: params.operationId } : {}),
-        });
+        const out = await dispatchSandboxMcpTool(app, method, params, { deviceKey: conn.public_key ?? null });
         return json({ value: { applicationId, ...out } });
       });
     }
@@ -947,6 +707,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
             treeRoot: `cas:sha256-${computeCasHash(node.bytes, node.links)}`,
           };
         };
+        const isPrivate = (app.session.domains ?? []).some(d => /^[0-9a-f]{64}$/u.test(domainLabel(d)));
         const built = await runSandboxPageBuild(app, {
           ...(typeof params.topic === 'string' ? { topic: params.topic } : {}),
           ...(typeof params.domain === 'string' ? { domain: params.domain } : {}),
@@ -960,33 +721,69 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           preview,
         }, {
           prepareEntries,
-          persistCas: async (pub) => {
-            const p = pub as { blobs: Uint8Array[]; tree: { bytes: Uint8Array; links: string[] } };
-            for (const blob of p.blobs) await putBlobDag(app.cas, blob, 'public');
-            await app.cas.put(p.tree.bytes, p.tree.links, 'public');
-          },
+          persistCas: !preview && !isPrivate
+            ? async (pub) => {
+                const p = pub as { blobs: Uint8Array[]; tree: { bytes: Uint8Array; links: string[] } };
+                for (const blob of p.blobs) await putBlobDag(app.cas, blob, 'public');
+                await app.cas.put(p.tree.bytes, p.tree.links, 'public');
+              }
+            : null,
         });
-        let published: { branch: string; stored: number; treeRoot: string } | null = null;
+        let published: { branch: string; stored: number; treeRoot: string; encrypted?: boolean } | null = null;
         if (publishBranch !== null && built.ok === true && Array.isArray(built.entries) && typeof built.treeRoot === 'string') {
           if (!app.can('bind')) {
             throw new HttpError(403, 'bind_required', 'Publishing a release requires bind capability on this page.');
           }
           const pageLimit = ent.quotas.pageStorageBytes ?? undefined;
           let stored = 0;
-          for (const entry of built.entries as Array<{ path: string; bytes: Uint8Array; type: string }>) {
-            await storeContent(t, entry.bytes.slice().buffer, entry.type, { pageLimit });
-            stored += 1;
+          if (isPrivate) {
+            const [{ packageEncryptedSandboxBuild }, { publishPrivateRelease }] = await Promise.all([
+              import('../../contract/sandbox-package.mjs'),
+              import('../../contract/private-publication.mjs'),
+            ]);
+            const packaged = await packageEncryptedSandboxBuild(built, {
+              configuration: { applicationId },
+              paranoid: await pageLogParanoid(t),
+            });
+            const hasPublicShell = Boolean(app.releases?.()?.main?.files?.['shell.mjs']);
+            if (publishBranch === 'main' || !hasPublicShell) {
+              const shellEntries = [...packaged.publicFiles.entries()].map(([path, bytes]) => ({
+                path,
+                bytes,
+                type: path.endsWith('.html') ? 'text/html; charset=utf-8' : path.endsWith('.json') ? 'application/json' : 'text/javascript',
+              }));
+              const shellPub = await prepareEntries(shellEntries);
+              for (const entry of shellEntries) {
+                await storeContent(t, entry.bytes.slice().buffer, entry.type, { pageLimit });
+                stored += 1;
+              }
+              const shellRecord = Object.fromEntries(shellPub.files.map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]));
+              await app.publishRelease({ branch: 'main', treeRoot: shellPub.treeRoot, entry: 'index.html', files: shellRecord });
+            }
+            const priv = await publishPrivateRelease(app, {
+              files: packaged.encryptedFiles,
+              entry: packaged.entry,
+              css: packaged.css,
+              params: packaged.encryptedParams,
+              branch: publishBranch,
+            });
+            published = { branch: publishBranch, stored, treeRoot: priv.treeRoot, encrypted: true };
+          } else {
+            for (const entry of built.entries as Array<{ path: string; bytes: Uint8Array; type: string }>) {
+              await storeContent(t, entry.bytes.slice().buffer, entry.type, { pageLimit });
+              stored += 1;
+            }
+            const fileRecord = Object.fromEntries(
+              (built.files as Array<{ path: string; hash: string; size: number; type: string }>).map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]),
+            );
+            await app.publishRelease({
+              branch: publishBranch,
+              treeRoot: built.treeRoot,
+              entry: typeof built.html === 'string' ? built.html : 'index.html',
+              files: fileRecord,
+            });
+            published = { branch: publishBranch, stored, treeRoot: built.treeRoot };
           }
-          const fileRecord = Object.fromEntries(
-            (built.files as Array<{ path: string; hash: string; size: number; type: string }>).map(f => [f.path, { hash: f.hash, size: f.size, type: f.type }]),
-          );
-          await app.publishRelease({
-            branch: publishBranch,
-            treeRoot: built.treeRoot,
-            entry: typeof built.html === 'string' ? built.html : 'index.html',
-            files: fileRecord,
-          });
-          published = { branch: publishBranch, stored, treeRoot: built.treeRoot };
         }
         const { assets: _omitAssets, entries: _omitEntries, ...summary } = built;
         return json({ value: { applicationId, ...summary, ...(published ? { published } : {}) } });

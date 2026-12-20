@@ -75,7 +75,7 @@ function pageHost({ owner = 'acct:owner' } = {}) {
     const request = new Request(url, init);
     const answered = await owned(match[1], request);
     if (answered) return answered;
-    return handler(new Request(new URL(`/_tendril/log/${match[1]}`, PAGE), { method: init.method, headers: init.headers, body: init.body }));
+    return handler(new Request(new URL(`/_tendril/log/${match[1]}${url.search}`, PAGE), { method: init.method, headers: init.headers, ...(init.method === 'GET' ? {} : { body: init.body }) }));
   };
   return { fetchAs, homeFetch, emailBindings, setHomeInbox: key => { homeInbox = key; }, get logId() { return logId; }, get central() { return central; },
     putCentral: () => { centralOff = false; central = createLogIdentity({ accountId: 'keyring:central' }); }, offCentral: () => { centralOff = true; central = null; } };

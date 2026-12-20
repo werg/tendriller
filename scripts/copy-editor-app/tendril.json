@@ -1,0 +1,15 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "copy-editor",
+  "title": "Tendriller Copy Editor",
+  "entry": "page.mjs",
+  "worker": {},
+  "copy": [
+    "site-pages.json",
+    "brand/logo.webp",
+    "brand/logo.png",
+    "brand/icon-64.png",
+    "brand/icon-180.png"
+  ],
+  "sandbox": false
+}

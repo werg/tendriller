@@ -99,20 +99,19 @@ export const definition = defineApplication({
 });
 `);
   const { context } = await pageContext(directory, slug);
-  const page = join(directory, 'pages', slug), module = name => import(pathToFileURL(join(page, name)).href);
-  const setup = await module('setup.mjs');
+  const page = join(directory, 'pages', slug);
   // The owner's first browser creates the page log; the agent prepares the page and its build
-  const prepared = await setup.initializePage(context, { browserFirst: true });
+  const { buildWorkspacePage, initializeWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
+  const workspace = { root: directory, pageContext: async () => context };
+  const prepared = await initializeWorkspacePage(workspace, slug, { context, genesis: { browserFirst: true } });
   assert.equal(prepared.prepared, true); assert.equal(prepared.creator, 'browser');
   const configuration = await context.readPrivate('host-configuration.json');
   assert.deepEqual(configuration.publisherKeys, [context.signer.publicKey], 'the shared agent key is the independent publisher');
 
   // The one pinned page build, as `npm run build` / `tendril page build` run it.
-  const { buildWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
-  const workspace = { root: directory, pageContext: async () => context };
   const built = await buildWorkspacePage(workspace, slug, { context });
-  // A real install builds with the native esbuild in seconds; the pinned wasm fallback needs minutes on a page this size.
-  assert.equal(built.build.engine, 'native-esbuild', 'the page build uses the installed native esbuild, not the slow wasm fallback');
+  // Declarative tendril.json pages build with the portable Oxc Wasm builder against /_tendril/sdk/*.
+  assert.equal(built.build.engine, 'tendril-build.wasm', 'declarative page builds with portable Oxc Wasm');
   const publicConfiguration = JSON.parse(await readFile(join(page, 'dist/configuration.json'), 'utf8'));
   assert.equal(publicConfiguration.pageId, PAGE);
   assert.equal(publicConfiguration.serviceOrigin, 'https://service.test');
@@ -131,8 +130,8 @@ test('browser-first init prepares publication only: no agent device, data root o
   const directory = await kit(t), slug = 'notes';
   await cp(join(directory, 'templates/notes'), join(directory, 'pages', slug), { recursive: true });
   const { context } = await pageContext(directory, slug);
-  const setup = await import(pathToFileURL(join(directory, 'pages', slug, 'setup.mjs')).href);
-  const prepared = await setup.initializePage(context, { browserFirst: true });
+  const { initializeWorkspacePage } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/tools/lib/templates.mjs')).href);
+  const prepared = await initializeWorkspacePage({ root: directory, pageContext: async () => context }, slug, { context, genesis: { browserFirst: true } });
   assert.equal(prepared.prepared, true); assert.equal(prepared.creator, 'browser'); assert.equal(prepared.dataInitialized, false);
   await assert.rejects(access(join(context.page.directory, 'log.sqlite')), { code: 'ENOENT' }, 'browser-first init opens no agent device on the log');
   assert.equal((await context.readPrivate('initialized.json')).creator, 'browser', 'the agent program opens the page and waits for admission');
@@ -192,7 +191,7 @@ test('page:new requires an empty page folder and open readiness, then copies its
   fake.pause();
   await assert.rejects(npm(['page:new', '--', 'notes']), error => /creation_paused/.test(error.stderr));
   assert(!fake.calls.some(([method, path]) => method === 'POST' && path === '/api/agent/pages'), 'no page before readiness');
-  await assert.rejects(access(join(directory, 'pages/notes/agent.mjs')), { code: 'ENOENT' });
+  await assert.rejects(access(join(directory, 'pages/notes/domain.mjs')), { code: 'ENOENT' });
   const fresh = await host(t);
   const config = JSON.parse(await readFile(join(directory, 'tendriller.json'), 'utf8'));
   await writeFile(join(directory, 'tendriller.json'), JSON.stringify({ ...config, service: fresh.origin }));

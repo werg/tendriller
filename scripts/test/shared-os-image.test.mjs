@@ -470,7 +470,7 @@ test('every template setup that provisions an OS passes the host its shared imag
   const templates = new URL('docs/tutorial/templates/', root);
   const files = [
     ...readdirSync(templates).map(name => `docs/tutorial/templates/${name}/setup.mjs`).filter(path => existsSync(new URL(path, root))),
-    'tools/cli/lib/templates.mjs',
+    'docs/tutorial/shared/helpers/page-data.mjs',
   ];
   const calls = [];
   for (const path of files) {
@@ -485,7 +485,7 @@ test('every template setup that provisions an OS passes the host its shared imag
       calls.push({ path, call: match[1], host: /\bhost\s*:/u.test(text.slice(match.index, end)) });
     }
   }
-  assert.ok(calls.some(c => c.path.includes('/commons/')) && calls.some(c => c.path.includes('/desktop/')), 'the Desktop and Commons provision an OS');
+  assert.ok(calls.some(c => c.path.includes('page-data.mjs')) && calls.some(c => c.path.includes('/desktop/')), 'Desktop setup and shared declarative page-data provision an OS');
   assert.deepEqual(calls.filter(c => !c.host), [], 'name the host (`host: context.host`) in each OS setup');
 });
 
