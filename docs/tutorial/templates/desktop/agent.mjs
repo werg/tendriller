@@ -67,7 +67,7 @@ export const openPage = async context => {
           else if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
         } catch (error) { reportFailure(context, 'notebook_kernel_warm_failed', error); }
         const warmed = await ensureWarmProgramTemplates(owner.app, {
-          jobs: ['python3', 'sqlite3', 'js'],
+          jobs: ['python3'],
           permissions: tplPerms,
           onError: (name, error) => reportFailure(context, `${name}_warm_failed`, error),
         });
