@@ -5,6 +5,7 @@ import { catalog, puzzleGames } from '../../docs/tutorial/templates/desktop/gui-
 import { matchPuzzles } from '../../docs/tutorial/templates/desktop/puzzle-picker.mjs';
 
 const desktop = new URL('../../docs/tutorial/templates/desktop/', import.meta.url);
+const desktopAssets = new URL('../../docs/tutorial/templates/desktop-assets/', import.meta.url);
 const ids = games => games.map(game => game.id);
 
 test('the Puzzles picker lists 40 games, each its own lazily loaded app', async () => {
@@ -16,7 +17,7 @@ test('the Puzzles picker lists 40 games, each its own lazily loaded app', async 
     assert.equal(game.runtime, 'puzzle');
     assert.ok(game.title && game.description && !/[<>&]\w*;/u.test(game.description), game.id);
     assert.equal(catalog.find(app => app.id === game.id), game, `${game.id} keeps its own checkpoints`);
-    await access(new URL(`${game.id}.json`, desktop));
+    await access(new URL(`${game.id}.json`, desktop)).catch(() => access(new URL(`${game.id}.json`, desktopAssets)));
   }
   assert.match(puzzleGames.find(game => game.id === 'puzzle-unequal').description, /> signs/u);
 });

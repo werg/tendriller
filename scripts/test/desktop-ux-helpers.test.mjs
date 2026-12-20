@@ -489,3 +489,28 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
     ['grant:decider:page'],
   );
 });
+
+test('desktop page.mjs passes lazy getters to createShellWindowMounter for all boot()-initialized bindings', () => {
+  const pageSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
+  const start = pageSrc.indexOf('const mountShellBody = createShellWindowMounter({');
+  assert.ok(start >= 0, 'createShellWindowMounter call should exist in page.mjs');
+  const end = pageSrc.indexOf('});', start);
+  const block = pageSrc.slice(start, end);
+  for (const binding of [
+    'admissionCache',
+    'classifyEffectCommand',
+    'configuration',
+    'createTerminalWidget',
+    'foregroundArgv',
+    'processTreeTopic',
+    'roomProcessPermissions',
+    'templateForkUpdates',
+    'terminalJobUpdates',
+  ]) {
+    assert.match(
+      block,
+      new RegExp(`get ${binding}\\(\\) \\{ return ${binding}; \\}`, 'u'),
+      `${binding} must be passed as a lazy getter because boot() assigns it after createShellWindowMounter runs`,
+    );
+  }
+});

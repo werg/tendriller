@@ -274,7 +274,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
     if (encrypted) assert.equal(kitProbes[0], 0, 'start preparing the shared tools before waiting for OS binding');
     if (encrypted) {
       assert.equal(groups.length, 1, 'one binding batch for the whole Desktop');
-      for (const topic of ['os/desktop', 'source/desktop', 'vfs', 'db', 'proc-tree']) {
+      for (const topic of ['os/desktop', 'source', 'vfs', 'db', 'proc-tree']) {
         assert.equal(groups[0].filter(t => t === topic).length, 1, topic);
       }
     }

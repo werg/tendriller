@@ -218,9 +218,12 @@ export async function installWasiToolPackage(app, { topic, domain = null, pkgNam
 function resolveSandboxDomain(app, explicitDomain, drive = 'vfs', osTopicName = null) {
   if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
   const s = app?.session ?? app;
-  const fromTopic = (osTopicName && s?.domainOfTopic?.(osTopicName)) || s?.domainOfTopic?.(drive);
+  const fromTopic =
+    (osTopicName && (app?.domainOfTopic?.(osTopicName) || s?.domainOfTopic?.(osTopicName)))
+    || app?.domainOfTopic?.(drive)
+    || s?.domainOfTopic?.(drive);
   if (typeof fromTopic === 'string' && fromTopic) return fromTopic;
-  const domains = s?.genesis?.domains;
+  const domains = app?.genesis?.domains ?? s?.genesis?.domains;
   if (Array.isArray(domains)) {
     const byDrive = domains.find(d => Array.isArray(d?.topics) && d.topics.includes(drive));
     if (byDrive?.domain) return byDrive.domain;

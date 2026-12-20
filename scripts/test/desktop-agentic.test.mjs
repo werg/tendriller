@@ -21,6 +21,7 @@ test('desktop domain.mjs exposes real typed JSON schemas instead of untyped anyO
   assert.ok(definition.queries.desktopSnapshot, 'desktopSnapshot query must be declared');
   assert.deepEqual(definition.commands.openWindow.input.required, ['id', 'kind']);
   assert.deepEqual(definition.commands.reportPreviewStatus.input.required, ['status']);
+  assert.ok(definition.commands.registerApp.input.properties.kind.enum.includes('kernel'), 'registerApp must allow kind: "kernel" for python-kernel');
   assert.ok(definition.commands.setDesktopMeta.input.properties.style, 'setDesktopMeta declares style schema');
 });
 
