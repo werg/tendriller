@@ -118,29 +118,6 @@ export async function discoverLogTools(session) {
   return described.filter(Boolean);
 }
 
-const MUTATING_BINS = new Set([
-  'mkdir', 'rmdir', 'rm', 'mv', 'cp', 'touch', 'chmod', 'chown', 'ln', 'install', 'dd', 'tee',
-  'patch', 'tar', 'unzip', 'zip', 'gzip', 'gunzip', 'xz', 'unxz', 'bzip2', 'bunzip2', 'zstd', 'unzstd', 'lz4', 'brotli',
-  'dos2unix', 'unix2dos', 'make', 'cmake', 'ninja',
-  'cc', 'clang', 'clang++', 'c++', 'gcc', 'g++', 'wcc', 'ld', 'wasm-ld', 'ar', 'ranlib', 'strip', 'objcopy',
-]);
-const MUTATING_SUBCMDS = {
-  git: new Set(['init', 'clone', 'add', 'rm', 'mv', 'commit', 'checkout', 'switch', 'merge', 'rebase', 'reset', 'cherry-pick', 'revert', 'apply', 'stash', 'tag', 'branch', 'clean', 'config', 'pull', 'fetch']),
-  npm: new Set(['install', 'i', 'ci', 'uninstall', 'update', 'init', 'pkg', 'link', 'unlink', 'prune']),
-  pip: new Set(['install', 'uninstall', 'wheel']),
-  pip3: new Set(['install', 'uninstall', 'wheel']),
-  cargo: new Set(['build', 'check', 'test', 'run', 'init', 'new', 'add', 'remove', 'update', 'clean']),
-  'tendril-build': new Set(['page', 'transpile', 'bundle']),
-  oxc: new Set(['page', 'transpile', 'bundle']),
-  'wasm-tools': new Set(['parse', 'strip']),
-  chronolog: new Set(['pkg', 'preview', 'env']),
-};
-
-/**
- * Conservative static hint for whether a shell command is likely to mutate VFS or staged state.
- * Skipping the speculative `session.simulate()` pass on known-mutating compiler/build commands
- * avoids executing heavy Wasm toolchains (Clang, wcc, make, tendril-build) twice.
- */
 const CHRONOLOG_VIRTUAL_ROOTS = new Set(['src', 'db', 'www', 'proc', 'sys']);
 
 /** Whether `path` targets the unified Chronolog POSIX / Plan 9 namespace (`/src`, `/db`, `/www`, `/proc`, `/sys`). */
@@ -151,90 +128,64 @@ export function isChronologVirtualPath(path) {
   return CHRONOLOG_VIRTUAL_ROOTS.has(seg);
 }
 
-const SQL_MUTATING_RE = /\b(?:INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|REPLACE|VACUUM|ATTACH|DETACH)\b|\bPRAGMA\s+[A-Za-z_][A-Za-z0-9_]*\s*=/iu;
+// Programs that only read. A command made of these alone, with no output redirection, runs as a
+// simulation first and is logged only if it wrote; any other OS command is submitted at once.
+// Only where a run starts depends on this class (`@chronolog/wasm-os` `likelyReadOnlyShellCommand`).
+const READ_ONLY_BINS = new Set([
+  'ls', 'cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'rg', 'stat', 'file', 'du', 'df', 'tree', 'pwd', 'whoami', 'id',
+  'uname', 'date', 'echo', 'printf', 'true', 'false', 'test', '[', 'diff', 'cmp', 'comm', 'cut', 'tr', 'jq',
+  'sha256sum', 'sha1sum', 'md5sum', 'base64', 'realpath', 'readlink', 'basename', 'dirname', 'printenv', 'which',
+  'type', 'nl', 'od', 'hexdump', 'xxd', 'zcat', 'zstdcat', 'column', 'fold', 'expand', 'rev', 'seq', 'less', 'more',
+]);
+const READ_ONLY_SUBCMDS = {
+  git: new Set(['status', 'log', 'diff', 'show', 'blame', 'ls-files', 'rev-parse', 'describe', 'shortlog', 'grep']),
+};
 
 /**
- * Infer Chronolog topics written by a shell command via the unified POSIX / Plan 9 mounts
- * (`/src/...`, `/db/exec`, `/db/<topic>/exec`, writable `sqlite3 /db/<name>.sqlite`, `/sys/topics/<topic>/ctl`).
+ * Whether a shell command only reads: its programs (`READ_ONLY_BINS`, `git status|log|...`), no
+ * output redirection, no `find -delete|-exec`, no command substitution. Conservative: anything it
+ * does not know is not read-only. It never decides what a run may write.
  */
-export function inferChronologWriteTopics(cmd = null, argv = null, cwd = null, availableTopics = null) {
-  const found = new Set();
-  const text = Array.isArray(argv) ? argv.map(String).join(' ') : String(cmd ?? '');
-  const available = Array.isArray(availableTopics) ? new Set(availableTopics) : null;
-  const add = (t) => {
-    if (!t) return;
-    if (available && !available.has(t)) return;
-    found.add(t);
+export function likelyReadOnlyShellCommand(cmd = null, argv = null) {
+  const readOnly = tokens => {
+    const bin = String(tokens[0] ?? '').split('/').at(-1);
+    if (READ_ONLY_BINS.has(bin)) return true;
+    if (bin === 'find') return !tokens.some(t => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/u.test(t));
+    const sub = READ_ONLY_SUBCMDS[bin];
+    return sub !== undefined && tokens.length > 1 && sub.has(String(tokens[1]));
   };
-  const hasWriteOp = likelyMutatingShellCommand(cmd, argv);
-  const mayWriteControl = hasWriteOp || /\b(?:python3?|node|js)\b/u.test(text);
-  const cwdStr = String(cwd ?? '');
-  if (mayWriteControl) {
-    for (const m of text.matchAll(/(?:^|[\s"'=<>])\/db\/(?:([A-Za-z0-9_.-]+)\/)?exec(?=$|[\s"'|;&])/gu)) {
-      const t = m[1] || (available?.has('db') ? 'db' : available?.has('sql') ? 'sql' : 'db');
-      add(t);
+  if (Array.isArray(argv) && argv.length > 0) return readOnly(argv.map(String));
+  const text = String(cmd ?? '').trim();
+  if (!text || /`|\$\(|<\(|>\(/u.test(text)) return false;
+  // Output redirection (`>`, `>>`, `2>`, `&>`, `>|`) anywhere but to /dev/null or another descriptor
+  if (/(?:^|[^<>])(?:[0-9&]?>[>|]?)\s*(?!\/dev\/null\b|&[0-9]\b)\S/u.test(text)) return false;
+  for (const segment of text.split(/&&|\|\||[;|\n]/u)) {
+    const tokens = segment.trim().split(/\s+/u).filter(Boolean);
+    let i = 0;
+    while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[i])) i++;
+    if (i >= tokens.length) {
+      if (tokens.length > 0) return false;
+      continue;
     }
+    if (!readOnly(tokens.slice(i))) return false;
   }
-  const sqliteMutating = /\bsqlite3\b/u.test(text) && (
-    SQL_MUTATING_RE.test(text) || /\s-i\b/u.test(text) || /<<|(?:^|\s)<\s*\S|\|\s*(?:\/pkg\/)?sqlite3\b/u.test(text)
-  );
-  if (sqliteMutating) {
-    const dbNameRe = cwdStr === '/db' || cwdStr.startsWith('/db/')
-      ? /(?:^|[\s"'=<>])(?:\/db\/)?([A-Za-z0-9_.-]+)\.sqlite(?=$|[\s"'|;&])/gu
-      : /(?:^|[\s"'=<>])\/db\/([A-Za-z0-9_.-]+)\.sqlite(?=$|[\s"'|;&])/gu;
-    for (const m of text.matchAll(dbNameRe)) {
-      const name = m[1];
-      const t = name === 'main' ? (available?.has('db') ? 'db' : available?.has('sql') ? 'sql' : 'db') : name;
-      add(t);
-    }
-  }
-  if (mayWriteControl) {
-    for (const m of text.matchAll(/(?:^|[\s"'=<>])\/sys\/topics\/([A-Za-z0-9_./-]+)\/ctl(?=$|[\s"'|;&])/gu)) {
-      add(m[1]);
-    }
-  }
-  if (hasWriteOp && (/(?:^|[\s"'=<>])\/src(?:\/|$|[\s"'|;&])/u.test(text) || cwdStr === '/src' || cwdStr.startsWith('/src/'))) {
-    if (available) {
-      if (available.has('source')) add('source');
-      else {
-        const scoped = [...available].find(t => t.startsWith('source/'));
-        if (scoped) add(scoped);
-      }
-    } else {
-      found.add('source');
-    }
-  }
-  return [...found].sort();
+  return true;
 }
 
-export function likelyMutatingShellCommand(cmd = null, argv = null) {
-  if (Array.isArray(argv) && argv.length > 0) {
-    const bin = String(argv[0]).split('/').at(-1);
-    if (MUTATING_BINS.has(bin)) return true;
-    if (bin === 'sqlite3' && SQL_MUTATING_RE.test(argv.slice(1).map(String).join(' '))) return true;
-    if (bin === 'sed' && argv.some(a => a === '-i' || String(a).startsWith('-i'))) return true;
-    const sub = MUTATING_SUBCMDS[bin];
-    if (sub && argv.length > 1 && sub.has(String(argv[1]))) return true;
-    return false;
-  }
-  const text = String(cmd ?? '').trim();
-  if (!text) return false;
-  // Shell output redirection (`>`, `>>`, `1>`, `2>`, `&>`, `>|`) excluding comparison ops / `/dev/null`.
-  if (/(?:^|[\s\w])(?:[12&]?>[>|]?)\s*(?!\/dev\/null\b|&[12]\b)\S/u.test(text)) return true;
-  for (const seg of text.split(/[;&|\n]/u)) {
-    const tokens = seg.trim().split(/\s+/u).filter(Boolean);
-    if (tokens.length === 0) continue;
-    let idx = 0;
-    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[idx])) idx++;
-    if (idx >= tokens.length) continue;
-    const bin = tokens[idx].split('/').at(-1);
-    if (MUTATING_BINS.has(bin)) return true;
-    if (bin === 'sqlite3' && SQL_MUTATING_RE.test(seg)) return true;
-    if (bin === 'sed' && tokens.slice(idx + 1).some(a => a === '-i' || a.startsWith('-i'))) return true;
-    const sub = MUTATING_SUBCMDS[bin];
-    if (sub && tokens[idx + 1] && sub.has(tokens[idx + 1])) return true;
-  }
-  return false;
+const STANDARD_OS_WRITE_TOPIC = /^(?:db|sql|source|wm|mail|sudo)(?:\/[A-Za-z0-9_.-]+)?$/u;
+
+/**
+ * What an `os/<name> run` may write (`run.writes`): the caller's list, else the topics of the
+ * domain the OS's policy lets a run write (its `writes`, else the standard db, sql, source, wm,
+ * mail and sudo topics). A capability, never a guess from the command: the write signs the run
+ * alone, and the OS applies only the topics the run did write (derived applies).
+ */
+export async function osWriteCapability(session, topic, domain, writes = null) {
+  if (Array.isArray(writes) && writes.length > 0) return [...new Set(writes.map(String))].sort();
+  const topics = session.genesis?.domains?.find?.(d => d.domain === domain)?.topics ?? [];
+  const environment = await session.query(topic, { query: 'environment' }).catch(() => null);
+  const policy = Array.isArray(environment?.policy?.writes) ? new Set(environment.policy.writes) : null;
+  return topics.filter(t => policy !== null ? policy.has(t) : STANDARD_OS_WRITE_TOPIC.test(t)).sort();
 }
 
 /**
@@ -264,11 +215,9 @@ export async function invokeLogTool(session, {
   const isProcTree = !isOsOrVm && (command === 'spawn' || command === 'step' || command === 'deliver' || command === 'signal' || command === 'fork');
   const opId = typeof operationId === 'string' && operationId ? operationId : `tool.${globalThis.crypto.randomUUID()}`;
 
-  const domainTopics = session.genesis?.domains?.find?.(d => d.domain === resolvedDomain)?.topics ?? null;
-  const inferredWrites = isOs && command === 'run'
-    ? inferChronologWriteTopics(cmd, argv, cwd, domainTopics)
-    : [];
-  const effectiveWrites = [...new Set([...writes, ...inferredWrites])];
+  // An OS run signs itself alone and applies what it wrote (derived applies); a machine run
+  // (`vm/<name>`) still signs its drive's and declared topics' applyFrom parts.
+  const effectiveWrites = isOs && command === 'run' ? await osWriteCapability(session, topic, resolvedDomain, writes) : writes;
 
   let payload;
   if (isOsOrVm && command === 'run' && input === undefined) {
@@ -288,7 +237,7 @@ export async function invokeLogTool(session, {
 
   const updates = [
     { topic, command, input: payload },
-    ...(isOsOrVm && command === 'run'
+    ...(isVm && command === 'run'
       ? [drive, ...effectiveWrites].filter(Boolean).map(t => ({
           topic: t,
           command: 'applyFrom',
@@ -320,12 +269,19 @@ export async function invokeLogTool(session, {
     }
   }
 
+  if (!['auto', 'always', 'never'].includes(ephemeral)) throw new Error(`OS_EPHEMERAL_INVALID:${String(ephemeral)}`);
+  // Submit-first: a command is submitted at once and this device's fold of it is its one run. A
+  // read-only one runs as a simulation first and is submitted only if it wrote, under the
+  // simulation's id and author time so the write reuses that run.
   const shouldTryEphemeral = isOs && command === 'run' && typeof session.simulate === 'function' && (
-    ephemeral === 'always' ||
-    ((ephemeral === 'auto' || ephemeral === 'smart') && !likelyMutatingShellCommand(cmd, argv))
+    ephemeral === 'always' || (ephemeral === 'auto' && likelyReadOnlyShellCommand(cmd, argv))
   );
+  let authorTimeMs;
   if (shouldTryEphemeral) {
-    const sim = await session.simulate({ updates });
+    const simulatedAtMs = session.session?.nextAuthorTime?.(resolvedDomain) ?? Date.now();
+    const sim = await session.simulate({ updates, operationId: opId, authorTimeMs: simulatedAtMs });
+    // Reuse the simulation's time while it is well inside the default finality window (10 min)
+    if ((session.session?.nextAuthorTime?.(resolvedDomain) ?? Date.now()) - simulatedAtMs < 300_000) authorTimeMs = simulatedAtMs;
     const topicState = sim.states?.[topic];
     const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
     const modified = allAccepted && (
@@ -354,7 +310,8 @@ export async function invokeLogTool(session, {
   }
 
   const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
-  const op = await session.submit({ domain: resolvedDomain, operationId: opId, attest: effectiveAttest, updates });
+  const op = await session.submit({ domain: resolvedDomain, operationId: opId, attest: effectiveAttest, updates,
+    ...(authorTimeMs !== undefined ? { authorTimeMs } : {}) });
   let done;
   if (effectiveAttest === 'deferred') {
     // A deferred intent folds here once the service has it back: that fold answers, not finality
@@ -413,10 +370,8 @@ async function resolveOsTopic(session, topic) {
 async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
   const opId = `build.${globalThis.crypto.randomUUID()}`;
   const commandInput = Array.isArray(argv) ? { argv: argv.map(String) } : { cmd };
-  const updates = [
-    { topic, command: 'run', input: { command: commandInput } },
-    ...(applyDrive && drive ? [{ topic: drive, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } }] : []),
-  ];
+  // The run applies its drive writes itself (derived applies) unless told not to
+  const updates = [{ topic, command: 'run', input: { command: commandInput, ...(applyDrive && drive ? {} : { applyDrive: false }) } }];
   if (isBranch) {
     const res = await target.submit({ operationId: opId, updates });
     const topicState = res.states?.[topic] ?? await target.query(topic, null).catch(() => null);

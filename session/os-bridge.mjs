@@ -17,7 +17,7 @@
 
 import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 export { shellQuote };
-import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
+import { likelyReadOnlyShellCommand, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
 
 function normalizeVfsPath(raw) {
@@ -90,28 +90,6 @@ export function withPreviewBaseHref(srcdoc, origin = typeof globalThis.location?
 }
 
 /**
- * Select only the optional cross-topic `applyFrom` targets a shell command may actually write.
- * Avoids waking unused QuickJS reducers (e.g. `mail`, `sudo`) on routine commands like `ls` or `cat`.
- */
-export function selectWriteTopicsForCommand(cmd, writeTopics, cwd = null) {
-  if (!Array.isArray(writeTopics) || writeTopics.length === 0) return [];
-  const text = String(cmd ?? '');
-  if (!text) return [];
-  // Any explicit `chronolog` CLI call or shell script invocation may stage cross-topic writes.
-  if (/\bchronolog\b|(?:^|[;&|]\s*)(?:sh|bash|dash|source|\.)\s|\.\//u.test(text)) {
-    return [...writeTopics];
-  }
-  const selected = new Set(inferChronologWriteTopics(text, null, cwd, writeTopics));
-  for (const t of writeTopics) {
-    const base = String(t).split('/').pop();
-    if (!base) continue;
-    const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    if (new RegExp(`\\b${escaped}\\b`, 'u').test(text)) selected.add(t);
-  }
-  return writeTopics.filter(t => selected.has(t));
-}
-
-/**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
  */
 export function createOsBridge(session, {
@@ -126,7 +104,9 @@ export function createOsBridge(session, {
   const activeUrls = new Set();
   const knownDirs = new Set();
   let directoryHead;
-  let activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
+  // What a run may write besides the drive (`run.writes`): a capability, the same for every
+  // command. The run signs itself alone and the OS applies only the topics it did write.
+  const activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
     ? writeTopics.filter(t => session.session.domainOfTopic(t) === domain)
     : [...writeTopics];
 
@@ -484,7 +464,12 @@ export function createOsBridge(session, {
     };
   };
 
-  /** Auto mode submits only writes; a matching submit reuses the simulation's execution. */
+  /**
+   * Submit-first: `auto` submits a command at once and this device's fold of it is its one run;
+   * a read-only command (`likelyReadOnlyShellCommand`) runs as a simulation first and is submitted
+   * only if it wrote, with the simulation's id and author time, so the write reuses that run.
+   * `ephemeral` only simulates; `commit` always submits.
+   */
   const run = async (cmd, {
     cwd = '/mnt/shared',
     env = null,
@@ -505,26 +490,18 @@ export function createOsBridge(session, {
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
 
     const envOpt = env && typeof env === 'object' && Object.keys(env).length > 0 ? { env } : {};
-    const buildUpdates = topics => [
-      { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(topics.length ? { writes: topics } : {}) } },
-      ...[vfsTopic, ...topics].map(target => ({ topic: target, command: 'applyFrom', input: { command: 'applyFrom', arguments: { topic } } })),
-    ];
-    const isCrossDomainOrUnknown = err => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(String(err?.message ?? err));
-    const dropIncompatibleWriteTopics = err => {
-      const msg = String(err?.message ?? err);
-      const filtered = activeWriteTopics.filter(t => !msg.includes(t));
-      activeWriteTopics = filtered.length < activeWriteTopics.length ? filtered : [];
-    };
-    const execute = async ({ forceAllWriteTopics = false } = {}) => {
-      const selectedTopics = consume
-        ? []
-        : (forceAllWriteTopics ? activeWriteTopics : selectWriteTopicsForCommand(cmd, activeWriteTopics, cwd));
-      const updates = buildUpdates(selectedTopics);
+    // One signed part for the run: it applies its drive writes (`vfs`) and the topics it staged
+    // writes to right after itself (derived applies), so its write set is exact
+    const writes = consume ? [] : activeWriteTopics;
+    const execute = async () => {
+      const updates = [
+        { topic, command: 'run', input: { command: { cmd: String(cmd), cwd, ...envOpt }, ...(writes.length ? { writes } : {}) } },
+      ];
       if (consume) updates.push({topic:consume.topic,command:consume.command,
         input:{command:consume.command,arguments:consume.args}});
       if (journal) updates.push({topic:journal.topic,command:'record',
         input:{command:'record', arguments:{stream:journal.stream}}});
-      const attemptOpId = forceAllWriteTopics ? `${operationId}.w` : operationId;
+      const attemptOpId = operationId;
       const submission = { domain, operationId: attemptOpId, authorTimeMs, updates };
       const formatResult = (ok, out, reason, ephemeral) => {
         if (ok && !Number.isInteger(out?.exitCode)) throw Error('OS result missing exit code');
@@ -581,7 +558,7 @@ export function createOsBridge(session, {
       };
 
       if (signal?.aborted) throw abortError();
-      if (mode !== 'commit') {
+      if (mode === 'ephemeral' || (mode === 'auto' && likelyReadOnlyShellCommand(String(cmd)))) {
         const simulate = !branch && typeof session.simulate === 'function';
         const ownedBranch = simulate ? null : branch ?? await session.branch({ domain, follow: false });
         try {
@@ -596,9 +573,6 @@ export function createOsBridge(session, {
           const state = res.states?.[topic];
           const reason = outcomes.find(o => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
             ?? outcomes.find(o => o.outcome !== 'accepted')?.reason;
-          if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
-            return { _retryWithAllWriteTopics: true };
-          }
           if (mode === 'ephemeral' || !accepted || !isModifying(state, before)) {
             return formatResult(accepted, accepted ? state?.results?.at(-1)?.result : null, reason, true);
           }
@@ -614,10 +588,6 @@ export function createOsBridge(session, {
       try {
         op = await raceAbort(session.submit({ ...submission, attest, ...(signal ? { signal } : {}) }));
         done = await raceAbort(op.materialized());
-        if (done.outcome !== 'accepted' && done.rejectionCode === 'os:undeclared_write' &&
-            !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
-          return { _retryWithAllWriteTopics: true };
-        }
         if (done.outcome === 'accepted') {
           // A single lookup by operation ID needs no pinned multi-topic snapshot.
           // Remote readView.open copies every topic's state from the worker into the tab.
@@ -630,7 +600,7 @@ export function createOsBridge(session, {
             throw Error('Committed OS result no longer retained.');
         }
       } catch (cause) {
-        if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
+        if (signal?.aborted) throw cause;
         const accepted = done?.outcome === 'accepted';
         throw Object.assign(Error((accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
           ' (' + attemptOpId + '). Check history before retrying. ' + (cause?.message ?? String(cause)), {cause}), {
@@ -642,21 +612,7 @@ export function createOsBridge(session, {
         operationId: attemptOpId, usage: matched?.result?.usage };
     };
 
-    const runWithFallback = async () => {
-      const first = await execute({ forceAllWriteTopics: false });
-      if (first?._retryWithAllWriteTopics) return execute({ forceAllWriteTopics: true });
-      return first;
-    };
-
-    for (let attempt = 0; attempt <= writeTopics.length; attempt++) {
-      try {
-        return await runWithFallback();
-      } catch (err) {
-        if (signal?.aborted || activeWriteTopics.length === 0 || !isCrossDomainOrUnknown(err)) throw err;
-        dropIncompatibleWriteTopics(err);
-      }
-    }
-    return runWithFallback();
+    return execute();
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */

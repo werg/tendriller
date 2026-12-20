@@ -16,7 +16,6 @@ import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage,
 import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
-import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
 import { pageLogDomains } from '../../session/log-page.mjs';
 import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
@@ -296,16 +295,10 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   const newPuts = putCount - putsBeforeSecond;
   assert.ok(newPuts <= 6, `expected <= 6 CAS puts (2 changed blobs + 3 changed trees) on incremental files commit, got ${newPuts}`);
 
-  // 4. Unified browser os-bridge write-topic inference via contract/sandbox-tools.mjs
-  const allTopics = ['db', 'source', 'wm', 'mail', 'sudo'];
-  assert.deepEqual(selectWriteTopicsForCommand('ls /mnt/shared', allTopics), []);
-  assert.deepEqual(selectWriteTopicsForCommand('sqlite3 /db/main.sqlite "INSERT INTO t VALUES (1)"', allTopics), ['db']);
-  assert.deepEqual(selectWriteTopicsForCommand('sed -i s/a/b/ /src/page.mjs', allTopics), ['source']);
-  assert.deepEqual(selectWriteTopicsForCommand('echo "{}" > /sys/topics/wm/ctl', allTopics), ['wm']);
 });
 
-test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDocument edge cases', async () => {
-  const { inferChronologWriteTopics, pageFsOp, resolveSandboxDomain } = await import('../../contract/sandbox-tools.mjs');
+test('resolveSandboxDomain, osWriteCapability, pageFsOp & buildPreviewDocument edge cases', async () => {
+  const { osWriteCapability, pageFsOp, resolveSandboxDomain } = await import('../../contract/sandbox-tools.mjs');
   const { buildPreviewDocument } = await import('../../docs/tutorial/templates/desktop/live-preview.mjs');
 
   // Unified single-domain ('app') vs legacy two-domain ('os') resolution
@@ -313,11 +306,14 @@ test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDo
   assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
   assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['wm'] }] } }, 'custom'), 'custom');
 
-  // Read-only inspection of control files must not trigger write inference
-  assert.deepEqual(inferChronologWriteTopics('ls -l /db/exec /sys/topics/wm/ctl', null, '/mnt', ['vfs', 'db', 'wm']), []);
-  assert.deepEqual(inferChronologWriteTopics('sqlite3 /db/main.sqlite < seed.sql', null, '/mnt', ['vfs', 'db']), ['db']);
-  assert.deepEqual(inferChronologWriteTopics('sqlite3 main.sqlite "INSERT INTO t VALUES (1)"', null, '/db', ['vfs', 'db']), ['db']);
-  assert.deepEqual(inferChronologWriteTopics('touch foo.txt', null, '/src2', ['vfs', 'source']), []);
+  // What an OS run may write: the domain's standard topics, its policy's writes, or the caller's list
+  const capabilitySession = policy => ({
+    genesis: { domains: [{ domain: 'app', topics: ['os/dev', 'vfs', 'db', 'source/page', 'wm', 'notes'] }] },
+    async query() { return { policy } },
+  });
+  assert.deepEqual(await osWriteCapability(capabilitySession({}), 'os/dev', 'app'), ['db', 'source/page', 'wm']);
+  assert.deepEqual(await osWriteCapability(capabilitySession({ writes: ['notes'] }), 'os/dev', 'app'), ['notes']);
+  assert.deepEqual(await osWriteCapability(capabilitySession({}), 'os/dev', 'app', ['wm', 'wm']), ['wm']);
 
   // pageFsOp on /src: rejects empty oldText, preserves $& in newText, forwards operationId & resolved domain, adds -- to rg
   const calls = [];
