@@ -1,6 +1,6 @@
-# Teams, Directory-Tree URLs, & Cross-Log Authority Delegation
+# Teams, directory-tree URLs, and delegation
 
-> Status: Implemented (Team directory, consent-based invites, Team Home UX, pinned-program 1-hop & 2-hop Personal Home delegation, and multi-capability role mapping)
+> Status: Implemented (Team directory, consent-based invites, Team Home UX, roster and Home delegation to page logs)
 > Scope: `chronolog`, `tendriller`, `tendriller-contrib`
 
 ## 1. Why Refactor Teams Now
@@ -12,9 +12,9 @@ Previously, Tendriller had no first-class Team primitive:
 
 Because we are pre-public, we can establish the right architecture cleanly from first principles:
 
-1. **A Team is a first-class entity whose cryptographic root of trust is its canonical Team Home Tendril.**
+1. **A Team is a first-class entity whose canonical Team Home Tendril and roster log decide who holds access to its pages.**
 2. **Directory-tree URLs (`/templates/<name>`, `/@<team>/<path>`) provide human-friendly hierarchy without ever breaking per-Tendril browser origin isolation.**
-3. **Subsidiary Tendrils pin a Team Home root and independently replay its pinned authority program and grants — supporting both 1-hop direct device grants (`action: 'issue'`) and 2-hop Personal Home ↔ Team Home delegation (`action: 'delegate'` + `query: { kind: 'delegated' }`) with per-capability target-local role mapping (`capabilities: { ... }`).**
+3. **Pages a team owns follow the team's Home and roster.** Each page log imports their delegation views and verifies every cut itself (section 4).
 
 ---
 
@@ -37,7 +37,7 @@ The blind host stores only lightweight directory, routing, quota, and billing po
   - Nullable FK to `teams(id)` so team pages, quotas, subdomains, and recovery belong to the **Team** (manageable by any team `owner`/`admin`), not to one employee's email.
 
 ### 2.2 Team Home Tendril UX
-A Team Home is a normal encrypted Tendril reserved with `scope: "team:<slug>"` using the same Home design system. Reservation creates a setup shell and leaves `home_log_id` null. The owner browser explicitly chooses controller keys and a quorum, then signs genesis and the page-bound initialization envelope. The host independently verifies that initialization before publishing its exact root to the Team directory; an exact retry repairs interrupted directory publication. Team account roles never manufacture controller authority. The Home access group selects ordinary administrators and excludes agents; a controller key alone does not grant custody keys.
+A Team Home is a normal Home page reserved with `scope: "team:<slug>"` and the same design system as a Personal Home. Its page log is governed like any page log: roles, admission mode and approval scope are set on the log after the first owner device opens it, with no controller or threshold choice at setup. When the page opens, the host records its log id on the team (`teams.home_log_id`). Team account roles on the host (`owner`, `admin`, `member`, `billing`) decide who may manage the directory; they are not log authority.
 
 The Team Home presents:
 - **Pages & Directory tab:** Lists all team-owned Tendrils with their clean `/@<slug>/<path>` URLs, isolated origins, and live upstream update badges.
@@ -64,34 +64,21 @@ To get clean, guessable directory URLs *without* breaking origin isolation:
 | `GET /@<team>` | 302 redirect → Team Home Tendril's isolated origin | — |
 | `GET /@<team>/<path...>` | 302 redirect → mapped subsidiary Tendril's isolated origin | Proxies public `openRead` release/CAS/Git reads if public |
 
-Public (`openRead`) Tendrils also serve `Access-Control-Allow-Origin: *` on anonymous read-only `GET`/`HEAD`/`OPTIONS` requests to `_tendril/upstream/release`, `_publications/<v>/*`, `_tendril/cas/*`, and `_tendril/application?bootstrap=1` — enabling real cross-origin Tendril-to-Tendril fast-forward upgrades directly in the browser. Private Tendrils **never** receive wildcard CORS headers.
+Public (`openRead`) Tendrils also serve `Access-Control-Allow-Origin: *` on anonymous read-only `GET`/`HEAD`/`OPTIONS` requests to `_tendril/upstream/release`, `_publications/<v>/*`, and `_tendril/cas/*` — enabling real cross-origin Tendril-to-Tendril fast-forward upgrades directly in the browser. Private Tendrils **never** receive wildcard CORS headers.
 
 ---
 
-## 4. Native authority and maintained access
+## 4. Delegation: who holds access to a team's pages
 
-### 4.1 Implemented: Team Home → device → subsidiary
+A page log never takes a person's access from the host's directory. It takes it from a Chronolog delegation view that it imports and verifies itself:
 
-Team Homes use the same sealed `chronolog/authority` program and `chronolog-authority/v1` policy as personal Homes. Genesis binds its code and policy together with the `authorityChronological` interpretation and admission composition. Controllers endorse an exact `issue`, `revoke`, or `rotate` command through `session.authority.endorse({operationId, command})`. Controller keys and threshold come from the pinned genesis and replayed governance history, never from a caller-supplied policy. The facade emits `{command: "endorse", arguments: {command}}`; the pinned program runs through the common request ledger and atomic execution path. Its history obeys the declared admission and frontier rules. Use an independent source log when authority must evolve independently of another application’s closed history.
+- **A team's roster.** The team's Home object keeps one Chronolog log per team (`server/src/team-roster.ts`). Whenever the roster changes (a member joins, leaves or changes role, the team is deleted, an account is deleted), the host publishes that log's delegation view `roster` (entries `account:<id>`, each with the page role the member's roster role maps to, and the membership's expiry). The team's Home and every page the team owns import the view under the alias `roster` and delegate to it (`session/log-home-delegation.mjs`, `delegateToRoster`, capped at `admin` unless set lower). A departure takes effect with the next cut, with no device online.
+- **A Home's people.** A Personal or Team Home publishes its own delegation view (`delegation`) of the people its log names. Each linked page imports it under `home` and delegates to it, so a device of a listed account joins the page with the role Home gives it, and loses it once a later cut leaves the account out. The page's own removals still win.
+- **Durability.** A roster change is durable before it is announced: it bumps `roster_revision` in D1 in the same batch, and Home's object records the revision each cut carries. A change Home's object did not take is retried with backoff by the next request that touches the team, when a team page or the team's Home opens, and by the scheduled sweep. Deleting a team keeps a tombstone until the last, empty cut is published.
+- **Who moves a page to the latest cut.** The host, as the page's central-access keyring, right after a cut is published (`server/src/home-delegation.ts`), and any member device of the page as it opens (`followHomeDelegation`). On a Paranoid page or with central access off, only member devices do.
 
-A device grant binds its signing key, ML-KEM wrap key, capabilities, audience, and generation. Use `audiences: 'any'` for intentionally broad grants, or an explicit sorted target-root list for scoped access. Each target independently installs a role ceiling with `session.authority.trust({source: teamRoot, capability: 'team:member', writer: true})`. This does not grant controllers ordinary target membership or custody keys.
+Chronolog verifies every cut against the source creator's signed cut, so the page's own log decides what a delegation grants. The host's roster already drove page roles, so trust is unchanged. The roster log is not public: the team's members, the pages that follow it and managing agents read it, and the generic log routes refuse it.
 
-The device receives a source observation packet for `{kind:'authorized', generation, publicKey, wrapKey, target, capability}`, then self-enrolls with `session.authority.join({operationId, source, generation, packet})`. Admission maintains that verified source predicate. Signed original authority history, controller rotations, and known revocations are checked locally; a relay cannot choose a different controller set or omit already-known revocations. Routine use requires no ZK prover.
+Discovery is not authority. The `roster` and `home` routes (`_tendril/log/roster/*`, `_tendril/log/home/*`) only move cuts; a cut is accepted only when the page verifies it. The public `/_tendril/upstream/release` endpoint describes publications, not membership, and is unavailable for private Team Homes. Neither a Paranoid page nor a host hint guarantees instantaneous revocation: a verified cut changes effective rights, while withholding a cut or disconnecting delays knowledge. A key already shared with a removed person cannot be taken back; removing a member rotates the key to the people who remain.
 
-Private access additionally uses the Home receive bridge: the target administrator approves the source root/group, source holders open the exact-recipient capsule, and authenticated exposure notices precede key delivery. Source epoch changes or device revocation retract current rights and create rotation obligations. Already disclosed plaintext cannot be revoked. Independently granted target roles remain independent permissions.
-
-### 4.2 Planned: Team Home → Personal Home → device
-
-The desired workflow remains: Team controllers approve one Personal Home root, that Home manages its own devices, and a Team revocation invalidates every dependent target grant once delivered. This is not implemented by a detached signature chain.
-
-A coherent extension needs a native log-delegation grant with an immutable generation, capability/audience bounds, and a dependency-aware authorization projection. Its verifier must bind both source genesi, replay both controller histories, combine both known-coverage sets, check the exact device signing/wrap keys and target, and retract the result when either grant is revoked. Target admission and key delivery must use that maintained conjunction. Missing dependencies remain pending, and stale evidence cannot resurrect access. This can use public replay proofs; private proof profiles are optional and separate.
-
-Team-custom query predicates are also a planned integration. General replay-backed observations exist, but a caller callback is not deterministic authorization. Composition must bind the exact query and its complete verified dependencies. Native grants currently have no clock-based expiry: `Date.now()` cannot provide convergent replay semantics. An expiry feature needs an explicit verified time/evidence policy; host directory expiry alone does not revoke a native grant.
-
-### 4.3 Discovery is not authority
-
-The generic `createCrossLogWatcher` schedules checks from untrusted hints or polling. Its callback is responsible for verification; revision counters and HTTP metadata are never authority evidence. The public `/_tendril/upstream/release` endpoint describes publications, not Team membership, and is unavailable for private Team Homes. Authority packets travel through the existing observation and Home transport paths.
-
-Non-Paranoid host hints may accelerate discovery. Paranoid mode avoids registering those host watches. Neither mode guarantees instantaneous revocation: accepted source evidence changes effective rights, while withholding or disconnecting delays knowledge. Any participant can relay valid evidence.
-
-The detached `chronolog-team-authority/v1` grant/chain helpers and `@tendriller/core/team-authority` bridge were removed before public release. Their supplied controller policies and revocation arrays were not rooted in the named Chronolog, and their HTTP watcher did not verify authority state. No compatibility path remains.
+Not built: a team that approves one Personal Home root which then manages its own devices, so that a team revocation invalidates every dependent grant. Today a team and a person each delegate to a page separately, and the page takes the union of what its imports grant. Native grants have no clock-based expiry on the page log; the expiry on a team membership is the host directory's and the roster view's.

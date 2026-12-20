@@ -1,8 +1,7 @@
 # One conversation for people and agents
 
-> Status: in implementation (2026-12-14). Replaces Room Chat's `mail` envelope, the Hub's and
-> session pages' own decision tables, the voice `mountAgentChat` / kit `mountConnectedAgentChat`
-> chat, and the runtime's custom chat provider API.
+> Status: implemented. It replaced Room Chat's `mail` envelope, the Hub's and session pages' own
+> decision tables, the voice and kit connected-agent chats, and the runtime's custom chat provider API.
 
 Every page has one conversation: the agent pipe (`agentPipe()`, topic `agent/message` or the
 topic a program composes it into). People and agents read and write the same signed facts, and

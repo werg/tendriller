@@ -130,7 +130,7 @@ mode keeps none of what follows.
   Personal Homes follow no roster: nothing the host says lists anyone there.
 - **Pages follow.** `linkPageToHome` (run by `openLogPage` on an administrator's device, given
   `homeLogId` in `log/page`) imports Home's view under `home` through the page's own host
-  (`_tendril/log/home/*`, which forwards `genesisOf`, `readExportedView` and `takeoversOf` to Home's
+  (`_tendril/log/home/*`, which forwards `genesisOf` and `readExportedView` to Home's
   object) and delegates to it up to `admin`; given `rosterLogId` (a team's page, or the team's Home
   itself) it imports the roster's view under `roster` the same way (`_tendril/log/roster/*`). A
   paranoid page follows too (no keyring needed). The page's log checks every cut's signature by an
@@ -206,7 +206,7 @@ paranoid ones (`server/src/central-access.ts`).
   wrap key (`session/log-central-access.mjs` `syncCentralAccess`, run by `openLogPage`), so members
   seal it every epoch's keys; owner-only groups include it like the owner's other keyrings.
 - After each authority change the host, as that keyring, seals the current keys to every member the
-  group's policy admits that lacks them (`deliverKeyringKeys`): owner devices, invitees, and devices
+  group's policy admits that lacks them (`deliverCentralKeys`, `server/src/central-access.ts`): owner devices, invitees, and devices
   that joined with an open role.
 - Turning it off (the owner: Home's card, a page's row in **Access to connected pages**, or
   `DELETE _tendril/log/central-access`) removes the keyring (rotating the keys) and the host forgets

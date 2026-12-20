@@ -2,7 +2,7 @@
 
 A synced passkey is one way to open a private Tendril on a new device when every other device is offline. For pages connected to a Personal Home, the owner can also recover through their Tendriller account or with a saved recovery code. A page managed separately can have its own passkey or use admission from an existing key holder.
 
-The design and its threat analysis are in [Self-admission of an owner's own devices](design/SELF_ADMISSION.md). The account/page passkey flow below remains client-driven. Home uses a separate verified sharing protocol described at the end of this guide.
+The account/page passkey flow below is client-driven. Home uses a separate verified sharing protocol described at the end of this guide.
 
 The PRF-derived application keys are ML-DSA-65 and ML-KEM-768. That does not change
 the authenticator's assertion algorithm or the passkey provider's synchronization
@@ -55,17 +55,18 @@ In the page owner the admission extension exposes `admission.keyring.status`, `a
 ## Where it is off
 
 - **Paranoid mode.** A reader cannot admit an attested device in paranoid mode, and `tendril page paranoid <slug> on` (or the paranoid checkbox) removes every keyring, page scope included, rotating the key. In paranoid mode every key holder was approved by an administrator.
-- **Multisig and open pages.** Multisig changes members only by M-of-N proposals; open pages have no keys.
-- **Tree key distribution** (`distribution: 'tree'`). The keyring would have to replay every tree epoch; v1 refuses to enroll it.
+- **Open pages.** A public page has no keys to unlock.
 - **Before admission.** Unlock gives page keys to a device that is already a member (the host's sign-in check admits the owner's devices). A device the log has not admitted, for example on a page that requires approval, waits for an administrator.
 
 ## Limits
 
-- **PRF support varies** (see the design's §3.5). The page asks `PublicKeyCredential.getClientCapabilities()` and never decides by user agent. A ceremony that returns no PRF output shows "This passkey or browser can't open pages" and the device keeps waiting for a member.
+- **PRF support varies.** The page asks `PublicKeyCredential.getClientCapabilities()` and never decides by user agent. A ceremony that returns no PRF output shows "This passkey or browser can't open pages" and the device keeps waiting for a member.
 - **Passkeys do not sync across ecosystems.** An Apple device and an Android device of one person hold different passkeys. Set up one passkey per ecosystem: each becomes its own keyring.
 - **Custom domains** cannot embed the broker (it accepts only `PAGE_BASE_DOMAIN` origins), and a page reachable on two origins derives a different secret on each. Use `page` scope on a custom domain.
 - **Losing every passkey** loses only the shortcut. Data is safe. Remove the keyring, which rotates the key.
-- **Clock bound.** The keyring-signed admission carries the new device's own clock. The reducer checks only that the attestation has not expired, so the device could date its admission back by up to the attestation lifetime (10 minutes). Chronolog's admission reducer is gaining a lower bound (`issuedAt - 2 min`) for every attested admission; nothing in Tendriller needs to change for it.
+- **The keyring is a reader.** A stolen or compromised passkey (or its provider's account) opens the epochs sealed to the keyring, given ciphertext access, and malware during an unlock learns the keyring secret and so future epochs until the keyring is removed. It never admits a device or changes a role. Removing a member rotates the key to the keyring and not to the removed device.
+- **One origin per secret.** A page's secret is derived for its own origin as the WebAuthn RP ID, so a hostile page on the same base domain cannot evaluate it.
+- **First-visit trust.** An active host that serves malicious first-visit JavaScript can capture keys during a ceremony, as for every web application.
 
 ## Home authorization and encrypted key access
 

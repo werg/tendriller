@@ -3,7 +3,7 @@
 Every page runs on Chronolog's peer fabric: its members' devices link to each other directly and
 exchange facts, live signals and presence over those links, and the page's log service is one more
 peer that timestamps facts and serves whoever no link reaches. `docs/design/PEER_TO_PEER.md` has the
-design and its status.
+design.
 
 ## The page mesh
 

@@ -1,24 +1,13 @@
 # The OS image, once per host
 
-> **Status:** being built (owner, 2026-12-14). Tracker: `~/.local/share/chronolog-rework/TRACKER.md`,
-> "Shared OS image".
+> **Status:** built in Chronolog (the `holdsContent` probe, the service's read-through to a host's
+> shared store `LogServiceOptions.sharedContent`, descriptors that name an image, and a content
+> read's fallback to linked peers and other hosts `LogSessionOptions.contentSources`), in
+> chronolog-os (the OS image root `putOsImageRoot` / `osImageRoot`, and `createOs({ image })` /
+> `upgradeOs({ image })`, which read only the root node) and in Tendriller ([below](#as-built-in-tendriller)).
 >
-> - Built in Chronolog: the `holdsContent` probe, the service's read-through to a host's shared
->   store (`LogServiceOptions.sharedContent`), descriptors that name an image (`putWasiImage`,
->   `wasiProcV3Packages`), and a content read's fallback to linked peers (a `node-want` lane) and
->   other hosts (`LogSessionOptions.contentSources`) when the host is down or sends a node that
->   does not hash to its name (396061fc).
-> - Built in chronolog-os: the OS image root (`putOsImageRoot`, `osImageRoot`), descriptors and
->   job builds that name the image, and `createOs({ image })` / `upgradeOs({ image })`, which
->   read only the root node (fa86769).
-> - Built in Tendriller: the shared store, admission, `put_shared_content`, cross-host serving,
->   retention, the page service reading through to the store, page references, the setup's
->   probe-then-upload, the release's `osImages`, the deploy fill step and the creation
->   benchmark ([below](#as-built-in-tendriller)).
-> - Still to do: the Chronolog pin carrying 396061fc, the wasm-os repack carrying fa86769 (until
->   then setup finds no `osImageRoot` and pins the image in the page as before), passing another
->   host's shared route as a `contentSources` entry in the page runtime, and a run of
->   `npm run bench:desktop-create` for the measured bytes per page.
+> Still to do: pass another host's shared route as a `contentSources` entry in the page runtime,
+> and record the measured bytes per page with `npm run bench:desktop-create`.
 
 ## Problem
 
@@ -155,42 +144,6 @@ running a command fetches only that command's nodes.
 Storage alone is small: 137 MB of R2 is about $0.002 a month. The real costs today are the
 creator's 137 MB upload, which is a UX problem on a slow link, and the per-page write burst. Both
 go to zero per page.
-
-## Work, by repository
-
-- **chronolog-os (wasm-os):**
-  - The image root node: `imagePackages` returns it.
-  - The descriptor pins `image`, and the package map is read through it.
-  - `createOs({ image })` works without the package installed.
-  - Tests: the same root from the tarball and from the checkout; a descriptor with only the root
-    runs a command after fetching only that command's nodes.
-- **Chronolog (peer-session):**
-  - The `holdsContent` probe and the service answer that backs it.
-  - `publishContent` seeds `hostHolds` from the probe.
-  - Tests: a page binding a held root uploads zero nodes; a wrong "held" answer still lets
-    readers fetch from a peer.
-- **Tendriller:**
-  - Host:
-    - the shared store and the layered `casStore`;
-    - admitted image roots in the release manifest;
-    - the deploy step that fills the store;
-    - `put_shared_content`, restricted to admitted roots and checked per node;
-    - GC that leaves shared nodes alone;
-    - the per-root last-served day and the retention sweep (see "Retention");
-    - cross-host serving under the per-requester public rate limit.
-  - Kit and setup: the image root constant and the probe-then-upload step.
-  - Tests:
-    - two pages with Desktops add no page-prefix bytes for the image;
-    - a page reads a command's nodes through the shared store and the edge cache;
-    - a peer serves a node when the host is down;
-    - a tampered node is refused;
-    - a non-admitted root is refused by `put_shared_content`;
-    - retention:
-      - a cold root that no release lists survives until its 90-day grace ends, then is collected;
-      - the current release's root is never collected;
-      - a sweep interrupted midway and run again ends in the same state;
-      - many chunk reads in one day cause one last-served write.
-  - Bench: the Desktop creation upload drops from about 137 MB to about 0.
 
 ## Retention
 

@@ -1,27 +1,21 @@
 # Peer-to-peer pages
 
-Status, 2026-12-13: the fabric and Tendriller pages on it have landed (chronolog `771ba027`,
-tendriller `pages-on-fabric`). Root by consensus, packages and the Chronolog OS items below remain
-plans.
+Every page meshes. Facts, signals and presence go over links among members, and the log
+service is one more peer (`docs/PEER_CONNECTIONS.md`). This document records the design the pages
+are built to; it is not a plan.
 
-Landed in Tendriller:
+What it means in Tendriller:
 
-- Every page meshes: facts, signals and presence go over links among members, and the log service
-  is one more peer (`docs/PEER_CONNECTIONS.md`).
 - One ICE policy (`session/ice-policy.mjs` over `peers/ice`) for every link, call media and the SFU.
 - One presence (`session.presence`, sections who/activity/call/agent) for the desktop people list,
   window viewers, call participants and agent cards.
-- Shared windows are signal groups (`helpers/window-group.mjs`); drafts, cursors, previews and the
-  Freedoom co-op inputs (leaderless rollback) run on group signals. The kit's host-candidate-only WebRTC stack is gone.
+- Shared windows are signal groups (`docs/tutorial/shared/helpers/window-group.mjs`); drafts,
+  cursors, previews and the Freedoom co-op inputs (leaderless rollback) run on group signals.
 - Calls start as a mesh over held links and move to the SFU past six video senders or after a
   failed direct link, when the host has one; otherwise later joiners send audio only.
 
 Not yet verified: two browsers on different networks through TURN (the acceptance test below);
 the end-to-end tests run both browsers on one machine.
-
-Before this work every fact and every signal went through the page's log service, the only direct
-links carried call media, and live previews and Freedoom co-op used a second WebRTC stack that
-refused everything but host candidates. This document is the target and the removal list.
 
 ## Principles
 
@@ -42,13 +36,12 @@ refused everything but host candidates. This document is the target and the remo
 
 - One `LogPeerConnection` per pair of members, from `connectLogPeer` (signed rendezvous over the
   log's `rtc` signals, unchanged).
-- New: the mesh dials links itself. Each device keeps a ring neighbourhood of at most 8 online
-  readers, ordered by key (full mesh up to 9), as pages did before the December redesign
-  (tendriller e396703d). Dials are queued, three at once, with jittered backoff.
-- New: topic links. When two members subscribe to the same group topic, the mesh links them too,
+- The mesh dials links itself. Each device keeps a ring neighbourhood of at most 8 online
+  readers, ordered by key (full mesh up to 9), Dials are queued, three at once, with jittered backoff.
+- Topic links. When two members subscribe to the same group topic, the mesh links them too,
   bounded per group, so a group's traffic never crosses members outside it.
-- Each link carries three lanes: the existing renegotiation lane, a new reliable `facts` channel,
-  and the existing unreliable `live` lane.
+- Each link carries three lanes: a renegotiation lane, a reliable `facts` channel and an unreliable
+  `live` lane.
 - One ICE policy: `peers/ice` (STUN, plus TURN within the owner's plan), fetched once per page and
   cached under the credential TTL, passed as `configuration` to every `connectLogPeer`.
 
@@ -58,7 +51,7 @@ refused everything but host candidates. This document is the target and the remo
   (`LogSession.exportNegentropyItems`), exchanging `StoredLogEntry` values: the public fact or the
   encrypted envelope. A member sends only labels the other may read.
 - New local facts, and facts received from a neighbour, are pushed to the other neighbours, with
-  per-link de-duplication. This is the overlay forwarding pages had before December.
+  per-link de-duplication.
 - Ingest: an entry is checked against its author's signature and folds at once in
   `(authorTime, factId)` order, exactly as if pulled from the service, and is forwarded to the
   service (`submitEntries` accepts relayed facts).
@@ -91,52 +84,11 @@ refused everything but host candidates. This document is the target and the remo
   drafts, cursors and the simulations' live inputs run in the group automatically. No join button.
 - Durable input stays a signed fact, as now.
 
-## Root by consensus (chronolog-os)
+## Chronolog OS root
 
-There is no uid 0; privilege is the log's administrator capability. Root is synthesized from a
-vote instead of granted by the owner:
-
-- `sudo <command>` in a shared terminal writes a request to a vote topic. Everyone present sees a
-  prompt and votes. The request passes when yes votes reach a majority of the members present when
-  it was made, counted one per account in the reducer.
-- The requester's browser then runs the command in one fact that names the passed request.
-  Chronolog OS reducers accept that fact where they now require an administrator, once.
-- The old sudo ledger, whose approvals execute nothing, goes.
-
-## Packages
-
-Everything the desktop ships is installed at creation. The package manager installs converted
-nixpkgs packages: a convertibility check, a reproducible build, an ABI validation, a signed
-registry entry in `chronolog/registry`, and an install for everyone. (Details follow the build
-experiments.) The hard-coded catalog, the client-side trust policies, the made-up attestations and
-the recipe-only `pkg port` are gone. A registry release is trusted through `verifyRelease` from
-`@chronolog/wasm-os/release-trust`: a listed publisher signed it, it is not revoked, and a quorum of
-listed builders rebuilt it.
-
-## Removal list
-
-From the conformance audit (2026-12-13). Each item goes or is replaced by the primitive named.
-
-- Kit `topic-affinity.mjs` and its users' LAN path → group topics on the fabric. (Done.)
-- `contract/transport-policy.mjs`, hard-coded STUN in `sfu-transport.mjs`, `iceServers: []` →
-  the one ICE policy.
-- Host peer stack nobody uses: `contract/{client,hub,peers,introductions,discovery,
-  discovery-watch,invitations,relay,transport-policy,transport-probe}.mjs` and `host.peers`.
-  (Server side done: `server/src/{peer-relay,peer-invitations,discovery}.ts` are gone and
-  `server/src/peers.ts` serves only `peers/ice` and the SFU call room.)
-- Unwired SFU transport. (Wired instead: the call room's mesh-to-SFU promotion.)
-- Seven presence paths (os.presence heartbeat, BroadcastChannel, writer inference, call presence,
-  agent presence, discovery advertisements, chat presence status) → one presence topic. (Done in
-  Tendriller.)
-- Sudo ledger and the signed mail ledger with its inbox → consensus root; Room Chat keeps its own
-  feed.
-- Registry catalog, fake attestations, client-side trust policies, recipe-only port, the
-  "installed" message for a file that only reached the drive, and the parallel install paths →
-  one registry and one install. (Removed. The registry and its install in the Desktop are still to
-  come.)
-- Replay evidence lab and trials (keeping "Verify replay", which re-runs the reducer).
-- Tab-local "Timeline", the second localStorage outbox, demo lock and reset inside the window
-  reducer, polling where a notification exists, dead kit helpers, compatibility shims, stale docs.
+There is no uid 0; privilege is the log's administrator capability. A Desktop's `sudo` is a vote
+among the members present: `DESKTOP_SUDO` (`docs/tutorial/templates/desktop/setup.mjs`) sets
+`voters: 'members'` and `minQuorum: 2`, so guests' ballots never carry it and two members must agree.
 
 ## Decided: no background services for the room
 

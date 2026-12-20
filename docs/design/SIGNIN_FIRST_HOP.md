@@ -28,4 +28,4 @@ Hops 2 and 3 are needed: the service session lives on the service origin and the
 
 ## Recommendation
 
-Do A for first-open links and leave page URLs as they are everywhere else. Measure with the staging first-visit bench (`first-visit2.mjs`) using the service-first link: expected first data −250 to −600 ms on a fresh device. B only if hop 1 still shows up after A.
+Do A for first-open links and leave page URLs as they are everywhere else. Measure the first visit from a fresh device with the service-first link: expected first data −250 to −600 ms. B only if hop 1 still shows up after A.
