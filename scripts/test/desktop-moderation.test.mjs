@@ -483,5 +483,5 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   const result = await withdrawSince(app, { by, sinceMs: 0 });
   assert.equal(result.withdrawn, 300, 'every command once, the undated ones included');
   assert.equal(new Set(withdrawn).size, 300);
-  assert.equal(calls, 2);
+  assert.equal(calls, 4, "two pages for the walk before the undo, two for the one after");
 });
