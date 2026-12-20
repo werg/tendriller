@@ -635,9 +635,17 @@ jobs:
           --source-commit "$TENDRILLER_EXPECTED_SOURCE_COMMIT" --composition-id "$TENDRILLER_EXPECTED_COMPOSITION_ID"
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
       - name: Record verified staging release on Chronolog release log
+        id: record
         if: steps.current.outputs.current == 'true'
+        # Best effort: the deployment is already live and verified, so a failed record does not undo or block it;
+        # the next step makes the failure an error annotation on the run
         continue-on-error: true
         run: node scripts/hosted-release.mjs record-host-staging dist/manifest.json
+      - name: Say that the staging release was not recorded
+        if: steps.record.outcome == 'failure'
+        run: |
+          echo "::error title=Release log record failed::The verified staging release was not recorded on the Chronolog release log; rerun the job or run scripts/hosted-release.mjs record-host-staging"
+          echo "### The verified staging release was not recorded on the Chronolog release log" >> "$GITHUB_STEP_SUMMARY"
 
   staging_acceptance:
     if: needs.staging.outputs.deployed == 'true'
@@ -739,5 +747,13 @@ jobs:
           --core-release "$TENDRILLER_EXPECTED_CORE_RELEASE" --runtime-id "$TENDRILLER_EXPECTED_RUNTIME_ID"
       - if: steps.current.outputs.current == 'true'
         name: Record verified production deployment on Chronolog release log
+        id: record
+        # Best effort: the deployment is already live and verified, so a failed record does not undo or block it;
+        # the next step makes the failure an error annotation on the run
         continue-on-error: true
         run: node scripts/hosted-release.mjs record-host-production dist/manifest.json
+      - name: Say that the production deployment was not recorded
+        if: steps.record.outcome == 'failure'
+        run: |
+          echo "::error title=Release log record failed::The verified production deployment was not recorded on the Chronolog release log; rerun the job or run scripts/hosted-release.mjs record-host-production"
+          echo "### The verified production deployment was not recorded on the Chronolog release log" >> "$GITHUB_STEP_SUMMARY"

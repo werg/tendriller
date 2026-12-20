@@ -2,6 +2,16 @@ name: Agent acceptance harness
 
 on:
   workflow_dispatch:
+  # Work lands on main directly, so the same paths run on push as on a pull request
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/agent-acceptance/**'
+      - 'scripts/test/agent-acceptance-*.test.mjs'
+      - 'scripts/review/access.mjs'
+      - 'scripts/review/preflight.mjs'
+      - 'docs/AGENT_ONBOARDING_TEST.md'
+      - '.github/workflows/agent-acceptance.yml'
   pull_request:
     paths:
       - 'scripts/agent-acceptance/**'
