@@ -25,7 +25,10 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
     if (publicLogId !== null) {
       const parsed = decodeCompactBlobQuery(url);
       if (!parsed || parsed.logId !== publicLogId) return null;
-      const qs = encodeCompactBlobQuery('public', parsed.hash, { mediaType: parsed.mediaType });
+      const qs = encodeCompactBlobQuery('public', parsed.hash, {
+        mediaType: parsed.mediaType,
+        ...(parsed.encoding !== undefined ? { encoding: parsed.encoding } : {}),
+      });
       return new Request(new URL(`/_tendril/_public-cas/v2/getBlob?${qs}`, base));
     }
     return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/getBlob${url.search}`, base));
@@ -94,6 +97,7 @@ export async function readLogPull(
   catch { return load(); }
   if (!key) return load();
   const content = url.pathname.endsWith('/getContent');
+  const isBlob = url.pathname.endsWith('/getBlob');
   const boot = url.pathname.endsWith('/boot');
   if (content) {
     const hit = completed(key.url);
@@ -102,7 +106,7 @@ export async function readLogPull(
 
   // Unmarked tail reads can be no-store. Never hold them behind another
   // request. For public reads the full cursor and notice stay in the key.
-  const share = content || boot || url.searchParams.has('s');
+  const share = content || isBlob || boot || url.searchParams.has('s');
   const id = key.url;
   const stamp = { startedAt: Date.now() };
   // A disconnected leader may disappear without running finally.
