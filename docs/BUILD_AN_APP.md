@@ -412,4 +412,4 @@ From browser page code, drive the shared computer through `@tendriller/core/os-b
 - `createChronologView(container, options)` (`@tendriller/kit`): declarative `chronolog-view/v1` UI renderer (tables, forms, SVG charts, real Markdown, preserved scroll & input focus).
 - `createTerminalWidget(container, options)` (`@tendriller/kit`): command + raw-key TUI terminal with clickable `/mnt` and `/home` links.
 - `createCanvasAppView(container, options)` (`@tendriller/kit`): interactive HTML5 canvas for `chronolog-canvas/v1` display-list programs, with pen, line, rectangle and circle tools and live multiplayer cursors.
-- `createVfsBridge(os)` (`@tendriller/kit`): reactive file read/write/tree helper over `chronolog/vfs`.
+- `createVfsBridge(vfsBase, { allowGuestWrite })` (`@tendriller/kit`): wraps the `chronolog/vfs` reducer with workspace writer admission (optionally admitting signed-in guests) so a template `domain.mjs` needs no frozen-context boilerplate.

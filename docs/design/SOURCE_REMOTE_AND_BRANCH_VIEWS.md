@@ -76,7 +76,7 @@ Eliminate the fracture where `tendril source publish` creates synthetic commits 
 
 1. **`tendril source publish <slug> [--branch NAME] [--ref REF]`** publishes an **already-pushed commit** directly from `repo` (defaulting to the target branch’s `HEAD` in `repo`, never synthesizing a new commit):
    - Reads the commit’s regular files directly from `repo` (`commitFiles: Map<path, Uint8Array>`).
-   - Evaluates `pageBuildPlan` against **that commit’s own files** (fixing the bug in `tools/cli/lib/templates.mjs` where `pageBuildPlan` read `tendril.json` / `instance.json` from `pages/<slug>/` instead of `pageDir` or the commit tree).
+   - Evaluates `pageBuildPlan` against **that commit’s own files** (fixing the bug in `tools/cli/lib/page-publish.mjs` (formerly `templates.mjs`) where `pageBuildPlan` read `tendril.json` / `instance.json` from `pages/<slug>/` instead of `pageDir` or the commit tree).
    - For a template instance (`instance.json` in the commit), resolves the referenced template from `workspace.root/templates/`.
    - Runs `pinnedPageBuild` → `repo.derivation({ ref: commitSha, ... })` → `publishWorkspacePage` targeting that branch in `$publications`.
 2. **When a local checkout directory is supplied** (`tendril source publish <slug> ./work/notes`):
