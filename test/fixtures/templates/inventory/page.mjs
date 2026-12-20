@@ -301,6 +301,7 @@ function renderGranteePicks() {
 // ───────────────────────────────────────── rendering
 // The latest submission state (set synchronously by createSubmissionState before `submission` exists).
 let submissionState = null;
+let outboxSignature = '';
 const sub = () => submissionState ?? {};
 const submission = createSubmissionState(state => {
   submissionState = state;
@@ -357,7 +358,6 @@ function renderConnection() {
     peers: String(lastStatus?.connectedPeers ?? 0), database: String(lastStatus?.database ?? '') });
   connectionBanner.hidden = !tone; connectionBanner.dataset.tone = tone ?? ''; accessButton.hidden = !needsAccess; reconnect.hidden = !openError;
 }
-let outboxSignature = '';
 function renderOutbox() {
   const entries = Object.entries(attention).filter(([id]) => intents[id]);
   // Rebuild only when the list changed (a button is never swapped out mid-click); availability updates in place.
