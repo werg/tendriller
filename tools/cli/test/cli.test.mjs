@@ -48,6 +48,30 @@ test('session waiter help and invalid session IDs point to the working selectors
     error.code === 64 && /Use --agent-session ID.*--page SLUG/.test(error.stderr));
 });
 
+test('feedback, os and source --repo are registered: the executable accepts the flags its usage documents', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'tendril-registered-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, TENDRILLER_FEEDBACK_DIR: dir, TENDRIL_WORKSPACE: '' };
+  // feedback needs no workspace: it stashes the report locally, and `feedback list` reads it back
+  const stored = JSON.parse((await run(process.execPath, [cli, 'feedback', '--title', 'Search is slow',
+    '--description', 'The first page of results takes ten seconds.', '--kind', 'performance', '--severity', 'medium'], { env, cwd: dir })).stdout);
+  assert.equal(stored.ok, true);
+  assert.equal(stored.forwarded, false);
+  const listed = JSON.parse((await run(process.execPath, [cli, 'feedback', 'list', '--limit', '5'], { env, cwd: dir })).stdout);
+  assert.equal(listed.reports[0].title, 'Search is slow');
+  // os and source --repo pass argument validation and then stop for want of a workspace; they are not
+  // unknown commands, unknown flags or boolean switches that swallow the next argument
+  const refusals = /Unknown command|does not accept|Invalid arguments/;
+  for (const argv of [
+    ['os', 'env', 'inspect', '--page', 'desktop'],
+    ['os', 'pkg', 'add', 'tool.wasm', '--page', 'desktop', '--cargo', '--install', '--preview', '--force', '--kind', 'gui', '--name', 'tool'],
+    ['os', 'app', 'open', 'chess', '--page', 'desktop', '--id', 'w1', '--seed', 'x'],
+    ['source', 'status', 'pages/notes', '--repo', 'repo.docs'],
+  ]) await assert.rejects(run(process.execPath, [cli, ...argv], { env, cwd: dir }), error => !refusals.test(error.stderr), argv.join(' '));
+  assert.deepEqual(parseArgs(['os', 'pkg', 'build-nix', '.', '--install', '--page', 'desktop']),
+    { cmd: 'os', args: ['pkg', 'build-nix', '.'], flags: { install: true, page: 'desktop' } });
+});
+
 test('removed ordering commands are not accepted as aliases', async () => {
   for (const command of ['reapply', 'recovery']) await assert.rejects(run(process.execPath, [cli, command]), error => error.code === 64 && /Unknown command/.test(error.stderr));
 });
