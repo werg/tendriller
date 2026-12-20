@@ -326,3 +326,31 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
   expect(outcome.ws3AdmittedClosed).toBeNull();
   expect(outcome.ws1RejoinClosed).toBeNull();
 });
+
+it('parallel anonymous room requests from one visitor cannot pass one remaining hourly slot', async () => {
+  const parent = await publishPublicDemoPage();
+  const parentOrigin = new URL(parent.page_url).origin;
+  const visitor = '203.0.113.9';
+  // 31 of the visitor's 32 hourly rooms are already in progress or made
+  await inDO(parent.id, t => {
+    for (let i = 0; i < 31; i++) t.db.set(`fork:seeded-${i}`, { accountId: `anon:${visitor}`, request: {}, createdAt: t.now(), applicationId: 'seed', handoff: {} });
+  });
+  const ask = (n: number) => req(`${parentOrigin}/_tendril/forks`, {
+    method: 'POST',
+    anonymous: true,
+    headers: { Origin: parentOrigin, 'Content-Type': 'application/json', 'CF-Connecting-IP': visitor },
+    body: JSON.stringify({ requestId: `race-room-${n}`, name: `Race ${n}`, mode: 'closed', announce: false, keepParentWriters: false, transitory: true, visibility: 'closed' }),
+  });
+  const answers = await Promise.all([ask(1), ask(2), ask(3)]);
+  for (const answer of answers) await answer.body?.cancel();
+  expect(answers.map(a => a.status).sort()).toEqual([201, 429, 429]);
+  // Another visitor is unaffected
+  const other = await req(`${parentOrigin}/_tendril/forks`, {
+    method: 'POST',
+    anonymous: true,
+    headers: { Origin: parentOrigin, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.77' },
+    body: JSON.stringify({ requestId: 'other-visitor-room', name: 'Other', mode: 'closed', announce: false, keepParentWriters: false, transitory: true, visibility: 'closed' }),
+  });
+  expect(other.status).toBe(201);
+  await other.body?.cancel();
+});
