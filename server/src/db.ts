@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS branch_versions (branch TEXT PRIMARY KEY, version INT
 CREATE TABLE IF NOT EXISTS version_files (version INTEGER NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL,
   type TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (version, path));
 CREATE TABLE IF NOT EXISTS stored_files (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at INTEGER NOT NULL, risk_score INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL CHECK(status IN ('writing','ready','deleting')));
+  status TEXT NOT NULL CHECK(status IN ('writing','ready','deleting')), quota_exempt INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS trusted_versions (account_id TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (account_id, version));
 CREATE TABLE IF NOT EXISTS page_sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, role TEXT NOT NULL,
   expires_at INTEGER NOT NULL);
@@ -189,6 +189,10 @@ export class Db {
         const missing = REQUIRED_TABLES.filter(table => !existingTables.has(table));
         if (missing.length > 0) {
           throw new StorageSchemaError(`stored revision ${STORAGE_SCHEMA_REVISION} is missing required tables (${missing.join(', ')})`);
+        }
+        const storedCols = this.all<{ name: string }>('PRAGMA table_info(stored_files)');
+        if (!storedCols.some(col => col.name === 'quota_exempt')) {
+          this.run('ALTER TABLE stored_files ADD COLUMN quota_exempt INTEGER NOT NULL DEFAULT 0');
         }
         return;
       }

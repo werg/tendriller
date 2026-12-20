@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import { createVersion, listVersions, storeContent, type VersionFile } from "../src/files";
-import { sharedFileKey } from "../src/shared-files";
+import { createVersion, enforceVersionRetention, listVersions, storeContent, takeHeldContent, type VersionFile } from "../src/files";
+import { accountPrincipal, sharedFileKey } from "../src/shared-files";
+import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
+import { DEFAULT_VERSION_RETENTION } from "../src/billing/plans";
 import { create, inDO } from "./helpers";
 
 function bytes(text: string): ArrayBuffer {
@@ -94,6 +96,58 @@ describe("Aggressive publication version GC and oldest-version pruning", () => {
       // And the current version (v3) is still intact!
       expect(listVersions(t).map((v) => v.version)).toEqual([3]);
       expect(t.db.one("SELECT status FROM stored_files WHERE hash = ?", v3.hash)).toEqual({ status: "ready" });
+    });
+  });
+
+  it("exempts immutable service:* assets from user storage quotas (including adoption on upgrade) and keeps bounded version retention on unlimited accounts", async () => {
+    const h1 = await create();
+    const h2 = await create();
+    await applyPlanToAccount(env, h1.account!, "unlimited");
+
+    // Unlimited accounts retain a bounded default version cache window instead of null.
+    const ent = await getAccountEntitlements(env, h1.account!);
+    expect(ent.plan).toBe("unlimited");
+    expect(ent.quotas.versionRetention).toBe(DEFAULT_VERSION_RETENTION);
+
+    let serviceHash = "";
+    await inDO(h1.id, async (t) => {
+      const hostAsset = await storeContent(t, bytes(`// home-bundle-${"s".repeat(4000)}`), "text/javascript", {
+        principal: "service:home",
+      });
+      serviceHash = hostAsset.hash;
+      const userHtml = await storeContent(t, bytes("<html>personalized</html>"), "text/html", {
+        principal: null,
+      });
+
+      // Only the personalized HTML counts against page storage; the 4 KB host asset is quota-exempt.
+      expect(t.storageUsed()).toBe(userHtml.size);
+      expect(t.db.one<{ quota_exempt: number }>("SELECT quota_exempt FROM stored_files WHERE hash = ?", serviceHash)).toEqual({ quota_exempt: 1 });
+      expect(t.db.one<{ quota_exempt: number }>("SELECT quota_exempt FROM stored_files WHERE hash = ?", userHtml.hash)).toEqual({ quota_exempt: 0 });
+
+      // Retention enforcement prunes stale versions cleanly even on unlimited accounts.
+      for (let i = 1; i <= DEFAULT_VERSION_RETENTION + 2; i++) {
+        const pageBytes = await storeContent(t, bytes(`<html>u-${i}</html>`), "text/html");
+        await createVersion(t, new Map([
+          ["index.html", { path: "index.html", hash: pageBytes.hash, size: pageBytes.size, type: "text/html" }],
+          ["home.mjs", { path: "home.mjs", hash: hostAsset.hash, size: hostAsset.size, type: "text/javascript" }],
+        ]), `u-${i}`, "agent", {
+          entry: "index.html",
+          beforeCommit: async () => {},
+          commit: () => {},
+        });
+      }
+      expect(listVersions(t).length).toBe(DEFAULT_VERSION_RETENTION);
+      await enforceVersionRetention(t, 2);
+      expect(listVersions(t).length).toBe(2);
+    });
+
+    // Mark the service:home file public (as an open Home bundle is) and adopt it from another page as acct:<owner>.
+    await env.ACCOUNTS.prepare("UPDATE shared_files SET public = 1 WHERE hash = ?").bind(serviceHash).run();
+    await inDO(h2.id, async (t) => {
+      const missing = await takeHeldContent(t, [serviceHash], { principal: accountPrincipal(h2.account!) });
+      expect(missing).toEqual([]);
+      expect(t.storageUsed()).toBe(0);
+      expect(t.db.one<{ quota_exempt: number }>("SELECT quota_exempt FROM stored_files WHERE hash = ?", serviceHash)).toEqual({ quota_exempt: 1 });
     });
   });
 });

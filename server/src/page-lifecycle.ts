@@ -223,7 +223,13 @@ export interface LifecycleUsage {
   archivedPages: number;
   hostDataDeletedPages: number;
   totalPages: number;
-  storage: { used: number; limit: number | null };
+  storage: {
+    used: number;
+    active: number;
+    archived: number;
+    archivedHostDataPages: number;
+    limit: number | null;
+  };
   autoDeleteArchived: boolean;
   /** The account default for new pages: paranoid mode (docs/design/PARANOID_MODE.md). */
   defaultParanoid: boolean;
@@ -236,18 +242,33 @@ export async function lifecycleUsage(env: Env, accountId: string): Promise<Lifec
     env.ACCOUNTS.prepare(`SELECT COUNT(*) AS total,
         COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0) AS active,
         COALESCE(SUM(CASE WHEN state = 'archived' THEN 1 ELSE 0 END), 0) AS archived,
-        COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted
-      FROM tendrils WHERE owner_account = ?`).bind(accountId).first<{ total: number; active: number; archived: number; deleted: number }>(),
+        COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted,
+        COALESCE(SUM(CASE WHEN state = 'active' THEN reserved ELSE 0 END), 0) AS active_bytes,
+        COALESCE(SUM(CASE WHEN state = 'archived' THEN reserved ELSE 0 END), 0) AS archived_bytes,
+        COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NULL AND reserved > 0 THEN 1 ELSE 0 END), 0) AS archived_host_pages
+      FROM tendrils WHERE owner_account = ?`).bind(accountId).first<{
+        total: number; active: number; archived: number; deleted: number;
+        active_bytes: number; archived_bytes: number; archived_host_pages: number;
+      }>(),
     env.ACCOUNTS.prepare('SELECT reserved, auto_delete_archived, default_paranoid FROM accounts WHERE id = ?').bind(accountId)
       .first<{ reserved: number; auto_delete_archived: number; default_paranoid: number }>(),
     accountLimits(env, accountId),
   ]);
+  const used = account?.reserved ?? 0;
+  const archived = counts?.archived_bytes ?? 0;
+  const active = counts?.active_bytes ?? Math.max(0, used - archived);
   return {
     activePages: { used: counts?.active ?? 0, limit: limits.activePages },
     archivedPages: counts?.archived ?? 0,
     hostDataDeletedPages: counts?.deleted ?? 0,
     totalPages: counts?.total ?? 0,
-    storage: { used: account?.reserved ?? 0, limit: limits.storage },
+    storage: {
+      used,
+      active,
+      archived,
+      archivedHostDataPages: counts?.archived_host_pages ?? 0,
+      limit: limits.storage,
+    },
     autoDeleteArchived: (account?.auto_delete_archived ?? 1) === 1,
     defaultParanoid: account?.default_paranoid === 1,
     archiveIdleDays: ARCHIVE_IDLE / DAY,
@@ -513,6 +534,32 @@ export async function runScheduledQuotaChecks(env: Env, now = Date.now()): Promi
 }
 
 export interface BulkResult { id: string; ok: boolean; lifecycle?: Lifecycle; error?: { code: string; message: string } }
+
+/** Free host storage across every archived page owned by `accountId` that still holds host bytes (devices keep their local copies). */
+export async function freeArchivedHostData(
+  env: Env,
+  accountId: string,
+  by: string,
+): Promise<{ freedCount: number; freedBytes: number; results: BulkResult[] }> {
+  const rows = await env.ACCOUNTS.prepare(`SELECT id, reserved FROM tendrils
+    WHERE owner_account = ? AND state = 'archived' AND host_data_deleted_at IS NULL AND reserved > 0
+    ORDER BY reserved DESC, id ASC LIMIT ?`).bind(accountId, PAGE_LIST_MAX).all<{ id: string; reserved: number }>();
+  const results: BulkResult[] = [];
+  let freedCount = 0;
+  let freedBytes = 0;
+  for (const row of rows.results) {
+    try {
+      const page = await deleteHostData(env, accountId, row.id, by);
+      freedCount += 1;
+      freedBytes += row.reserved;
+      results.push({ id: row.id, ok: true, lifecycle: page.lifecycle });
+    } catch (error) {
+      const e = error instanceof HttpError ? error : new HttpError(500, 'internal', 'Unexpected error');
+      results.push({ id: row.id, ok: false, error: { code: e.code, message: e.message } });
+    }
+  }
+  return { freedCount, freedBytes, results };
+}
 
 /** Bulk archive / restore / start over / delete / pin / unpin for the dashboard and APIs (at most 100 ids). */
 export async function bulkLifecycle(env: Env, accountId: string, action: string, ids: unknown, by: string,

@@ -214,7 +214,9 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     storageBytes: pick(account?.storage_cap, serviceCaps ? serviceCaps.account_storage_cap : base.storageBytes),
     agents: pick(account?.agent_cap, base.agents),
     guestsPerPage: pick(account?.guest_cap, base.guestsPerPage),
-    versionRetention: pick(account?.version_retention_cap, base.versionRetention),
+    // Keep a bounded host-side publication cache window even on unlimited/self-hosted accounts
+    // so old bundles are always garbage-collected unless an explicit override is set.
+    versionRetention: account?.version_retention_cap ?? base.versionRetention,
     mcpPages: pick(account?.mcp_page_cap, base.mcpPages),
     mcpCallsPerMonth: pick(account?.mcp_call_cap, base.mcpCallsPerMonth),
     mcpStoreBytes: pick(account?.mcp_store_cap, base.mcpStoreBytes),

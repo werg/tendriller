@@ -486,26 +486,34 @@
       background-color: var(--ds-accent) !important;
       color: var(--ds-on-accent) !important;
     }
-    /* Compact, clean Archived pages disclosure (no awkward empty grid padding when collapsed) */
+    /* Compact, clean Archived pages bar with inline one-click free action */
     .home-archived-disclosure {
       border-radius: 14px; border: 1px solid var(--ds-line);
       background: color-mix(in srgb, var(--ds-surface) 82%, transparent);
       overflow: hidden;
     }
-    .home-archived-disclosure > summary {
-      list-style: none; cursor: pointer;
-      display: flex; align-items: center; justify-content: space-between; gap: .75rem;
-      padding: .7rem 1rem;
-      font-size: .88rem; font-weight: 640; color: var(--ds-muted);
-      transition: background .15s, color .15s;
+    .home-archived-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: .5rem .75rem; padding: .42rem .7rem .42rem .45rem;
     }
-    .home-archived-disclosure > summary::-webkit-details-marker { display: none; }
-    .home-archived-disclosure > summary:hover { background: var(--ds-surface-2); color: var(--ds-ink); }
-    .home-archived-summary-left { display: inline-flex; align-items: center; gap: .55rem; }
+    .home-archived-disclosure[data-open="true"] .home-archived-head {
+      border-bottom: 1px solid var(--ds-line);
+    }
+    .home-archived-toggle {
+      flex: 1 1 auto; min-width: 0; border: 0; background: transparent; cursor: pointer;
+      display: inline-flex; align-items: center; gap: .55rem;
+      padding: .38rem .55rem; border-radius: 10px;
+      font: inherit; font-size: .88rem; font-weight: 640; color: var(--ds-muted);
+      text-align: left; transition: background .15s, color .15s;
+    }
+    .home-archived-toggle:hover { background: var(--ds-surface-2); color: var(--ds-ink); }
     .home-archived-chevron { display: inline-flex; transition: transform .16s ease; color: var(--ds-muted); }
-    .home-archived-disclosure[open] > summary { color: var(--ds-ink); border-bottom: 1px solid var(--ds-line); }
-    .home-archived-disclosure[open] .home-archived-chevron { transform: rotate(90deg); color: var(--ds-accent); }
+    .home-archived-disclosure[data-open="true"] .home-archived-toggle { color: var(--ds-ink); }
+    .home-archived-disclosure[data-open="true"] .home-archived-chevron { transform: rotate(90deg); color: var(--ds-accent); }
+    .home-archived-size { font-size: .8rem; font-weight: 550; color: var(--ds-muted); font-variant-numeric: tabular-nums; }
+    .home-archived-head-actions { display: inline-flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
     .home-archived-body { display: grid; gap: .45rem; padding: .75rem 1rem .9rem; }
+    .home-archived-body[hidden] { display: none; }
 
     /* Cards, grids, notices, disclosures, meters */
     .home-card-stack { display: grid; gap: 1rem; min-width: 0; }

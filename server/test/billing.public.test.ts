@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { route } from "../src/router";
 import { applyPlanToAccount, getAccountEntitlements, PAST_DUE_GRACE_MS, recordAccountUsage } from "../src/billing/entitlements";
+import { getAccountBillingData } from "../src/billing/routes";
+import { archivePage, freeArchivedHostData, lifecycleUsage } from "../src/page-lifecycle";
 import { signStandardWebhook } from "../src/billing/polar";
 import { reconcileBillingAndUsage } from "../src/billing/usage-sync";
 import { GB } from "../src/billing/plans";
@@ -602,5 +604,25 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     const unlimitedHtml = await billingUnlimited.text();
     expect(unlimitedHtml).toContain("Unlimited plan");
     expect(unlimitedHtml).not.toContain("Self-Hosted · Unlimited");
+
+    // Active vs archived storage split + one-click freeArchivedHostData
+    await env.ACCOUNTS.prepare("UPDATE tendrils SET reserved = 4096 WHERE id = ?").bind(h.id).run();
+    await archivePage(env, h.account!, h.id, { reason: "owner", by: `owner:${h.account}` });
+    const usageBefore = await lifecycleUsage(env, h.account!);
+    expect(usageBefore.storage.active).toBe(0);
+    expect(usageBefore.storage.archived).toBe(4096);
+    expect(usageBefore.storage.archivedHostDataPages).toBe(1);
+
+    const billingSplit = await getAccountBillingData(env, h.account!, null);
+    expect(billingSplit.planName).toBe("Unlimited");
+    expect(billingSplit.usage.activeStorageBytes).toBe(0);
+    expect(billingSplit.usage.archivedStorageBytes).toBe(4096);
+
+    const freed = await freeArchivedHostData(env, h.account!, `owner:${h.account}`);
+    expect(freed.freedCount).toBe(1);
+    expect(freed.freedBytes).toBe(4096);
+    const usageAfter = await lifecycleUsage(env, h.account!);
+    expect(usageAfter.storage.archived).toBe(0);
+    expect(usageAfter.storage.archivedHostDataPages).toBe(0);
   });
 });

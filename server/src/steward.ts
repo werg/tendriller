@@ -116,8 +116,8 @@ export async function bootstrapStewardPage(t: Tendril, req: Request): Promise<Re
   const versionMap = new Map<string, VersionFile>();
   const entries: Record<string, string> = Object.create(null);
 
-  // The host ships these immutable assets. Use its own references, never the owner's
-  // principal or the personalized HTML/config. Each Home still reserves its full quota.
+  // The host ships these immutable assets under `service:home`, exempt from user storage
+  // quotas (only personalized HTML/config count against the account).
   const principal = 'service:home';
   const assets = manifest.files.filter(file => file.path !== 'index.html');
   const missing = new Set(await takeHeldContent(t, assets.map(file => file.sha256), { pageLimit, principal }));

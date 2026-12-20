@@ -26,7 +26,13 @@ export const sharedFileKey = (hash: string): string => `shared/files/v1/${hash}`
 export const pageFileKey = (tid: string, hash: string): string => `t/${tid}/files/${hash}`;
 
 /** A file the host holds, ready to share. */
-export interface SharedFile { readonly hash: string; readonly size: number; readonly riskScore: number }
+export interface SharedFile {
+  readonly hash: string;
+  readonly size: number;
+  readonly riskScore: number;
+  /** True when the host itself ships this immutable asset (`principal LIKE 'service:%'`). */
+  readonly serviceManaged?: boolean;
+}
 
 /** D1 binds at most 100 parameters a statement. */
 const IN_CHUNK = 90;
@@ -40,6 +46,9 @@ export const SHARED_FILE_GRACE_MS = 60 * 60_000;
  */
 export type FilePrincipal = string | null;
 export const accountPrincipal = (accountId: string): string => `acct:${accountId}`;
+/** True for immutable assets shipped by the host itself (e.g. `service:home`), exempt from user storage quotas. */
+export const isServicePrincipal = (principal: FilePrincipal): boolean =>
+  typeof principal === 'string' && principal.startsWith('service:');
 
 /** A file `principal` may take without sending it: public, or held by a reference of its own. */
 const ADOPTABLE = `f.state = 'ready' AND (f.public = 1 OR EXISTS (SELECT 1 FROM shared_file_refs o WHERE o.hash = f.hash AND o.principal = ?))`;
@@ -53,9 +62,18 @@ export async function adoptableSharedFiles(env: Env, hashes: readonly string[], 
   const unique = [...new Set(hashes)];
   for (let i = 0; i < unique.length; i += IN_CHUNK) {
     const part = unique.slice(i, i + IN_CHUNK);
-    const rows = await env.ACCOUNTS.prepare(`SELECT f.hash, f.size, f.risk_score FROM shared_files f WHERE ${ADOPTABLE} AND f.hash IN (${part.map(() => '?').join(',')})`)
-      .bind(principal ?? '', ...part).all<{ hash: string; size: number; risk_score: number }>();
-    for (const row of rows.results) held.set(row.hash, { hash: row.hash, size: row.size, riskScore: row.risk_score });
+    const rows = await env.ACCOUNTS.prepare(`SELECT f.hash, f.size, f.risk_score,
+        EXISTS (SELECT 1 FROM shared_file_refs s WHERE s.hash = f.hash AND s.principal LIKE 'service:%') AS service_managed
+      FROM shared_files f WHERE ${ADOPTABLE} AND f.hash IN (${part.map(() => '?').join(',')})`)
+      .bind(principal ?? '', ...part).all<{ hash: string; size: number; risk_score: number; service_managed: number }>();
+    for (const row of rows.results) {
+      held.set(row.hash, {
+        hash: row.hash,
+        size: row.size,
+        riskScore: row.risk_score,
+        ...(row.service_managed ? { serviceManaged: true } : {}),
+      });
+    }
   }
   return held;
 }
