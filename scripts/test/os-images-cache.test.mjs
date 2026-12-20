@@ -120,6 +120,32 @@ export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas
   }
 });
 
+// Image preparation pins the coding tools' and Clang's prebuilt builds without storing them
+// (wasm-os storeOsImageBuilds): a host image must store them, or the fill step has nothing to send
+test('a host image stores the prebuilt tool builds its root pins, so the fill step can send them', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'os-images-builds-'));
+  try {
+    const chronolog = workspace(directory, ['peer-session']);
+    writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
+export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas:sha256-' + 'b'.repeat(64), builds: ['c'.repeat(64)] }; }
+export async function storeOsImageBuilds(cas, { exceptions } = {}) {
+  const hash = await cas.put(new TextEncoder().encode('a prebuilt tool build'), [], 'public');
+  globalThis.__toolBuildsStored = { exceptions, hash };
+  return [hash];
+}\n`);
+    await withSandboxRoot(join(chronolog, 'wasm-os'), async () => {
+      const { osImage } = await import('../lib/os-images.mjs');
+      const image = await osImage({ exceptions: 'wasm-eh-v1' });
+      assert.equal(globalThis.__toolBuildsStored?.exceptions, 'wasm-eh-v1', 'the builds of the profile prepared are stored');
+      assert.notEqual(await image.cas.get(globalThis.__toolBuildsStored.hash, 'public'), null, 'in the store the fill step sends from');
+      assert.deepEqual(image.builds, ['c'.repeat(64)]);
+    });
+  } finally {
+    delete globalThis.__toolBuildsStored;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 // The key names the installed peer-session's version and files: its exports list no package.json,
 // so resolving that left it null, a Chronolog pin bump kept the key, and a build baked the old pin's
 // image roots while a fresh computation gave others (the Desktop e2e's fill could not provide them)

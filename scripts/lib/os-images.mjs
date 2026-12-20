@@ -3,8 +3,8 @@
 // `@chronolog/wasm-os-nixpkgs` for the base profile and the exceptions profile Desktops use, and
 // its kit content (`kitContent`), the root over the installed `@chronolog/wasm-os-tools` and
 // `@chronolog/wasm-os-apps` (docs/tutorial/shared/helpers/kit-content.mjs), and the builds the OS
-// images' packages pin (`osImageBuilds`: the Python image's one-shot builds, which no image's
-// closure carries, so the host holds each as a root of its own). Computing them takes
+// images' packages pin (`osImageBuilds`: the Python image's, the coding tools' and Clang's one-shot
+// builds, which no image's closure carries, so the host holds each as a root of its own). Computing them takes
 // half a minute, so the answer is kept in .cache/ under a digest of what they are computed from: the
 // installed files of every package that goes into them (wasm-os, the image, the tools and apps,
 // peer-session's CAS encoding) and this builder's own code. A package swapped in place under an
@@ -36,6 +36,9 @@ export async function osImage({ exceptions } = {}) {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   try {
     const root = await os.osImageRoot(cas, { exceptions });
+    // The coding tools' and Clang's prebuilt builds the root pins are pinned, not stored, by image
+    // preparation: store them here so the fill step can send them (a wasm-os without it has none).
+    await os.storeOsImageBuilds?.(cas, { exceptions });
     return { cas, ref: root.ref, builds: Array.isArray(root.builds) ? root.builds : [] };
   } catch (error) {
     if (String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) return null;
