@@ -77,7 +77,7 @@ async function benchNodeLogService() {
       creator: owner,
       domains: [
         { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] },
+        { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },
       ],
       initialGroups: [groupEpoch(group, key1, 1, [memberPseudo.publicKey])],
     });
