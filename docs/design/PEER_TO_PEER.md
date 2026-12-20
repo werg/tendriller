@@ -68,9 +68,11 @@ refused everything but host candidates. This document is the target and the remo
 
 ### Signals and groups
 
-- One frame format: the signed `SignalChannel` frame (ML-DSA-65, replay-bounded), for every
-  signal on every path. The service relay carries the same signed frames, so a receiver never
-  trusts the relay's `from`.
+- One frame format: Chronolog's page-log signal frame (`log-signal-frame.ts`, replay-bounded),
+  for every signal on every path. A frame whose recipients the sender all links directly goes
+  unsigned as a link frame, authenticated by each link's post-quantum key; one that is forwarded
+  or relayed is signed once (ML-DSA-65). The service relay carries the same signed frames, so a
+  receiver never trusts the relay's `from`.
 - Frames travel over `live` lanes to the subscribed neighbours. A frame for a group topic goes
   only to members of that group.
 - The service relay is the path for a member with no link yet, and the rendezvous.
