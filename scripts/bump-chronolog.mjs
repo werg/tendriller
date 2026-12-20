@@ -319,7 +319,7 @@ export function bumpChronologPins(options) {
           rmSync(join(resolvedTarget, 'node_modules', ...name.split('/')), { recursive: true, force: true });
         }
         log(`Refreshing package-lock.json & node_modules in ${resolvedTarget}...`);
-        execFileSync(npmCommand(), ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {
+        execFileSync(npmCommand(), ['install', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'], {
           cwd: resolvedTarget,
           stdio: 'inherit',
         });

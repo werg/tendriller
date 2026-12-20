@@ -1,0 +1,701 @@
+// SPDX-License-Identifier: MIT
+// Shell terminal & live process table window mounters extracted from Chronolog Desktop's page.mjs.
+
+import { shouldFocusJob } from './startup.mjs';
+import { launchSharedTerminalJob } from './terminal-launcher.mjs';
+import { toast } from './desktop-design.mjs';
+import { displayTitle } from './desktop-icons.mjs';
+import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
+import { registerTerminal } from './key-bar.mjs';
+import { SHELL_BUILTINS, friendlyTerminal, jobFailure } from './friendly-failures.mjs';
+
+/**
+ * Create the Desktop shell terminal window body mounter (`mountShellBody`).
+ * Handles shared journal synchronization, local private sandbox branches, foreground TTY jobs,
+ * npm/cargo registry helpers, touch keybar integration, and compile provenance notes.
+ */
+export function createShellWindowMounter(ctx) {
+  return function mountShellBody(win, body, onSyncStatus) {
+    const {
+      OS_TOPIC,
+      activity,
+      admissionCache,
+      allWindows,
+      backgroundError,
+      buildClaims,
+      bytesToBase64,
+      canWrite,
+      classifyEffectCommand,
+      command,
+      configuration,
+      createTerminalWidget,
+      desktopTrust,
+      ensureLocalSandboxBranch,
+      focusAnyWindow,
+      foregroundArgv,
+      getLive,
+      getMember,
+      getOs,
+      getPrefetchProcess,
+      getSession,
+      getShellWarmer,
+      getSnapshot,
+      loadPkgRegistry,
+      localJob,
+      localWindows,
+      mountTuiBody,
+      normalizeMountPath,
+      openFileInWorkspace,
+      procOf,
+      processTreeTopic,
+      progress,
+      reportError,
+      roomProcessPermissions,
+      scheduleShellWarm,
+      scheduleWarmTemplatePrefetch,
+      startProcApp,
+      submitLocalProcBatch,
+      submitShared,
+      syncWindows,
+      templateForkUpdates,
+      terminalJobUpdates,
+      wheelNames,
+    } = ctx;
+
+    let cwd = '/mnt/shared';
+    const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
+    // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
+    scheduleShellWarm(branch);
+    if (!win.isLocal) scheduleWarmTemplatePrefetch('high');
+    // Each run already has a signed operation ID and a bounded result in the
+    // OS fold. Scope that stream to this window incarnation. Never execute
+    // incoming commands, copy drafts into the log or echo our own result twice.
+    const stream = `sh:${win.order}:${win.id}:`;
+    let pending = null;
+    let displayed = new Set();
+    const plain = value => String(value ?? '')
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, '')
+      .replace(/\r\n/gu, '\n')
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, '');
+
+    function receive() {
+      if (win.isLocal) return;
+      const rows = getSnapshot().journals?.find(s => s.id === stream)?.rows ?? [];
+      if (rows.length) cwd = rows.at(-1).result.cwd;
+      const retained = new Set();
+      for (const { operationId, command: rowCmd, user, result } of rows) {
+        retained.add(operationId);
+        if (operationId === pending || displayed.has(operationId)) continue;
+        const line = `[${plain(user)}] shared:${plain(rowCmd.cwd)}$ ${plain(rowCmd.cmd)}`;
+        const output = plain(result.stdout) + plain(result.stderr);
+        term.appendBlock({ text: line + '\n' + (output || (result.exitCode ? 'exit ' + result.exitCode : '(ok)')), error: !!result.exitCode });
+      }
+      displayed = retained;
+      trustStrip?.update();
+    }
+
+    async function runShell(cmd, options) {
+      getShellWarmer()?.abort?.();
+      const os = getOs();
+      if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch });
+      const operationId = stream + crypto.randomUUID();
+      pending = operationId;
+      desktopTrust.submitted(operationId);
+      try {
+        const res = await os.run(cmd, { ...options, operationId, mode: 'commit', journal: { topic: 'os/journals', stream } });
+        if (res.accepted) {
+          displayed.add(operationId);
+          cwd = res.cwd;
+        } else if (res.reason === 'journal:directory_changed') {
+          res.reason = 'Someone changed directories. Check the prompt and run the command again.';
+        }
+        void getLive().refresh().catch(reportError);
+        return res;
+      } finally {
+        pending = null;
+      }
+    }
+
+    const quickBar = document.createElement('div');
+    quickBar.className = 'shell-quickbar';
+    const quickLabel = document.createElement('span');
+    quickLabel.textContent = 'Try:';
+    quickBar.append(quickLabel);
+    const termHost = document.createElement('div');
+    termHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+    // A terminal program (nano, sqlite3, bc) runs as a foreground job: a process on this
+    // window's tty. Its view replaces the shell until it exits or you detach.
+    const jobHost = document.createElement('div');
+    jobHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+    jobHost.hidden = true;
+    body.replaceChildren(quickBar, termHost, jobHost);
+    // The latest result's badge and "Who ran what", read only while shown (trust-ui.mjs)
+    const trustStrip = win.isLocal ? null : desktopTrust.shellStrip(body, {
+      windowId: win.id,
+      visible: () => !document.hidden,
+      rows: () => getSnapshot().journals?.find(s => s.id === stream)?.rows ?? [],
+    });
+    // Ctrl-C while a command runs aborts it: a one-shot run stops at once on the Worker's run lane,
+    // and nothing is signed or recorded.
+    let running = null;
+    const term = createTerminalWidget(termHost, {
+      mode: 'shell',
+      onInterrupt: () => running?.abort(),
+      historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
+      placeholder: win.isLocal ? 'Type a command (private to this browser)…' : 'Type a command (everyone here sees it)…',
+      prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
+      onOpenPath: path => void openFileInWorkspace(path),
+      onDropFiles: files => activity.track('Upload', async report => {
+        const os = getOs();
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          const safe = f.name.replace(/[^A-Za-z0-9._-]/gu, '_');
+          const dest = `/shared/assets/${safe}`;
+          report(`Uploading ${safe}…`, files.length > 1 ? { fraction: i / files.length } : undefined);
+          if (branch) {
+            const base64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
+            const result = await branch.submit({ updates: [command('vfs', 'writeFile', { path: dest, base64, mediaType: f.type })] });
+            if (!result.accepted) throw new Error(result.outcomes?.[0]?.reason ?? 'File import refused.');
+          } else await os.importFile(f, dest);
+          term.appendBlock({ text: `\x1b[32m✓ Uploaded ${f.name} -> /mnt${dest} (${f.size} B)\x1b[0m` });
+        }
+        await getLive().refresh();
+      }, { detail: `Uploading ${files.length} file${files.length === 1 ? '' : 's'}…` }),
+      onComplete: async prefix => {
+        const snapshot = getSnapshot();
+        const os = getOs();
+        const lastSpace = prefix.lastIndexOf(' ');
+        const token = prefix.slice(lastSpace + 1);
+        const candidates = new Set(['ls', 'll', 'la', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'clear', 'help']);
+        for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
+        for (const name of snapshot.jobs ?? []) candidates.add(name);
+        try {
+          const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
+          const entries = branch ? await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } }) : await os.tree(vfsPath).list();
+          for (const entry of entries) candidates.add(entry.name ?? entry.path.split('/').pop());
+        } catch (error) { backgroundError(error, 'Reading terminal completions'); }
+        return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
+      },
+      onSubmit: raw => progress('Terminal', async report => {
+        const snapshot = getSnapshot();
+        const os = getOs();
+        const live = getLive();
+        const cmd = raw.trim();
+        const prog = cmd.split(/\s+/u)[0] || 'command';
+        report(win.isLocal ? `Running ${prog}…` : `Running ${prog} in the shared shell…`);
+        const beforePrompt = `${win.isLocal ? 'local' : 'shared'}:${cwd}$`;
+        const say = text => term.appendBlock({ command: raw, text, promptLabel: beforePrompt });
+        const stop = running = new AbortController();
+        try {
+          const availableJobs = snapshot.jobs ?? [];
+          const effect = classifyEffectCommand
+            ? classifyEffectCommand(cmd, availableJobs)
+            : (() => {
+                const a = foregroundArgv(cmd);
+                const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;
+                return a && availableJobs.includes(p) ? { mode: 'job', effects: ['tty'], program: p, argv: a } : { mode: 'oneshot', effects: [], program: p, argv: a };
+              })();
+          if (/^help(?:\s+--?\w+)?$/u.test(cmd)) {
+            const pkgs = Object.keys(snapshot.os?.packages ?? {}).sort();
+            const jobs = [...(snapshot.jobs ?? [])].sort();
+            const lines = [
+              '\x1b[1mChronolog OS terminal\x1b[0m (Wasm POSIX sandbox)',
+              '  Files:     ls, ll, la, cd, pwd, cat, head, tail, mkdir, touch, cp, mv, rm, find, stat, file, chmod, ln',
+              '  Text:      echo, printf, grep, rg, awk, sed, jq, sort, uniq, wc, cut, tr, diff, patch, tee, xargs',
+              '  Packages:  npm install <pkg>, pip install <pkg>, cargo add <crate>',
+              ...(pkgs.length ? [`  Installed: ${pkgs.join(', ')}`] : []),
+              ...(jobs.length ? [`  Terminal:  ${jobs.join(', ')} (foreground jobs · fg to reattach)`] : []),
+              '  Shortcuts: clear, fg, Tab to complete, Ctrl+C to stop a running command',
+              '  Tip:       run `ls /pkg` for installed binaries or `<cmd> --help` for usage.',
+            ];
+            term.appendBlock({ command: cmd, text: lines.join('\n'), meta: 'help', promptLabel: beforePrompt });
+            return;
+          }
+          if (cmd === 'fg') {
+            const pid = jobPid();
+            if (!pid || !jobRunning(pid)) return say('No job is running in this terminal.');
+            detached.delete(pid);
+            focusJobPid = pid;
+            return followJob();
+          }
+          if (effect.mode === 'job' && effect.argv) {
+            const program = effect.program || effect.argv[0].split('/').pop();
+            const needsHttp = effect.effects?.includes('http');
+            report(needsHttp
+              ? `Starting ${program} (network approval if needed)…`
+              : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
+            return await startJob(effect.argv, raw, beforePrompt, { signal: stop.signal });
+          }
+          if (Object.hasOwn(snapshot.wm?.apps ?? {}, cmd) && snapshot.wm.apps[cmd].kind === 'tui') {
+            const existing = allWindows().find(w => w.isLocal === win.isLocal && w.appName === cmd && w.kind === 'tui');
+            if (existing) return focusAnyWindow(existing);
+            const launched = await startProcApp(cmd, {
+              kind: 'tui', tty: { cols: 72, rows: 16, raw: true },
+              args: [cmd], forceLocal: win.isLocal, forceShared: !win.isLocal,
+            }, report);
+            if (!launched) say('Could not start this terminal app.');
+            return;
+          }
+          if (win.isLocal && (cmd === 'cd' || cmd.startsWith('cd '))) {
+            const target = cmd.slice(2).trim() || '/mnt/shared';
+            cwd = normalizeMountPath(cwd, target);
+            term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
+            return;
+          }
+          // Network package fetches (`npm install` / `cargo add`) use the browser bridge into shared CAS VFS
+          // because one-shot shell runs have no HTTP egress; `npm --help`, `npm init`, `npm run`, `npm test`,
+          // `npm ls`, `npm uninstall`, and `npx` run directly inside the native WASI `chronolog-tools` guest.
+          const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
+          if (npmBare) {
+            try {
+              const { installNpmFromManifest } = await loadPkgRegistry();
+              const out = await installNpmFromManifest(os);
+              const text = out.installed.length
+                ? out.installed.map(i => `\x1b[32m+ ${i.name}@${i.version}\x1b[0m (${i.fileCount} files)`).join('\n')
+                : (out.message || 'Up to date.');
+              await live.refresh();
+              term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+            } catch (err) {
+              term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
+            }
+            return;
+          }
+          const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
+          if (npmMatch) {
+            const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            if (specs.length === 0) {
+              term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
+              return;
+            }
+            const { installNpmPackage } = await loadPkgRegistry();
+            const lines = [];
+            let failed = false;
+            for (const spec of specs) {
+              try {
+                const info = await installNpmPackage(os, spec);
+                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
+                lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
+              } catch (err) {
+                failed = true;
+                lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+              }
+            }
+            await live.refresh();
+            term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+            return;
+          }
+          const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
+          if (cargoFetch) {
+            try {
+              const { installCargoFromManifest } = await loadPkgRegistry();
+              const out = await installCargoFromManifest(os);
+              const text = out.installed.map(i => `\x1b[32m+ crate ${i.name}@${i.version}\x1b[0m (sha256:${i.sha256.slice(0, 12)} -> ${i.vendorDir})`).join('\n') || 'No [dependencies] in /shared/Cargo.toml.';
+              await live.refresh();
+              term.appendBlock({ command: cmd, text, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
+            } catch (err) {
+              term.appendBlock({ command: cmd, text: `\x1b[31mcargo ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'cargo', promptLabel: beforePrompt });
+            }
+            return;
+          }
+          const cargoAddMatch = /^cargo\s+add\s+(.+)$/u.exec(cmd);
+          if (cargoAddMatch) {
+            const specs = cargoAddMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            if (specs.length === 0) {
+              term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
+              return;
+            }
+            const { installCargoCrate } = await loadPkgRegistry();
+            const lines = [];
+            let failed = false;
+            for (const spec of specs) {
+              try {
+                const info = await installCargoCrate(os, spec);
+                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (SHA-256 ${info.sha256.slice(0, 12)} verified -> ${info.vendorDir})`);
+                lines.push('  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)');
+              } catch (err) {
+                failed = true;
+                lines.push(`\x1b[31mcargo ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+              }
+            }
+            await live.refresh();
+            term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'cargo FOD -> CAS VFS', promptLabel: beforePrompt });
+            return;
+          }
+          // Common interactive aliases (`ll`, `la`, `node` -> `/pkg/js`); `python`, `python3` and `py`
+          // are the image's CPython, which finds what pip installed in `/mnt/shared/.venv` by itself.
+          let execCmd = cmd === 'cd' ? 'cd /mnt/shared' : cmd;
+          if (/^ll(?:\s|$)/u.test(execCmd)) execCmd = `ls -la${execCmd.slice(2)}`;
+          else if (/^la(?:\s|$)/u.test(execCmd)) execCmd = `ls -a${execCmd.slice(2)}`;
+          else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
+          const extraEnv = { ...buildEnv(cmd) };
+          if (/\b(?:js|node)\b/u.test(cmd)) {
+            const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
+            if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
+          }
+          stop.signal.throwIfAborted();
+          const envOpt = Object.keys(extraEnv).length ? extraEnv : null;
+          // A compile's note: how long it took in this browser and the sha256 of what it made (build-note.mjs).
+          const runCwd = cwd, started = performance.now();
+          const noteBuild = res => void compileNote({
+            line: cmd, cwd: runCwd, ms: performance.now() - started, result: res,
+            readBytes: win.isLocal ? path => readBranchBytes(branch, path) : path => os.file(path).readBytes(),
+            claims: buildClaims, onBuild: build => desktopTrust.onBuild(build),
+          }).then(text => text && term.appendBlock({ text, meta: 'build' })).catch(reportError);
+
+          const res = win.isLocal
+            ? await os.run(execCmd, { cwd, env: envOpt, mode: 'ephemeral', branch, signal: stop.signal })
+            : await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal });
+          if (win.isLocal) {
+            if (res.cwd) cwd = res.cwd;
+            term.appendBlock({
+              command: cmd,
+              text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
+              error: !res.ok,
+              meta: 'private',
+              promptLabel: beforePrompt,
+            });
+            noteBuild(res);
+            return;
+          }
+          if (res.cwd) cwd = res.cwd;
+
+          term.appendBlock({
+            command: cmd,
+            text: res.accepted ? (`${res.stdout}${res.stderr}` || '(ok)') : (res.reason ?? 'refused'),
+            error: !res.ok,
+            meta: res.accepted ? 'shared' : 'refused',
+            promptLabel: beforePrompt,
+          });
+          noteBuild(res);
+        } catch (error) {
+          if (!stop.signal.aborted) throw error;
+          return say('^C Stopped. Nothing was recorded.');
+        } finally {
+          if (running === stop) running = null;
+        }
+      }),
+    });
+    registerTerminal(term); // the touch key bar (key-bar.mjs)
+    // Failures in plain words, with real suggestions (friendly-failures.mjs).
+    const appendPlain = term.appendBlock;
+    term.appendBlock = block => friendlyTerminal(block, appendPlain, {
+      commands: () => {
+        const snapshot = getSnapshot();
+        return [...new Set([...SHELL_BUILTINS, ...Object.keys(snapshot.os?.packages ?? {}), ...(snapshot.jobs ?? [])])];
+      },
+      wheels: wheelNames, canInstall: () => canWrite(),
+    });
+    const starterCmds = win.title.includes('QuickJS')
+      ? ['js -e "console.log(6 * 7)"', 'npm install marked', 'node -e "import { marked } from \'marked\'; console.log(marked(\'# Hi\'))"']
+      : win.title.includes('Python')
+        ? ['py -c "print([x*x for x in range(6)])"', 'pip install asciichartpy', 'py -c "import asciichartpy as a; print(a.plot([1,4,2,7,5,9], {\'height\':4}))"']
+        : win.isLocal
+          ? ['ls /mnt/shared', 'python3 -c "print(2**100)"', 'nano /mnt/shared/notes.txt', 'sqlite3 --version', 'rg Wasm /mnt/shared', 'help']
+          : ['ls /mnt/shared', 'python3 -c "print(2**100)"', 'nano /mnt/shared/notes.txt', 'rg Wasm /mnt/shared', 'npm install marked', 'help'];
+    for (const cmd of starterCmds) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.textContent = cmd;
+      chip.onclick = () => void term.runCommand(cmd);
+      quickBar.append(chip);
+    }
+    term.appendBlock({
+      text: win.banner
+        ? win.banner
+        : win.isLocal
+          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it. Try nano notes.txt, sqlite3 or rg.\x1b[0m'
+          : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
+    });
+
+    // The window's foreground job is its `pid`: a shared window records it, so every peer sees the
+    // same screen, and either kind of window can fork it while it waits.
+    let job = null;
+    let jobPidHere = win.pid ?? null;
+    let procTopic = win.procTopic;
+    // A peer can start a job in this same window. Only transfer the keyboard
+    // for a local launch while the initiating shell still owns it.
+    let focusJobPid = null;
+    const detached = new Set();
+    const jobPid = () => jobPidHere;
+    const jobProc = pid => pid ? procOf({ isLocal: win.isLocal, pid, procTopic }) : null;
+    const jobRunning = pid => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
+    const reportedExited = new Set(jobPidHere && jobProc(jobPidHere) && !jobRunning(jobPidHere) ? [jobPidHere] : []);
+    const startedLocally = new Set();
+
+    function closeJobView() {
+      if (!job) return;
+      const returnFocus = jobHost.contains(document.activeElement);
+      job.view.destroy();
+      onSyncStatus(null);
+      job = null;
+      jobHost.hidden = true;
+      jobHost.replaceChildren();
+      quickBar.hidden = termHost.hidden = false;
+      term.fit();
+      if (returnFocus) term.focus();
+    }
+
+    function openJobView(pid) {
+      closeJobView();
+      if (!win.isLocal) {
+        const curProc = jobProc(pid);
+        if (curProc) getPrefetchProcess()?.(curProc, { priority: 'high' });
+      }
+      const bar = document.createElement('div');
+      bar.className = 'shell-quickbar';
+      const label = document.createElement('span');
+      label.textContent = `${pid} is running in this terminal.`;
+      const detach = document.createElement('button');
+      detach.type = 'button';
+      detach.textContent = 'Back to shell';
+      detach.title = 'The program keeps running. Type fg to return to it.';
+      detach.onclick = async () => {
+        try { await job?.view.flush({ requireSaved: true }); } catch (error) { reportError(error); return; }
+        if (job?.pid !== pid) return;
+        detached.add(pid);
+        closeJobView();
+        term.appendBlock({ text: `[${pid}] keeps running. Type fg to return to it.`, meta: 'job' });
+      };
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.textContent = 'Stop';
+      stop.onclick = async () => {
+        try {
+          await job?.view.flush({ requireSaved: true });
+          if (job?.pid !== pid) return;
+          if (win.isLocal) await localJob.kill(pid, procTopic);
+          else {
+            try {
+              await submitShared([command(procTopic, 'signal', { pid, signal: 'SIGKILL' })]);
+            } catch (err) {
+              if (!/kill_denied/iu.test(String(err?.message ?? err))) throw err;
+              // Another peer started this job: send cooperative Ctrl+C (`SIGINT`) and inform the user.
+              await submitShared([command(procTopic, 'stdin', { pid, data: '\x03' })]).catch(() => {});
+              toast('Sent Ctrl+C to this shared program (only its starter or an admin can force-stop it). Click Back to shell to return to your prompt.');
+            }
+          }
+          if (!win.isLocal) await getLive().refresh();
+        } catch (error) { reportError(error); }
+      };
+      bar.append(label, detach, stop);
+      const inner = document.createElement('div');
+      inner.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
+      jobHost.replaceChildren(bar, inner);
+      const transfer = shouldFocusJob(focusJobPid, pid, termHost.contains(document.activeElement));
+      if (focusJobPid === pid) focusJobPid = null;
+      quickBar.hidden = termHost.hidden = true;
+      jobHost.hidden = false;
+      const proc = jobProc(pid);
+      const view = mountTuiBody({
+        id: win.id, isLocal: win.isLocal, pid, procTopic, kind: 'tui', job: true,
+        appName: proc?.argv?.[0] ?? null, title: win.title,
+      }, inner, { onSyncStatus });
+      job = { pid, view };
+      view.fit?.();
+      if (transfer) view.focusFromShell();
+    }
+
+    function followJob() {
+      const pid = jobPid();
+      if (pid && jobRunning(pid) && !detached.has(pid)) {
+        if (job?.pid !== pid) openJobView(pid);
+        job.view.update();
+        return;
+      }
+      if (job) {
+        const proc = jobProc(job.pid);
+        const ended = job.pid;
+        closeJobView();
+        if (proc && !jobRunning(ended)) {
+          reportedExited.add(ended);
+          term.appendBlock({
+            text: proc.status === 'killed' ? `[${ended}] stopped` : `[${ended}] exited with status ${proc.exitCode ?? 0}`,
+            error: Boolean(proc.exitCode), meta: 'job',
+          });
+          const built = pipNote(proc.argv, proc); // the wheels pip built from source, with their sha256
+          if (built) term.appendBlock({ text: built, meta: 'build' });
+        }
+        return;
+      }
+      if (!pid || reportedExited.has(pid)) return;
+      const proc = jobProc(pid);
+      if (!proc || jobRunning(pid)) return;
+      reportedExited.add(pid);
+      // A foreground job that exited in its initial step (e.g. `python -c ...`) never mounted an xterm view:
+      // surface its stdout and non-zero exit status directly in the shell transcript on every peer.
+      const out = typeof proc.stdout === 'string' ? proc.stdout.replace(/\r?\n$/u, '') : '';
+      const cmdLabel = !startedLocally.has(pid) && Array.isArray(proc.argv) ? proc.argv.join(' ') : undefined;
+      if (out) {
+        term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, error: Boolean(proc.exitCode), meta: 'job' });
+      }
+      if (proc.exitCode || !out) {
+        term.appendBlock({
+          ...(!out && cmdLabel ? { command: cmdLabel } : {}),
+          text: proc.status === 'killed' ? `[${pid}] stopped` : `[${pid}] exited with status ${proc.exitCode ?? 0}`,
+          error: Boolean(proc.exitCode),
+          meta: 'job',
+        });
+      }
+      const built = pipNote(proc.argv, proc);
+      if (built) term.appendBlock({ text: built, meta: 'build' });
+    }
+
+    // `os/<name> exec` picks the program's job build and the account's environment and spawns it
+    // in the same operation; a shared window also records the job so peers attach to it.
+    async function startJob(argv, raw, promptLabel, { signal } = {}) {
+      if (jobPidHere && jobRunning(jobPidHere)) {
+        detached.delete(jobPidHere);
+        focusJobPid = jobPidHere;
+        followJob();
+        return;
+      }
+      const pid = `${argv[0].split('/').pop().replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
+      const size = term.getSize();
+      const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, size.rows || 24)) };
+      // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
+      const jobSpec = { topic: OS_TOPIC, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
+      focusJobPid = pid;
+      startedLocally.add(pid);
+      term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
+      if (win.isLocal) {
+        try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }); }
+        catch (error) {
+          if (error?.outcome === 'rejected') throw jobFailure(error.message);
+          throw error;
+        }
+        jobPidHere = pid;
+        procTopic = jobSpec.procTopic;
+        const local = localWindows.get(win.id);
+        if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: argv[0].slice(0, 64) });
+        syncWindows();
+      } else {
+        const result = await launchSharedTerminalJob({
+          session: getSession(),
+          snapshot: getSnapshot(),
+          win,
+          osTopic: OS_TOPIC,
+          processTreeTopic,
+          pid,
+          argv,
+          cwd,
+          tty,
+          expectedPid: jobPidHere ?? null,
+          member: getMember(),
+          getGuests: () => admissionCache.guests(),
+          roomProcessPermissions,
+          terminalJobUpdates,
+          templateForkUpdates,
+          jobFailure,
+          signal,
+        });
+        if (result.status === 'started') {
+          startedLocally.add(result.pid);
+          jobPidHere = result.pid;
+          procTopic = result.procTopic;
+        }
+        await getLive().refresh();
+      }
+      followJob();
+    }
+    followJob();
+
+    return {
+      focus: () => (job ? null : term.focus()),
+      runCommand: cmd => void term.runCommand(cmd),
+      note: text => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
+      update(next) {
+        if (next && (next.pid !== jobPidHere || next.procTopic !== procTopic)) {
+          const hadLive = Boolean(job && jobPidHere && jobRunning(jobPidHere));
+          closeJobView();
+          jobPidHere = next.pid ?? null;
+          procTopic = next.procTopic;
+          if (hadLive && jobPidHere) {
+            toast(`Terminal attached to ${jobPidHere}.`, 'info');
+          }
+        }
+        receive();
+        followJob();
+      },
+      fit: () => job?.view.fit?.(),
+      flush: options => job?.view.flush(options),
+      destroy() {
+        job?.view.destroy();
+        term.destroy();
+      },
+    };
+  };
+}
+
+/**
+ * Create the Desktop Processes table window body mounter (`mountProcsBody`).
+ */
+export function createProcsWindowMounter(ctx) {
+  return function mountProcsBody(body) {
+    const {
+      allWindows,
+      command,
+      forkProcWindow,
+      getLive,
+      localJob,
+      localProcesses,
+      procRunning,
+      sharedProcesses,
+      submitShared,
+    } = ctx;
+
+    const pad = document.createElement('div');
+    pad.className = 'pane-pad';
+    const table = document.createElement('table');
+    table.className = 'proc-table';
+    table.innerHTML = '<thead><tr><th>Process</th><th>Where</th><th>Status</th><th>Step</th><th>Waiting for</th><th>Window</th><th>Actions</th></tr></thead><tbody></tbody>';
+    const tbody = table.querySelector('tbody');
+    const ended = document.createElement('p');
+    ended.className = 'cterm-meta';
+    pad.append(table, ended);
+    body.replaceChildren(pad);
+    return {
+      update() {
+        const all = [
+          ...sharedProcesses().map(p => ({ ...p, isLocal: false })),
+          ...localProcesses().map(p => ({ ...p, isLocal: true })),
+        ];
+        // Ended processes keep their history for forks, but are no longer running
+        const procs = all.filter(procRunning);
+        const done = all.length - procs.length;
+        ended.textContent = done ? `${done} ended ${done === 1 ? 'process is' : 'processes are'} not listed.` : '';
+        ended.hidden = !done;
+        const windows = allWindows();
+        const rows = procs.map(p => {
+          const tr = document.createElement('tr');
+          const shown = windows.find(w => w.pid === p.pid && w.procTopic === p.procTopic && w.isLocal === p.isLocal);
+          for (const val of [
+            String(p.pid ?? ''), p.isLocal ? 'Private' : 'Shared', String(p.status ?? ''), String(p.step ?? 0),
+            String(p.waitReason ?? '—'), shown ? displayTitle(shown) : 'None',
+          ]) {
+            const td = document.createElement('td');
+            td.textContent = val;
+            tr.appendChild(td);
+          }
+          const cell = document.createElement('td');
+          tr.appendChild(cell);
+          if (p.status === 'waiting' || p.status === 'suspended' || p.status === 'running') {
+            const forkBtn = document.createElement('button');
+            forkBtn.type = 'button'; forkBtn.textContent = 'Fork';
+            const kind = p.frame?.format === 'chronolog-view/v1' ? 'view' : p.frame ? 'canvas' : 'tui';
+            forkBtn.onclick = () => void forkProcWindow({ pid: p.pid, procTopic: p.procTopic, kind, isLocal: p.isLocal });
+            const killBtn = document.createElement('button');
+            killBtn.type = 'button'; killBtn.textContent = 'End';
+            killBtn.title = 'Stop this process now';
+            killBtn.onclick = () => void (p.isLocal ? localJob.kill(p.pid, p.procTopic) : submitShared([command(p.procTopic, 'signal', { pid: p.pid, signal: 'SIGKILL', step: true })])).then(() => (p.isLocal ? null : getLive().refresh()));
+            cell.append(forkBtn, ' ', killBtn);
+          }
+          return tr;
+        });
+        tbody.replaceChildren(...rows);
+      },
+      destroy() {},
+    };
+  };
+}
