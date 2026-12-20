@@ -1418,6 +1418,7 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     };
     const pages = {
       self: () => workspace.config.agent,
+      service: workspace.config.service,
       search: (filters = {}, requestSignal) => listPages(workspace, filters, { signal: requestSignal ?? signal }),
       lifecycle: (action, ref, requestSignal) => changePageLifecycle(workspace, action, ref, { signal: requestSignal ?? signal }),
       broadcasts: options => workspaceBroadcastFeed(workspace, { ...options, signal: options?.signal ?? signal }),

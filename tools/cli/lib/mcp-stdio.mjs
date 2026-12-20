@@ -10,6 +10,7 @@ import { findR0vm, handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handle
 import { discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import { stashLocalFeedback } from './feedback.mjs';
+import { publicServiceOrigin } from './guide.mjs';
 
 export { findR0vm };
 
@@ -771,12 +772,24 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         return toolOk(await pages.broadcasts({ ...args, signal }));
       }
       if (name === 'report_feedback') {
+        // The bearer token goes only to this workspace's own service: any other origin (or a non-HTTPS one, loopback
+        // development aside) is never sent to. The report is still kept locally, and the result says why it was not forwarded.
+        let remoteUrl = null, forwardRefused = null;
+        const requested = process.env.TENDRIL_FEEDBACK_URL;
+        if (requested) {
+          let configured = null, origin = null;
+          try { configured = publicServiceOrigin(pages.service); } catch { /* not a service origin */ }
+          try { origin = publicServiceOrigin(requested); } catch { /* not a service origin */ }
+          if (origin && configured && origin === configured) remoteUrl = origin;
+          else forwardRefused = origin ? 'TENDRIL_FEEDBACK_URL is not this workspace\'s service origin' : 'TENDRIL_FEEDBACK_URL must be an HTTPS service origin without credentials, path, query or fragment';
+        }
         const res = await stashLocalFeedback(args, {
           surface: 'stdio-mcp',
-          remoteUrl: process.env.TENDRIL_FEEDBACK_URL ?? null,
-          bearerToken: process.env.TENDRIL_FEEDBACK_TOKEN ?? null,
+          remoteUrl,
+          bearerToken: remoteUrl ? process.env.TENDRIL_FEEDBACK_TOKEN ?? null : null,
         });
-        return toolOk({ ok: true, id: res.report.id, stored: res.stored, forwarded: res.forwarded, status: res.report.status });
+        return toolOk({ ok: true, id: res.report.id, stored: res.stored, forwarded: res.forwarded, status: res.report.status,
+          ...(forwardRefused ? { forwardRefused } : {}), ...(res.forwardError ? { forwardError: res.forwardError } : {}) });
       }
       if (name === 'platform_changelog') {
         if (typeof pages.changelog !== 'function') return toolErr('changelog_unavailable', 'Platform changelog is not available in this context');
