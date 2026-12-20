@@ -26,7 +26,7 @@ import { reserveActiveSlot } from './page-lifecycle';
 import { keepLocal } from './lifetime';
 import { DEFAULT_BRANCH } from './branch-delivery';
 import { notaryLogBytes } from './log-r2-store';
-import { abandonLostLog, evictLogServiceHost, pageLogId, pageLogRegisters } from './log-service';
+import { abandonLostLog, evictLogServiceHost, invalidateProjectionState, pageLogId, pageLogRegisters } from './log-service';
 import { releasePageFiles } from './shared-files';
 
 const ARCHIVED = 'archived_at';
@@ -178,6 +178,7 @@ async function purge(t: Tendril, body: Record<string, unknown>): Promise<Respons
   t.db.clearCache();
   evictLogServiceHost(t);
   await setNotaryPageState(t.env,t.tid,{logId:null,...(tombstone.log_id ? {lost:tombstone.log_id} : {})});
+  invalidateProjectionState(t);
   invalidateNotaryPage(t.tid);
   await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET reserved = 0, host_data_deleted_at = ?, host_bytes = ? WHERE id = ?`)
     .bind(tombstone.host_data_deleted_at, bytes, t.tid).run();
@@ -294,6 +295,7 @@ async function startOver(t: Tendril, by: string): Promise<{ id: string; startedO
   t.ctx.waitUntil(t.env.ACCOUNTS.prepare('UPDATE tendrils SET host_data_deleted_at = NULL WHERE id = ?').bind(t.tid).run()
     .then(() => undefined, () => undefined));
   await setNotaryPageState(t.env,t.tid,{logId:null,deleted:abandoned});
+  invalidateProjectionState(t);
   notifyGrantedAgents(t, 'page-lifecycle', { lifecycle: 'active', reseed: 'none', startedOver: true });
   return { id: t.tid, startedOver: true, abandonedLogId: abandoned, lifecycle: 'active' };
 }

@@ -176,6 +176,7 @@ const socketMarks = new WeakMap<Tendril, { mark: string; at: number }>();
 export function noteAuthorityMark(tendril: Tendril, mark: string | null): void {
   if (mark === null || mark === '' || authorityMarks.get(tendril) === mark) return;
   authorityMarks.set(tendril, mark);
+  projectionStates.delete(tendril);
   // A push names a newer mark than a socket's remembered read: frames take it from now on
   if (socketMarks.has(tendril)) socketMarks.set(tendril, { mark, at: Date.now() });
   const held = signalHosts.get(tendril);
@@ -263,6 +264,7 @@ export function evictLogServiceHost(tendril: Tendril): void {
   signalRooms.delete(tendril);
   signalHosts.delete(tendril);
   authorityMarks.delete(tendril);
+  projectionStates.delete(tendril);
   opening.delete(tendril);
 }
 
@@ -701,6 +703,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
       recordLogFinality(tendril, (args[0] as { readonly genesis: DomainLogGenesis }).genesis, serviceKeys(tendril).anchorKeyHex);
       await setNotaryPageState(tendril.env,tendril.tid,{logId:pageLogId(tendril)});
+      projectionStates.delete(tendril);
       await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?').bind(pageLogId(tendril),tendril.tid).run();
       invalidateNotaryPage(tendril.tid);
       await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
@@ -1822,10 +1825,29 @@ export async function serveSettledReleases(tendril: Tendril): Promise<void> {
   await servePageLogReleases(tendril, registers.releases, registers.routes.get('default') ?? DEFAULT_BRANCH, openBranch);
 }
 
+/**
+ * How long the object trusts the page state it last read from R2 (`tendriller/page`) for its
+ * projections. A page load's burst of requests reads it once; a write this object makes, an
+ * authority sync, a newer authority mark or a host eviction drops it at once.
+ */
+export const PROJECTION_STATE_TTL_MS = 5_000;
+type HeldPageState = { state: Awaited<ReturnType<typeof notaryPageState>>; at: number; mark: string | undefined };
+const projectionStates = new WeakMap<Tendril, HeldPageState>();
+/** The object wrote the page state, or learned the log's authority changed: read it again next time. */
+export function invalidateProjectionState(t: Tendril): void { projectionStates.delete(t); }
+async function projectionPageState(t: Tendril, now: number) {
+  const held = projectionStates.get(t);
+  if (held && held.at <= now && now - held.at < PROJECTION_STATE_TTL_MS && held.mark === authorityMarks.get(t)) return held.state;
+  const mark = authorityMarks.get(t);
+  const state = await notaryPageState(t.env, t.tid);
+  projectionStates.set(t, { state, at: now, mark });
+  return state;
+}
+
 /** Refresh DO-owned projections only when a consumer actually wakes the page. */
-export async function refreshNotaryProjection(t: Tendril) {
+export async function refreshNotaryProjection(t: Tendril, now = Date.now()) {
   if (!pageLogId(t) && !pageLogToRestore(t)) return;
-  const state = await notaryPageState(t.env,t.tid);
+  const state = await projectionPageState(t, now);
   if (!state) return;
   if (state.deleted && state.logId === null) {
     t.db.set(DELETED_LOG_KEY(state.deleted),true); t.db.set(LAST_DELETED_LOG_KEY,state.deleted); t.db.set(LOG_KEY,null); return;
@@ -1869,7 +1891,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
   if (path === '/log/anchor-due') {
     const logId = pageLogId(t);
     if (logId !== null) {
-      const genesis = await logServiceHost(t).service.genesisOf(logId);
+      const genesis = await cachedGenesis(logServiceHost(t).service, logId);
       if (hostAnchorsLog(genesis, serviceKeys(t).anchorKeyHex)) noteAnchorDue(t, hostInterval(genesis));
     }
     return json({ok:true});
@@ -1882,6 +1904,8 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     return json({ok:true});
   }
   const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string}>();
+  // The Worker committed an authority change: the next projection refresh reads the page state again
+  projectionStates.delete(t);
   if (body.delegation) scheduleHomeDelegationPush(t);
   else {
     const regs = await pageLogRegisters(t);
