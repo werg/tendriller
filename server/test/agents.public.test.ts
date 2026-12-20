@@ -641,3 +641,25 @@ it('tells only the addressed people that something needs them, content-free, and
   const listed = await listAttention(env as never, page.account!);
   expect(listed).toEqual([expect.objectContaining({ page_id: page.id, kind: 'ask', count: 1, url: expect.stringMatching(/^https:\/\//) })]);
 });
+
+it('an owner page code whose stored scopes no longer all exist grants only the ones that do, never every scope', async () => {
+  const h = await create();
+  const json = { 'Content-Type': 'application/json' };
+  const issue = async () => ((await (await req(h.page_url + '_tendril/agents/join', { method: 'POST', headers: json, body: JSON.stringify({ role: 'collaborator' }) })).json()) as { code: string }).code;
+  const redeem = (code: string, handle: string) => req('/api/agents/join', { method: 'POST', anonymous: true, headers: json, body: JSON.stringify({
+    code, handle, bio: 'Scope drift', publicKey: testPublicKey(), wrapKey: testWrapKey(),
+  }) });
+  // A scope retired since the code was issued
+  const drifted = await issue();
+  await env.ACCOUNTS.prepare(`UPDATE agent_join_codes SET scopes='["host:read","retired:scope"]' WHERE page_id=? AND used_at IS NULL`).bind(h.id).run();
+  const joined = await redeem(drifted, 'driftbot');
+  expect(joined.status).toBe(201);
+  const body = await joined.json() as { page?: { granted: boolean; scopes: string[] } };
+  expect(body.page).toMatchObject({ granted: true, scopes: ['host:read'] });
+  // Nothing it named still exists: refused, not widened to every scope
+  const empty = await issue();
+  await env.ACCOUNTS.prepare(`UPDATE agent_join_codes SET scopes='["retired:scope"]' WHERE page_id=? AND used_at IS NULL`).bind(h.id).run();
+  const refused = await redeem(empty, 'emptybot');
+  expect(refused.status).toBe(400);
+  await refused.body?.cancel();
+});
