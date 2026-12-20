@@ -38,8 +38,9 @@ test('notes list skips counts and reuses pages across unrelated writes', async (
   const { createNotesReader } = await import('../../docs/tutorial/templates/notes/domain.mjs');
   const read = createNotesReader();
   let calls = 0;
-  const view = (stateRoot, last = 'op') => ({
-    stateRoot, bindingsRoot: 'b', authorityRoot: 'a', topics: ['notes'], topicLastOpId: () => last,
+  // `topicStateRoot` is the notes topic's own state: an unrelated write moves `stateRoot` and not it
+  const view = (stateRoot, last = 'op', topicRoot = 'notes-1') => ({
+    stateRoot, bindingsRoot: 'b', authorityRoot: 'a', topics: ['notes'], topicLastOpId: () => last, topicStateRoot: () => topicRoot,
     async query(topic, input) {
       calls++;
       assert.equal(input.arguments.count, undefined);
@@ -52,4 +53,9 @@ test('notes list skips counts and reuses pages across unrelated writes', async (
   await read(view('b'), 6);
   await read(view('c', 'next'), 6);
   assert.equal(calls, 3);
+  // An earlier-authored note that arrives late revises the list without moving the topic's last operation id
+  await read(view('d', 'next', 'notes-2'), 6);
+  assert.equal(calls, 4, 'a changed topic state re-reads the list although the last operation id is the same');
+  await read(view('e', 'next', 'notes-2'), 6);
+  assert.equal(calls, 4, 'and the next unrelated write reuses it');
 });

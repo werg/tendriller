@@ -24,6 +24,8 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
     'proc-tree/p2': 'op-p2-1',
     'proc-tree/p3': 'op-p3-1',
   };
+  // Each topic's own state root: an unrelated write moves `stateRoot` and not these
+  const topicRoots = Object.fromEntries(Object.keys(lastOps).map(topic => [topic, `state-${topic}-1`]));
   let stateRoot = 'root-1';
   let p1Step = 1;
   const makeView = () => ({
@@ -32,6 +34,7 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
     authorityRoot: 'auth-1',
     topics: Object.keys(lastOps),
     topicLastOpId: topic => lastOps[topic] ?? null,
+    topicStateRoot: topic => topicRoots[topic] ?? null,
     async query(topic, input) {
       queries.push([topic, input?.query ?? null, input?.arguments?.history ?? null]);
       if (topic === 'wm') {
@@ -94,6 +97,7 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
   stateRoot = 'root-2';
   p1Step = 2;
   lastOps['proc-tree/p1'] = 'op-p1-2';
+  topicRoots['proc-tree/p1'] = 'state-proc-tree/p1-2';
   const snap2 = await reader.read(makeView());
   assert.deepEqual(queries, [['proc-tree/p1', 'list', 'refs']]);
   assert.equal(snap2.trees['proc-tree/p1'].p1.step, 2);
@@ -106,10 +110,21 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
   queries.length = 0;
   stateRoot = 'root-3';
   lastOps.vfs = 'op-vfs-2';
+  topicRoots.vfs = 'state-vfs-2';
   const snap3 = await reader.read(makeView());
   assert.equal(queries.length, 0);
   assert.notEqual(snap3.vfsLastOpId, snap2.vfsLastOpId);
   assert.ok(snap3.changedTopics.has('vfs'));
+
+  // 5. An earlier-authored operation that arrives late revises a process tree without moving its last
+  // operation id: its state root alone says so, and only that tree is read again.
+  queries.length = 0;
+  stateRoot = 'root-4';
+  topicRoots['proc-tree/p2'] = 'state-proc-tree/p2-2';
+  const snap4 = await reader.read(makeView());
+  assert.deepEqual(queries, [['proc-tree/p2', 'list', 'refs']]);
+  assert.ok(snap4.changedTopics.has('proc-tree/p2'));
+  assert.ok(!snap4.changedTopics.has('proc-tree/p1'));
 });
 
 test('slimProcessRecord and slimStepHistory preserve refs and leave live stdout intact', () => {
