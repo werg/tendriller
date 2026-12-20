@@ -607,6 +607,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       if (error?.reason === 'proc:template_admin_required') {
         return { pid: tplPid, step: null, checkpointRoot: null, reused: false, skipped: 'admin_required' };
       }
+      // Another peer or the room agent can warm the same deterministic template pid concurrently.
+      if (error?.reason === 'proc:pid_exists' || error?.code === 'proc:pid_exists' || String(error?.message ?? '').includes('proc:pid_exists')) {
+        const raced = (await read(mode, tplPid)).proc ?? null;
+        if (isCleanTemplateProc(raced, program.descriptorRef)) {
+          return { pid: tplPid, step: raced.step ?? null, checkpointRoot: raced.checkpointRoot ?? null, reused: true };
+        }
+        return { pid: tplPid, step: raced?.step ?? null, checkpointRoot: raced?.checkpointRoot ?? null, reused: false, skipped: 'raced' };
+      }
       throw error;
     }
     let proc = spawned?.[tplPid] ?? (await tx.get(tplPid));

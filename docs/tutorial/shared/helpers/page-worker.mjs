@@ -131,8 +131,9 @@ const LAZY_SANDBOX_METHODS = Object.freeze([
  * lazily without forcing minimal consumers (such as isolated review bundles) to install or bundle Wasm OS.
  */
 async function importOptionalHelper(sdkFile, fallbackSpec) {
-  if (/\/kit-page-worker\.mjs(?:$|\?)/u.test(import.meta.url)) {
-    return import(new URL(`./${sdkFile}`, import.meta.url).href);
+  const sdkBase = import.meta.url.match(/^(https?:\/\/[^/]+\/_tendril\/sdk\/)/u);
+  if (sdkBase) {
+    return import(`${sdkBase[1]}${sdkFile}`);
   }
   try {
     return await import(fallbackSpec);
