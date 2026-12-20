@@ -561,10 +561,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return `tpl-python-kernel-${descriptorRef.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
   }
 
+  // A shared kernel template is forked only when an administrator booted it as a template with the
+  // kernel's own argv, env and cwd (the process tree marks it `sharedTemplate`).
+  const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0].input.arguments;
   function isCleanTemplateProc(proc, descriptorRef) {
     return isCleanTemplateProcess(proc, {
       descriptorRef,
       readyCheck: p => isCleanKernelTemplate(p, descriptorRef),
+      profile: { argv: kernelBoot.argv, env: kernelBoot.env, cwd: kernelBoot.cwd },
     });
   }
 
