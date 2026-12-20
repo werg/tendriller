@@ -202,8 +202,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 128,
-        "cbor.encode": 400,
+        "cbor.decode": 160,
+        "cbor.encode": 440,
         "finality.evaluations": 18,
         "finality.jetHits": 18,
         "finality.verifierCalls": 18,
@@ -271,8 +271,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 83,
-        "cbor.encode": 340,
+        "cbor.decode": 95,
+        "cbor.encode": 390,
         "finality.evaluations": 18,
         "finality.jetHits": 30,
         "finality.verifierCalls": 30,
@@ -334,8 +334,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 134,
-        "cbor.encode": 495,
+        "cbor.decode": 220,
+        "cbor.encode": 560,
         "decrypt.lockbox": 18,
         "finality.evaluations": 18,
         "finality.jetHits": 18,
@@ -408,8 +408,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 86,
-        "cbor.encode": 355,
+        "cbor.decode": 100,
+        "cbor.encode": 425,
         "finality.evaluations": 18,
         "finality.jetHits": 32,
         "finality.verifierCalls": 32,
