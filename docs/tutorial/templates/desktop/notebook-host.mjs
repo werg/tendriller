@@ -721,12 +721,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         if (!bytes) throw refusal('kernel:no_output', 'The plot is not on the shared drive (it may have been deleted).');
         return { value: await outputValue(request.mime, request.ref, bytes) };
       }
-      if (request.op === 'trust') {
-        const mine = signedHere.has(request.operationId);
-        const answer = typeof trust === 'function' ? await trust(mode, { operationId: request.operationId, by: request.by, mine }) : null;
+      const resolveTrust = async (operationId, by) => {
+        if (!operationId) return null;
+        const mine = signedHere.has(operationId);
+        const answer = typeof trust === 'function' ? await trust(mode, { operationId, by, mine }) : null;
         if (!answer) return mine ? { state: 'ran-here', label: 'Ran here' } : { state: 'unknown', label: 'Not checked here' };
         return { state: String(answer.state), label: String(answer.label),
           ...(typeof answer.tone === 'string' && { tone: answer.tone }), ...(typeof answer.detail === 'string' && { detail: answer.detail }) };
+      };
+      if (request.op === 'trust') {
+        return (await resolveTrust(request.operationId, request.by)) ?? { state: 'unknown', label: 'Not checked here' };
       }
       if (request.op === 'status') {
         return liveStatus(mode, request.pid);
@@ -742,12 +746,18 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           maxQuanta: request.maxQuanta, signal, onProgress: progress,
         });
         const ran = runs.at(-1);
+        const run = ran ? { by: (await who(mode)) ?? 'someone', at: ran.at, operationId: ran.operationId } : null;
+        const [replyOut, trustOut] = await Promise.all([
+          result.reply ? stored(mode, result.reply) : Promise.resolve(null),
+          run ? resolveTrust(run.operationId, run.by).catch(() => null) : Promise.resolve(null),
+        ]);
         return {
           kernel: result.kernel,
-          ...(result.reply && { reply: await stored(mode, result.reply) }),
+          ...(replyOut && { reply: replyOut }),
           steps: result.steps ?? 0,
           ...(request.cell && { cell: request.cell }),
-          ...(ran && { run: { by: (await who(mode)) ?? 'someone', at: ran.at, operationId: ran.operationId } }),
+          ...(run && { run }),
+          ...(trustOut && { trust: trustOut }),
         };
       }
       const { cell, source, intent, named, maxQuanta, stream } = request;
@@ -842,10 +852,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         }
       }
       const ran = runs.at(-1);
+      const run = ran ? { by: runnerName, at: ran.at, operationId: ran.operationId } : null;
+      const [replyOut, trustOut] = await Promise.all([
+        stored(mode, result.reply),
+        run ? resolveTrust(run.operationId, run.by).catch(() => null) : Promise.resolve(null),
+      ]);
       return {
-        kernel: result.kernel, reply: await stored(mode, result.reply), decision: result.decision === 'spawn' && result.kernel?.forkedFromTemplate ? 'fork' : result.decision, requeued: result.requeued,
+        kernel: result.kernel, reply: replyOut, decision: result.decision === 'spawn' && result.kernel?.forkedFromTemplate ? 'fork' : result.decision, requeued: result.requeued,
         ...(result.fetches && { fetches: result.fetches }),
-        ...(ran && { run: { by: (await who(mode)) ?? 'someone', at: ran.at, operationId: ran.operationId } }),
+        ...(run && { run }),
+        ...(trustOut && { trust: trustOut }),
       };
     };
   };

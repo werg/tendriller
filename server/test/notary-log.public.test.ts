@@ -814,6 +814,20 @@ it('reuses completed small immutable content without another edge lookup and iso
       'application/cbor', undefined, async () => new Response(null, { status: 400 }), 'log-a');
     expect(invalid.status).toBe(400);
   }
+  // Public GET /getBlob shares one canonical edge cache entry across open rooms and logIds.
+  let blobLoads = 0;
+  const blobHash = crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+  const pubBlob = (roomId: string, logId: string) =>
+    readLogPull(base, roomId, '', new URL(`${base}/getBlob?l=${logId}&h=${blobHash}&t=wasm`), 'application/wasm', undefined,
+      async () => {
+        blobLoads += 1;
+        return new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d]), {
+          headers: { 'content-type': 'application/wasm', 'cache-control': 'public, max-age=31536000, immutable' },
+        });
+      }, logId);
+  expect(new Uint8Array(await (await pubBlob('room-a', 'log-a')).arrayBuffer())).toEqual(new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+  expect(new Uint8Array(await (await pubBlob('room-b', 'log-b')).arrayBuffer())).toEqual(new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+  expect(blobLoads).toBe(1);
 });
 
 it('appends sparse hash inserts without rewriting the existing leaf payload or chaining patches', async () => {
