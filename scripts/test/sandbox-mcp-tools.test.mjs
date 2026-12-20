@@ -266,3 +266,22 @@ test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of rep
   await assert.rejects(desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse' }] }), err => err.code === 'excalidraw_scene_unreadable');
   assert.equal(saved, null);
 });
+
+test('notebook status survives a malformed fetch URL, and env apply writes to the OS topic domain', async () => {
+  const proc = { pid: 'nb-1', status: 'waiting', waitReason: 'http:r1',
+    stdout: '\x1echronolog-kernel/1 ' + JSON.stringify({ type: 'progress', event: 'fetch', url: 'https://x.test/a%E0%A4%A.whl' }) + '\n' };
+  const nb = { query: async () => proc };
+  const status = await notebookSandboxOp(nb, { op: 'status', pid: 'nb-1' });
+  assert.equal(status.state, 'waiting_http');
+  assert.equal(status.waiting, 'a%E0%A4%A.whl');
+
+  let submitted = null;
+  const session = {
+    genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['main'] }, { domain: 'os', topics: ['os/desktop', 'vfs'] }] },
+    async query(topic, req) { return topic === 'os/desktop' && req.query === 'environment' ? { packages: {} } : null; },
+    async submit(payload) { submitted = payload; return { materialized: async () => ({ outcome: 'accepted' }) }; },
+  };
+  await pageEnvApply(session, { lock: { packages: { jq: 'cas:sha256-' + '1'.repeat(64) } }, topic: 'os/desktop', preview: false });
+  assert.equal(submitted.domain, 'os');
+  await assert.rejects(pageEnvApply(session, { lock: { seeds: { '/mnt/../etc/x': 'y' } }, topic: 'os/desktop', preview: false }), err => err.code === 'invalid_path');
+});
