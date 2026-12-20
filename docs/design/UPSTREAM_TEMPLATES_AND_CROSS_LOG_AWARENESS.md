@@ -142,7 +142,7 @@ A small, composable watcher built directly on `session.observations` and `follow
 - `docs/tutorial/shared/helpers/upstream-upgrade.mjs` (`@tendriller/kit/helpers/upstream-upgrade`): `mountUpstreamUpdateBanner()` with changelog disclosure, 1-click **Upgrade now**, and agent handoff for diverged forks.
 - `server/src/steward.ts` & `server/src/router.ts`: record canonical Home upstream pointer on provisioned Homes; expose `/_tendril/home-bundle/manifest.json` with version/commit/files; automatic application also requires an independently obtained exact manifest hash.
 - `docs/tutorial/templates/home/page.mjs` & `docs/tutorial/templates/project-hub/page.mjs`: mount `mountUpstreamUpdateBanner()` cleanly.
-- `tools/cli/lib/templates-upstream.mjs`: `tendril template publish-remote` & `tendril source upstream` CLI commands.
+- `tools/cli/lib/cli.mjs`: `tendril template publish` & `tendril source upstream` CLI commands.
 
 ### Phase 2 — Generalized Cross-Log Awareness & Untrusted Host Hints
 - `chronolog/packages/peer-session/src/cross-log.ts`: `createCrossLogWatcher()` unifying observation-based and release-head cross-log watching with monotonic state, hint wakeup, backoff, and clean lifecycle.
