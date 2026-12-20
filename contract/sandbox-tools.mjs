@@ -473,11 +473,15 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
   }
   if (updates.length === 0) return;
   const opId = `stage.${globalThis.crypto.randomUUID()}`;
+  // A refused staging write must stop the build: building on would publish the drive's old sources
+  const refusedStage = reason => Object.assign(new Error(`The source files could not be written to the page drive (${reason ?? 'refused'}).`), { code: 'sandbox_stage_refused', reason: reason ?? 'refused' });
   if (isBranch) {
-    await target.submit({ operationId: opId, updates });
+    const res = await target.submit({ operationId: opId, updates });
+    if (!res.accepted) throw refusedStage(res.outcomes?.find(o => o.outcome !== 'accepted')?.reason);
   } else {
     const op = await target.submit({ domain, operationId: opId, attest: true, updates });
-    await op.materialized();
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') throw refusedStage(done.rejectionCode ?? done.reason);
     if (typeof target.sync === 'function') await target.sync();
   }
 }

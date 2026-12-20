@@ -10,6 +10,7 @@ import {
   forkAndTestSandbox,
   notebookSandboxOp,
   pageFsOp,
+  runSandboxPageBuild,
   searchSandboxCode,
 } from '../../contract/sandbox-tools.mjs';
 import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedback.mjs';
@@ -217,4 +218,23 @@ test('agent and CLI feedback stashes locally as NDJSON and supports optional rem
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a page build stops when its source files are refused on the drive', async () => {
+  const ran = [];
+  const branch = {
+    async submit({ updates }) {
+      ran.push(updates[0].command);
+      // The staging writes are refused; anything after them would build the drive's old sources
+      return updates[0].command === 'mkdir' ? { accepted: false, outcomes: [{ outcome: 'rejected', reason: 'WRITE_DENIED' }] } : { accepted: true, outcomes: [], states: {} };
+    },
+    async query() { return null; },
+    async close() {},
+  };
+  const session = { genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] }, async branch() { return branch; } };
+  await assert.rejects(
+    runSandboxPageBuild(session, { topic: 'os/dev', pageDir: '/mnt/src', sourceFiles: { 'index.html': '<p>new</p>' } }, { prepareEntries: async () => ({}) }),
+    err => err.code === 'sandbox_stage_refused' && err.reason === 'WRITE_DENIED',
+  );
+  assert.deepEqual(ran, ['mkdir'], 'nothing ran after the refused staging');
 });
