@@ -1,4 +1,4 @@
-import { decodeCompactContentQuery, encodeCompactContentQuery, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { decodeCompactBlobQuery, decodeCompactContentQuery, encodeCompactBlobQuery, encodeCompactContentQuery, encodeLogWire } from '@chronolog/peer-session/log-service';
 import type { CacheContext } from './immutable-cache';
 import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
@@ -13,12 +13,22 @@ function bootKey(base: string, pageId: string, logId: string): Request {
 /** Share immutable content across open rooms only after validating the complete query. */
 async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept: string, publicLogId: string | null): Promise<Request | null> {
   const isContent = url.pathname.endsWith('/getContent');
+  const isBlob = url.pathname.endsWith('/getBlob');
   if (url.pathname.endsWith('/boot')) {
     if (!publicLogId) return null;
     const args = url.searchParams.get('a');
     const logId = publicLogId;
     if (args !== encodeLogWire([{ logId }]) && args !== encodeLogWire([{ logId, cursors: {} }])) return null;
     return bootKey(base, pageId, logId);
+  }
+  if (isBlob) {
+    if (publicLogId !== null) {
+      const parsed = decodeCompactBlobQuery(url);
+      if (!parsed || parsed.logId !== publicLogId) return null;
+      const qs = encodeCompactBlobQuery('public', parsed.hash, { mediaType: parsed.mediaType });
+      return new Request(new URL(`/_tendril/_public-cas/v2/getBlob?${qs}`, base));
+    }
+    return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/getBlob${url.search}`, base));
   }
   if (isContent && !accept.includes('application/cbor')) return null;
   const op = isContent ? 'getContent-cbor' : 'pullAfter';

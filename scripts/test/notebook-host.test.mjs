@@ -809,3 +809,23 @@ test('a lost submission response retains its original error when the kernel adva
   await assert.rejects(host({ id: 'w1' }, 'shared')({ op: 'execute', cell: 'b', source: '2', named: first.kernel }),
     error => error === failure);
 });
+
+test('execute returns inline trust badge directly in the reply without requiring a follow-up trust RPC', async () => {
+  const desk = fakeDesktop();
+  let trustCalls = 0;
+  const run = notebookKernels({
+    ...desk.deps,
+    trust: async (_mode, info) => {
+      trustCalls++;
+      return { state: 'ran-here', label: 'Ran here', tone: 'ok', detail: `Signed by ${info.by}` };
+    },
+  })({ id: 'w1' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: '1+1' });
+  assert.equal(trustCalls, 1);
+  assert.deepEqual(first.trust, {
+    state: 'ran-here',
+    label: 'Ran here',
+    tone: 'ok',
+    detail: 'Signed by someone',
+  });
+});

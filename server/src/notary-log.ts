@@ -401,9 +401,10 @@ export async function handleStatelessLogRoute(
   context?: CacheContext,
 ): Promise<Response | null> {
   const method = subPath.slice(1) as LogServiceMethod,
+    isBlob = subPath === '/getBlob',
     tid = page.id;
   if (internalOnly.has(method)) throw new HttpError(404, 'not_found');
-  if (subPath !== '/capabilities' && !notaryMethods.includes(method)) return null;
+  if (subPath !== '/capabilities' && !isBlob && !notaryMethods.includes(method)) return null;
   const index = await loadPageIndex(env, tid);
   if (!index) throw new HttpError(403, 'disabled');
   const headers = new Headers({
@@ -422,17 +423,17 @@ export async function handleStatelessLogRoute(
   await admitPageTraffic(env, tid, null);
   if (subPath === '/capabilities')
     return req.method === 'GET' ? json(logServiceCapabilities()) : json({ error: 'LOG_METHOD_NOT_ALLOWED' }, 405);
-  if (!LOG_SERVICE_READ_ONLY.has(method)) await requireWritesOpen(env);
+  if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method)) await requireWritesOpen(env);
   const url = new URL(req.url),
-    cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent' || (method === 'boot' && Boolean(index.open_readers)));
+    cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent' || isBlob || (method === 'boot' && Boolean(index.open_readers)));
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
     const tStart = performance.now();
     const [suspendedAccount, publicParents] = await Promise.all([
-      method === 'getContent' || method === 'holdsContent'
+      method === 'getContent' || method === 'holdsContent' || isBlob
         ? Promise.resolve(() => false)
         : grantedNotaryAccounts(env, tid),
-      index.parent_id && CONTENT_AWARE_METHODS.has(method)
+      index.parent_id && (isBlob || CONTENT_AWARE_METHODS.has(method))
         ? resolvePublicParents(env, tid, index.parent_id)
         : Promise.resolve([] as PublicParentRef[]),
     ]);
@@ -582,7 +583,7 @@ export async function handleStatelessLogRoute(
       if (context) context.waitUntil(deliverNotice());
       else await deliverNotice();
     }
-    if (!LOG_SERVICE_READ_ONLY.has(method) && res.ok && index.open_readers) {
+    if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method) && res.ok && index.open_readers) {
       const clearBoot = invalidateLogBoot(env.PUBLIC_BASE, tid, effectiveLogId);
       if (context) context.waitUntil(clearBoot);
       else await clearBoot;

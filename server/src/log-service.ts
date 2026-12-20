@@ -1575,10 +1575,11 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   }
 
   const method = subPath.slice(1) as LogServiceMethod;
+  const isBlob = subPath === '/getBlob';
   // Validate route & HTTP method BEFORE calling logServiceHost() so bogus requests never allocate an identity row.
-  if (!LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  if (method === 'getContent') {
-    if (req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: getContent uses GET' });
+  if (!isBlob && !LOG_SERVICE_ALLOWED.has(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+  if (method === 'getContent' || isBlob) {
+    if (req.method !== 'GET') return wire(405, { error: `LOG_METHOD_NOT_ALLOWED: ${isBlob ? 'getBlob' : 'getContent'} uses GET` });
   } else if (req.method !== 'POST' && !(req.method === 'GET' && method === 'pullAfter')) {
     return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   }
@@ -1601,7 +1602,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   }
   // Visitor/device-signed log calls charge only the page's public budget, never the owner's account budget.
   await admitPageTraffic(tendril.env, tendril.tid, null);
-  if (!LOG_SERVICE_READ_ONLY.has(method)) {
+  if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method)) {
     await requireWritesOpen(tendril.env);
     if (method !== 'deleteLog') await checkLogStorageBudget(tendril);
   }
@@ -1778,12 +1779,13 @@ export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: s
   }
   if (sub === 'central-access') return handleCentralAccess(tendril, req);
   const method = sub as LogServiceMethod;
-  if (!HOME_PROXY_METHODS.includes(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
-  const isGet = req.method === 'GET' && (method === 'getContent' || method === 'pullAfter');
-  if (method === 'getContent' && req.method !== 'GET') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: getContent uses GET' });
+  const isBlob = sub === 'getBlob';
+  if (!isBlob && !HOME_PROXY_METHODS.includes(method)) return wire(404, { error: `LOG_METHOD_UNKNOWN: ${method}` });
+  const isGet = req.method === 'GET' && (method === 'getContent' || isBlob || method === 'pullAfter');
+  if ((method === 'getContent' || isBlob) && req.method !== 'GET') return wire(405, { error: `LOG_METHOD_NOT_ALLOWED: ${isBlob ? 'getBlob' : 'getContent'} uses GET` });
   if (!isGet && req.method !== 'POST') return wire(405, { error: 'LOG_METHOD_NOT_ALLOWED: use POST' });
   await admitPageTraffic(tendril.env, tendril.tid, null);
-  if (!LOG_SERVICE_READ_ONLY.has(method)) {
+  if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method)) {
     await requireWritesOpen(tendril.env);
     await checkLogStorageBudget(tendril);
   }
