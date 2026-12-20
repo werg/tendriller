@@ -358,52 +358,72 @@ export function planUpdateStatement(env: Env, accountId: string, plan: PlanId, a
 }
 
 /** Atomically increment monthly coalesced usage counters in D1. */
-export async function recordAccountUsage(
+type UsageOptions = { mediaIntervalStart?: number; mcpComplimentary?: boolean; mediaComplimentary?: boolean };
+
+/**
+ * The statement that adds `delta` to the account's current usage period, or null when there is
+ * nothing (valid) to add. `recordAccountUsage` runs it alone; a caller that must charge several
+ * accounts atomically with its own bookkeeping (TURN reconciliation) runs it in one `batch`.
+ */
+export function accountUsageStatement(
   env: Env,
   accountId: string,
   delta: { mcpCalls?: number; mediaBytes?: number },
   now = Date.now(),
   /** Trusted server observations, never client-supplied billing decisions or timestamps. */
-  options: { mediaIntervalStart?: number; mcpComplimentary?: boolean; mediaComplimentary?: boolean } = {},
-): Promise<void> {
-  if (!env.ACCOUNTS || !accountId) return;
+  options: UsageOptions = {},
+): D1PreparedStatement | null {
+  if (!env.ACCOUNTS || !accountId) return null;
   const counters = [delta.mcpCalls ?? 0, delta.mediaBytes ?? 0];
-  if (counters.some(value => !Number.isSafeInteger(value) || value < 0)) return;
+  if (counters.some(value => !Number.isSafeInteger(value) || value < 0)) return null;
   const [mcpCalls, mediaBytes] = counters;
-  if (!mcpCalls && !mediaBytes) return;
+  if (!mcpCalls && !mediaBytes) return null;
   const mediaStart = options.mediaIntervalStart ?? now;
-  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(mediaStart) || mediaStart > now) return;
-  if (options.mcpComplimentary !== undefined && typeof options.mcpComplimentary !== "boolean") return;
-  if (options.mediaComplimentary !== undefined && typeof options.mediaComplimentary !== "boolean") return;
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(mediaStart) || mediaStart > now) return null;
+  if (options.mcpComplimentary !== undefined && typeof options.mcpComplimentary !== "boolean") return null;
+  if (options.mediaComplimentary !== undefined && typeof options.mediaComplimentary !== "boolean") return null;
   // Preserve the admission decision independently of the accounting period.
   // Explicit false must not become complimentary if a grant was added later.
   const mcpComplimentary = options.mcpComplimentary === undefined ? null : Number(options.mcpComplimentary);
   const mediaComplimentary = options.mediaComplimentary === undefined ? null : Number(options.mediaComplimentary);
   const { period } = currentUsagePeriod(now);
-  try {
-    await env.ACCOUNTS.prepare(`INSERT INTO usage_periods
+  return env.ACCOUNTS.prepare(`INSERT INTO usage_periods
       (account_id, period, mcp_calls, media_bytes, updated_at, complimentary_mcp_calls, complimentary_media_bytes)
       SELECT ?, ?, ?, ?, ?,
         CASE WHEN COALESCE(?, EXISTS(SELECT 1 FROM premium_grants WHERE account_id = ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?)
           AND (revoked_at IS NULL OR revoked_at > ?))) THEN ? ELSE 0 END,
         CASE WHEN COALESCE(?, EXISTS(SELECT 1 FROM premium_grants WHERE account_id = ? AND created_at <= ? AND (expires_at IS NULL OR expires_at > ?)
           AND (revoked_at IS NULL OR revoked_at > ?))) THEN ? ELSE 0 END
-      WHERE true
+      WHERE EXISTS(SELECT 1 FROM accounts WHERE id = ?)
       ON CONFLICT(account_id, period) DO UPDATE SET
         mcp_calls = mcp_calls + excluded.mcp_calls,
         media_bytes = media_bytes + excluded.media_bytes,
         complimentary_mcp_calls = complimentary_mcp_calls + excluded.complimentary_mcp_calls,
         complimentary_media_bytes = complimentary_media_bytes + excluded.complimentary_media_bytes,
         updated_at = excluded.updated_at`)
-      .bind(accountId, period, mcpCalls, mediaBytes, now,
-        mcpComplimentary, accountId, now, now, now, mcpCalls,
-        mediaComplimentary, accountId, now, mediaStart, mediaStart, mediaBytes).run();
+    .bind(accountId, period, mcpCalls, mediaBytes, now,
+      mcpComplimentary, accountId, now, now, now, mcpCalls,
+      mediaComplimentary, accountId, now, mediaStart, mediaStart, mediaBytes, accountId);
+}
+
+export async function recordAccountUsage(
+  env: Env,
+  accountId: string,
+  delta: { mcpCalls?: number; mediaBytes?: number },
+  now = Date.now(),
+  /** Trusted server observations, never client-supplied billing decisions or timestamps. */
+  options: UsageOptions = {},
+): Promise<void> {
+  const statement = accountUsageStatement(env, accountId, delta, now, options);
+  if (!statement) return;
+  try {
+    await statement.run();
   } catch {
     /* Non-fatal if account was deleted concurrently */
     return;
   }
   // Only fixed numeric counters cross into service analytics; never accountId.
-  try { await recordServiceUsage(env, { mcpCalls, mediaBytes }, now); } catch { /* Analytics cannot fail an operation. */ }
+  try { await recordServiceUsage(env, { mcpCalls: delta.mcpCalls ?? 0, mediaBytes: delta.mediaBytes ?? 0 }, now); } catch { /* Analytics cannot fail an operation. */ }
 }
 
 export interface QuotaErrorInput {

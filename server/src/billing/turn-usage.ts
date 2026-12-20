@@ -9,7 +9,8 @@
  */
 import type { Env } from "../env";
 import { realtimeBase, turnConfigured, turnMeteringConfigured } from "../realtime";
-import { canConsumeMedia, getAccountEntitlements, recordAccountUsage } from "./entitlements";
+import { accountUsageStatement, canConsumeMedia, getAccountEntitlements } from "./entitlements";
+import { recordServiceUsage } from "../admin/analytics";
 
 const MINUTE = 60_000;
 /** Cloudflare analytics settle within minutes; only windows older than this are charged. */
@@ -20,10 +21,13 @@ const RETAIN_CREDENTIALS_MS = 24 * 60 * MINUTE;
 const DEFAULT_GRAPHQL = "https://api.cloudflare.com/client/v4/graphql";
 const BIND_CHUNK = 90;
 
+/** Cloudflare's page size for adaptive groups: a full page may have more behind it. */
+export const TURN_GROUPS_PAGE = 10_000;
+
 const TURN_USAGE_QUERY = `query TurnUsage($accountTag: string!, $keyId: string!, $start: Time!, $end: Time!) {
   viewer {
     accounts(filter: { accountTag: $accountTag }) {
-      callsTurnUsageAdaptiveGroups(limit: 10000, filter: { keyId: $keyId, datetimeMinute_geq: $start, datetimeMinute_lt: $end }) {
+      callsTurnUsageAdaptiveGroups(limit: ${TURN_GROUPS_PAGE}, filter: { keyId: $keyId, datetimeMinute_geq: $start, datetimeMinute_lt: $end }) {
         dimensions { customIdentifier }
         sum { egressBytes }
       }
@@ -31,66 +35,77 @@ const TURN_USAGE_QUERY = `query TurnUsage($accountTag: string!, $keyId: string!,
   }
 }`;
 
-/** TURN egress bytes per customIdentifier in [start, end), from Cloudflare's GraphQL analytics. */
-export async function queryTurnEgress(env: Env, start: number, end: number): Promise<Map<string, number>> {
+/** One minute past a full page: the remaining identifiers, in identifier order after `after`. */
+const TURN_USAGE_AFTER_QUERY = `query TurnUsageAfter($accountTag: string!, $keyId: string!, $start: Time!, $end: Time!, $after: string!) {
+  viewer {
+    accounts(filter: { accountTag: $accountTag }) {
+      callsTurnUsageAdaptiveGroups(limit: ${TURN_GROUPS_PAGE}, orderBy: [customIdentifier_ASC], filter: { keyId: $keyId, datetimeMinute_geq: $start, datetimeMinute_lt: $end, customIdentifier_gt: $after }) {
+        dimensions { customIdentifier }
+        sum { egressBytes }
+      }
+    }
+  }
+}`;
+
+type TurnGroup = { dimensions?: { customIdentifier?: unknown }; sum?: { egressBytes?: unknown } };
+
+async function queryTurnGroups(env: Env, start: number, end: number, after: string | null): Promise<TurnGroup[]> {
   const res = await fetch(env.CF_ANALYTICS_API_BASE || DEFAULT_GRAPHQL, {
     method: "POST",
     headers: { Authorization: `Bearer ${env.CF_ANALYTICS_API_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      query: TURN_USAGE_QUERY,
-      variables: { accountTag: env.CLOUDFLARE_ACCOUNT_ID, keyId: env.CF_TURN_KEY_ID, start: new Date(start).toISOString(), end: new Date(end).toISOString() },
+      query: after === null ? TURN_USAGE_QUERY : TURN_USAGE_AFTER_QUERY,
+      variables: {
+        accountTag: env.CLOUDFLARE_ACCOUNT_ID, keyId: env.CF_TURN_KEY_ID, start: new Date(start).toISOString(), end: new Date(end).toISOString(),
+        ...(after === null ? {} : { after }),
+      },
     }),
   });
   if (!res.ok) throw new Error(`Cloudflare TURN analytics answered ${res.status}`);
   const data = await res.json() as {
-    data?: { viewer?: { accounts?: Array<{ callsTurnUsageAdaptiveGroups?: Array<{ dimensions?: { customIdentifier?: unknown }; sum?: { egressBytes?: unknown } }> }> } };
+    data?: { viewer?: { accounts?: Array<{ callsTurnUsageAdaptiveGroups?: TurnGroup[] }> } };
     errors?: unknown[] | null;
   };
   if (data.errors?.length) throw new Error(`Cloudflare TURN analytics failed: ${JSON.stringify(data.errors).slice(0, 300)}`);
   const accounts = data.data?.viewer?.accounts;
   if (!Array.isArray(accounts)) throw new Error("Cloudflare TURN analytics returned no account");
-  const egress = new Map<string, number>();
-  for (const group of accounts[0]?.callsTurnUsageAdaptiveGroups ?? []) {
+  return accounts[0]?.callsTurnUsageAdaptiveGroups ?? [];
+}
+
+function addGroups(egress: Map<string, number>, groups: readonly TurnGroup[]): string | null {
+  let last: string | null = null;
+  for (const group of groups) {
     const ident = group.dimensions?.customIdentifier, bytes = Number(group.sum?.egressBytes ?? 0);
+    if (typeof ident === "string" && ident && (last === null || ident > last)) last = ident;
     if (typeof ident !== "string" || !ident || !Number.isSafeInteger(bytes) || bytes <= 0) continue;
     egress.set(ident, (egress.get(ident) ?? 0) + bytes);
   }
-  return egress;
+  return last;
 }
 
-/** Revoke an account's unexpired TURN credentials at Cloudflare. Returns how many were revoked. */
-export async function revokeTurnCredentials(env: Env, accountId: string, now = Date.now()): Promise<number> {
-  if (!env.ACCOUNTS || !turnConfigured(env)) return 0;
-  const rows = await env.ACCOUNTS.prepare("SELECT ident, usernames FROM turn_credentials WHERE account_id = ? AND expires_at > ? AND revoked_at IS NULL")
-    .bind(accountId, now).all<{ ident: string; usernames: string }>();
-  let revoked = 0;
-  for (const row of rows.results) {
-    let names: unknown;
-    try { names = JSON.parse(row.usernames); } catch { names = []; }
-    let ok = true;
-    for (const name of Array.isArray(names) ? names : []) {
-      if (typeof name !== "string") continue;
-      const res = await fetch(`${realtimeBase(env)}/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID!)}/credentials/${encodeURIComponent(name)}/revoke`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${env.CF_TURN_API_TOKEN}` },
-      }).catch(() => null);
-      if (!res || (!res.ok && res.status !== 404)) ok = false;
-    }
-    // A failed revocation stays outstanding and is retried by the next run.
-    if (!ok) continue;
-    await env.ACCOUNTS.prepare("UPDATE turn_credentials SET revoked_at = ? WHERE ident = ?").bind(now, row.ident).run();
-    revoked++;
+/**
+ * TURN egress bytes per customIdentifier in [start, end), from Cloudflare's GraphQL analytics.
+ * A full page (`TURN_GROUPS_PAGE` groups) may hide more: the window is split in halves down to a
+ * minute, and a single full minute is read on in identifier order, so no identifier goes uncharged.
+ */
+export async function queryTurnEgress(env: Env, start: number, end: number, egress = new Map<string, number>()): Promise<Map<string, number>> {
+  const groups = await queryTurnGroups(env, start, end, null);
+  if (groups.length < TURN_GROUPS_PAGE) { addGroups(egress, groups); return egress; }
+  if (end - start > MINUTE) {
+    const mid = start + Math.max(MINUTE, Math.floor((end - start) / 2 / MINUTE) * MINUTE);
+    await queryTurnEgress(env, start, mid, egress);
+    await queryTurnEgress(env, mid, end, egress);
+    return egress;
   }
-  return revoked;
-}
-
-export interface TurnReconciliation {
-  windowStart: number;
-  windowEnd: number;
-  chargedBytes: number;
-  unattributedBytes: number;
-  accounts: number;
-  revoked: number;
+  // One minute holds more identifiers than a page: read it in identifier order, page after page
+  const minute = new Map<string, number>();
+  let after: string | null = "";
+  for (let page = await queryTurnGroups(env, start, end, after); ; page = await queryTurnGroups(env, start, end, after)) {
+    after = addGroups(minute, page);
+    if (page.length < TURN_GROUPS_PAGE || after === null) break;
+  }
+  for (const [ident, bytes] of minute) egress.set(ident, (egress.get(ident) ?? 0) + bytes);
+  return egress;
 }
 
 /** Charge one closed window of Cloudflare TURN analytics to the accounts that own each credential. */
@@ -108,12 +123,6 @@ export async function reconcileTurnUsage(env: Env, now = Date.now()): Promise<Tu
   if (end <= start) return null;
 
   const egress = await queryTurnEgress(env, start, end);
-  // Claim the window before charging it: a concurrent or repeated run then charges nothing.
-  const claim = mark
-    ? await db.prepare("UPDATE turn_usage_reconciled SET reconciled_until = ? WHERE id = 1 AND reconciled_until = ?").bind(end, start).run()
-    : await db.prepare("INSERT OR IGNORE INTO turn_usage_reconciled (id, reconciled_until) VALUES (1, ?)").bind(end).run();
-  if (!claim.meta.changes) return null;
-
   const owners = new Map<string, string>();
   const idents = [...egress.keys()];
   for (let i = 0; i < idents.length; i += BIND_CHUNK) {
@@ -132,9 +141,29 @@ export async function reconcileTurnUsage(env: Env, now = Date.now()): Promise<Tu
   }
   if (unattributedBytes) console.warn("TURN egress without a recorded credential", { windowStart: start, windowEnd: end, unattributedBytes });
 
+  // Claim the window and charge it in one transaction: a run that fails charges nothing and leaves
+  // the window to the next run; a concurrent or repeated run's claim fails (the watermark moved, or
+  // the row now exists), which aborts its whole batch, so the window is charged exactly once.
+  // Setting the NOT NULL watermark to NULL is what makes a lost claim abort rather than no-op.
+  const claim = mark
+    ? db.prepare("UPDATE turn_usage_reconciled SET reconciled_until = CASE WHEN reconciled_until = ? THEN ? ELSE NULL END WHERE id = 1").bind(start, end)
+    : db.prepare("INSERT INTO turn_usage_reconciled (id, reconciled_until) VALUES (1, ?)").bind(end);
+  const charges = [...perAccount].map(([account, bytes]) => accountUsageStatement(env, account, { mediaBytes: bytes }, now, { mediaIntervalStart: start }))
+    .filter((statement): statement is D1PreparedStatement => statement !== null);
+  try {
+    await db.batch([claim, ...charges]);
+  } catch (error) {
+    const after = await db.prepare("SELECT reconciled_until FROM turn_usage_reconciled WHERE id = 1").first<{ reconciled_until: number }>();
+    // Another run moved the watermark first (and charged that window): nothing to do here
+    if (after && (!mark || after.reconciled_until !== mark.reconciled_until)) return null;
+    throw error;
+  }
+  if (chargedBytes) {
+    try { await recordServiceUsage(env, { mediaBytes: chargedBytes }, now); } catch { /* Analytics cannot fail an operation. */ }
+  }
+
   let revoked = 0;
-  for (const [account, bytes] of perAccount) {
-    await recordAccountUsage(env, account, { mediaBytes: bytes }, now, { mediaIntervalStart: start });
+  for (const account of perAccount.keys()) {
     const ent = await getAccountEntitlements(env, account, now);
     if (!canConsumeMedia(ent).allowed) revoked += await revokeTurnCredentials(env, account, now);
   }
