@@ -44,8 +44,8 @@ export function normalizeSelector(value) {
 
 /**
  * A group declaration as written in `tendril.json` (`groups.<label>`): members, topics, whether
- * agents are included (default true: agents see what their person sees) and an optional key
- * policy (`minSuite`, `paddingBucketBytes`, `hideEnvelopeAuthor`, `rotateOnRemove`, `history`).
+ * agents are included (default true: agents see what their person sees). A page log's key groups
+ * take no envelope policy, so a `policy` is refused rather than accepted and ignored.
  */
 export function normalizeGroupDeclaration(label, raw) {
   if (!LABEL.test(label ?? '')) throw failure('group_label_invalid', `Group label "${label}" must be lowercase letters, digits and dashes.`);
@@ -56,12 +56,12 @@ export function normalizeGroupDeclaration(label, raw) {
     throw failure('group_declaration_invalid', `groups.${label}.topics lists topic names of this page's domain.`);
   }
   if (raw.agents !== undefined && typeof raw.agents !== 'boolean') throw failure('group_declaration_invalid', `groups.${label}.agents is true or false.`);
+  if (raw.policy !== undefined) throw failure('group_declaration_invalid', `groups.${label}.policy is not supported: a page log's key groups take no envelope policy (padding, hidden authors, rotation rules).`);
   return {
     label,
     members: [...new Set(raw.members.map(normalizeSelector))].sort(),
     ...(raw.agents === false ? { agents: false } : {}),
     topics: [...new Set(topics)].sort(),
-    ...(raw.policy && typeof raw.policy === 'object' ? { keysPolicy: { ...raw.policy } } : {}),
   };
 }
 
