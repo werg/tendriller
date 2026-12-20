@@ -258,6 +258,8 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
   const auth2 = makeSignalAuth(id2);
   const auth3Denied = makeSignalAuth(id3);
   const auth3Admitted = makeSignalAuth(id3);
+  const authRaceA = makeSignalAuth(createLogIdentity());
+  const authRaceB = makeSignalAuth(createLogIdentity());
 
   const outcome = await inDO(room.id, async t => {
     const openSockets: any[] = [];
@@ -286,6 +288,12 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
       // Peer 1 and Peer 2 connect (fills 2/2 cap).
       const ws1 = makeFakeWs();
       await handleLogSignalMessage(t, ws1, auth1);
+      // Two new visitors join at the same moment for the one seat left: one is admitted, one is full
+      const raceA = makeFakeWs();
+      const raceB = makeFakeWs();
+      await Promise.all([handleLogSignalMessage(t, raceA, authRaceA), handleLogSignalMessage(t, raceB, authRaceB)]);
+      const raceClosed = [raceA.closed, raceB.closed];
+      for (const ws of [raceA, raceB]) if (!ws.closed) closeLogSignalSocket(t, ws);
       const ws2 = makeFakeWs();
       await handleLogSignalMessage(t, ws2, auth2);
 
@@ -309,6 +317,7 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
       await handleLogSignalMessage(t, ws1Rejoin, auth1Rejoin);
 
       return {
+        raceClosed,
         ws1Tab2ClosedBeforeClose,
         ws3DeniedSent: ws3Denied.sent,
         ws3DeniedClosed: ws3Denied.closed,
@@ -320,6 +329,8 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
     }
   });
 
+  expect(outcome.raceClosed.filter(c => c === null)).toHaveLength(1);
+  expect(outcome.raceClosed).toContainEqual({ code: 4009, reason: 'Room is full' });
   expect(outcome.ws1Tab2ClosedBeforeClose).toBeNull();
   expect(outcome.ws3DeniedClosed).toEqual({ code: 4009, reason: 'Room is full' });
   expect(outcome.ws3DeniedSent[0]).toMatchObject({ error: 'ROOM_FULL', participants: 2, cap: 2 });
