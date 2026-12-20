@@ -154,9 +154,16 @@ export async function runAnchorDutyIfDue(
   if (due === null || due > now) return 0;
   t.db.del(ANCHOR_DUE_KEY);
   if (logId === null) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
-  const genesis = await service.genesisOf(logId);
-  if (!hostAnchorsLog(genesis, keyHex)) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
-  const signed = await service.anchor(logId);
+  let genesis: DomainLogGenesis, signed: readonly Pick<AnchorStatement, 'atMs' | 'covers'>[];
+  try {
+    genesis = await service.genesisOf(logId);
+    if (!hostAnchorsLog(genesis, keyHex)) { t.db.del(ANCHOR_CLOSE_KEY); return 0; }
+    signed = await service.anchor(logId);
+  } catch (error) {
+    // The duty stays owed: a failed run retries after an interval instead of waiting for a next write
+    scheduleAnchorDuty(t, now + DEFAULT_INTERVAL_MS);
+    throw error;
+  }
   const pace = hostPace(genesis, keyHex);
   // A run that signed nothing (nothing new yet) does not hold the next write back
   if (signed.length > 0) t.db.set(ANCHOR_RAN_KEY, now);
