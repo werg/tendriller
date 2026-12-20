@@ -630,7 +630,7 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
       sourceFiles,
     });
   } catch (err) {
-    if (err?.code === 'sandbox_stage_failed' && !requireSandbox) return null;
+    if ((err?.code === 'sandbox_stage_failed' || err?.code === 'sandbox_stage_refused') && !requireSandbox) return null;
     throw err;
   }
   if (!built?.ok) {
@@ -819,7 +819,7 @@ async function publishBuildPlan(workspace, slug, page, plan, {
       if (session && preparedBuild.publish) {
         return timed(timings, 'publish', () => traceSpan('publish:page', () => preparedBuild.publish(session, outBranch)));
       }
-    } else if (session && sandbox !== false && plan.mode === 'bundle') {
+    } else if (session && sandbox !== false && plan.mode === 'bundle' && (sandbox === true || (await import('./sandbox-build.mjs')).usePortableBuild(plan))) {
       const sandboxed = await timed(timings, 'build:in-log', () => tryInLogSandboxBuild({ session, plan, requireSandbox: sandbox === true }));
       if (sandboxed) {
         const { BOOT_HINTS_FILE, pageBootHints, writePageOutput } = await import('./page-config.mjs');
@@ -842,9 +842,13 @@ async function publishBuildPlan(workspace, slug, page, plan, {
         if (!outMap.has('worker.mjs') && !plan.params?.workerEntry) {
           const hasExt = outMap.has('worker-extensions.mjs');
           const hasDomain = outMap.has('domain.mjs');
+          const workerOpts = plan.params?.worker && typeof plan.params.worker === 'object' ? plan.params.worker : null;
+          const extraLines = workerOpts
+            ? Object.entries(workerOpts).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
+            : '';
           const workerSrc = hasDomain
-            ? `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nimport * as domain from './domain.mjs';\n${hasExt ? "import registerExtensions from './worker-extensions.mjs';\n" : ''}servePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n${hasExt ? '  extensions: registerExtensions,\n' : ''}});\n`
-            : `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker();\n`;
+            ? `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nimport * as domain from './domain.mjs';\n${hasExt ? "import registerExtensions from './worker-extensions.mjs';\n" : ''}servePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n${extraLines}${hasExt ? '  extensions: registerExtensions,\n' : ''}});\n`
+            : `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker(${workerOpts ? JSON.stringify(workerOpts) : ''});\n`;
           outMap.set('worker.mjs', Buffer.from(workerSrc, 'utf8'));
         }
         if (!outMap.has('configuration.json') && plan.params?.configuration) {
