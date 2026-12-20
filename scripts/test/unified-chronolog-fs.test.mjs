@@ -116,6 +116,21 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop', domain: 'os' });
   assert.match(ddl.content, /CREATE TABLE tasks/u);
 
+  // sqlite3 forwards exactly what its transaction keeps: ROLLBACK TO drops the writes after the
+  // savepoint, RELEASE keeps them, and an error that rolls the transaction back forwards none of it.
+  const sqliteRun = async (cmd, stdin) => {
+    const run = await invokeLogTool(app, { topic: 'os/desktop', domain: 'os', preview: false, cmd, ...(stdin === undefined ? {} : { stdin }) });
+    assert.equal(run.accepted, true, JSON.stringify(run));
+    assert.equal(run.result?.exitCode, 0, run.result?.stderr);
+    return run.result.stdout.trim();
+  };
+  assert.equal(await sqliteRun(`sqlite3 /db/main.sqlite "SAVEPOINT a; INSERT INTO tasks VALUES (10, 'undone'); ROLLBACK TO a; RELEASE a; SELECT COUNT(*) FROM tasks WHERE id = 10;"`), '0');
+  await sqliteRun(`sqlite3 /db/main.sqlite "BEGIN; INSERT INTO tasks VALUES (11, 'kept'); SAVEPOINT s; INSERT INTO tasks VALUES (12, 'undone'); ROLLBACK TO s; COMMIT;"`);
+  await sqliteRun(`sqlite3 /db/main.sqlite "BEGIN; INSERT INTO tasks VALUES (13, 'kept'); SAVEPOINT s; INSERT INTO tasks VALUES (14, 'released'); RELEASE s; COMMIT;"`);
+  await sqliteRun('sqlite3 -i /db/main.sqlite', "BEGIN;\nINSERT INTO tasks VALUES (15, 'rolled back by error');\nINSERT OR ROLLBACK INTO tasks VALUES (1, 'duplicate');\nINSERT INTO tasks VALUES (16, 'after');\n");
+  const kept = await app.query('db', { query: 'sql', arguments: { sql: 'SELECT id FROM tasks WHERE id >= 10 ORDER BY id', params: [] } });
+  assert.deepEqual(kept.rows, [[11], [13], [14], [16]], 'the db topic holds what sqlite3 committed, nothing it rolled back');
+
   // 2. /src: Write page source directly to `/src` -> auto-commits deterministic Git commits to `chronolog/source`!
   await pageFsOp(app, {
     op: 'write',
