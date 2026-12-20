@@ -250,13 +250,48 @@ export async function upgradeWasmOsTopic(app, { name, domain = null, drive = 'vf
     if (String(error?.message).startsWith('OS_IMAGE_UNAVAILABLE')) return { upgraded: false, skipped: error.message };
     throw error;
   }
-  if (image !== null) return os.upgradeOs(app, { name, domain: resolvedDomain, image, ...profile });
-  try {
-    return await os.upgradeOs(app, { name, domain: resolvedDomain, ...profile });
-  } catch (error) {
-    if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
-    return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
+  let result;
+  if (image !== null) {
+    result = await os.upgradeOs(app, { name, domain: resolvedDomain, image, ...profile });
+  } else {
+    try {
+      result = await os.upgradeOs(app, { name, domain: resolvedDomain, ...profile });
+    } catch (error) {
+      if (!String(error?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
+      return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
+    }
   }
+  // Ensure prefix-bound `proc-tree/` (stored under authority topic `proc-tree`) grants every job
+  // descriptor currently configured on `os/<name>` so interactive programs (`python3`, `nano`,
+  // `sqlite3`, etc.) never fail with `proc:no_descriptor` after an OS image upgrade.
+  const bindings = app.session.authority?.latest().registers.bindings;
+  const osBinding = bindings?.get(osTopicName);
+  const procs = osBinding?.config?.procs ?? 'procs';
+  const procTarget = typeof procs === 'string' && procs.endsWith('/') ? procs.slice(0, -1) : procs;
+  const tree = typeof procTarget === 'string' ? bindings?.get(procTarget) : null;
+  if (tree && osBinding?.config?.jobs && typeof osBinding.config.jobs === 'object') {
+    const granted = Array.isArray(tree.config?.derive?.descriptors) ? tree.config.derive.descriptors : [];
+    const jobDescs = [...new Set(Object.values(osBinding.config.jobs)
+      .map(entry => (typeof entry === 'string' ? entry : entry?.descriptor))
+      .filter(ref => typeof ref === 'string' && ref.startsWith('cas:sha256-')))];
+    const missing = jobDescs.filter(ref => !granted.includes(ref));
+    if (missing.length > 0) {
+      const done = await app.session.bindTopic({
+        domain: tree.domain ?? resolvedDomain,
+        topic: procTarget,
+        module: tree.module,
+        exportName: tree.exportName ?? 'default',
+        imports: tree.imports,
+        builtins: tree.builtins ?? {},
+        initialState: tree.initialState ?? null,
+        config: { ...tree.config, derive: { ...(tree.config?.derive ?? {}), descriptors: [...granted, ...missing] } },
+      });
+      if (!done.ok) throw new Error(`OS_UPGRADE_REFUSED:${procTarget}:${done.code ?? 'refused'}`);
+      await app.sync?.();
+      result = { ...result, upgraded: true, procTreeDescriptorsAdded: missing.length };
+    }
+  }
+  return result;
 }
 
 /**

@@ -37,6 +37,25 @@ export const openPage = async context => {
       // `@chronolog/wasm-os` helpers so every visitor gets instant O(1) CoW forks.
       .then(async () => {
         await owner.app.sync?.();
+        // Keep `wm`'s `python-kernel` registration aligned with `os/desktop`'s current `python3`
+        // job descriptor so Notebook always O(1)-forks the warmed kernel after an OS image upgrade.
+        try {
+          const pyJob = owner.app.session.authority?.latest().registers.bindings?.get('os/desktop')?.config?.jobs?.python3;
+          const pyDesc = typeof pyJob === 'string' ? pyJob : pyJob?.descriptor;
+          if (typeof pyDesc === 'string' && pyDesc.startsWith('cas:sha256-')) {
+            const wm = await owner.app.query('wm', { query: 'wm', arguments: {} }).catch(() => null);
+            if (wm?.apps?.['python-kernel']?.descriptorRef !== pyDesc) {
+              const op = await owner.app.submit({
+                domain: resolveDesktopDomain(owner.app.session),
+                operationId: `agent.register.python-kernel.${pyDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`,
+                content: [pyDesc.slice('cas:sha256-'.length)],
+                updates: [{ topic: 'wm', command: 'registerApp', input: { command: 'registerApp', arguments: { name: 'python-kernel', kind: 'kernel', descriptorRef: pyDesc } } }],
+              });
+              await op.materialized();
+              await owner.app.sync?.();
+            }
+          }
+        } catch (error) { reportFailure(context, 'python_kernel_register_failed', error); }
         const tplPerms = roomTemplatePermissions(guestsOf(owner.app));
         const [{ ensureWarmNotebookKernel }, { ensureWarmProgramTemplates }] = await Promise.all([
           importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname }),
