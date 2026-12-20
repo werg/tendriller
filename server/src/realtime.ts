@@ -32,6 +32,8 @@ export const SFU_LEASE_MS = 60_000;
 export const SFU_HEARTBEAT_MS = 15_000;
 /** A session with no heartbeat for this long is abandoned: the host closes it at Cloudflare. */
 export const SFU_HEARTBEAT_GRACE_MS = 45_000;
+/** The pause before the sweep retries a close Cloudflare refused (well within the prepaid lease). */
+export const SFU_CLOSE_RETRY_MS = 30_000;
 /** Sessions one page may hold at once, across all of its calls. */
 export const MAX_PAGE_SFU_SESSIONS = 128;
 /** The bitrate charged for a pulled audio track (and capped in the SDP the host answers with). */
@@ -81,6 +83,8 @@ export interface SfuSessionRecord {
   reportedBytes: number;
   /** The host is closing it at Cloudflare (a close failed and is retried by the sweep). */
   ending?: boolean;
+  /** When the sweep next retries a failed close (an `ending` session's only deadline). */
+  retryAt?: number;
 }
 
 const SESSIONS_KEY = "sfu_sessions";
@@ -134,6 +138,9 @@ function deleteSession(t: Tendril, id: string): void {
 
 /** When the sweep must next look at a session: its lease lapsing or its heartbeat going quiet. */
 function sessionDue(s: SfuSessionRecord): number {
+  // A close that failed is retried after a pause, not at once: its heartbeat deadline has long
+  // passed, so without this the page alarm would re-arm a millisecond out, forever
+  if (s.ending && s.retryAt !== undefined) return s.retryAt;
   const quiet = s.lastHeartbeatAt + SFU_HEARTBEAT_GRACE_MS;
   return s.pulled.length ? Math.min(quiet, ...s.pulled.map(pull => pull.paidUntil)) : quiet;
 }
@@ -245,6 +252,7 @@ export async function endSfuSession(t: Tendril, id: string): Promise<boolean> {
   if (!closed) {
     if (current) {
       const lease = accrue(current, now + SFU_LEASE_MS);
+      current.retryAt = now + SFU_CLOSE_RETRY_MS;
       saveSession(t, current);
       await chargeOwner(t, lease.bytes, lease.from, now);
     }
@@ -278,6 +286,7 @@ export async function sweepSfuSessions(t: Tendril): Promise<void> {
     const s = loadSfuSession(t, id);
     if (!s) continue;
     const now = t.now();
+    if (s.ending && s.retryAt !== undefined && s.retryAt > now) continue;
     if (!allowed || s.ending || s.lastHeartbeatAt + SFU_HEARTBEAT_GRACE_MS <= now) {
       await endSfuSession(t, id);
       continue;

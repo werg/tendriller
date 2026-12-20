@@ -6,7 +6,7 @@ import { createPremiumGrant } from "../src/billing/premium-grants";
 import { reconcileTurnUsage, TURN_USAGE_LAG_MS } from "../src/billing/turn-usage";
 import {
   capSdpBandwidth, handleRealtimeIce, handleRealtimeSfu, loadSfuSessions, nextSfuDeadline, sdpKindsByMid,
-  SFU_AUDIO_CEILING_BPS, SFU_LEASE_MS, sweepSfuSessions,
+  SFU_AUDIO_CEILING_BPS, SFU_CLOSE_RETRY_MS, SFU_LEASE_MS, sweepSfuSessions,
 } from "../src/realtime";
 import { PEER_ROUTE, handlePeers } from "../src/peers";
 import type { Tendril } from "../src/tendril";
@@ -315,6 +315,13 @@ describe("Call SFU metering", () => {
     expect(charged - prepaid).toBeLessThanOrEqual(bytesFor(rate, 1000 + SFU_LEASE_MS) + 2);
     // A heartbeat now is told to leave
     expect((await sfu(h)("heartbeat", { sessionId: b })).body).toMatchObject({ continueSfu: false, reason: "session_ended" });
+    // The failed close is retried after a pause, never at once: the alarm is not re-armed into the past
+    const retryAt = t0 + SFU_LEASE_MS + 1000 + SFU_CLOSE_RETRY_MS;
+    expect(await inDO(h.id, t => nextSfuDeadline(t))).toBe(retryAt);
+    const closesBefore = fake.closes().length;
+    await inDO(h.id, t => sweepSfuSessions(t));
+    expect(fake.closes().length).toBe(closesBefore);
+    expect(await mediaBytes(h)).toBe(charged);
 
     // The retry reaches Cloudflare: every recorded track is force-closed and the sessions are gone
     fake.failClose = false;
