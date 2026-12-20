@@ -1171,7 +1171,9 @@ export async function searchSandboxCode(session, {
   if (typeof pattern !== 'string' || !pattern.length) {
     throw Object.assign(new Error('Provide either pattern (for code search) or symbolsPath (for symbol outline).'), { code: 'invalid_search' });
   }
-  const guestPath = path.startsWith('/mnt') ? path : `/mnt${normalizeSafeVfsPath(path)}`;
+  // Every path goes through the same check, `/mnt/...` included (it named `..` past it unchecked)
+  const vfsPath = normalizeSafeVfsPath(path);
+  const guestPath = vfsPath === '/' ? '/mnt' : `/mnt${vfsPath}`;
   const flags = ['--line-number', '--no-heading', '--color', 'never', '--max-count', '50'];
   if (ignoreCase) flags.push('-i');
   if (typeof glob === 'string' && glob.trim()) flags.push('-g', shellQuote(glob.trim()));
