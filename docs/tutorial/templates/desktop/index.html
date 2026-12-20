@@ -939,8 +939,9 @@
     /* ===== Desktop shell: wallpaper, status bar, taskbar, app drawer ===== */
     :root {
       --sb-h: 34px; --tb-h: 66px; --gap: 12px; --win-r: 12px;
-      /* Tendriller's chat and page dock sits at the right end of the taskbar. */
+      /* Tendriller's chat and page dock sits at the right end of the taskbar; keep floating notices above the taskbar. */
       --tendril-utility-inset-bottom: 0px; --tendril-utility-inset-right: 0px; --tray-reserve: 124px;
+      --tendril-notice-bottom: calc(var(--tb-h) + 12px);
       --wallpaper: url(./wallpaper-light.webp);
       --wall-color: #cfe3d8;
       --glass: color-mix(in srgb, var(--deck-surface) 88%, transparent); /* text stays 4.5:1 over any wallpaper (desktop-design.test.mjs) */

@@ -36,7 +36,7 @@ const validName = (name: string) => name.length > 0 && name.length <= MAX_NAME &
 // The page's design-system tokens (`--ds-*`, docs/tutorial/shared/ui/design.mjs) reach into the shadow
 // root; the fallbacks are the design system's own defaults, for a page that does not adopt it
 const STYLE = `:host{font:15px/1.5 var(--ds-font,system-ui,sans-serif);color:var(--ds-ink,#14201b)}
-.n{position:fixed;inset:auto 12px max(12px,env(safe-area-inset-bottom)) 12px;z-index:2147483645;max-width:38rem;margin:0 auto;display:flex;flex-wrap:wrap;gap:.15rem .35rem;align-items:center;min-height:2.75rem;padding:.45rem .6rem .45rem .95rem;border-radius:var(--ds-r,14px);background:var(--ds-surface,#fff);color:var(--ds-ink,#14201b);border:1px solid var(--ds-line,#e3e8e5);box-shadow:var(--ds-shadow,0 6px 20px rgba(15,26,21,.10))}
+.n{position:fixed;inset:auto 12px max(var(--tendril-notice-bottom,12px),env(safe-area-inset-bottom)) 12px;z-index:2147483645;max-width:38rem;margin:0 auto;display:flex;flex-wrap:wrap;gap:.15rem .35rem;align-items:center;min-height:2.75rem;padding:.45rem .6rem .45rem .95rem;border-radius:var(--ds-r,14px);background:var(--ds-surface,#fff);color:var(--ds-ink,#14201b);border:1px solid var(--ds-line,#e3e8e5);box-shadow:var(--ds-shadow,0 6px 20px rgba(15,26,21,.10))}
 @media (prefers-color-scheme:dark){.n{background:var(--ds-surface,#161d1a);color:var(--ds-ink,#eef3f0);border-color:var(--ds-line,#26332d)}}
 p{margin:0;flex:1 1 13rem}.lead{color:var(--ds-muted,#5b6b63)}
 button{font:inherit;font-size:.84rem;font-weight:600;min-height:2rem;padding:.3rem .7rem;border:0;border-radius:9px;background:transparent;color:var(--ds-muted,#5b6b63);cursor:pointer}
