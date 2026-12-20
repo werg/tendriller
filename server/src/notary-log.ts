@@ -101,46 +101,45 @@ type Upload = Parameters<Service['putContent']>[0];
 
 // Chronolog counts guest facts from the log itself (log-guest-quota.ts: every replica and the
 // service refuse one past a limit as `quota`), but a guest's content uploads only in the service's
-// RAM, which here lasts one call. Count those in a dedicated per-page R2 object (instead of the
-// mutable log manifest) so intermediate putContent batches never rewrite or contend on `manifest`.
+// RAM, which here lasts one call. The page's object counts those (never the mutable log manifest,
+// so intermediate putContent batches never rewrite or contend on `manifest`).
 async function guestUploadMeter(env: Env, tid: string, service: Service, id: string, now: number) {
-  const r2Key = `t/${tid}/guest-uploads/${id}`;
   const regs = await service.authorityRegisters(id);
   if (!opensWrites(regs)) return null;
   const genesis = await service.genesisOf(id),
     limits = guestLimitsOf(regs.guestLimits);
   const bucket = Math.floor(now / limits.windowMs);
-  type Window = { bucket: number; windowMs: number; counts: Record<string, number> };
-  // The window is read only for a guest upload: a joined device's upload costs no R2 read
-  let w: Window | null = null;
-  const loadWindow = async (): Promise<Window> => {
-    const saved = await env.FILES.get(r2Key);
-    const read = saved ? await saved.json<Window>().catch(() => null) : null;
-    return read && read.bucket === bucket && read.windowMs === limits.windowMs ? read : { bucket, windowMs: limits.windowMs, counts: {} };
-  };
-  return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined) => {
+  return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined, signature: Uint8Array) => {
     const hex = Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('');
     // A joined device uploads as itself; a key that has not joined, as a guest of its grants
     if (isJoined(regs, hex)) return;
     const standing = guestContentStanding(genesis, regs, hex, credential ?? null, now);
     if (!standing) return;
-    w ??= await loadWindow();
     const subjects: [string, number][] = [
       ['log', limits.perLog],
       ['key:' + hex, limits.perKey],
     ];
     if (standing.account !== null) subjects.push(['account:' + standing.account, limits.perAccount]);
-    for (const [k, max] of subjects)
-      if ((w.counts[k] ?? 0) >= max)
-        return {
-          ok: false,
-          code: 'INGRESS_RATE_LIMITED',
-          principalHex: k === 'log' ? 'guests' : k,
-          bucket: BigInt(bucket),
-          expiredTuples: 0,
-        };
-    for (const [k] of subjects) w.counts[k] = (w.counts[k] ?? 0) + 1;
-    await env.FILES.put(r2Key, JSON.stringify(w));
+    // The page's object counts it (log-service.ts `countGuestUpload`): one at a time, so parallel
+    // uploads cannot share a count, and by the signed request's id, so a retried transaction
+    // counts it once. Only a guest's upload reaches the object; a member's never wakes it.
+    const uploadId = (await sha256Hex(signature)).slice(0, 32);
+    const res = await room(env, tid, 'guest-upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-tendril-id': tid },
+      body: JSON.stringify({ logId: id, uploadId, bucket, windowMs: limits.windowMs, subjects }),
+    });
+    if (!res.ok) throw Error(`GUEST_METER_UNAVAILABLE: ${res.status}`);
+    const counted = await res.json<{ ok: boolean; subject?: string }>();
+    if (counted.ok) return;
+    const k = counted.subject ?? 'log';
+    return {
+      ok: false,
+      code: 'INGRESS_RATE_LIMITED',
+      principalHex: k === 'log' ? 'guests' : k,
+      bucket: BigInt(bucket),
+      expiredTuples: 0,
+    };
   };
 }
 
@@ -232,14 +231,14 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         const req = args[0] as Upload;
         value = await invoke(); // validate request, including credentials, before accounting
         if (req.body.roots.length || req.body.nodes.length)
-          if (await meter(req.signer, req.body.credential)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
+          if (await meter(req.signer, req.body.credential, req.signature)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
       } else if (id && (method === 'submitEntry' || method === 'submitEntries')) {
         const input = args[1] as FactInput & Parameters<Service['submitEntries']>[1];
         if (method === 'submitEntries' && input.items.length > 256) throw Error('SUBMIT_BATCH_TOO_LARGE: at most 256 entries');
         value = await invoke();
         if (meter && method === 'submitEntries' && input.content !== undefined) {
           if (input.content.body.roots.length || input.content.body.nodes.length) {
-            if (await meter(input.content.signer, input.content.body.credential)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
+            if (await meter(input.content.signer, input.content.body.credential, input.content.signature)) throw Error('CONTENT_RATE_LIMITED:INGRESS_RATE_LIMITED');
           }
         }
         await finishSubmits(service, store, id, (method === 'submitEntries' ? value : [value]) as Awaited<ReturnType<Service['submitEntries']>>);
@@ -384,7 +383,7 @@ export async function grantedNotaryAccounts(env: Env, tid: string) {
   const allowed = new Set(results.map((r) => r.id));
   return (_logId: string, id: string) => /^(?:agent|mcp):/.test(id) && !allowed.has(id);
 }
-const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due']);
+const internalOnly = new Set(['push-signal', 'sync-authority', 'check-link', 'check-session', 'anchor-due', 'guest-upload']);
 // Opening a log goes through the page's object (signals travel over its sockets, not log calls)
 const onObject = new Set(['openLog']);
 const notaryMethods = LOG_SERVICE_METHODS.filter((m) => !onObject.has(m));

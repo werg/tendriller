@@ -391,7 +391,7 @@ export class Tendril extends DurableObject<Env> {
         return new Response(null, { status: 204 });
       }
       await refreshNotaryProjection(this);
-      if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due','/log/guest-upload'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
       }

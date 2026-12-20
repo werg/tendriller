@@ -328,7 +328,7 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
 
-it('reads the guest upload window from R2 only for a guest upload, never for a joined device', async () => {
+it('counts a guest upload on the page object, once per signed upload; a joined device\'s upload never wakes it', async () => {
   const h = await create(),
     owner = createLogIdentity({ accountId: h.account! }),
     guest = createLogIdentity();
@@ -340,18 +340,25 @@ it('reads the guest upload window from R2 only for a guest upload, never for a j
       { relation: 'guest_limits', limits: { windowMs: 3600_000, perKey: 5, perLog: 10, perAccount: 5 } },
     ],
   });
-  const windowReads: string[] = [];
-  const files = new Proxy(env.FILES, {
+  const meterCalls: string[] = [];
+  const tendrils = new Proxy(env.TENDRIL, {
     get(target, prop) {
-      if (prop === 'get') return (key: string, ...rest: unknown[]) => {
-        if (key.includes('/guest-uploads/')) windowReads.push(key);
-        return (target.get as (...a: unknown[]) => unknown).call(target, key, ...rest);
+      if (prop === 'get') return (id: DurableObjectId) => {
+        const stub = target.get(id);
+        return new Proxy(stub, { get(s, p) {
+          if (p === 'fetch') return (input: RequestInfo, init?: RequestInit) => {
+            if (String(input instanceof Request ? input.url : input).endsWith('/log/guest-upload')) meterCalls.push(String(init?.body ?? ''));
+            return s.fetch(input as Request, init);
+          };
+          const value = Reflect.get(s, p, s);
+          return typeof value === 'function' ? value.bind(s) : value;
+        } });
       };
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
-  const e = { ...env, FILES: files } as unknown as Env;
+  const e = { ...env, TENDRIL: tendrils } as unknown as Env;
   const host = connectLogService(new URL('/_tendril/log', h.page_url).href, {
     signals: false,
     fetch: (url, init) => route(new Request(url, init), e),
@@ -370,9 +377,20 @@ it('reads the guest upload window from R2 only for a guest upload, never for a j
     );
   };
   expect(await upload(owner, 1)).toMatchObject({ stored: 1 });
-  expect(windowReads).toEqual([]);
+  expect(meterCalls).toEqual([]);
   expect(await upload(guest, 2)).toMatchObject({ stored: 1 });
-  expect(windowReads).toHaveLength(1);
+  expect(meterCalls).toHaveLength(1);
+  // The object counts an upload id once: a retried transaction sends the same id again
+  const { countGuestUpload } = await import('../src/log-service');
+  const sent = JSON.parse(meterCalls[0]!) as Record<string, unknown>;
+  const counts = await inDO(h.id, t => {
+    const again = countGuestUpload(t, sent);
+    return { again, window: t.db.get<{ counts: Record<string, number> }>(`guest_uploads:${logId}`, { counts: {} }).counts };
+  });
+  expect(counts.again).toEqual({ ok: true });
+  expect(counts.window.log).toBe(1);
+  // Past a limit it refuses, naming the subject
+  expect(await inDO(h.id, t => countGuestUpload(t, { ...sent, uploadId: 'f'.repeat(32), subjects: [['log', 1]] }))).toEqual({ ok: false, subject: 'log' });
 });
 
 /** A signal socket of `signer` on the page's log: frames go out on it (the only way to send one), answered on it. */

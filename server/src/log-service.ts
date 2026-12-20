@@ -1816,6 +1816,32 @@ export async function refreshNotaryProjection(t: Tendril) {
   t.db.set('notary_projection',state.authority);
 }
 
+/** Upload ids a window remembers, so a retried transaction's upload is counted once. */
+const GUEST_UPLOADS_REMEMBERED = 2048;
+type GuestUploadWindow = { bucket: number; windowMs: number; counts: Record<string, number>; seen: string[] };
+
+/**
+ * One guest upload against the page log's guest limits (notary-log.ts `guestUploadMeter`). The
+ * page's object serves one request at a time and this reads and writes its storage with no await
+ * between, so concurrent uploads cannot share a count; an upload id it has seen is not counted again.
+ */
+export function countGuestUpload(t: Tendril, body: Record<string, unknown>): { ok: true } | { ok: false; subject: string } {
+  const { logId, uploadId, bucket, windowMs, subjects } = body as { logId?: unknown; uploadId?: unknown; bucket?: unknown; windowMs?: unknown; subjects?: unknown };
+  if (typeof logId !== 'string' || !/^[a-f0-9]{64}$/u.test(logId) || typeof uploadId !== 'string' || !/^[a-f0-9]{32,64}$/u.test(uploadId) ||
+      !Number.isSafeInteger(bucket) || !Number.isSafeInteger(windowMs) || (windowMs as number) <= 0 || !Array.isArray(subjects) || subjects.length > 3 ||
+      !subjects.every(s => Array.isArray(s) && typeof s[0] === 'string' && s[0].length <= 200 && Number.isSafeInteger(s[1]) && s[1] >= 0))
+    throw new HttpError(400, 'bad_request');
+  const key = `guest_uploads:${logId}`;
+  let w = t.db.get<GuestUploadWindow | null>(key, null);
+  if (!w || w.bucket !== bucket || w.windowMs !== windowMs) w = { bucket: bucket as number, windowMs: windowMs as number, counts: {}, seen: [] };
+  if (w.seen.includes(uploadId)) return { ok: true };
+  for (const [subject, max] of subjects as [string, number][]) if ((w.counts[subject] ?? 0) >= max) return { ok: false, subject };
+  for (const [subject] of subjects as [string, number][]) w.counts[subject] = (w.counts[subject] ?? 0) + 1;
+  w.seen = [...w.seen.slice(-(GUEST_UPLOADS_REMEMBERED - 1)), uploadId];
+  t.db.set(key, w);
+  return { ok: true };
+}
+
 export async function handleNotaryControl(t: Tendril, req: Request, path: string) {
   if (path === '/log/check-link') { await requirePageLink(t,req); return new Response(null,{status:204}); }
   // The stateless Worker took a write to a log the host anchors (log-anchors.ts): run the duty on the alarm
@@ -1827,6 +1853,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     }
     return json({ok:true});
   }
+  if (path === '/log/guest-upload') return json(countGuestUpload(t, await readJson(req, 4096)));
   if (path === '/log/check-session') {
     const {view,logId} = await readJson<{view:boolean;logId:string}>(req,1024);
     const p = await pagePrincipal(t,req);
