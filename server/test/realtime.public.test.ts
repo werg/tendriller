@@ -427,6 +427,19 @@ describe("Call SFU metering", () => {
     expect(await inDO(h.id, t => loadSfuSessions(t))).toEqual([]);
   });
 
+  it("parallel joins cannot pass one free SFU seat: exactly the plan's participant cap gets a session", async () => {
+    const h = await create();
+    fakeCloudflare();
+    await applyPlanToAccount(env, h.account!, "pro");
+    await configure(h);
+    const run = sfu(h);
+    const peers = Array.from({ length: 15 }, (_, i) => (i + 16).toString(16).repeat(1952));
+    const outcomes = await Promise.allSettled(peers.map(peerId => run("sessions", { callId: "crowd", peerId })));
+    expect(outcomes.filter(o => o.status === "fulfilled")).toHaveLength(12);
+    for (const o of outcomes.filter(o => o.status === "rejected")) expect((o as PromiseRejectedResult).reason).toMatchObject({ status: 429 });
+    expect((await inDO(h.id, t => loadSfuSessions(t))).filter(s => s.callId === "crowd")).toHaveLength(12);
+  });
+
   it("charges nothing for a mesh-only call: ICE answers, published-but-unpulled SFU tracks and empty TURN analytics", async () => {
     const h = await create();
     fakeCloudflare();
