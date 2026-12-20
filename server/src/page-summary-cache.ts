@@ -21,6 +21,9 @@ export async function pageSummary(t: Tendril, cachedHintsOnly = false) {
     pageIconUrl(t),
     readCachedUpstreamSummary(t,cachedHintsOnly).catch(() => null),
   ]);
+  const openReaders = t.db.get<boolean>("open_readers", false);
+  const openWriters = t.db.get<boolean>("open_writers", false);
+  const visibility = openWriters ? "public-write" : openReaders ? "public-read" : "private";
   return {
     name: t.db.get("name", "Tendril"),
     application: selectedApplication(t),
@@ -42,8 +45,9 @@ export async function pageSummary(t: Tendril, cachedHintsOnly = false) {
       + (t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM mcp_connections")?.n ?? 0),
     primary_agent_id: t.db.get<string | null>("primary_agent_id", null),
     guests_waiting: t.db.one<{ n: number }>("SELECT COUNT(*) AS n FROM guest_accounts WHERE approved = 0")?.n ?? 0,
-    open_readers: t.db.get<boolean>("open_readers", false),
-    open_writers: t.db.get<boolean>("open_writers", false),
+    open_readers: openReaders,
+    open_writers: openWriters,
+    visibility,
     lifetime: t.db.get<string>("lifetime", "ad_hoc"),
     expires_at: ephemeralExpiry(t),
     last_activity: t.db.one<{ ts: number; summary: string }>("SELECT ts, summary FROM activity ORDER BY seq DESC LIMIT 1"),
@@ -54,9 +58,9 @@ export async function pageSummary(t: Tendril, cachedHintsOnly = false) {
 type Summary = Awaited<ReturnType<typeof pageSummary>>;
 export async function persistPageSummary(env: Env, id: string, owner: string, s: Summary, backfillOnly = false) {
   await env.ACCOUNTS.prepare(`UPDATE tendrils SET subdomain=?, version=?, log_id=?, encrypted_release=?, held=?,
-    open_writers=?, theme_color=?, icon=?, primary_agent_id=?, last_activity_ts=?, last_activity_summary=?,
+    open_readers=?, open_writers=?, theme_color=?, icon=?, primary_agent_id=?, last_activity_ts=?, last_activity_summary=?,
     summary_synced_at=?, summary_json=? WHERE id=? AND owner_account=? ${backfillOnly ? 'AND summary_synced_at IS NULL' : ''}`)
-    .bind(s.subdomain,s.version,s.log_id,+s.encrypted_release,+s.held,+s.open_writers,s.theme_color,s.icon_url,
+    .bind(s.subdomain,s.version,s.log_id,+s.encrypted_release,+s.held,+s.open_readers,+s.open_writers,s.theme_color,s.icon_url,
       s.primary_agent_id,s.last_activity?.ts ?? null,s.last_activity?.summary ?? null,Date.now(),JSON.stringify(s),id,owner).run();
 }
 
@@ -77,6 +81,11 @@ export async function ownedPageSummaries(env: Env, owner: string, ids: string[])
       open_writers: Boolean(open_writers), icon_url: icon, lifetime: fields.expires_at ? 'ephemeral' : fields.lifetime,
       last_activity: last_activity_ts === null ? null : { ts: last_activity_ts, summary: last_activity_summary },
     };
+    if (typeof summary.visibility !== 'string') {
+      const ow = Boolean(summary.open_writers ?? open_writers);
+      const or = Boolean(summary.open_readers ?? open_readers);
+      summary.visibility = ow ? 'public-write' : or ? 'public-read' : 'private';
+    }
     return [id, summary];
   }));
 }
