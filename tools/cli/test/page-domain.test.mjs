@@ -17,7 +17,7 @@ test('a domain with the declarations and its own code is accepted as it is', () 
     definition: { id: 'app', version: '1', commands: {}, queries: {} },
     imports: { 'app/x': 'export default {};' },
     topics: { x: { module: 'app/x', export: 'default', initialState: {}, config: { n: 1 } } },
-    groups: { journal: { members: ['owner'], agents: false, topics: ['x'], policy: { rotateOnRemove: true } } },
+    groups: { journal: { members: ['owner'], agents: false, topics: ['x'] } },
     observations: { exports: [{ name: 'count', topic: 'x', path: ['n'], to: '*' }], connections: [], outbox: true },
     deriveView: () => null, VIEW_REDUCER_SOURCE: 'export default {};',
     MAX_ITEMS: 100, DEFAULT_TAGS: ['work'], PATTERN_RE: /^[a-z]+$/,

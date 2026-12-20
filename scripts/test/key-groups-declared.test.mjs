@@ -16,6 +16,8 @@ test('tendril.json groups: labels, selectors, one group per topic', () => {
   assert.throws(() => declaredGroups({ groups: { a: { members: ['owner'], topics: ['x'] }, b: { members: ['owner'], topics: ['x'] } } }), { code: 'group_topic_conflict' });
   assert.throws(() => normalizeGroupDeclaration('Bad Label', { members: ['owner'] }), { code: 'group_label_invalid' });
   assert.throws(() => normalizeGroupDeclaration('x', { members: ['everyone'] }), { code: 'group_member_invalid' });
+  // An envelope policy never took effect on a page log: it is refused instead of silently ignored.
+  assert.throws(() => normalizeGroupDeclaration('x', { members: ['owner'], policy: { rotateOnRemove: true } }), { code: 'group_declaration_invalid' });
 });
 
 test('visibility labels name people, never hidden members', () => {
