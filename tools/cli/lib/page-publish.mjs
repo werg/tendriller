@@ -839,17 +839,17 @@ async function publishBuildPlan(workspace, slug, page, plan, {
         if (existsSync(extSrc) && !outMap.has('worker-extensions.mjs')) {
           outMap.set('worker-extensions.mjs', await readFile(extSrc));
         }
-        if (!outMap.has('worker.mjs') && !plan.params?.workerEntry) {
+        if (!plan.params?.workerEntry && outMap.has('domain.mjs')) {
           const hasExt = outMap.has('worker-extensions.mjs');
-          const hasDomain = outMap.has('domain.mjs');
           const workerOpts = plan.params?.worker && typeof plan.params.worker === 'object' ? plan.params.worker : null;
           const extraLines = workerOpts
             ? Object.entries(workerOpts).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
             : '';
-          const workerSrc = hasDomain
-            ? `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nimport * as domain from './domain.mjs';\n${hasExt ? "import registerExtensions from './worker-extensions.mjs';\n" : ''}servePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n${extraLines}${hasExt ? '  extensions: registerExtensions,\n' : ''}});\n`
-            : `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker(${workerOpts ? JSON.stringify(workerOpts) : ''});\n`;
+          const workerSrc = `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nimport * as domain from './domain.mjs';\n${hasExt ? "import registerExtensions from './worker-extensions.mjs';\n" : ''}servePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n${extraLines}${hasExt ? '  extensions: registerExtensions,\n' : ''}});\n`;
           outMap.set('worker.mjs', Buffer.from(workerSrc, 'utf8'));
+        } else if (!outMap.has('worker.mjs') && !plan.params?.workerEntry) {
+          const workerOpts = plan.params?.worker && typeof plan.params.worker === 'object' ? plan.params.worker : null;
+          outMap.set('worker.mjs', Buffer.from(`import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker(${workerOpts ? JSON.stringify(workerOpts) : ''});\n`, 'utf8'));
         }
         if (!outMap.has('configuration.json') && plan.params?.configuration) {
           const sorted = Object.fromEntries(Object.entries(plan.params.configuration).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
