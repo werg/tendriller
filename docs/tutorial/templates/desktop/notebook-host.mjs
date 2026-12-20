@@ -596,9 +596,19 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       const detail = String(proc?.stderr ?? '').trim().split('\n').at(-1);
       throw refusal('kernel:start', detail || 'The Python kernel did not reach a ready checkpoint.');
     };
-    const spawned = await tx.apply(kernelUpdates.spawn({
-      topic, pid: tplPid, descriptorRef: program.descriptorRef, permissions: tplPerms,
-    }), { check });
+    let spawned;
+    try {
+      spawned = await tx.apply(kernelUpdates.spawn({
+        topic, pid: tplPid, descriptorRef: program.descriptorRef, permissions: tplPerms,
+      }), { check });
+    } catch (error) {
+      // Only an administrator boots a shared template: for anyone else there is none to warm, and
+      // their notebooks start the kernel cold, as the SDK's pool and kernel session do.
+      if (error?.reason === 'proc:template_admin_required') {
+        return { pid: tplPid, step: null, checkpointRoot: null, reused: false, skipped: 'admin_required' };
+      }
+      throw error;
+    }
     let proc = spawned?.[tplPid] ?? (await tx.get(tplPid));
     for (let q = 1; !isCleanTemplateProc(proc, program.descriptorRef) && q < KERNEL_LIMITS.startQuanta; q++) {
       if (!proc || proc.status === 'exited' || proc.status === 'killed' || proc.status === 'waiting') break;
