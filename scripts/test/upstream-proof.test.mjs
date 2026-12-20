@@ -57,8 +57,9 @@ test('template inspection uses the pinned release log before accepting a new Hom
   const upstream = { kind: 'home-bundle', url, releaseChannel: { logId: genesis.logId, logUrl: 'https://channel.example/log' } };
   let manifestReads = 0;
   let changed = false;
+  let hostServes = null;
   const fetcher = async (input, init) => {
-    if (String(input) === url) { manifestReads++; return new Response(changed ? manifest + ' ' : manifest); }
+    if (String(input) === url) { manifestReads++; return new Response(hostServes ?? (changed ? manifest + ' ' : manifest)); }
     if (String(input) === new URL('./index.html', url).href) return new Response(asset);
     return await handle(new Request(input, init)) ?? new Response(null, { status: 404 });
   };
@@ -80,6 +81,16 @@ test('template inspection uses the pinned release log before accepting a new Hom
     upstream: { ...upstream, releaseChannel: { ...upstream.releaseChannel, logId: 'f'.repeat(64) } }, fetcher,
   }), { code: 'RELEASE_CHANNEL_UNAVAILABLE' });
   assert.equal(manifestReads, 2, 'a substituted log identity never authorizes a manifest fetch');
+  // A host manifest that fails the signed pin is no evidence that the page is current, even when it
+  // names the page's own bundle: only the signed entry may answer "up-to-date".
+  const localBundle = 'b'.repeat(64);
+  hostServes = JSON.stringify({ format: 'tendriller-home-bundle/v1', bundleHash: localBundle, sourceCommit: 'c'.repeat(40), files: [] });
+  await assert.rejects(inspectUpstream(null, { upstream: { ...upstream, bundleHash: localBundle, sourceCommit: 'c'.repeat(40) }, fetcher }),
+    { code: 'UPSTREAM_MANIFEST_HASH_MISMATCH' });
+  const onSigned = await inspectUpstream(null, { upstream: { ...upstream, baseTreeRoot: treeRoot }, fetcher });
+  assert.equal(onSigned.status, 'up-to-date');
+  assert.equal(onSigned.remote.treeRoot, treeRoot);
+  assert.equal(onSigned.remote.revision, 2);
 });
 
 test('the SDK package commits to its actual module bytes and rejects mismatched pins', async () => {

@@ -156,11 +156,8 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
   if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream manifest request failed (${res.status}).`, { status: res.status });
   const manifestBytes = await boundedResponseBytes(res, MAX_MANIFEST_BYTES);
   if (await publicationFileHash(manifestBytes) !== pinnedManifestHash) {
-    let hostManifest = null;
-    try { hostManifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)); } catch { /* malformed */ }
     throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.', {
       ...(release ? { release } : {}),
-      ...(hostManifest && typeof hostManifest === 'object' ? { hostManifest } : {}),
     });
   }
   const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes));
@@ -312,23 +309,18 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal, store });
   } catch (err) {
     if (err?.code === 'UPSTREAM_MANIFEST_HASH_MISMATCH' && resolved.releaseChannel && err.release) {
+      // Only the signed release entry may say this page is current. The host's manifest failed the
+      // signed pin, so nothing it claims (bundleHash, sourceCommit, treeRoot) is evidence: trusting
+      // it would let a host hide a newer signed release behind a verified "up-to-date".
       const rel = err.release;
-      const hm = err.hostManifest;
       const alreadyOnSigned = Boolean(
         (resolved.baseTreeRoot && rel.treeRoot && resolved.baseTreeRoot === rel.treeRoot)
         || (localTreeRoot && rel.treeRoot && localTreeRoot === rel.treeRoot)
         || (resolved.sourceCommit && rel.commitSha && resolved.sourceCommit === rel.commitSha)
-        || (resolved.baseCommitSha && rel.commitSha && resolved.baseCommitSha === rel.commitSha),
+        || (resolved.baseCommitSha && rel.commitSha && resolved.baseCommitSha === rel.commitSha)
+        || (resolved.baseReleaseRev !== null && rel.seq === resolved.baseReleaseRev),
       );
-      const alreadyOnHost = Boolean(
-        hm && typeof hm === 'object' && (
-          (resolved.bundleHash && hm.bundleHash && resolved.bundleHash === hm.bundleHash)
-          || (resolved.sourceCommit && hm.sourceCommit && resolved.sourceCommit === hm.sourceCommit)
-          || (resolved.baseCommitSha && hm.sourceCommit && resolved.baseCommitSha === hm.sourceCommit)
-          || (localTreeRoot && hm.treeRoot && localTreeRoot === hm.treeRoot)
-        ),
-      );
-      if (alreadyOnSigned || alreadyOnHost) {
+      if (alreadyOnSigned) {
         return {
           status: 'up-to-date',
           fastForwardEligible: false,
