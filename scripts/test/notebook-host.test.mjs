@@ -20,14 +20,16 @@ function fakeDesktop({ drive = false } = {}) {
     const next = structuredClone(state);
     for (const { command, input: { arguments: args } } of updates) {
       if (command === 'spawn') {
-        next[args.pid] = { pid: args.pid, descriptorRef: args.descriptorRef, status: 'waiting', waitReason: 'stdin', step: 1, incarnation: 0, stepHistory: [],
+        // The process tree keeps the boot profile, and marks a root tpl-* spawn (an administrator's) as a shared template.
+        next[args.pid] = { pid: args.pid, descriptorRef: args.descriptorRef, argv: args.argv, env: args.env, cwd: args.cwd,
+          ...(args.pid.startsWith('tpl-') && { sharedTemplate: true }), status: 'waiting', waitReason: 'stdin', step: 1, incarnation: 0, stepHistory: [],
           checkpointRoot: root(args.pid, 1), stdout: frame({ type: 'ready', implementation: 'python', python: '3.13', execution_count: 0 }) };
         kept(next[args.pid]);
       } else if (command === 'fork') {
         const from = next[args.pid];
         const at = from.stepHistory.find(entry => entry.step === args.fromStep && entry.checkpointRoot === args.fromCheckpointRoot);
         if (!at) throw Error('no such step');
-        next[args.childPid] = { ...structuredClone(from), pid: args.childPid, step: at.step, checkpointRoot: at.checkpointRoot,
+        next[args.childPid] = { ...structuredClone(from), sharedTemplate: undefined, pid: args.childPid, step: at.step, checkpointRoot: at.checkpointRoot,
           stdout: at.stdout, count: at.count, stepHistory: [], parentPid: args.pid, ownerKey: desk.author };
         kept(next[args.childPid]);
       } else if (command === 'signal') {
@@ -614,6 +616,31 @@ test('concurrent notebook opens share a single warm-up and only the fork receive
   assert.deepEqual(fork.updates[1].input.arguments,{pid:result.kernel.pid,permissions});
   desk.procs[a.pid].inbox = [{kind:'stdin',data:'pending'}];
   assert.equal((await host.warmTemplate()).skipped,'dirty');
+});
+
+test('a member the process tree refuses a template seed to warms nothing and runs the notebook on a cold kernel', async () => {
+  const desk = fakeDesktop();
+  // The process tree boots a shared tpl-* template only for an administrator.
+  desk.deps.simulate = (simulate => async (mode, submission) => {
+    if (submission.updates.some(u => u.command === 'spawn' && u.input.arguments.pid.startsWith('tpl-'))) {
+      desk.log.simulated.push(submission);
+      return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:template_admin_required' })) };
+    }
+    return simulate(mode, submission);
+  })(desk.deps.simulate);
+  const host = notebookKernels({ ...desk.deps });
+  const warmed = await host.warmTemplate('private');
+  assert.equal(warmed.skipped, 'admin_required', 'a refused seed is a skipped warm-up, not an error');
+  assert.equal(warmed.reused, false);
+  assert.equal(desk.log.submitted.length, 0, 'a refused seed commits nothing');
+  const viaRequest = await host({ id: 'nb-member' }, 'private')({ op: 'warm-template' });
+  assert.equal(viaRequest.skipped, 'admin_required', 'the notebook\'s own warm-up request does not throw either');
+  const result = await host({ id: 'nb-member' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' });
+  assert.equal(result.decision, 'spawn', 'the run launches its kernel cold');
+  assert.equal(result.reply.status, 'ok');
+  assert.equal(desk.log.submitted[0].updates[0].command, 'spawn');
+  assert.ok(!desk.log.submitted[0].updates[0].input.arguments.pid.startsWith('tpl-'), 'the cold kernel is the window\'s own, not a template');
+  assert.ok(!desk.log.submitted.some(s => s.updates.some(u => u.command === 'fork')), 'nothing forks a template that does not exist');
 });
 
 test('clicking Run while warmTemplate is still booting awaits the warm-up instead of double-spawning CPython', async () => {
