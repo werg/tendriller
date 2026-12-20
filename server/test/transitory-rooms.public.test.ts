@@ -354,3 +354,22 @@ it('parallel anonymous room requests from one visitor cannot pass one remaining 
   expect(other.status).toBe(201);
   await other.body?.cancel();
 });
+
+it('a released 24-hour tryout page is not a transitory room: no anonymous visitor opens its log as creator', async () => {
+  const { isTransitoryRoom } = await import('../src/access');
+  const h = await create();
+  const seen = await inDO(h.id, t => {
+    t.db.set('owner_account', null);
+    t.db.del('unclaimed_since');
+    t.db.set('lifetime', 'ephemeral');
+    const room = isTransitoryRoom(t);
+    // What release (agent.ts `POST release`) leaves on an owned ephemeral page
+    t.db.set('unclaimed_since', t.now());
+    const released = isTransitoryRoom(t);
+    t.db.del('unclaimed_since');
+    t.db.set('owner_account', 'acct_someone');
+    const owned = isTransitoryRoom(t);
+    return { room, released, owned };
+  });
+  expect(seen).toEqual({ room: true, released: false, owned: false });
+});

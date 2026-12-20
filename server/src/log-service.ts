@@ -33,7 +33,7 @@ import {
   type LogServiceMethod,
 } from '@chronolog/peer-session/log-service';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
-import { accountActive, authenticateLocalPage, currentPrincipal } from './access';
+import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoom } from './access';
 import { ephemeralExpiry } from './lifetime';
 import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
@@ -405,12 +405,6 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
 const ROOM_REJOIN_GRACE_MS = 30 * 60_000;
 const ROOM_RECENT_SIGNERS_KEY = 'room_recent_signers';
 const ROOM_RECENT_SIGNERS_MAX = 64;
-
-/** Whether this page is an unowned ephemeral transitory shared room. */
-export function isTransitoryRoom(tendril: Tendril): boolean {
-  return tendril.db.get<string | null>('owner_account', null) === null
-    && tendril.db.get<string>('lifetime', 'ad_hoc') === 'ephemeral';
-}
 
 /** Unique active signal participants and soft cap for a room page. */
 export function roomParticipantInfo(tendril: Tendril, exclude?: WebSocket): {

@@ -9,9 +9,9 @@ import { servePageFile, servedVersion, versionFiles, publicationManifest } from 
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
-import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, agentScopes, allows, authenticateLocalPage, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole, type PageAgentRole, type Principal } from "./access";
+import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, isTransitoryRoom, agentScopes, allows, authenticateLocalPage, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole, type PageAgentRole, type Principal } from "./access";
 import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
-import { isTransitoryRoom, logBranchState, roomParticipantInfo, syncForkStatusToParent } from "./log-service";
+import { logBranchState, roomParticipantInfo, syncForkStatusToParent } from "./log-service";
 import { handleManagement } from "./management";
 import { handlePageForks, parseRoomStyle } from './page-forks';
 import type { RoomStyle, RoomVisibility } from "./owner-pages";
