@@ -328,6 +328,53 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
 
+it('reads the guest upload window from R2 only for a guest upload, never for a joined device', async () => {
+  const h = await create(),
+    owner = createLogIdentity({ accountId: h.account! }),
+    guest = createLogIdentity();
+  const { logId } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
+    creator: owner,
+    domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
+    initialAuthority: [
+      { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
+      { relation: 'guest_limits', limits: { windowMs: 3600_000, perKey: 5, perLog: 10, perAccount: 5 } },
+    ],
+  });
+  const windowReads: string[] = [];
+  const files = new Proxy(env.FILES, {
+    get(target, prop) {
+      if (prop === 'get') return (key: string, ...rest: unknown[]) => {
+        if (key.includes('/guest-uploads/')) windowReads.push(key);
+        return (target.get as (...a: unknown[]) => unknown).call(target, key, ...rest);
+      };
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const e = { ...env, FILES: files } as unknown as Env;
+  const host = connectLogService(new URL('/_tendril/log', h.page_url).href, {
+    signals: false,
+    fetch: (url, init) => route(new Request(url, init), e),
+  });
+  const upload = (signer: ReturnType<typeof createLogIdentity>, byte: number) => {
+    const data = Uint8Array.of(byte),
+      hash = computeCasHash(data, []);
+    return host.putContent(
+      signHostRequest({
+        logId,
+        signer,
+        issuedAtMs: Date.now(),
+        action: 'put_content',
+        body: { roots: [hash], nodes: [{ hash, encoded: encodeCasNode(data, []), partition: 'public' as const }] },
+      }),
+    );
+  };
+  expect(await upload(owner, 1)).toMatchObject({ stored: 1 });
+  expect(windowReads).toEqual([]);
+  expect(await upload(guest, 2)).toMatchObject({ stored: 1 });
+  expect(windowReads).toHaveLength(1);
+});
+
 /** A signal socket of `signer` on the page's log: frames go out on it (the only way to send one), answered on it. */
 async function signalSocket(pageUrl: string, logId: string, signer: ReturnType<typeof createLogIdentity>) {
   const answer = await req(`${pageUrl}_tendril/log/signals`, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL } });

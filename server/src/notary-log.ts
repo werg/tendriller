@@ -105,21 +105,26 @@ type Upload = Parameters<Service['putContent']>[0];
 // mutable log manifest) so intermediate putContent batches never rewrite or contend on `manifest`.
 async function guestUploadMeter(env: Env, tid: string, service: Service, id: string, now: number) {
   const r2Key = `t/${tid}/guest-uploads/${id}`;
-  const [regs, savedObj] = await Promise.all([service.authorityRegisters(id), env.FILES.get(r2Key)]);
+  const regs = await service.authorityRegisters(id);
   if (!opensWrites(regs)) return null;
   const genesis = await service.genesisOf(id),
     limits = guestLimitsOf(regs.guestLimits);
   const bucket = Math.floor(now / limits.windowMs);
-  let w: { bucket: number; windowMs: number; counts: Record<string, number> } | null = savedObj
-    ? await savedObj.json<{ bucket: number; windowMs: number; counts: Record<string, number> }>().catch(() => null)
-    : null;
-  if (!w || w.bucket !== bucket || w.windowMs !== limits.windowMs) w = { bucket, windowMs: limits.windowMs, counts: {} };
+  type Window = { bucket: number; windowMs: number; counts: Record<string, number> };
+  // The window is read only for a guest upload: a joined device's upload costs no R2 read
+  let w: Window | null = null;
+  const loadWindow = async (): Promise<Window> => {
+    const saved = await env.FILES.get(r2Key);
+    const read = saved ? await saved.json<Window>().catch(() => null) : null;
+    return read && read.bucket === bucket && read.windowMs === limits.windowMs ? read : { bucket, windowMs: limits.windowMs, counts: {} };
+  };
   return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined) => {
     const hex = Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('');
     // A joined device uploads as itself; a key that has not joined, as a guest of its grants
     if (isJoined(regs, hex)) return;
     const standing = guestContentStanding(genesis, regs, hex, credential ?? null, now);
     if (!standing) return;
+    w ??= await loadWindow();
     const subjects: [string, number][] = [
       ['log', limits.perLog],
       ['key:' + hex, limits.perKey],
