@@ -11,6 +11,7 @@ import {
   forkAndTestSandbox,
   notebookSandboxOp,
   desktopDrawExcalidraw,
+  pageEnvApply,
   pageFsOp,
   runSandboxPageBuild,
   runSourceCheck,
