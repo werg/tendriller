@@ -118,6 +118,7 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       ...str('topic'),
       ...str('domain'),
       ...str('operationId'),
+      ...(typeof p.expectedVersion === 'string' || Number.isSafeInteger(p.expectedVersion) ? { expectedVersion: p.expectedVersion } : {}),
     });
   }
 
