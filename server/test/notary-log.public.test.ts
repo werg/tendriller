@@ -828,6 +828,21 @@ it('reuses completed small immutable content without another edge lookup and iso
   expect(new Uint8Array(await (await pubBlob('room-a', 'log-a')).arrayBuffer())).toEqual(new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
   expect(new Uint8Array(await (await pubBlob('room-b', 'log-b')).arrayBuffer())).toEqual(new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
   expect(blobLoads).toBe(1);
+  // Compressed pack streams (`t=pack&e=gzip`) share one canonical public edge entry, distinct from raw.
+  let packLoads = 0;
+  const pubPack = (roomId: string, logId: string, encoding: string) =>
+    readLogPull(base, roomId, '', new URL(`${base}/getBlob?l=${logId}&h=${blobHash}&t=pack${encoding}`), 'application/vnd.chronolog-pack', undefined,
+      async () => {
+        packLoads += 1;
+        return new Response(new Uint8Array([0x43, 0x4c, 0x50, 0x4b, 0x01, 0, 0, 0, 0]), {
+          headers: { 'content-type': 'application/vnd.chronolog-pack', 'x-chronolog-encoding': encoding ? 'gzip' : 'raw', 'cache-control': 'public, max-age=31536000, immutable' },
+        });
+      }, logId);
+  expect((await pubPack('room-a', 'log-a', '&e=gzip')).headers.get('x-chronolog-encoding')).toBe('gzip');
+  expect((await pubPack('room-b', 'log-b', '&e=gzip')).headers.get('x-chronolog-encoding')).toBe('gzip');
+  expect(packLoads).toBe(1);
+  expect((await pubPack('room-a', 'log-a', '')).headers.get('x-chronolog-encoding')).toBe('raw');
+  expect(packLoads).toBe(2);
 });
 
 it('appends sparse hash inserts without rewriting the existing leaf payload or chaining patches', async () => {
