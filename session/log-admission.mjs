@@ -7,9 +7,9 @@ import { perfCounters } from '@chronolog/peer-session/log-service';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.mjs';
 import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from '@chronolog/peer-session';
-import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
+import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
@@ -66,7 +66,7 @@ async function setGuestWriters(app, who, targets) {
  * reads so, and a guest level keeps the topics the page set for guests. Needs an owner or admin
  * device. A private log takes only `private`.
  */
-export async function setAccess(app, level, { newlyCreated = false } = {}) {
+export async function setAccess(app, level, { newlyCreated = false, groups = null } = {}) {
   const plan = Object.hasOwn(ACCESS_LEVELS, level) ? ACCESS_LEVELS[level] : null;
   if (!plan) throw refused('ACCESS_INPUT_INVALID', `Page access is ${Object.keys(ACCESS_LEVELS).join(', ')}.`);
   if (level !== 'private' && publicDomains(app).length === 0) {
@@ -88,8 +88,36 @@ export async function setAccess(app, level, { newlyCreated = false } = {}) {
     await submitAssertions(app, keyReaderRevocations(registersOf(app), ANYONE, plan.anyone));
   }
   await setGrant(app, SIGNED_IN, plan.signedIn);
+  // Closing the page again gives back what its declared role groups name: the audience that writes
+  // again reads them again (opening took it away, session/log-grants.mjs keyReaderRevocations)
+  if (groups) await submitAssertions(app, declaredAudienceReaders(app, groups));
   const guests = guestsOf(app);
   await setGuestWriters(app, plan.guests, guestTargets(app, guests?.topics ?? null));
+}
+
+/**
+ * The grants that bring each declared group's key group (`groups`: `tendril.json` "groups") to the
+ * audience subjects (`@anyone`, `@signed-in`, `org:<group>`) its `role:writer` / `role:admin`
+ * members name under the page's grants now. Only additions: an audience leaving the role loses its
+ * grant with its page grant (`keyReaderRevocations`), and named accounts and devices stay as the
+ * group's policy has them.
+ */
+export function declaredAudienceReaders(app, groups) {
+  const regs = registersOf(app);
+  if (!regs) return [];
+  const pageGrants = liveGrants(regs);
+  const out = [];
+  for (const decl of Object.values(declaredGroups({ groups }))) {
+    if (!decl.members.some(m => m === 'role:writer' || m === 'role:admin')) continue;
+    const record = app.genesis.domains.find(d => d.domain === groupDomainName(decl.label));
+    if (!record) continue;
+    const target = keysTarget(domainLabel(record));
+    if (!regs.cuts?.has(target)) continue;
+    for (const g of logGroupPolicy(decl, { pageGrants }) ?? []) {
+      if (audienceSubject(g.subject) && grantsTo(regs, g.subject, target).length === 0) out.push({ relation: 'grant', subject: g.subject, role: g.role, target });
+    }
+  }
+  return out;
 }
 
 /** The access level the log's grants give (`ACCESS_LEVELS`). */
@@ -392,7 +420,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  * The `LogOwnerExtensions` a page Worker serves beside its log application session.
  * `onJoined` runs after this device redeemed an invite (the Worker binds topics then, when it may).
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, joinName = async () => undefined } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, joinName = async () => undefined, groups = null } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let known = null;
   const notices = [];
@@ -515,7 +543,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const current = () => accessOf(app);
       const roles = () => ({ openRole: app.openRole, signedInRole: signedInRoleOf(registersOf(app)) });
       if (input === undefined || input === null) return { access: current(), ...roles() };
-      await setAccess(app, input);
+      await setAccess(app, input, { groups });
       return { access: current(), ...roles(), guests: guestsOf(app), state: await state() };
     },
     /** Where guests write and how much (`setGuestScope`): `{ topics?, limits? }`; no input reads it. */
@@ -691,8 +719,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
  * owner opened the session over, where connections keep their source page's address.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, ...(names ? { joinName: names.joinName } : {}) });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups = null } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, groups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);

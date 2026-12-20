@@ -108,7 +108,7 @@ export function replaceGrantAssertions(registers, subject, role, target = PAGE) 
 /** Roles whose holders a `role:writer` group selector names (session/log-groups.mjs `logGroupPolicy`). */
 const KEY_READER_ROLES = Object.freeze(['owner', 'admin', 'writer']);
 /** Subjects that stand for an audience rather than a named account or device. */
-const audienceSubject = subject => subject === ANYONE || subject === SIGNED_IN || subject.startsWith('org:');
+export const audienceSubject = subject => subject === ANYONE || subject === SIGNED_IN || subject.startsWith('org:');
 
 /**
  * The revocations that keep declared key groups (`keys:<group>`) in step with the page's grants
