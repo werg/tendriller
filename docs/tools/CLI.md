@@ -648,8 +648,8 @@ tendril page groups notes
 tendril page groups notes --apply
 tendril --page notes groups status
 
-# Sealed actions and the program hash each topic is bound to on the log
-tendril --page notes seals inspect
+# The module and program hash each topic is bound to on the log
+tendril --page notes reducers inspect
 
 # Pre-flight dry-run without signing or storing anything (one topic input, or a JSON updates array)
 tendril --page notes simulate notes '{"command":"putNote","arguments":{"noteId":"n1","text":"Preview"}}'

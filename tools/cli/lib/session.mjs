@@ -202,14 +202,6 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       ...(options.topics === undefined ? {} : { topics: jsonInput(options.topics, 'topic array JSON') }),
       ...(options.limit === undefined ? {} : { limit: Number(options.limit) }) });
   }
-  if (command === 'seals') {
-    const sub = args[0] ?? 'inspect';
-    if (sub === 'inspect') {
-      const { sealed, topics } = await ownerCall(session, 'log.bindings');
-      return { sealed, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
-    }
-    throw Error('Use seals inspect');
-  }
   if (command === 'simulate') {
     // What a write would do, folded into a fork of the owner's local state; nothing is stored or sent
     const target = required(args[0], 'a command name, a topic, or a JSON updates array');

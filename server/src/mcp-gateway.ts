@@ -322,8 +322,6 @@ const tools = [
       limit: { type: 'integer', minimum: 1, maximum: 256 },
     },
     ['applicationId']),
-  tool('inspect_seals', 'Inspect kernel-enforced $seals (reducer pins, frozen/append-only paths, and $seals.specs verification gates), topic closedImports/verifications bindings, and verification audit status.',
-    'applications:read', app, ['applicationId']),
   tool('page_tool_run', 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch; when preview: false, commits modifying commands (or auto-runs non-modifying os/<name> reads ephemerally).',
     'applications:write',
     {

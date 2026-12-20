@@ -534,7 +534,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         computerRoutes: computer,
         builtinTools: ['agents_list', 'agent_message', 'agent_feed',
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
-          'inspect_application_operation', 'inspect_seals',
+          'inspect_application_operation',
           ...(rawAccessAllowed(caps, 'read') ? ['page_os_exec', 'page_fs', 'page_fork_and_test', 'page_notebook', 'page_build', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'desktop_notebook_run', 'page_env_apply', 'page_package_install'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
@@ -641,16 +641,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       return hosted(async ({ app }) => {
         const op = await app.operations.get(operationId);
         return json({ value: { operationId, operation: op ? await op.inspect() : null } });
-      });
-    }
-
-    if (method === 'inspect_seals') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      return hosted(async ({ app }) => {
-        const registers = app.session.authority?.latest().registers;
-        return json({ value: { applicationId, sealed: [...(registers?.seals ?? [])].sort(), bindings: boundTopics(app) } });
       });
     }
 

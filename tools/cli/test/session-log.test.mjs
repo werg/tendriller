@@ -125,9 +125,10 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
   const added = await run('reducers', ['publish', '@app/counter', file], { bind: 'elsewhere=@app/counter' });
   assert.deepEqual(Object.keys(added.topics).sort(), ['counter', 'elsewhere', 'notes']);
 
-  const seals = await run('seals', ['inspect']);
-  assert.deepEqual(Object.keys(seals.programs).sort(), ['counter', 'elsewhere', 'notes']);
-  assert.ok(Array.isArray(seals.sealed));
+  const inspected = await run('reducers', ['inspect']);
+  assert.deepEqual(Object.keys(inspected.topics).sort(), ['counter', 'elsewhere', 'notes']);
+  assert.ok(!('sealed' in inspected));
+  await assert.rejects(run('seals', ['inspect']), /Unknown application command: seals/u);
 
   const members = await run('admission', ['members']);
   assert.deepEqual(members.members.map(m => m.principalHex), [owner.publicKeyHex]);

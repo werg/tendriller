@@ -51,7 +51,7 @@ const MCP_ADMIN_TOOL_NAMES = new Set([
   'device_approve', 'device_remove', 'account_remove',
   'page_observations', 'page_observation_export', 'page_observation_consent',
   'page_observation_prove', 'page_observation_share', 'page_observation_verify',
-  'page_observation_connect', 'seals_inspect',
+  'page_observation_connect', 'reducers_inspect',
 ]);
 
 export const isMcpAdminTool = (name) => MCP_ADMIN_TOOL_NAMES.has(name);
@@ -173,10 +173,10 @@ export async function handleMcpAdminTool({ name, args, session }) {
     }]);
     return { page: args.page, connection, state: await session.extensions.call('observations.get', [args.name]) };
   }
-  if (name === 'seals_inspect') {
+  if (name === 'reducers_inspect') {
     const { logBindings } = await import('./reducer-publish.mjs');
-    const { sealed, topics } = await logBindings(session);
-    return { page: args.page, sealed, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
+    const { topics } = await logBindings(session);
+    return { page: args.page, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
   }
   throw Object.assign(new Error(`Unknown admin MCP tool: ${name}`), { code: 'unknown_tool' });
 }
