@@ -220,6 +220,39 @@ test('proving stops its prover when the call is cancelled or the client goes awa
   await assert.rejects(handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session, signal: AbortSignal.abort(new Error('gone')) }), /gone/);
 });
 
+test('a feedback report is forwarded, with its token, only to the workspace\'s own HTTPS service', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-feedback-forward-'));
+  const saved = { fetch: globalThis.fetch, url: process.env.TENDRIL_FEEDBACK_URL, token: process.env.TENDRIL_FEEDBACK_TOKEN, dir: process.env.TENDRILLER_FEEDBACK_DIR };
+  const restore = (name, value) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+  t.after(() => {
+    globalThis.fetch = saved.fetch; restore('TENDRIL_FEEDBACK_URL', saved.url); restore('TENDRIL_FEEDBACK_TOKEN', saved.token); restore('TENDRILLER_FEEDBACK_DIR', saved.dir);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const sent = [];
+  globalThis.fetch = async (url, init) => { sent.push([String(url), init.headers.Authorization]); return new Response('{}', { status: 200 }); };
+  process.env.TENDRILLER_FEEDBACK_DIR = dir; process.env.TENDRIL_FEEDBACK_TOKEN = 'secret-token';
+  const report = async (forward, service = 'https://tendriller.dev') => {
+    process.env.TENDRIL_FEEDBACK_URL = forward;
+    const result = await handleStdioMcpMessage({ ...pagesOf({}), service }, call('report_feedback', { title: 'Slow search', description: 'The first page takes ten seconds.' }));
+    return result.result.structuredContent;
+  };
+  // Its own origin: forwarded with the token
+  assert.equal((await report('https://tendriller.dev')).forwarded, true);
+  assert.deepEqual(sent, [['https://tendriller.dev/api/feedback', 'Bearer secret-token']]);
+  // Another host, plain HTTP, embedded credentials, a path: kept locally, never sent, and the answer says why
+  for (const forward of ['https://evil.example', 'http://tendriller.dev', 'https://user:pw@tendriller.dev', 'https://tendriller.dev/x']) {
+    const answer = await report(forward);
+    assert.equal(answer.ok, true, forward);
+    assert.equal(answer.forwarded, false, forward);
+    assert.ok(answer.forwardRefused, forward);
+    assert.ok(answer.stored.endsWith('reports.jsonl'), 'the report is still kept');
+  }
+  assert.equal(sent.length, 1, 'no request, and no token, went to any other origin');
+  // A workspace with no service origin forwards nowhere
+  assert.equal((await report('https://tendriller.dev', null)).forwarded, false);
+  assert.equal(sent.length, 1);
+});
+
 test('page_access reads and sets who reads and writes without an invite', async () => {
   const calls = [];
   const owned = { session: { extensions: { call: async (method, args) => {
