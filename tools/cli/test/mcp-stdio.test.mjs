@@ -104,10 +104,10 @@ test('reducers_inspect reads the program hashes the page log binds', async () =>
   const calls = [];
   const owned = { session: { extensions: { call: async (method, args) => {
     calls.push([method, args]);
-    return { logId: 'a'.repeat(64), domains: [], topics: { ledger: { module: 'cas:sha256-' + 'b'.repeat(64), programHash: 'c'.repeat(64) } } };
+    return { logId: 'a'.repeat(64), domains: [], sealed: ['bind'], topics: { ledger: { module: 'cas:sha256-' + 'b'.repeat(64), programHash: 'c'.repeat(64) } } };
   } } } };
   const inspected = await mcp(owned, call('reducers_inspect', {}));
-  assert.deepEqual(inspected.result.structuredContent, { page: 'notes', programs: { ledger: 'c'.repeat(64) } });
+  assert.deepEqual(inspected.result.structuredContent, { page: 'notes', sealed: ['bind'], programs: { ledger: 'c'.repeat(64) } });
   assert.ok(!TOOLS.some(tool => tool.name === 'seals_inspect'));
   assert.deepEqual(calls, [['log.bindings', []]]);
   assert.ok(!TOOLS.some(tool => ['seals_spec_set', 'verifications_audit'].includes(tool.name)));

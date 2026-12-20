@@ -127,7 +127,7 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
 
   const inspected = await run('reducers', ['inspect']);
   assert.deepEqual(Object.keys(inspected.topics).sort(), ['counter', 'elsewhere', 'notes']);
-  assert.ok(!('sealed' in inspected));
+  assert.ok(Array.isArray(inspected.sealed));
   await assert.rejects(run('seals', ['inspect']), /Unknown application command: seals/u);
 
   const members = await run('admission', ['members']);

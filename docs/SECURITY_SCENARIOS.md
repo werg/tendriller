@@ -49,7 +49,7 @@ tendril page init <slug> [--access private|read|write|write-anonymous] [--owner-
 
 `tendril page new --template NAME` takes the same flags. `--owner-grant` and `--paranoid` are applied when the agent creates the log; on a `--browser-first` page set them after the first open with `tendril page owner-grant` and `tendril page paranoid`.
 
-History admission schedules and path seals are not on the page log, and neither are a signal-policy preset, a fuel tier, settlement consensus, an agent grant setting or a `multisig` authority.
+History admission schedules and path seals (frozen or append-only JSON subtrees) are not on the page log, and neither are a signal-policy preset, a fuel tier, settlement consensus, an agent grant setting or a `multisig` authority.
 
 In code: `initializePageData(context, { authority, ownerGrant, paranoid, groups, ... })` (`@tendriller/kit/helpers/page-data`) applies the settings above; `openLogPage` (`@tendriller/core/log-page`) takes `privateLog`, `topics` and `imports`.
 
@@ -128,7 +128,7 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 
 None of these is on the page log yet.
 
-- **Seals.** There are none: a page cannot lock a rule or JSON path irreversibly. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **Seals.** There are no path seals (frozen or append-only JSON subtrees) and no seal on a page's own reducers. The one seal Tendriller makes is a protected repository's program binding ([protected merges](PROTECTED_MERGES.md)), after which nobody replaces its reducer. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash and any sealed action. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
 - **History admission schedules.** There are none: a page log's writes become final through its settlement signers' anchor statements, so there is no separate signed frontier to close.
 - **Settlement consensus.** There is none on the page log. Sealed external effects and replayable query witnesses are not on the page log either.
 

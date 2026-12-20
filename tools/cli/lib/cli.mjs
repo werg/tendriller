@@ -229,7 +229,7 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--resolution TEXT] [--policies file.json] [--operation ID]
   reducers [inspect] | reducers publish <spec> <file.mjs|.ts> [--pack] [--verify] [--skip-dry-run] [--bind topic=spec[:export],...]
-                                        Inspect lists each topic's bound module and program hash. Publish binds topics
+                                        Inspect lists each topic's bound module and program hash, and sealed actions. Publish binds topics
                                         to a module on the page log (by content address); the module is
                                         first loaded in QuickJS unless --skip-dry-run
   admission [members|status] | set-member <{publicKey, role: admin|writer|reader}> | remove-member <pk> (rotates the page key)
