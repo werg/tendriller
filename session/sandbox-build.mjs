@@ -19,6 +19,7 @@ import {
   runSandboxPageBuild,
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.mjs';
+import { registerVfsCasAdapter } from '../contract/vfs-write-tree.mjs';
 import {
   BUILD_ATTESTATION_FORMAT,
   STANDARD_SANDBOX_SPEC,
@@ -308,6 +309,12 @@ export const inspectPageAst = (session, opts) => inspectPageAstOnSandbox(session
  * and return a canonical Tendriller publication `{ files, assets, treeRoot, lint, report }`.
  */
 export async function buildPageOnSandbox(session, options = {}) {
+  if (session?.cas) {
+    try {
+      const { putBlobDag, readBlobDag } = await import('@chronolog/peer-session/kernel');
+      registerVfsCasAdapter({ putBlobDag, readBlobDag });
+    } catch {}
+  }
   return runSandboxPageBuild(session, options, {
     prepareEntries: preparePublication,
     readBranchRefs: async (branch, { blobHashes = [], treeRefs = [] } = {}) => {

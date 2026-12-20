@@ -19,7 +19,17 @@ import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 export { shellQuote };
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
-import { buildVfsCasWriteFacts, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
+import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
+
+let kernelCasPromise = null;
+async function ensureKernelCasAdapter(session) {
+  if (!session?.cas) return;
+  try {
+    kernelCasPromise ??= import('@chronolog/peer-session/kernel');
+    const { putBlobDag, readBlobDag } = await kernelCasPromise;
+    registerVfsCasAdapter({ putBlobDag, readBlobDag });
+  } catch {}
+}
 
 function normalizeVfsPath(raw) {
   let p = String(raw || '/').trim();
@@ -278,6 +288,7 @@ export function createOsBridge(session, {
     // uploads blobs in parallel, emits disjoint `writeTree` updates on fresh subtrees and O(1)
     // CAS-ref `writeFile` updates for oversized flat dirs / existing dirs / large single files.
     if (typeof session.submit === 'function') {
+      await ensureKernelCasAdapter(session);
       const putBlob = await resolveVfsBlobUploader(session, { domain });
       if (putBlob) {
         try {
@@ -424,6 +435,7 @@ export function createOsBridge(session, {
           return res;
         }
         const hash = res.ref.slice('cas:sha256-'.length);
+        await ensureKernelCasAdapter(session);
         const readBlob = await resolveVfsBlobReader(session);
         const bytes = readBlob ? await readBlob(hash).catch(() => null) : null;
         if (!(bytes instanceof Uint8Array)) return res;

@@ -46,7 +46,17 @@ const TEXT_ENCODER = new TextEncoder();
 const ASCII_PATH_RE = /^[\x20-\x7e]+$/u;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
 
-let cachedKernelModulePromise = null;
+let registeredCasAdapter = null;
+
+/**
+ * Register a fast CAS DAG adapter (`{ putBlobDag, readBlobDag }`) from the session layer
+ * without introducing any `@chronolog/*` import into `contract/`.
+ */
+export function registerVfsCasAdapter(adapter) {
+  if (adapter && typeof adapter.putBlobDag === 'function' && typeof adapter.readBlobDag === 'function') {
+    registeredCasAdapter = adapter;
+  }
+}
 
 function normalizePath(raw) {
   if (typeof raw !== 'string') return null;
@@ -447,17 +457,16 @@ export async function buildVfsWriteTreeBatches(treeEntries, options = {}) {
  * - Returns `null` on private Worker proxies without `session.cas` so callers safely fall back to
  *   guarded inline `writeFile` chunks.
  */
-export async function resolveVfsBlobUploader(session, { domain = null } = {}) {
+export async function resolveVfsBlobUploader(session, { domain = null, putBlobDag = null } = {}) {
   const domainMeta = Array.isArray(session?.genesis?.domains)
     ? session.genesis.domains.find(d => d?.domain === domain)
     : null;
   const isPublic = domainMeta ? domainMeta?.privacy?.content === 'public' : false;
   const visibility = isPublic ? 'public' : 'private';
 
-  if (session?.cas) {
-    cachedKernelModulePromise ??= import('@chronolog/peer-session/kernel');
-    const { putBlobDag } = await cachedKernelModulePromise;
-    return async bytes => putBlobDag(session.cas, bytes, visibility);
+  const putDag = typeof putBlobDag === 'function' ? putBlobDag : registeredCasAdapter?.putBlobDag;
+  if (session?.cas && typeof putDag === 'function') {
+    return async bytes => putDag(session.cas, bytes, visibility);
   }
   if (isPublic && typeof session?.content?.put === 'function') {
     return async bytes => session.content.put(bytes, { visibility: 'public' });
@@ -467,17 +476,16 @@ export async function resolveVfsBlobUploader(session, { domain = null } = {}) {
 
 /**
  * Build a fast, contention-free CAS blob reader `(hash) -> Promise<Uint8Array | null>`.
- * Prefers `readBlobDag(session.cas, hash, 'any')` when `session.cas` is present (avoids
- * `ContentClient` `#commitCache` contention under high concurrency), falling back to
+ * Prefers `readBlobDag(session.cas, hash, 'any')` when `session.cas` and a CAS adapter are present
+ * (avoids `ContentClient` `#commitCache` contention under high concurrency), falling back to
  * `session.content.get(hash)`.
  */
-export async function resolveVfsBlobReader(session) {
-  if (session?.cas) {
-    cachedKernelModulePromise ??= import('@chronolog/peer-session/kernel');
-    const { readBlobDag } = await cachedKernelModulePromise;
+export async function resolveVfsBlobReader(session, { readBlobDag = null } = {}) {
+  const readDag = typeof readBlobDag === 'function' ? readBlobDag : registeredCasAdapter?.readBlobDag;
+  if (session?.cas && typeof readDag === 'function') {
     return async hash => {
       try {
-        const bytes = await readBlobDag(session.cas, hash, 'any');
+        const bytes = await readDag(session.cas, hash, 'any');
         if (bytes instanceof Uint8Array) return bytes;
       } catch {}
       if (typeof session?.content?.get === 'function') {
