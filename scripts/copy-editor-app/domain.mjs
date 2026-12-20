@@ -3,7 +3,7 @@ import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-s
 
 /**
  * Pure deterministic Chronolog ES Module reducer for the Tendriller Copy Editor.
- * Hash-pinned in `$reducers.imports['app/copy-editor']` and executed identically
+ * Pinned by content hash as this domain's `imports['app/copy-editor']`, bound to its topic, and executed identically
  * inside QuickJS-NG on every replica (browser, native agent, and opt-in hosted MCP).
  */
 const copyEditorProgramSource = `

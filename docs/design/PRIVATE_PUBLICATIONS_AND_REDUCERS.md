@@ -99,6 +99,20 @@ screening, zero-setup Git clones). The loader opens either kind alike.
 Paranoid mode forces `publicBranding: false`: only the standard Tendriller shell, Worker and WASM
 are public.
 
+## The `publication` block of `tendril.json`
+
+A page declares how it publishes under `publication` (a mode string or an object). Read by
+`tools/cli/lib/page-publish.mjs`, `sandbox-build.mjs` and `contract/sandbox-package.mjs`:
+
+- `mode`: `auto` (the default; encrypted on a private log), `public` or `encrypted`.
+- `publicBranding` (`{ title, icon, themeColor }` or `true`) and `publicAssets` (paths such as PWA
+  icons): the only app-specific things the public shell carries. Both are off in Paranoid mode.
+- `encryptedAssets` (paths) and `encryptedBlobs` (`{ name: path }`): extra files that join the
+  encrypted release, the blobs fetched on demand by name rather than loaded with the release.
+- `branchGroups` (`{ branch: group }`) and `group`: the key group a branch's release is sealed to.
+- `sharedDependencies`, `encryptedBlobs` or a custom worker entry (unless `genericWorker: true`):
+  the in-log Oxc build declines these and the page builds with the offline builder instead.
+
 ## Where it lives
 
 - Tendriller: `@tendriller/core/private-publication` (`contract/private-publication.mjs`, re-exported

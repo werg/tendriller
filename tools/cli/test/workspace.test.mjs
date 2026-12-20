@@ -263,8 +263,8 @@ test('agent run serves an initialized page through one attach socket; CLI comman
 
 // #171: `reducers publish` seeds the reducer's public CAS node. It used to call `session.mergeFacts`, which needs the broad
 // `replication` capability, so a terminal binding without it (every workspace created before forks, whose retained
-// binding keeps its policy) was refused with a bare ENDPOINT_CAPABILITY_FORBIDDEN. The owner's updateReducers /
-// installPackage pin the exact bytes and submit `$reducers` in one `commands` call.
+// binding keeps its policy) was refused with a bare ENDPOINT_CAPABILITY_FORBIDDEN. The owner's `log.bind` extension
+// stores the exact bytes as log content and binds the topic in one call.
 test('reducers publish rebinds a live page\'s topic through tendril agent run', { timeout: 90_000 }, async t => {
   const fake = await host(t), directory = await workspaceDir(t);
   await tendril(directory, ['workspace', 'init', '--service', fake.origin, '--owner', 'owner@example.test', '--handle', 'laptop']);
