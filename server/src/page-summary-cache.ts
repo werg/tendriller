@@ -57,10 +57,14 @@ export async function pageSummary(t: Tendril, cachedHintsOnly = false) {
 
 type Summary = Awaited<ReturnType<typeof pageSummary>>;
 export async function persistPageSummary(env: Env, id: string, owner: string, s: Summary, backfillOnly = false) {
+  // Never `open_readers`: that column admits anonymous reads of the page's log and assets, and only the
+  // log's authority (notary-log.ts, noteOpenRoles) and the room visibility toggle write it. The object's
+  // copy lags an authority change the stateless Worker committed, so a summary written from it would
+  // make a page that was just made private publicly readable again.
   await env.ACCOUNTS.prepare(`UPDATE tendrils SET subdomain=?, version=?, log_id=?, encrypted_release=?, held=?,
-    open_readers=?, open_writers=?, theme_color=?, icon=?, primary_agent_id=?, last_activity_ts=?, last_activity_summary=?,
+    open_writers=?, theme_color=?, icon=?, primary_agent_id=?, last_activity_ts=?, last_activity_summary=?,
     summary_synced_at=?, summary_json=? WHERE id=? AND owner_account=? ${backfillOnly ? 'AND summary_synced_at IS NULL' : ''}`)
-    .bind(s.subdomain,s.version,s.log_id,+s.encrypted_release,+s.held,+s.open_readers,+s.open_writers,s.theme_color,s.icon_url,
+    .bind(s.subdomain,s.version,s.log_id,+s.encrypted_release,+s.held,+s.open_writers,s.theme_color,s.icon_url,
       s.primary_agent_id,s.last_activity?.ts ?? null,s.last_activity?.summary ?? null,Date.now(),JSON.stringify(s),id,owner).run();
 }
 
@@ -81,11 +85,10 @@ export async function ownedPageSummaries(env: Env, owner: string, ids: string[])
       open_writers: Boolean(open_writers), icon_url: icon, lifetime: fields.expires_at ? 'ephemeral' : fields.lifetime,
       last_activity: last_activity_ts === null ? null : { ts: last_activity_ts, summary: last_activity_summary },
     };
-    if (typeof summary.visibility !== 'string') {
-      const ow = Boolean(summary.open_writers ?? open_writers);
-      const or = Boolean(summary.open_readers ?? open_readers);
-      summary.visibility = ow ? 'public-write' : or ? 'public-read' : 'private';
-    }
+    // Public reading is what the index row says (it is what serves the page to anonymous readers),
+    // not the object's possibly stale copy in `summary_json`.
+    summary.open_readers = Boolean(open_readers);
+    summary.visibility = !open_readers ? 'private' : Boolean(summary.open_writers ?? open_writers) ? 'public-write' : 'public-read';
     return [id, summary];
   }));
 }
