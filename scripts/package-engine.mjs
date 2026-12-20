@@ -11,7 +11,7 @@ import { requiredStorageSchema } from './storage-schema.mjs';
 import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.mjs';
 
 const root = resolve(import.meta.dirname, '..'), dist = join(root, 'dist'), engine = join(dist, 'engine');
-const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), fileURLToPath(import.meta.resolve('@chronolog/peer-session/workerd-plugin'))] });
+const buildCache = createBuildCache({ root, scripts: [fileURLToPath(import.meta.url), fileURLToPath(import.meta.resolve('@chronolog/peer-session/workerd-plugin')), fileURLToPath(new URL('../tools/cli/lib/no-compiler.mjs', import.meta.url))] });
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const identity = { repository: 'werg/tendriller', source: git('rev-parse', 'HEAD'), sourceTree: git('rev-parse', 'HEAD^{tree}'),
   dirty: git('status', '--porcelain', '--untracked-files=normal').length !== 0 };
