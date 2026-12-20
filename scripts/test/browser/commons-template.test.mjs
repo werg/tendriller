@@ -329,16 +329,20 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
       await bobTab.locator('#transcript .entry', { hasText: 'bob-was-here' }).waitFor({ timeout: 60_000 });
       await bobTab.locator('#shared li', { hasText: 'bob.txt' }).waitFor({ timeout: 30_000 });
       // Converges live to Ada's tab AND anonymous visitor's tab!
+      await ownerTab.bringToFront();
       await ownerTab.locator('#shared li', { hasText: 'bob.txt' }).waitFor({ timeout: 60_000 });
+      await anonTab.bringToFront();
       await anonTab.locator('#shared li', { hasText: 'bob.txt' }).waitFor({ timeout: 60_000 });
     });
 
     await step('the guest cannot write into ada\'s home', 100_000, async () => {
       // Isolation check: Bob attempts to tamper with Ada's home via the shared Wasm OS -> must be refused!
+      await bobTab.bringToFront();
       await bobTab.locator('#machine-cmd').fill('printf "tampered" > /mnt/home/ada/public/hello.txt');
       await bobTab.locator('#machine-run').click();
       await bobTab.locator('#transcript .entry pre.err', { hasText: /someone else's home/u }).waitFor({ timeout: 60_000 });
       // Verify Ada's hello.txt content is unchanged.
+      await ownerTab.bringToFront();
       await ownerTab.locator('#my-files a', { hasText: 'hello.txt' }).click();
       await ownerTab.waitForFunction(() => /Hello from Ada!/u.test(document.getElementById('finger-plan')?.textContent ?? ''), null, { timeout: 30_000 });
     });

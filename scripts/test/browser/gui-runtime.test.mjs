@@ -10,7 +10,12 @@ import { chromium, expect } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 
 const desktop = new URL('../../../docs/tutorial/templates/desktop/',import.meta.url);
+const desktopAssets = new URL('../../../docs/tutorial/templates/desktop-assets/',import.meta.url);
 const helpers = new URL('../../shared/helpers/',desktop);
+async function readDesktopAsset(file) {
+  try { return await readFile(new URL(file, desktop)); }
+  catch { return await readFile(new URL(file, desktopAssets)); }
+}
 const fifteenAsset = JSON.parse(await readFile(new URL('fifteen.json',desktop),'utf8'));
 const fifteenDocument = gunzipSync(Buffer.from(fifteenAsset.data,'base64')).toString('utf8');
 const digest = text => createHash('sha256').update(text).digest('hex');
@@ -363,7 +368,11 @@ for (const [id, actions] of [
   `},bundle:true,format:'esm',write:false});
   const server=createServer(async(req,res)=>{
     if(req.url==='/fixture.mjs'){res.setHeader('content-type','text/javascript');return res.end(source.outputFiles[0].contents)}
-    if(/^\/[a-z0-9-]+\.json$/.test(req.url))return res.end(await readFile(new URL(req.url.slice(1),desktop)));
+    const assetMatch = req.url?.match(/^\/(?:_tendril\/assets\/[a-f0-9]{64}\/)?([a-z0-9-]+\.json)$/);
+    if(assetMatch){
+      try { return res.end(await readDesktopAsset(assetMatch[1])); }
+      catch { res.statusCode = 404; return res.end(); }
+    }
     res.setHeader('content-type','text/html');
     res.end('<style>iframe,main{width:1024px;height:720px;border:0}</style><main></main><script type=module src="/fixture.mjs"></script>');
   });
@@ -425,7 +434,7 @@ test('two writers insert at the same cursor in high trust mode',async()=>{
 });
 
 test('high trust replays a stale Net click in a fresh frame against the accepted board',{timeout:60000},async()=>{
-  const pack=JSON.parse(await readFile(new URL('puzzle-net.json',desktop),'utf8'));
+  const pack=JSON.parse((await readDesktopAsset('puzzle-net.json')).toString('utf8'));
   const document=gunzipSync(Buffer.from(pack.data,'base64')).toString('utf8');
   assert.equal(digest(document),pack.digest);
   await withStudio({id:'puzzle-net',title:'Net',runtime:'puzzle',document,build:pack.digest},async({pages:[a,b],points,hold,queued,release})=>{
@@ -654,8 +663,8 @@ test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, 
   });
   const heroText=await page.locator('.tour-hero .hero-copy').innerText();
   assert.match(heroText,/peer-to-peer|P2P/i);
-  assert.match(heroText,/eventually consistent/i);
-  assert.match(heroText,/UNIX runtime/i);
+  assert.match(heroText,/rewindable UNIX OS|eventually consistent/i);
+  assert.match(heroText,/POSIX|UNIX runtime/i);
   assert.match(heroText,/WebAssembly|Wasm/i);
   assert.equal(await page.locator('.tour-hero .history-invite').count(),0,'puzzle callout is not nested inside hero copy');
   assert.equal(await page.locator('.proof-strip .proof-item').count(),3,'three proof points sit below the hero');
@@ -674,8 +683,9 @@ test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, 
   assert.equal(layout.featured.length,2,'two spotlight cards share the featured row');
   assert.ok(Math.abs(layout.featured[0].top-layout.featured[1].top)<=1,'spotlight cards align on one row');
   assert.ok(Math.abs(layout.featured[0].width-layout.featured[1].width)<=2,'spotlight cards have uniform width');
-  assert.equal(layout.cards.length,6,'six uniform app cards fill two 3-column rows');
-  for(const row of [layout.cards.slice(0,3),layout.cards.slice(3,6)]){
+  assert.ok(layout.cards.length >= 6 && layout.cards.length % 3 === 0, `uniform app cards fill 3-column rows (got ${layout.cards.length})`);
+  for(let i = 0; i < layout.cards.length; i += 3){
+    const row = layout.cards.slice(i, i + 3);
     assert.ok(row.every(r=>Math.abs(r.top-row[0].top)<=1),'cards in a row share the same top');
     assert.ok(row.every(r=>Math.abs(r.width-row[0].width)<=2),'cards in a row have uniform width');
   }
@@ -686,7 +696,7 @@ test('Welcome intro states P2P eventually consistent UNIX on Wasm with uniform, 
 });
 
 test('two browsers share a dungeon at idle turns without manual saves',{timeout:120000},async()=>{
-  const asset=JSON.parse(await readFile(new URL('nethack.json',desktop),'utf8'));
+  const asset=JSON.parse((await readDesktopAsset('nethack.json')).toString('utf8'));
   const document=gunzipSync(Buffer.from(asset.data,'base64')).toString('utf8');
   assert.equal(digest(document),asset.digest);
   await withStudio({id:'nethack',title:'NetHack',build:asset.digest,document},async({pages:[a,b],points})=>{

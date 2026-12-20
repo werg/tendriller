@@ -22,7 +22,7 @@ test('the page Worker requests the QuickJS loader chunks at start, before its ow
   await mkdir(join(dir, 'node_modules/@tendriller'), { recursive: true });
   await symlink(join(root, 'dist/sdk'), join(dir, 'node_modules/@tendriller/core'));
   await buildPageDirectory({ workspaceRoot: dir, pageDir: join(root, 'docs/tutorial/templates/notes'), output: out, sharedDir: join(root, 'docs/tutorial/shared'),
-    params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } });
+    params: { entry: 'page.mjs', configuration: {} } });
   // The document and Worker have independent builds. The document's optional
   // branch tooling can produce its own runtime chunk in this shared directory;
   // only the Worker's static module wave must preload before session open.

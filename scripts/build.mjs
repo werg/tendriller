@@ -539,16 +539,17 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   }, { name: "home-bundle", pluginKeys: { "tendriller-packages": `${runtimeId}:home-virt-v3`, "no-continuation-compiler": "v1" },
     // virtual:home-worker embeds tendril.json's "worker" options, which esbuild never sees as an input
     inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json"), join(homeSrc, "tendril.json")] });
-  // Preload the entry, session, and dashboard modules and prestart the page Worker immediately
-  // alongside index.html so Personal Home never waits for a serial JS waterfall.
+  // Preload the entry and session modules (and their shared chunks) alongside index.html.
+  // Keep dashboard.mjs out of boot hints: first-run access setup must not fetch it when
+  // redirecting to another page, and automatic signup preloads it at low priority after worker start.
   const homeStaticChunks = [];
-  for (const entryName of ['page.mjs', 'home-session.mjs', 'dashboard.mjs']) {
+  for (const entryName of ['page.mjs', 'home-session.mjs']) {
     const src = readFileSync(join(homeOut, entryName), 'utf8');
     for (const m of src.matchAll(/\b(?:from|import)\s*["']\.\/(chunk-[^"']+\.mjs)["']/gu)) {
       if (!homeStaticChunks.includes(m[1])) homeStaticChunks.push(m[1]);
     }
   }
-  const boot = pageBootHints(['page.mjs', 'home-session.mjs', 'dashboard.mjs', ...homeStaticChunks], { worker: 'worker.mjs' });
+  const boot = pageBootHints(['page.mjs', 'home-session.mjs', ...homeStaticChunks]);
   writeJson(join(homeOut, BOOT_HINTS_FILE), boot);
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8").replace("</head>", `
   <link rel="preload" href="./configuration.json" as="fetch" crossorigin>
