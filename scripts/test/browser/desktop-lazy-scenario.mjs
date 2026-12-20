@@ -56,7 +56,13 @@ export async function checkLazy(a, b, { launch }) {
   await expect(b.locator('.wtab', { hasText: 'Notebook' })).toHaveCount(1, { timeout: 45_000 });
   await expect.poll(() => b.evaluate(async () => (await window.fixtureFile('/shared/lazy.txt'))?.text), { timeout: 45_000 })
     .toBe('lazy-from-ada\n');
-  await expect.poll(async () => (await roots(b)).length, { timeout: 45_000 }).toBe((await roots(a)).length);
+  const rootMap = async page => Object.fromEntries((await roots(page)).map(p => [p.pid, p.checkpointRoot]));
+  const rootsMatch = async () => {
+    const [ra, rb] = await Promise.all([rootMap(a), rootMap(b)]);
+    const sa = JSON.stringify(ra), sb = JSON.stringify(rb);
+    return sa === sb ? 'match' : `a=${sa} b=${sb}`;
+  };
+  await expect.poll(rootsMatch, { timeout: 45_000 }).toBe('match');
   assert.ok(await notebook(b).isHidden(), "Ada's notebook is not on Bob's stage");
   const procs = await roots(b);
   const checkpoints = procs.map(p => p.checkpointRoot).filter(Boolean);
@@ -84,6 +90,5 @@ export async function checkLazy(a, b, { launch }) {
   assert.deepEqual(acted.held, [kernel.checkpointRoot], "running a cell loads the kernel state Ada left");
   // Both devices end on the same kernel and the same outputs.
   await expect(cell(notebook(a), 'walk-setup').locator('.prompt')).toHaveText('[3]:', { timeout: 45_000 });
-  const finalRoots = async page => Object.fromEntries((await roots(page)).map(p => [p.pid, p.checkpointRoot]));
-  await expect.poll(async () => JSON.stringify(await finalRoots(b)), { timeout: 45_000 }).toBe(JSON.stringify(await finalRoots(a)));
+  await expect.poll(rootsMatch, { timeout: 45_000 }).toBe('match');
 }
