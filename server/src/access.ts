@@ -6,6 +6,16 @@ import { AGENT_ID_RE, sha256Hex } from "./ids";
 import { readPageSessionCookie } from "./accounts/local-auth";
 import { applyPageSessionRevocation, synchronizePageOwner, pageOwnershipFence } from './page-session-revocation';
 
+/**
+ * Whether this page is an unowned ephemeral transitory shared room: created unowned and ephemeral
+ * (`createTransitory`), never an owned tryout page its owner released (release stamps `unclaimed_since`).
+ */
+export function isTransitoryRoom(t: Tendril): boolean {
+  return t.db.get<string | null>('owner_account', null) === null
+    && t.db.get<string>('lifetime', 'ad_hoc') === 'ephemeral'
+    && t.db.get<number | null>('unclaimed_since', null) === null;
+}
+
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
 /**
  * Owner-granted collaborator agent: participates in chat and data writes without page management,
@@ -177,10 +187,7 @@ function localPagePrincipal(t: Tendril, identity: Omit<PagePrincipal, "kind" | "
   if (identity.role === "display") {
     if (link.created_by_agent || !t.db.get("owner_account", null)) return null;
   } else if (identity.openPublic === true) {
-    const isTransitoryClosedInvite =
-      t.db.get<string | null>("owner_account", null) === null &&
-      t.db.get<string>("lifetime", "ad_hoc") === "ephemeral" &&
-      (key === undefined || link.key === key);
+    const isTransitoryClosedInvite = isTransitoryRoom(t) && (key === undefined || link.key === key);
     if (identity.role !== "guest" || (!t.db.get<boolean>("open_readers", false) && !isTransitoryClosedInvite)) return null;
     if (identity.accountId !== null) {
       const session = identity.sessionHash && localSession(t, identity.sessionHash);
@@ -217,7 +224,7 @@ export async function freshPrincipal(t: Tendril, principal: Principal, pageKey?:
 export function participantIdentity(t: Tendril, principal: Principal): { route: string; budget: string; openPublic?: boolean } {
   const current = currentPrincipal(t, principal);
   if (!current) throw new HttpError(403, 'forbidden', 'Peer participation requires an authenticated participant');
-  if (current.kind === 'page' && current.openPublic === true && (t.db.get<boolean>('open_readers', false) || (t.db.get<string | null>('owner_account', null) === null && t.db.get<string>('lifetime', 'ad_hoc') === 'ephemeral'))) {
+  if (current.kind === 'page' && current.openPublic === true && (t.db.get<boolean>('open_readers', false) || isTransitoryRoom(t))) {
     // Anonymous visitors share one budget of their own: never the owner account's, whose
     // allowance grows with its admitted devices (`capacity.ts`).
     return { route: `public:${current.linkId}`, budget: `public:${t.tid}`, openPublic: true };
@@ -258,7 +265,7 @@ export async function authenticateLocalPage(t: Tendril, req: Request, link: Link
   const principal = localPagePrincipal(t, { role, accountId: session?.account_id ?? null,
     linkId: link.id, sessionHash: session?.hash ?? null });
   if (principal) return { principal, session };
-  const isTransitoryInvite = link.role !== "display" && t.db.get<string | null>("owner_account", null) === null && t.db.get<string>("lifetime", "ad_hoc") === "ephemeral";
+  const isTransitoryInvite = link.role !== "display" && isTransitoryRoom(t);
   if (link.role !== "display" && (t.db.get<boolean>("open_readers", false) || isTransitoryInvite)) {
     const guest = options?.keepPublicSession && session?.role === "guest" ? session : null;
     const openPrincipal = localPagePrincipal(t, { role: "guest", accountId: guest?.account_id ?? null,
