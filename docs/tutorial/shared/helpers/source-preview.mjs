@@ -5,6 +5,7 @@
  */
 
 export const PREVIEW_BRIDGE_CHANNEL = 'chronolog-live-preview/v1';
+export const VIRTUAL_PORTS_DIR = '/var/run/ports';
 
 export const PREVIEW_MIME_BY_EXT = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -126,32 +127,76 @@ window.addEventListener('error',ev=>{showPreviewError('Preview error: '+(ev.erro
 window.addEventListener('unhandledrejection',ev=>{showPreviewError('Unhandled rejection: '+(ev.reason?.message||String(ev.reason||'Unknown error')));});
 const origFetch=globalThis.fetch?globalThis.fetch.bind(globalThis):null;
 const pending=new Map();
+const sockets=new Map();
 let seq=0;
+function applyHmrPatch(patch){
+  if(!patch||typeof patch!=='object')return;
+  if(Array.isArray(patch.css)){
+    for(const item of patch.css){
+      const href=String(item.path||'').replace(/^\\.\\//u,'');
+      let el=document.querySelector('style[data-vfs-href="'+href.replace(/"/gu,'\\\\"')+'"]')
+        ||document.querySelector('style[data-vfs-href="./'+href.replace(/"/gu,'\\\\"')+'"]');
+      if(!el){el=document.createElement('style');el.setAttribute('data-vfs-href',href);(document.head||document.documentElement).appendChild(el);}
+      el.textContent=String(item.text??'');
+    }
+  }
+  if(Array.isArray(patch.modules)&&patch.modules.length>0){
+    if(typeof window.__tendrilHmrUpdate==='function'){
+      try{window.__tendrilHmrUpdate(patch);}catch(err){showPreviewError('HMR update error: '+(err?.message||err));}
+    }else{
+      for(const mod of patch.modules){
+        try{
+          const blob=new Blob([String(mod.text??'')],{type:'text/javascript'});
+          const url=URL.createObjectURL(blob);
+          import(url).finally(()=>URL.revokeObjectURL(url));
+        }catch(err){showPreviewError('HMR module error: '+(err?.message||err));}
+      }
+    }
+  }
+  parent.postMessage({channel:CH,bridgeId:BID,kind:'hmr-ack',at:Date.now(),cssCount:(patch.css||[]).length,moduleCount:(patch.modules||[]).length},'*');
+}
 globalThis.addEventListener('message',ev=>{
   const d=ev.data;
-  if(!d||d.channel!==CH||d.bridgeId!==BID||d.kind!=='response')return;
+  if(!d||d.channel!==CH||d.bridgeId!==BID)return;
+  if(d.kind==='hmr-patch'){applyHmrPatch(d.patch);return;}
+  if(d.kind==='ws-open-ack'||d.kind==='ws-message'||d.kind==='ws-close'||d.kind==='ws-error'){
+    const ws=sockets.get(d.id);
+    if(!ws)return;
+    if(d.kind==='ws-open-ack'){ws.readyState=1;ws.dispatchEvent(new Event('open'));if(typeof ws.onopen==='function')ws.onopen(new Event('open'));}
+    else if(d.kind==='ws-message'){const me=new MessageEvent('message',{data:d.data});ws.dispatchEvent(me);if(typeof ws.onmessage==='function')ws.onmessage(me);}
+    else if(d.kind==='ws-error'){const ee=new Event('error');ws.dispatchEvent(ee);if(typeof ws.onerror==='function')ws.onerror(ee);}
+    else if(d.kind==='ws-close'){ws.readyState=3;sockets.delete(d.id);const ce=new CloseEvent('close',{code:d.code||1000,reason:d.reason||''});ws.dispatchEvent(ce);if(typeof ws.onclose==='function')ws.onclose(ce);}
+    return;
+  }
+  if(d.kind!=='response')return;
   const slot=pending.get(d.id);
   if(!slot)return;
   pending.delete(d.id);
   if(d.error)slot.reject(new TypeError(String(d.error)));
   else slot.resolve(new Response(d.body??'',{status:d.status||200,headers:d.headers||{}}));
 });
+function parseLoopbackUrl(urlStr){
+  const m=/^(?:https?|wss?):\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::(\\d+))?(\\/.*)?$/iu.exec(urlStr);
+  if(!m)return null;
+  return {port:m[1]?Number(m[1]):null,path:m[2]||'/'};
+}
 function shouldBridge(urlStr){
   if(typeof urlStr!=='string')return false;
   if(urlStr===PFX||urlStr.startsWith(PFX+'/')||urlStr.startsWith(PFX+'?'))return true;
-  if(/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?\\//u.test(urlStr))return true;
+  if(parseLoopbackUrl(urlStr))return true;
   if(urlStr.startsWith('./')||urlStr.startsWith('/'))return true;
   return false;
 }
 function normalizeUrl(urlStr){
-  const m=/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?(\\/.*)$/u.exec(urlStr);
-  if(m)return m[1];
+  const lb=parseLoopbackUrl(urlStr);
+  if(lb)return lb.path;
   if(urlStr.startsWith('./'))return '/'+urlStr.slice(2);
   return urlStr;
 }
 globalThis.fetch=async function(input,init){
   const urlStr=typeof input==='string'?input:input&&typeof input.url==='string'?input.url:String(input);
   if(!shouldBridge(urlStr))return origFetch?origFetch(input,init):Promise.reject(new TypeError('Blocked external fetch in preview: '+urlStr));
+  const lb=parseLoopbackUrl(urlStr);
   const method=(init&&init.method)||(input&&input.method)||'GET';
   const headers={};
   const srcHeaders=(init&&init.headers)||(input&&input.headers);
@@ -166,9 +211,27 @@ globalThis.fetch=async function(input,init){
       resolve:r=>{clearTimeout(timer);resolve(r);},
       reject:e=>{clearTimeout(timer);reject(e);},
     });
-    parent.postMessage({channel:CH,bridgeId:BID,kind:'request',id,method:String(method).toUpperCase(),url:normalizeUrl(urlStr),headers,body},'*');
+    parent.postMessage({channel:CH,bridgeId:BID,kind:'request',id,port:lb?.port??null,method:String(method).toUpperCase(),url:normalizeUrl(urlStr),headers,body},'*');
   });
 };
+const OrigWS=globalThis.WebSocket;
+if(OrigWS){
+  globalThis.WebSocket=class VirtualLoopbackWebSocket extends EventTarget{
+    constructor(url,protocols){
+      const lb=parseLoopbackUrl(String(url));
+      if(!lb)return new OrigWS(url,protocols);
+      super();
+      this.url=String(url);
+      this.readyState=0;
+      this._id='ws-'+(++seq);
+      sockets.set(this._id,this);
+      parent.postMessage({channel:CH,bridgeId:BID,kind:'ws-open',id:this._id,port:lb.port,path:lb.path,protocols:protocols??null},'*');
+    }
+    send(data){if(this.readyState!==1)throw new DOMException('WebSocket not open','InvalidStateError');parent.postMessage({channel:CH,bridgeId:BID,kind:'ws-send',id:this._id,data:typeof data==='string'?data:String(data)},'*');}
+    close(code=1000,reason=''){if(this.readyState>=2)return;this.readyState=2;parent.postMessage({channel:CH,bridgeId:BID,kind:'ws-close',id:this._id,code,reason},'*');}
+  };
+  globalThis.WebSocket.CONNECTING=0;globalThis.WebSocket.OPEN=1;globalThis.WebSocket.CLOSING=2;globalThis.WebSocket.CLOSED=3;
+}
 })();</script>`;
 
   if (/<head\b[^>]*>/iu.test(html)) {
@@ -308,6 +371,91 @@ export async function currentSourceHeadSha(os, session = null, srcDir = '/src') 
   }
   const entries = await os.tree(srcDir).list().catch(() => []);
   return entries.map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`).sort().join('|');
+}
+
+/**
+ * Register a virtual in-VM loopback port (`localhost:<port>`) in `/var/run/ports/<port>.json`
+ * so any sandboxed Live Preview iframe on the page can route `fetch('http://localhost:<port>/...')`
+ * and `new WebSocket('ws://localhost:<port>/...')` directly to an in-VM handler or static dir.
+ */
+export async function registerVirtualPort(os, {
+  port,
+  appDir = '/shared/app',
+  handlerPath = '',
+  runtime = 'auto',
+  apiPrefix = '/api',
+  label = '',
+} = {}) {
+  const num = Number(port);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    throw new RangeError(`Invalid virtual port: ${port}`);
+  }
+  const entry = {
+    format: 'chronolog-virtual-port/v1',
+    port: num,
+    appDir: String(appDir || '/shared/app'),
+    handlerPath: String(handlerPath || ''),
+    runtime: String(runtime || 'auto'),
+    apiPrefix: String(apiPrefix || '/api'),
+    label: String(label || `localhost:${num}`),
+    registeredAtMs: Date.now(),
+  };
+  await os.writeFiles([{
+    path: `${VIRTUAL_PORTS_DIR}/${num}.json`,
+    text: JSON.stringify(entry, null, 2) + '\n',
+    mediaType: 'application/json',
+  }]);
+  return entry;
+}
+
+/** List all registered in-VM virtual loopback ports from `/var/run/ports/*.json`. */
+export async function listVirtualPorts(os) {
+  const list = await os.tree(VIRTUAL_PORTS_DIR).list().catch(() => []);
+  const ports = [];
+  for (const item of list) {
+    if (item?.kind !== 'file' || !String(item.path).endsWith('.json')) continue;
+    const raw = await os.file(item.path).readText().catch(() => null);
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Number.isInteger(parsed?.port)) ports.push(parsed);
+    } catch {}
+  }
+  ports.sort((a, b) => a.port - b.port);
+  return ports;
+}
+
+/** Dispatch a preview request with virtual loopback port resolution (`req.port` -> `/var/run/ports/<port>.json`). */
+export async function dispatchVirtualPortRequest(os, req, fallbackOptions = {}) {
+  const port = Number(req?.port);
+  if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+    const raw = await os.file(`${VIRTUAL_PORTS_DIR}/${port}.json`).readText().catch(() => null);
+    if (raw) {
+      try {
+        const svc = JSON.parse(raw);
+        const isRootApi = svc.handlerPath && (!svc.apiPrefix || svc.apiPrefix === '/');
+        return dispatchPreviewRequest(os, req, {
+          appDir: svc.appDir || fallbackOptions.appDir || '/shared/app',
+          handlerPath: svc.handlerPath || '',
+          runtime: svc.runtime || 'auto',
+          apiPrefix: isRootApi ? '/' : (svc.apiPrefix || '/api'),
+        });
+      } catch {}
+    }
+  }
+  return dispatchPreviewRequest(os, req, fallbackOptions);
+}
+
+/** Send a zero-reload HMR patch (`{ css: [{ path, text }], modules: [{ path, text }] }`) into a Live Preview iframe. */
+export function postHmrPatch(iframeWindow, { bridgeId = 'preview', css = [], modules = [] } = {}) {
+  if (!iframeWindow || typeof iframeWindow.postMessage !== 'function') return false;
+  iframeWindow.postMessage({
+    channel: PREVIEW_BRIDGE_CHANNEL,
+    bridgeId,
+    kind: 'hmr-patch',
+    patch: { css, modules },
+  }, '*');
+  return true;
 }
 
 /** Rebuild a self-hosted `/src` page inside the guest WASI runtime with incremental caching. */

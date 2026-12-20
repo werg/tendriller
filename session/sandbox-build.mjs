@@ -14,12 +14,18 @@
 import { preparePublication, publishPageRelease } from './publication.mjs';
 import { connectReleaseChannel, normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.mjs';
 import {
+  createIncrementalHmrSession,
   DEFAULT_SDK_IMPORTMAP_PATH,
   inspectPageAstOnSandbox,
   runSandboxPageBuild,
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.mjs';
 import { registerVfsCasAdapter } from '../contract/vfs-write-tree.mjs';
+import { createSlsaBuildProvenance, SLSA_PROVENANCE_FORMAT, verifySlsaBuildProvenance } from '../contract/build-provenance.mjs';
+import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.mjs';
+import { MACHINE_FORK_COMPARE_FORMAT, runSpeculativeMachineForks } from '../contract/machine-fork-compare.mjs';
+import { buildProcExecutionTimeline, createProcDebugger, replayProcFromFrame } from '../contract/proc-debugger.mjs';
+import { BURST_JOB_FORMAT, classifyComputeTarget, createBurstJobRequest, dispatchBurstCommand } from '../contract/burst-compute.mjs';
 import {
   BUILD_ATTESTATION_FORMAT,
   STANDARD_SANDBOX_SPEC,
@@ -34,6 +40,21 @@ import {
 export { auditPageBuild, verifyPageBuild } from './page-compute.mjs';
 export {
   BUILD_ATTESTATION_FORMAT,
+  BURST_JOB_FORMAT,
+  MACHINE_FORK_COMPARE_FORMAT,
+  SLSA_PROVENANCE_FORMAT,
+  TEST_RECEIPT_FORMAT,
+  buildProcExecutionTimeline,
+  classifyComputeTarget,
+  createBurstJobRequest,
+  createIncrementalHmrSession,
+  createProcDebugger,
+  createSlsaBuildProvenance,
+  dispatchBurstCommand,
+  replayProcFromFrame,
+  runSandboxTestSuite,
+  runSpeculativeMachineForks,
+  verifySlsaBuildProvenance,
   DEFAULT_SDK_IMPORTMAP_PATH,
   SANDBOX_BUILD_PROTOCOL,
   STANDARD_SANDBOX_SPEC,
