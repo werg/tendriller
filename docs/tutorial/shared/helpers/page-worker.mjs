@@ -131,18 +131,14 @@ const LAZY_SANDBOX_METHODS = Object.freeze([
  * lazily without forcing minimal consumers (such as isolated review bundles) to install or bundle Wasm OS.
  */
 async function importOptionalHelper(sdkFile, fallbackSpec) {
-  const sdkBase = import.meta.url.match(/^(https?:\/\/[^/]+\/_tendril\/sdk\/)/u);
+  const sdkBase = import.meta.url.match(/^(https?:\/\/[^/]+\/_tendril\/(?:runtime\/[^/]+\/)?sdk\/)/u);
   if (sdkBase) {
     return import(`${sdkBase[1]}${sdkFile}`);
   }
-  try {
-    return await import(fallbackSpec);
-  } catch (error) {
-    if (typeof self !== 'undefined' && self.location?.origin && /^https?:/u.test(self.location.origin)) {
-      return import(new URL(`/_tendril/sdk/${sdkFile}`, self.location.origin).href);
-    }
-    throw error;
+  if (typeof self !== 'undefined' && /^https?:/u.test(self.location?.origin ?? '')) {
+    return import(new URL(`/_tendril/sdk/${sdkFile}`, self.location.origin).href);
   }
+  return import(fallbackSpec);
 }
 
 /** Lazy local-sandbox wrapper: loads `./local-sandbox.mjs` only when a `sandbox.*` method is called. */
