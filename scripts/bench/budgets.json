@@ -628,6 +628,10 @@
       "docs/tutorial/templates/desktop/refused-writes.mjs: if (typeof op.finalized === 'function') return op.finalized().then(final => report(op, submission, final, true));": {
         "kind": "opt-in",
         "why": "listener only, no await; replaced by session refusal records (DX12) — remove then"
+      },
+      "session/log-page.mjs: const result = await app.session.queryFinal(app.session.domainOfTopic(topic), topic, {});": {
+        "kind": "opt-in",
+        "why": "a build claim is trusted only under the page's final builder policy (readPageBuilderPolicy): a governance decision, which reads the final state and throws PAGE_BUILDERS_UNSETTLED instead of waiting for it"
       }
     }
   },
