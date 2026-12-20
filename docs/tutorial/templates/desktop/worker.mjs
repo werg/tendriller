@@ -8,8 +8,9 @@ import { resolveDesktopDomain } from './domain-id.mjs';
 import { lazyModule } from './lazy-loader.mjs';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 
+import { prefetchOsShell } from '@chronolog/wasm-os/browser';
+
 const loadStepGrants = lazyModule(() => import('./step-grants.mjs'));
-const loadWasmOsBrowser = lazyModule(() => import('@chronolog/wasm-os/browser'));
 
 servePageWorker({
   definition,
@@ -51,7 +52,6 @@ servePageWorker({
             build,
           ),
         'os.prefetchShell': async ({ warmWorker = false } = {}) => {
-          const { prefetchOsShell } = await loadWasmOsBrowser();
           return prefetchOsShell(app, {
             osTopic: 'os/desktop',
             vfsTopic: 'vfs',

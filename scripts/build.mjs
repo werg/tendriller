@@ -159,11 +159,24 @@ export async function buildPublicArtifacts() {
     }
   }
   // Ship the shared OS effect classifier without making SDK consumers install the OS runtime.
-  await build({
+  // Mark @chronolog/peer-session externals side-effect-free so esbuild tree-shakes unused imports
+  // from os-browser.mjs instead of pulling QuickJS/materializer onto browser main threads!
+  const osRunModifying = await build({
     stdin: { contents: "export { isOsRunModifying } from '@chronolog/wasm-os/browser';", resolveDir: root },
     outfile: join(sdk, 'session/os-run-modifying.mjs'), bundle: true, format: 'esm',
-    external: ['@chronolog/peer-session', '@chronolog/peer-session/*'], target: 'es2022',
+    target: 'es2022', metafile: true,
+    plugins: [{
+      name: 'pure-chronolog-externals',
+      setup(b) {
+        b.onResolve({ filter: /^@chronolog\/peer-session(?:\/|$)/ }, a => ({
+          path: a.path, external: true, sideEffects: false,
+        }));
+      },
+    }],
   });
+  if (Object.values(osRunModifying.metafile.outputs).some(module => module.imports.length)) {
+    throw new Error("SDK os-run-modifying must be a zero-import standalone module");
+  }
   // The OS preview reader comes from the same package, bundled the same way.
   await build({
     stdin: { contents: "export { readPreviewTree } from '@chronolog/wasm-os/preview';", resolveDir: root },

@@ -357,17 +357,21 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource));
   // The pinned session SDK itself ships dozens of tiny ESM import()
   // boundaries. Lower only its bundled, synchronous module graph to lazy
-  // initializers. The page's real feature imports must remain split, as
-  // must native modules/external URLs. The resolver still uses the lock.
+  // initializers for the Worker (or combined sharedRuntime) build — never
+  // for a split main-thread `page.mjs`, whose `@tendriller/core/*` helpers
+  // keep `import('@chronolog/peer-session*')` dynamic specifically so the
+  // main thread does not eagerly download the Worker engine!
+  const workerVfs = params.runtimeGroups === 1 && !imports ? new Map(vfs) : vfs;
   if (params.runtimeGroups === 1 && !imports) {
-    await Promise.all([...vfs].map(async ([path, bytes]) => {
+    await Promise.all([...workerVfs].map(async ([path, bytes]) => {
       if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.mjs$/u.test(path)) return;
       const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), esbuild);
-      if (lowered !== null) vfs.set(path, new TextEncoder().encode(lowered));
+      if (lowered !== null) workerVfs.set(path, new TextEncoder().encode(lowered));
     }));
   }
   const entries = entriesOf(params);
-  const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
+  const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(workerVfs)] };
+  const pageOptions = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
   const add = result => {
     for (const file of result.outputFiles) {
       const path = outPath(file.path);
@@ -383,7 +387,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     ? await esbuild.build({ ...options, chunkNames: 'runtime-[name]-[hash]', entryPoints: { page: entries.page, worker: entries.worker } })
     : null;
   const [page, worker] = combined ? [combined, combined] : await Promise.all([
-    esbuild.build({ ...options, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
+    esbuild.build({ ...pageOptions, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
     esbuild.build({ ...options, splitting: options.splitting && !params.compactWorker, entryPoints: { worker: entries.worker } }),
   ]);
   add(page); if (!combined) add(worker);
