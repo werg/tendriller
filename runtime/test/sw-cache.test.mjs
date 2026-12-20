@@ -693,13 +693,20 @@ test("publication_refresh bypasses stale-while-revalidate when reload navigation
   // Firefox/Safari top-level reloads can arrive with empty clientId and no replacesClientId.
   await sw.refresh('a');
   assert.match(await (await sw.request('', '', true)).text(), /<h1>2<\/h1>/, "publication_refresh still reaches the network without clientId");
-  // Now simulate a pruned release whose uncached script returns 404 from the host.
+  // Now simulate an uncached script of release 1 that the host answers 404.
   net.current = a; await sw.announce('a', a.publication);
   net.current = b;
   const appUrl = absolute('_publications/1/app.js');
+  const complete = async () => (await (await (await sw.caches.open("tendril-metadata")).match(absolute("_tendril/publications"))).json()).complete;
   net.resources.set(appUrl, () => new Response("gone", { status: 404 }));
   sw.stores.get(cacheName('1')).delete(appUrl);
+  // A single 404 while the host still serves the release's entry is transient: the release stays retained
+  assert.equal((await sw.request('_publications/1/app.js', 'a')).status, 404);
+  assert.ok((await complete()).includes('1'), "a transient 404 keeps the retained release");
+  // The host has pruned it (its entry is gone too, and it serves another publication): the release is dropped
+  net.resources.set(absolute('_publications/1/index.html'), () => new Response("gone", { status: 410 }));
   const missing = await sw.request('_publications/1/app.js', 'a');
   assert.equal(missing.status, 404);
-  assert.match(await (await sw.request('', 'new-tab', true)).text(), /<h1>2<\/h1>/, "a release with a 404 declared asset is no longer served stale");
+  assert.equal((await complete()).includes('1'), false);
+  assert.match(await (await sw.request('', 'new-tab', true)).text(), /<h1>2<\/h1>/, "a pruned release is no longer served stale");
 });
