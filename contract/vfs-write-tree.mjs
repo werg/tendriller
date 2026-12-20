@@ -22,10 +22,10 @@
 export const DRIVE_FILE_LIST_FORMAT = 'chronolog-file-list/v1';
 
 /**
- * Safe file count per `writeTree` update on a fresh directory under QuickJS's 1,000,000 fuel budget
- * (empirically ~125 deeply-nested files hit 1M fuel; 80 keeps >35% headroom).
+ * Safe file count per `writeTree` update under Chronolog's `MAX_FACT_CONTENT <= 256` protocol
+ * limit and native `chronolog:prolly` `spliceTree` host builtin (230 files + 1 list hash = 231 <= 240).
  */
-export const MAX_WRITE_TREE_FILES = 80;
+export const MAX_WRITE_TREE_FILES = 230;
 
 /**
  * Maximum CAS-ref `writeFile` updates packed into a single Chronolog fact (~20 KiB JSON wire size).
@@ -349,15 +349,13 @@ export async function buildVfsCasWriteFacts(entries, {
       if (node.directFiles.length > 0) {
         const directSorted = [...node.directFiles].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
         if (fresh) {
-          // First `cap` direct files go into a fast fresh `writeTree` (creates dir + parents too!).
-          const treeSlice = directSorted.slice(0, cap);
-          await emitWriteTree(node.path, treeSlice);
-          // Any overflow in a huge flat dir (e.g. lodash 1,049 files) spills to O(1) CAS-ref `writeFile`.
-          for (let i = cap; i < directSorted.length; i++) {
-            plannedUpdates.push(buildCasRefWriteFileUpdate(vfsTopic, directSorted[i]));
+          // Emit `writeTree` chunks of <= `cap` files (native `spliceTree` handles 1,000+ files
+          // cleanly in O(log N + K), so `lodash` commits in 5 fast `writeTree` facts!).
+          for (let i = 0; i < directSorted.length; i += cap) {
+            await emitWriteTree(node.path, directSorted.slice(i, i + cap));
           }
         } else {
-          // Directory already exists: avoid `writeTree` `prollyRange` scan on potentially large existing tree.
+          // Directory already exists: O(1) CAS-ref `writeFile` avoids scanning unrelated existing siblings.
           for (const item of directSorted) {
             plannedUpdates.push(buildCasRefWriteFileUpdate(vfsTopic, item));
           }

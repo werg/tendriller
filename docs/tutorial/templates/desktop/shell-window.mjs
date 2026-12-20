@@ -308,6 +308,20 @@ export function createShellWindowMounter(ctx) {
             }
             return;
           }
+          const serveResidentMatch = /^serve\s+(?:--port\s+(\d+)|-p\s+(\d+))\s+--resident\s+([A-Za-z0-9._-]+)$/u.exec(cmd);
+          if (serveResidentMatch) {
+            const port = Number(serveResidentMatch[1] || serveResidentMatch[2]);
+            const pid = serveResidentMatch[3];
+            const { registerVirtualPort } = await import('@tendriller/kit/helpers/source-preview');
+            const entry = await registerVirtualPort(os, { port, mode: 'resident', pid });
+            term.appendBlock({
+              command: cmd,
+              text: `\x1b[32mBound stateful resident process "${entry.pid}" to virtual http://localhost:${entry.port}\x1b[0m\nHTTP/WS requests in Live Preview now stream directly into the live resident process (zero cold restart per request).`,
+              meta: `resident:${entry.port}`,
+              promptLabel: beforePrompt,
+            });
+            return;
+          }
           const serveMatch = /^serve\s+(?:--port\s+(\d+)|-p\s+(\d+))(?:\s+(.+))?$/u.exec(cmd);
           if (serveMatch) {
             const port = Number(serveMatch[1] || serveMatch[2]);
@@ -338,20 +352,22 @@ export function createShellWindowMounter(ctx) {
             return;
           }
           if (/^(?:burst|@burst|offload)\s+/u.test(cmd)) {
-            const { classifyComputeTarget, dispatchBurstCommand } = await import('@tendriller/core/burst-compute');
+            const { classifyComputeTarget, createSignalBurstClient, dispatchBurstCommand } = await import('@tendriller/core/burst-compute');
             const cls = classifyComputeTarget(cmd);
+            const activeSession = typeof getSession === 'function' ? getSession() : null;
             const out = await dispatchBurstCommand({
-              session: typeof getSession === 'function' ? getSession() : null,
+              session: activeSession,
               os,
               cmd: cls.cleanCmd,
               cwd: cwd || '/shared',
+              runner: createSignalBurstClient(activeSession),
               onProgress: msg => report(msg),
             });
             term.appendBlock({
               command: cmd,
               text: out.ok ? (out.stdout || '(completed)') : (out.stderr || 'Burst runner unavailable.'),
               error: !out.ok,
-              meta: out.ok ? 'burst compute' : 'burst unavailable',
+              meta: out.ok ? `burst (${out.runnerId ?? 'native'})` : 'burst unavailable',
               promptLabel: beforePrompt,
             });
             return;

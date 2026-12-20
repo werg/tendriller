@@ -14,6 +14,7 @@
 import { buildVfsCasWriteFacts, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
 
 export const BURST_JOB_FORMAT = 'tendriller/burst-job/v1';
+export const BURST_SIGNAL_TOPIC = 'tendril/burst/v1';
 
 const DEFAULT_BURST_PREFIXES = Object.freeze([
   'cargo build',
@@ -191,5 +192,101 @@ export async function dispatchBurstCommand({
     stderr: String(result?.stderr ?? ''),
     elapsedMs: Number(result?.elapsedMs ?? 0),
     writtenFiles,
+  };
+}
+
+/**
+ * Create a browser/client burst runner adapter backed by `session.signals` (`tendril/burst/v1`).
+ * Sends signed `burst.exec` requests to any connected native `tendril` daemon running
+ * `attachNativeBurstRunner`, streams `burst.progress` updates, and fails closed if no daemon
+ * acknowledges within `ackTimeoutMs`.
+ */
+export function createSignalBurstClient(session, {
+  ackTimeoutMs = 2500,
+  timeoutMs = 120_000,
+} = {}) {
+  if (!session?.signals?.send || !session?.signals?.subscribe) return null;
+  return {
+    async execute(job, { onProgress = () => {} } = {}) {
+      const ac = new AbortController();
+      const jobTimeout = Math.max(5_000, Number(job?.timeoutMs ?? timeoutMs));
+      let acked = false;
+      let done = false;
+
+      return new Promise((resolve) => {
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(ackTimer);
+          clearTimeout(hardTimer);
+          ac.abort();
+          resolve(res);
+        };
+
+        const ackTimer = setTimeout(() => {
+          if (!acked) {
+            finish({
+              ok: false,
+              code: 'BURST_RUNNER_UNAVAILABLE',
+              exitCode: 127,
+              stdout: '',
+              stderr: 'No native burst compute runner acknowledged within 2.5s. Start `tendril agent run` with TENDRIL_ALLOW_BURST=1 (or `--allow-burst`) on a connected machine.',
+            });
+          }
+        }, ackTimeoutMs);
+
+        const hardTimer = setTimeout(() => {
+          finish({
+            ok: false,
+            code: 'BURST_JOB_TIMEOUT',
+            exitCode: 124,
+            stdout: '',
+            stderr: `Burst job "${job.cmd}" timed out after ${Math.round(jobTimeout / 1000)}s.`,
+          });
+        }, jobTimeout);
+
+        (async () => {
+          try {
+            const stream = session.signals.subscribe({ topics: [BURST_SIGNAL_TOPIC], signal: ac.signal });
+            await session.signals.send({
+              topic: BURST_SIGNAL_TOPIC,
+              payload: { type: 'burst.exec', job },
+            });
+            for await (const msg of stream) {
+              if (ac.signal.aborted) break;
+              const p = msg?.payload;
+              if (!p || p.jobId !== job.jobId) continue;
+              if (p.type === 'burst.ack') {
+                acked = true;
+                onProgress(`Burst runner ${p.runnerId ?? 'native'} accepted "${job.cmd}"…`);
+              } else if (p.type === 'burst.progress') {
+                acked = true;
+                if (typeof p.message === 'string' && p.message) onProgress(p.message);
+              } else if (p.type === 'burst.result') {
+                acked = true;
+                finish({
+                  ok: Boolean(p.ok),
+                  runnerId: p.runnerId ?? null,
+                  exitCode: Number(p.exitCode ?? (p.ok ? 0 : 1)),
+                  stdout: String(p.stdout ?? ''),
+                  stderr: String(p.stderr ?? ''),
+                  elapsedMs: Number(p.elapsedMs ?? 0),
+                  outputFiles: Array.isArray(p.outputFiles) ? p.outputFiles : [],
+                });
+                break;
+              }
+            }
+          } catch (err) {
+            finish({
+              ok: false,
+              code: 'BURST_TRANSPORT_ERROR',
+              exitCode: 1,
+              stdout: '',
+              stderr: String(err?.message ?? err),
+            });
+          }
+        })();
+      });
+    },
   };
 }

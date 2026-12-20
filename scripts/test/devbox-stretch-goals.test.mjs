@@ -21,8 +21,10 @@ import {
   BURST_JOB_FORMAT,
   classifyComputeTarget,
   createBurstJobRequest,
+  createSignalBurstClient,
   dispatchBurstCommand,
 } from '../../contract/burst-compute.mjs';
+import { attachNativeBurstRunner } from '../../session/burst-runner.mjs';
 import {
   PROC_TIMELINE_FORMAT,
   buildProcExecutionTimeline,
@@ -57,6 +59,7 @@ import {
   DEVBOX_SNAPSHOT_FORMAT,
   captureDevBoxSnapshot,
   forkDevBoxBranch,
+  scheduleDevBoxPrewarm,
 } from '../../session/devbox-snapshot.mjs';
 
 test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and links cached packages with 0 network bytes', async () => {
@@ -392,4 +395,113 @@ test('End-to-end Chronolog OS: in-log node:test runner, Dev Box snapshot/O(1) fo
   } finally {
     await app.close();
   }
+});
+
+test('End-to-end Native Burst Runner <-> Signal Burst Client + stateful resident virtual port + Dev Drawer/Prewarm', async () => {
+  // 1. Live Signal Burst Client <-> Native Burst Runner roundtrip (authorized + allowlisted + artifact writeback + refusals)
+  const listeners = new Set();
+  const makeBusSession = (authorId) => ({
+    signals: {
+      async send({ topic, payload }) {
+        for (const fn of [...listeners]) fn({ topic, payload, authorId });
+      },
+      subscribe({ topics, signal }) {
+        const queue = [];
+        let wake = null;
+        const onMsg = msg => {
+          if (topics && !topics.includes(msg.topic)) return;
+          queue.push(msg);
+          if (wake) { const w = wake; wake = null; w(); }
+        };
+        listeners.add(onMsg);
+        signal?.addEventListener('abort', () => {
+          listeners.delete(onMsg);
+          if (wake) { const w = wake; wake = null; w(); }
+        });
+        return {
+          async *[Symbol.asyncIterator]() {
+            while (!signal?.aborted) {
+              if (queue.length === 0) await new Promise(r => { wake = r; });
+              while (queue.length > 0) yield queue.shift();
+            }
+          },
+        };
+      },
+    },
+  });
+
+  const daemonSession = makeBusSession('daemon-key');
+  const clientSession = makeBusSession('writer-key');
+  const runnerHandle = attachNativeBurstRunner(daemonSession, {
+    enabled: true,
+    runnerId: 'test-native-box',
+    verifySender: async sender => sender === 'writer-key',
+  });
+  try {
+    const client = createSignalBurstClient(clientSession, { ackTimeoutMs: 2000, timeoutMs: 15_000 });
+    const synced = [];
+    const okOut = await dispatchBurstCommand({
+      session: clientSession,
+      os: { async writeFiles(entries) { synced.push(...entries); } },
+      cmd: `node -e "require('fs').writeFileSync('out.txt', 'hello-native'); console.log('burst-ok')"`,
+      cwd: '/shared/proj',
+      runner: client,
+    });
+    assert.equal(okOut.ok, true);
+    assert.equal(okOut.runnerId, 'test-native-box');
+    assert.match(okOut.stdout, /burst-ok/u);
+    assert.equal(synced.find(f => f.path === '/shared/proj/out.txt')?.text, 'hello-native');
+
+    // Non-allowlisted binary is refused fail-closed!
+    const refusedBin = await dispatchBurstCommand({
+      session: clientSession,
+      cmd: 'rm -rf /tmp/never-allowed',
+      runner: client,
+    });
+    assert.equal(refusedBin.ok, false);
+    assert.match(refusedBin.stderr, /not in the runner allowlist/u);
+  } finally {
+    runnerHandle.close();
+  }
+
+  // 2. Stateful resident virtual localhost:<port> server preserves state across 2 sequential requests
+  let counter = 0;
+  let stdoutBuf = '';
+  const files = new Map();
+  const mockOs = {
+    async writeFiles(entries) { for (const e of entries) files.set(e.path, e.text); },
+    file(p) { return { async readText() { return files.get(p) ?? null; } }; },
+  };
+  await registerVirtualPort(mockOs, { port: 4100, mode: 'resident', pid: 'srv-4100' });
+  const mockSession = {
+    genesis: { domains: [{ domain: 'app', isDefaultDomain: true }] },
+    async query(_topic, req) {
+      if (req.query === 'get' && req.arguments?.pid === 'srv-4100') {
+        return { pid: 'srv-4100', status: 'waiting', stdout: stdoutBuf };
+      }
+      return null;
+    },
+    async submit(op) {
+      const arg = op.updates[0].input.arguments;
+      const parsed = JSON.parse(arg.data.trim());
+      counter++;
+      stdoutBuf += JSON.stringify({ status: 200, body: { url: parsed.url, count: counter } }) + '\n';
+      return { async materialized() { return { outcome: 'accepted' }; } };
+    },
+  };
+  const r1 = await dispatchVirtualPortRequest(mockOs, { port: 4100, method: 'GET', url: '/hit' }, { session: mockSession });
+  const r2 = await dispatchVirtualPortRequest(mockOs, { port: 4100, method: 'GET', url: '/hit' }, { session: mockSession });
+  assert.equal(r1.mode, 'resident');
+  assert.deepEqual(JSON.parse(r1.body), { url: '/hit', count: 1 });
+  assert.deepEqual(JSON.parse(r2.body), { url: '/hit', count: 2 });
+
+  // 3. Idle Dev Box pre-warmer fires and cancels cleanly
+  let prewarmed = false;
+  const prewarm = scheduleDevBoxPrewarm({
+    genesis: { domains: [{ domain: 'app', isDefaultDomain: true }] },
+    async query() { return {}; },
+  }, { delayMs: 5, onReady: () => { prewarmed = true; } });
+  await new Promise(r => setTimeout(r, 30));
+  prewarm.cancel();
+  assert.equal(prewarmed, true);
 });

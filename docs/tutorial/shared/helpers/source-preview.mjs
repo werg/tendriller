@@ -384,6 +384,9 @@ export async function registerVirtualPort(os, {
   handlerPath = '',
   runtime = 'auto',
   apiPrefix = '/api',
+  mode = 'ephemeral', // 'ephemeral' | 'resident'
+  pid = '',
+  procsTopic = 'procs',
   label = '',
 } = {}) {
   const num = Number(port);
@@ -393,6 +396,9 @@ export async function registerVirtualPort(os, {
   const entry = {
     format: 'chronolog-virtual-port/v1',
     port: num,
+    mode: mode === 'resident' && pid ? 'resident' : 'ephemeral',
+    pid: String(pid || ''),
+    procsTopic: String(procsTopic || 'procs'),
     appDir: String(appDir || '/shared/app'),
     handlerPath: String(handlerPath || ''),
     runtime: String(runtime || 'auto'),
@@ -425,14 +431,83 @@ export async function listVirtualPorts(os) {
   return ports;
 }
 
+/**
+ * Dispatch a request into a stateful resident `procs` server process over its stdin/stdout JSON-line
+ * loop (`{ method, url, headers, body }\n` -> `{ status, headers, body }\n`), preserving all
+ * in-memory server state across requests with zero cold restart per request.
+ */
+async function dispatchResidentVirtualPort(session, svc, req, started) {
+  const procsTopic = svc.procsTopic || 'procs';
+  const pid = svc.pid;
+  const before = await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null);
+  if (!before || before.status === 'exited' || before.status === 'killed') {
+    return {
+      status: 503,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ error: 'RESIDENT_PORT_DOWN', pid, status: before?.status ?? 'missing' }),
+      ms: Math.round(performance.now() - started),
+      mode: 'resident-error',
+    };
+  }
+  const prevStdout = String(before.stdout ?? '');
+  const line = JSON.stringify({
+    method: String(req?.method || 'GET').toUpperCase(),
+    url: String(req?.url || '/'),
+    headers: req?.headers && typeof req.headers === 'object' ? req.headers : {},
+    body: typeof req?.body === 'string' ? req.body : '',
+  }) + '\n';
+  const domain = session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
+  const op = await session.submit({
+    domain,
+    operationId: `vport.${svc.port}.${globalThis.crypto.randomUUID()}`,
+    attest: true,
+    updates: [{
+      topic: procsTopic,
+      command: 'deliver',
+      input: { command: 'deliver', arguments: { pid, kind: 'stdin', data: line, step: true } },
+    }],
+  });
+  const mat = await op.materialized();
+  if (mat?.outcome !== 'accepted') {
+    return {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ error: 'RESIDENT_DELIVER_REFUSED', reason: mat?.rejectionCode ?? mat?.reason }),
+      ms: Math.round(performance.now() - started),
+      mode: 'resident-error',
+    };
+  }
+  const after = await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null);
+  const nextStdout = String(after?.stdout ?? '');
+  const delta = nextStdout.startsWith(prevStdout) ? nextStdout.slice(prevStdout.length) : nextStdout;
+  const lastLine = delta.trim().split('\n').filter(Boolean).at(-1) || '{}';
+  const ms = Math.round(performance.now() - started);
+  try {
+    const reply = JSON.parse(lastLine);
+    return {
+      status: Number.isInteger(reply?.status) ? reply.status : 200,
+      headers: { 'content-type': 'application/json; charset=utf-8', ...(reply?.headers && typeof reply.headers === 'object' ? reply.headers : {}) },
+      body: typeof reply?.body === 'string' ? reply.body : JSON.stringify(reply?.body ?? ''),
+      ms,
+      mode: 'resident',
+    };
+  } catch {
+    return { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: delta, ms, mode: 'resident' };
+  }
+}
+
 /** Dispatch a preview request with virtual loopback port resolution (`req.port` -> `/var/run/ports/<port>.json`). */
 export async function dispatchVirtualPortRequest(os, req, fallbackOptions = {}) {
+  const started = performance.now();
   const port = Number(req?.port);
   if (Number.isInteger(port) && port >= 1 && port <= 65535) {
     const raw = await os.file(`${VIRTUAL_PORTS_DIR}/${port}.json`).readText().catch(() => null);
     if (raw) {
       try {
         const svc = JSON.parse(raw);
+        if (svc.mode === 'resident' && svc.pid && fallbackOptions.session) {
+          return dispatchResidentVirtualPort(fallbackOptions.session, svc, req, started);
+        }
         const isRootApi = svc.handlerPath && (!svc.apiPrefix || svc.apiPrefix === '/');
         return dispatchPreviewRequest(os, req, {
           appDir: svc.appDir || fallbackOptions.appDir || '/shared/app',
