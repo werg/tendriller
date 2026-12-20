@@ -634,6 +634,12 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
     throw err;
   }
   if (!built?.ok) {
+    // Bespoke multi-user OS topics (such as Commons' `os/commons` with `accountsTopic`) refuse
+    // anonymous/unclaimed OS commands (`os:no_account`, `vfs:home_denied`, etc.). When an in-log
+    // build was opportunistic (`!requireSandbox`), fall back cleanly to local Oxc Wasm building.
+    if (!requireSandbox && built?.stage !== 'lint' && typeof built?.rejectionCode === 'string' && /^(?:os|vfs):/u.test(built.rejectionCode)) {
+      return null;
+    }
     const detail = built?.stage === 'lint'
       ? JSON.stringify(built.lint?.diagnostics ?? built.lint)
       : (built?.stderr || built?.stdout || built?.rejectionCode || 'unknown build error');
