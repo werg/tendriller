@@ -42,7 +42,7 @@ test('a switch before another flag or a positional never swallows it', () => {
     { cmd: 'source', args: ['publish', 'square', 'pages/square'], flags: { 'from-dir': true, message: 'M' } });
   assert.deepEqual(parseArgs(['source', 'push', 'square', '--allow-unignored', '--snapshot', 'pages/square']),
     { cmd: 'source', args: ['push', 'square', 'pages/square'], flags: { 'allow-unignored': true, snapshot: true } });
-  assert.deepEqual(parseArgs(['reducers', 'publish', '--verify', '--closed-imports', '@app/x', 'x.mjs']).args, ['publish', '@app/x', 'x.mjs']);
+  assert.deepEqual(parseArgs(['reducers', 'publish', '--verify', '--pack', '@app/x', 'x.mjs']).args, ['publish', '@app/x', 'x.mjs']);
   assert.equal(parseArgs(['source', 'checkout', 'square', '--no-git', 'dir']).args.at(-1), 'dir');
   assert.equal(parseArgs(['--from-dir=false']).flags['from-dir'], false);
   // `page new <slug> --browser-first` last on the line (the release executable's first-app journey) once failed with "needs a value"
