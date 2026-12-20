@@ -114,6 +114,14 @@ function parseRequest(input: Record<string, unknown>): ForkRequest {
   };
 }
 
+/** Transitory room allocations in flight on this page's object, by intent key. */
+const allocations = new WeakMap<Tendril, Map<string, Promise<unknown>>>();
+function transitoryAllocations(t: Tendril): Map<string, Promise<unknown>> {
+  let running = allocations.get(t);
+  if (!running) allocations.set(t, running = new Map());
+  return running;
+}
+
 /** Purge expired intents, then enforce the page and per-account bounds for a new one. */
 function admitIntent(t: Tendril, accountId: string, { windowMs = FORK_INTENT_TTL, perAccountLimit = FORK_INTENTS_PER_ACCOUNT } = {}): void {
   const now = t.now();
@@ -286,6 +294,8 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
     const creatorKey = principal.kind === 'page' && principal.accountId
       ? `acct:${principal.accountId}`
       : `anon:${visitorIp}`;
+    // A retry of a request still being allocated waits for it and answers with its room
+    await transitoryAllocations(t).get(key)?.catch(() => {});
     const existing = t.db.get<ForkIntent | null>(key, null);
     if (existing?.result && existing.createdAt + FORK_INTENT_TTL > t.now()) {
       return json({
@@ -313,7 +323,10 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
       starter: request.starter,
       ...(openPublicSource ? { parentUrl: `${pageOriginForLabel(t.env, t.tid)}/` } : {}),
     };
-    const allocated = await allocateTransitoryFork(t.env, t.tid, {
+    // Record the intent before allocating (admitIntent above ran with no await since), so parallel
+    // requests from one visitor count each other against the per-visitor limit
+    t.db.set(key, { accountId: creatorKey, request, createdAt: t.now(), applicationId, handoff } satisfies ForkIntent);
+    const allocation = allocateTransitoryFork(t.env, t.tid, {
       name: request.name,
       ...(request.description ? { description: request.description } : {}),
       ...(request.style ? { style: request.style } : {}),
@@ -325,6 +338,17 @@ export async function handlePageForks(t: Tendril, req: Request, principal: Princ
       handoff,
       creatorIp: visitorIp && visitorIp !== 'unknown' ? visitorIp : null,
     });
+    transitoryAllocations(t).set(key, allocation);
+    let allocated: Awaited<typeof allocation>;
+    try {
+      allocated = await allocation;
+    } catch (error) {
+      // A failed allocation counts against nobody
+      if (!t.db.get<ForkIntent | null>(key, null)?.result) t.db.del(key);
+      throw error;
+    } finally {
+      transitoryAllocations(t).delete(key);
+    }
     t.db.set(key, {
       accountId: creatorKey,
       request,
