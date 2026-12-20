@@ -76,3 +76,14 @@ test('a failed sync and an unknown catch-up state are notices with plain next ac
   assert.equal(report.assessment,'ready','an unreachable host is a notice, not a failure');
   assert.doesNotMatch(JSON.stringify(report),/token=secret/);
 });
+test('a dropped members checkpoint is a notice naming no reason; none without one',async()=>{
+  const report=await diagnosePageSession(session({online:true,authorityCheckpointWarnings:['AUTHORITY_CHECKPOINT_MISMATCH: registers differ, token=secret']}));
+  assert.equal(report.status.checkpointReplaced,true);
+  const replaced=report.findings.find(item=>item.code==='AUTHORITY_CHECKPOINT_REPLACED');
+  assert.equal(replaced.severity,'warning');assert.match(replaced.nextAction,/nothing was lost/);
+  assert.equal(report.assessment,'ready','the device replayed the history: nothing waits');
+  assert.doesNotMatch(JSON.stringify(report),/token=secret/);
+  const clean=await diagnosePageSession(session({online:true,authorityCheckpointWarnings:[]}));
+  assert.equal(clean.status.checkpointReplaced,undefined);
+  assert.equal(clean.findings.some(item=>item.code==='AUTHORITY_CHECKPOINT_REPLACED'),false);
+});

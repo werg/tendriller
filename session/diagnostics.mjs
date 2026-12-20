@@ -33,6 +33,7 @@ const actions = {
   DELIVERY_EXHAUSTED: 'Inspect the retained delivery receipt and approve any new delivery attempt explicitly.',
   EFFECT_OUTCOME_UNKNOWN: 'Reconcile the original provider idempotency key and receipt before any further dispatch.',
   UNSUPPORTED_REDUCER_RUNTIME: 'This page requires a newer Chronolog deterministic reducer runtime or builtin version than this client provides. Upgrade Tendriller / @chronolog/peer-session before reopening this page; do not reset local data.',
+  AUTHORITY_CHECKPOINT_REPLACED: 'A checkpoint of the page’s members and roles, signed by a page admin, did not match the page’s history. This device dropped it, read the history itself and shows only what it checked; nothing was lost and the page keeps working. Tell the page’s admins: one of their devices signed it.',
   HISTORY_UNKNOWN: 'The page log host is not reachable, so this device cannot tell whether it holds the page history. Local saving continues; reconnect to catch up.',
   DIAGNOSTIC_UNAVAILABLE: 'Inspect the original error locally and reconnect the retained owner; no retry safety has been established.',
 };
@@ -54,7 +55,9 @@ const flags = ['online','canAuthor','awaitingKeys','diverged','hostMissing','can
 const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.extensions,['history']),
   ...Object.fromEntries(flags.flatMap(key => typeof value?.[key] === 'boolean' ? [[key,value[key]]] : [])),
   ...(Number.isSafeInteger(value?.pendingOperations) && value.pendingOperations >= 0 ? {pendingOperations:value.pendingOperations} : {}),
-  ...(typeof value?.syncError === 'string' && value.syncError ? {syncFailed:true} : {}) });
+  ...(typeof value?.syncError === 'string' && value.syncError ? {syncFailed:true} : {}),
+  // Chronolog's `authorityCheckpointWarnings` hold its reasons; only their presence is reported
+  ...(Array.isArray(value?.authorityCheckpointWarnings) && value.authorityCheckpointWarnings.length > 0 ? {checkpointReplaced:true} : {}) });
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),
   identity:pick(value.identity,['principalId','agentBindingId','deviceProfileId']),
   context:pick(value.context,['viewId','runId','publicationId']), capabilities:capabilitiesOf(value.capabilities) } : null;
@@ -105,6 +108,7 @@ export async function diagnosePageSession(session, { mode = 'own', signal } = {}
     if(status.hostMissing)add('HOST_LOG_MISSING');
     else if(status.syncFailed)add('SYNC_FAILED','warning');
     if(status.history==='unknown')add('HISTORY_UNKNOWN','info');
+    if(status.checkpointReplaced)add('AUTHORITY_CHECKPOINT_REPLACED','warning');
   }
   if(typeof session.endpoints==='function'&&status.phase!=='closed'){
     try{const listed=await session.endpoints();signal?.throwIfAborted();endpoints=listed.slice(0,32).map(endpointOf);}

@@ -34,8 +34,21 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
  * zero records is never mistaken for an empty page. Local Save is never gated by it. A connected
  * device whose fold waits for an older key another member still has to share (Chronolog's
  * `key-missing` interruption, `status.interruptedFolds`) says so as a wait (`waitingForOlderKey`).
+ * A connected device that dropped a members checkpoint not matching the page's history
+ * (`status.authorityCheckpointWarnings`) keeps its title and adds a `notice` (`checkpointReplaced`).
  */
 export function describeAdmissionStatus(status, admission = null) {
+  const described = describeConnected(status, admission);
+  // Non-blocking: a checkpoint of the page's members this device started from did not match the
+  // page's history (Chronolog's `status.authorityCheckpointWarnings`), so it read the history itself
+  const replaced = described.phase === 'connected' && Array.isArray(status?.authorityCheckpointWarnings) && status.authorityCheckpointWarnings.length > 0;
+  return replaced ? { ...described, checkpointReplaced: true, notice: CHECKPOINT_REPLACED_NOTICE } : described;
+}
+
+/** What `describeAdmissionStatus` says beside a connected status when a checkpoint was dropped. */
+export const CHECKPOINT_REPLACED_NOTICE = 'A shortcut this device took to load the page’s members did not match the page’s history, so it read the history itself. Everything shown is checked; nothing was lost. Let the page’s admins know.';
+
+function describeConnected(status, admission) {
   const described = describeAccess(status, admission);
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (described.phase === 'connected' && !described.readOnly && history === 'catching-up') {
