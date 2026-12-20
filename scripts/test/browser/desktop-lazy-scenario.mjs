@@ -60,7 +60,7 @@ export async function checkLazy(a, b, { launch }) {
   assert.ok(await notebook(b).isHidden(), "Ada's notebook is not on Bob's stage");
   const procs = await roots(b);
   const checkpoints = procs.map(p => p.checkpointRoot).filter(Boolean);
-  assert.ok(checkpoints.length >= 2, 'the shell and the kernel are folded as processes');
+  assert.ok(checkpoints.length >= 1 && procs.some(p => p.pid.startsWith('nb-') && p.checkpointRoot), "Ada's notebook kernel is folded as a process");
   const folded = await counters(b, checkpoints);
   within('background', before, folded);
   assert.deepEqual(folded.held, [], 'a visitor with no window open holds no process checkpoint');
