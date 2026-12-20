@@ -53,7 +53,7 @@ writeFileSync(join(engine, 'testing-ratelimits.json'), JSON.stringify({ ratelimi
 const fixtureWasmAssets = new Set(JSON.parse(readFileSync(join(engine, 'wasm-assets.json'), 'utf8')));
 const fixtureWasmSources = new Map();
 await buildCache.build({ entryPoints: [join(root, 'server/test/public-fixture.ts')], outfile: join(engine, 'testing.mjs'), bundle: true,
-  platform: 'neutral', format: 'esm', target: 'es2022', conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
+  platform: 'neutral', mainFields: ['browser', 'module', 'main'], format: 'esm', target: 'es2022', conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
   plugins: [createWorkerdWasmPlugin({ rootDir: root, outDir: engine, onAsset: (name, source) => { fixtureWasmAssets.add(name); fixtureWasmSources.set(name, source); } }), noContinuationCompiler],
   external: ['cloudflare:workers', 'cloudflare:test', 'node:crypto', 'node:net'], logLevel: 'warning' }, {
   // The wasm plugin copies each module beside the fixture and reports it: inputs, outputs and data of the build.
