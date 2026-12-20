@@ -37,7 +37,7 @@ export {
  * The signed session is the receipt source. The browser journal keeps only
  * enough intent to resume an interrupted submit with the same operation ID.
  */
-export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', author, lookup, retry, submit, onSettled = () => {} }) {
+export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', author, lookup, retry, submit, onSettled = () => {}, sendTimeoutMs = 0 }) {
   const load = () => {
     const raw = storage.getItem(key);
     const entries = raw ? JSON.parse(raw) : [];
@@ -164,15 +164,39 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
     return { status, inspection };
   };
 
-  const transmit = async task => {
+  const raceTimeout = (promise, timeoutMs, makeError) => {
+    if (!(Number.isFinite(timeoutMs) && timeoutMs > 0)) return promise;
+    let timer = null;
+    return new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(makeError()), timeoutMs);
+      promise.then(
+        value => { clearTimeout(timer); resolve(value); },
+        error => { clearTimeout(timer); reject(error); },
+      );
+    });
+  };
+
+  const transmit = async (task, { timeoutMs = sendTimeoutMs } = {}) => {
     try {
-      const result = await submit(task.intent.submission);
+      const result = await raceTimeout(
+        Promise.resolve().then(() => submit(task.intent.submission)),
+        timeoutMs,
+        () => Object.assign(new Error(`Sending process input timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s.`), {
+          name: 'TimeoutError',
+          code: 'PROC_SEND_TIMEOUT',
+          timedOut: true,
+        }),
+      );
       // The session has accepted custody of the intent. The browser only
       // needs its reference while it observes independent settlement.
       set(task.id, { phase: 'stored', task: operation({ ...task, intent: { pid, ordered: task.intent.ordered } }) });
       return result;
     } catch (error) {
-      const result = await observe(records.get(task.id)).catch(() => null);
+      const result = await raceTimeout(
+        observe(records.get(task.id)),
+        Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 5_000) : 0,
+        () => new Error('Receipt lookup timed out.'),
+      ).catch(() => null);
       if (['rejected', 'excluded', 'conflicted'].includes(result?.status)) {
         throw processRefusal(result.inspection.materialized?.rejectionCode ?? `proc:${result.status}`);
       }
@@ -196,7 +220,11 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
       }
       // A local transport exception cannot establish rejection. The retained
       // descriptor and exact operation ID are used for recovery.
-      throw Object.assign(new Error('Process receipt is pending. Retry delivery to check the original operation.', { cause: error }), { operationId: task.id });
+      throw Object.assign(new Error('Process receipt is pending. Retry delivery to check the original operation.', { cause: error }), {
+        operationId: task.id,
+        ...(error?.code ? { code: error.code } : {}),
+        ...(error?.timedOut ? { timedOut: true } : {}),
+      });
     }
   };
 
@@ -226,7 +254,7 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
 
   return {
     recover,
-    async send(task) {
+    async send(task, options = {}) {
       const entry = { task, phase: 'prepared' };
       try {
         if (unreadable || records.size >= 64) throw Error('The process journal has no capacity for another operation.');
@@ -239,7 +267,7 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
         throw processNotSent(error);
       }
       entry.sending = true;
-      try { return await transmit(task); }
+      try { return await transmit(task, options); }
       finally { entry.sending = false; }
     },
     dependencies() {
