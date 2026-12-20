@@ -131,7 +131,7 @@ test('the deploy fill sends a host each node it lacks once, in frames the host r
   assert.deepEqual(posts, [0], 'one empty ask, answered complete');
 });
 
-test('a host that holds its images whole, or lists none, is not filled and its image is never hashed', async () => {
+test('a host that holds its images whole is not filled and its image is never hashed; one that lists none, or cannot be read, fails', async () => {
   const { fillHostImages } = await import('../fill-shared-images.mjs');
   const roots = ['ab'.repeat(32), 'cd'.repeat(32)];
   const asked = [];
@@ -143,8 +143,11 @@ test('a host that holds its images whole, or lists none, is not filled and its i
   assert.deepEqual(await fillHostImages('https://host.test/', { fetch: whole }), { filled: [], complete: roots, missing: [], failed: [] });
   assert.deepEqual(asked, ['/_tendril/shared/roots', ...roots.map(root => `/_tendril/shared/roots/${root}`)]);
   assert.ok(Date.now() - started < 2_000, 'no image was hashed');
+  // An unreadable listing (a host without the route, or an error) and an empty one are failures, not "nothing to fill"
   const older = async () => new Response('not found', { status: 404 });
-  assert.deepEqual(await fillHostImages('https://host.test', { fetch: older }), { filled: [], complete: [], missing: [], failed: [] });
+  await assert.rejects(fillHostImages('https://host.test', { fetch: older }), /SHARED_IMAGES_UNLISTED:404/);
+  const none = async () => Response.json({ images: [] });
+  await assert.rejects(fillHostImages('https://host.test', { fetch: none }), /SHARED_IMAGES_EMPTY/);
 });
 
 test('a host whose release admits this checkout\'s kit content is filled with it, from its tools and apps', async () => {
@@ -372,8 +375,10 @@ test('acceptance waits until the host holds every admitted image root whole, and
   round = 0; clock = 0;
   await assert.rejects(waitForHostImages('https://host.test', { fetch: host(Infinity), boundMs: 40_000, ...timing }),
     error => error.code === 'SHARED_IMAGES_INCOMPLETE' && error.last[roots[1]] === 'partial' && clock === 40_000);
-  // A host that admits no images has nothing to wait for
-  assert.deepEqual(await waitForHostImages('https://host.test', { fetch: async () => Response.json({ images: [] }), ...timing, now: () => 0 }), { images: [], waitedMs: 0 });
+  // A host that lists no images is asked again until the bound, and then fails with what it answered
+  round = 0; clock = 0;
+  await assert.rejects(waitForHostImages('https://host.test', { fetch: async () => Response.json({ images: [] }), boundMs: 30_000, ...timing }),
+    error => error.code === 'SHARED_IMAGES_INCOMPLETE' && /SHARED_IMAGES_EMPTY/.test(error.last.error) && clock === 30_000);
   // The duration goes to the log and, in CI, to the step summary
   const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');

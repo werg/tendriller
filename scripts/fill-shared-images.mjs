@@ -150,13 +150,7 @@ export async function fillSharedImage(service, cas, root, { fetch: fetcher = glo
  */
 export async function fillHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, osImage: imageOf = osImage } = {}) {
   const base = service.replace(/\/+$/u, '');
-  const listed = await fetcher(`${base}/_tendril/shared/roots`);
-  if (!listed.ok) {
-    await listed.body?.cancel();
-    log(`The host lists no shared images (HTTP ${listed.status}): nothing to fill`);
-    return { filled: [], complete: [], missing: [], failed: [] };
-  }
-  const { images = [] } = await listed.json();
+  const images = await listImageRoots(base, fetcher);
   const states = await readRootStates(base, images, fetcher);
   const complete = images.filter(root => states[root] === 'complete');
   const lacking = images.filter(root => states[root] !== 'complete');
@@ -210,15 +204,26 @@ export const WAIT_BOUND_MS = 1_800_000;
 /** How often `--wait` asks the host. */
 export const WAIT_INTERVAL_MS = 15_000;
 
-/** Each admitted root's state on `service`: `{ images, states: { root: state } }`; throws when the host lists none. */
-export async function hostImageStates(service, { fetch: fetcher = globalThis.fetch } = {}) {
-  const base = service.replace(/\/+$/u, '');
+/**
+ * The image roots `service` admits. Throws when the listing cannot be read (`SHARED_IMAGES_UNLISTED:<status>`, which
+ * includes a host too old to have the route) or is empty (`SHARED_IMAGES_EMPTY`): a deploy whose host admits no image
+ * has nothing a Shared VM can start from, and that is a failure, never "nothing to fill".
+ */
+async function listImageRoots(base, fetcher) {
   const listed = await fetcher(`${base}/_tendril/shared/roots`, { signal: AbortSignal.timeout(30_000) });
   if (!listed.ok) {
     await listed.body?.cancel();
     throw new Error(`SHARED_IMAGES_UNLISTED:${listed.status}`);
   }
   const { images = [] } = await listed.json();
+  if (!Array.isArray(images) || images.length === 0) throw new Error('SHARED_IMAGES_EMPTY: the host admits no shared image roots');
+  return images;
+}
+
+/** Each admitted root's state on `service`: `{ images, states: { root: state } }`; throws when the host lists none. */
+export async function hostImageStates(service, { fetch: fetcher = globalThis.fetch } = {}) {
+  const base = service.replace(/\/+$/u, '');
+  const images = await listImageRoots(base, fetcher);
   return { images, states: await readRootStates(base, images, fetcher) };
 }
 
@@ -242,7 +247,7 @@ async function readRootStates(base, images, fetcher) {
 /**
  * Wait until `service` holds every image root its release admits whole, asking every `intervalMs`;
  * throws `SHARED_IMAGES_INCOMPLETE` with each root's last state after `boundMs`. A host that is
- * unreachable or lists no images is asked again until the bound: it may be restarting.
+ * unreachable or lists no images is asked again until the bound (it may be restarting), and then fails.
  */
 export async function waitForHostImages(service, { fetch: fetcher = globalThis.fetch, log = () => {}, boundMs = WAIT_BOUND_MS, intervalMs = WAIT_INTERVAL_MS,
   now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
@@ -253,7 +258,7 @@ export async function waitForHostImages(service, { fetch: fetcher = globalThis.f
       const { images, states } = await hostImageStates(service, { fetch: fetcher });
       const lacking = images.filter(root => states[root] !== 'complete');
       if (lacking.length === 0) {
-        log(images.length === 0 ? 'The host admits no shared images' : `The host holds all ${images.length} image roots whole (${Math.round((now() - started) / 1000)} s)`);
+        log(`The host holds all ${images.length} image roots whole (${Math.round((now() - started) / 1000)} s)`);
         return { images, waitedMs: now() - started };
       }
       last = Object.fromEntries(lacking.map(root => [root, states[root]]));
