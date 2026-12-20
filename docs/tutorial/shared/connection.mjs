@@ -31,13 +31,19 @@ export function describeConnectionError(error, { appName = 'this app' } = {}) {
  * Connection copy from the owner's session status and admission state. `history` is the
  * session's initial catch-up state (`status.extensions.history`: `awaiting-admission`, `catching-up`,
  * `current` or `unknown`); a connected device that is still catching up says so, so a view with
- * zero records is never mistaken for an empty page. Local Save is never gated by it.
+ * zero records is never mistaken for an empty page. Local Save is never gated by it. A connected
+ * device whose fold waits for an older key another member still has to share (Chronolog's
+ * `key-missing` interruption, `status.interruptedFolds`) says so as a wait (`waitingForOlderKey`).
  */
 export function describeAdmissionStatus(status, admission = null) {
   const described = describeAccess(status, admission);
   const history = typeof status?.extensions?.history === 'string' ? status.extensions.history : null;
   if (described.phase === 'connected' && !described.readOnly && history === 'catching-up') {
     return { ...described, history, syncing: true, title: 'Syncing existing records…', detail: 'This device is fetching the page’s existing records. You can add new ones now; they are saved on this device.' };
+  }
+  if (described.phase === 'connected' && Array.isArray(status?.interruptedFolds) && status.interruptedFolds.some(fold => fold?.reason === 'key-missing')) {
+    return { ...described, ...(history ? { history } : {}), waitingForOlderKey: true, title: 'Waiting for access to older content from another member…',
+      detail: 'Some older content of this page is locked with a key another member still has to share. It appears by itself once a member who has it is online; new changes are saved on this device meanwhile.' };
   }
   return history ? { ...described, history } : described;
 }
