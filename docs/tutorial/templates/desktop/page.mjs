@@ -2669,7 +2669,6 @@ const boot = async () => {
             scheduleIdle(() => {
               void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session) }]).catch(warnOn('Sandbox warm-up'));
               shellWarmer?.(null, { prefetchOnly: false });
-              if (!isPrivateFirstDemo()) scheduleWarmTemplatePrefetch('idle');
             });
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))
