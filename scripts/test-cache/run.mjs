@@ -241,7 +241,7 @@ function printReport(rows) {
     const line = `${row.id}: ${row.divergence.message}`;
     console.log(row.divergence.kind === 'outcome' ? `::error title=Test cache would have hidden a failure::${line}` : `::warning title=Test cache divergence (${row.divergence.kind})::${line}`);
   }
-  for (const row of rows.filter(row => ['not-reported', 'not-run'].includes(row.status))) console.log(`NO EVIDENCE: ${row.id} was neither run nor reused (${row.status})`);
+  for (const row of rows.filter(row => ['not-reported', 'not-run', 'no-tests'].includes(row.status))) console.log(`NO EVIDENCE: ${row.id} was neither run nor reused (${row.status})`);
   console.log(`\nTest files: ${Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(', ')}`);
 }
 
@@ -292,7 +292,7 @@ async function main(argv) {
     writeFileSync(options.report, JSON.stringify(reportOf(context, rows, { shard: options.shard ?? null, failedSuites }), null, 1) + '\n');
   }
   printReport(rows);
-  const noEvidence = rows.filter(row => ['not-reported', 'not-run', 'unknown'].includes(row.status) && !(row.status === 'not-run' && failedSuites.length));
+  const noEvidence = rows.filter(row => ['not-reported', 'not-run', 'unknown', 'no-tests'].includes(row.status) && !(row.status === 'not-run' && failedSuites.length));
   return failedSuites.length || noEvidence.length || rows.some(row => row.status === 'failed' || row.divergence?.kind === 'outcome') ? 1 : 0;
 }
 
