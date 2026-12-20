@@ -247,7 +247,7 @@ Use `compute: 'worker'` on a participant allowed to execute tasks and publish de
 
 Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `challenge`, `attest`, `reopen` or `pardon` and the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. The signed claim, derivation and outputs must already be available. The reducer enforces verifier eligibility and admin authority for pardons.
 
-For a build claim with a step commitment, call `verifyPageBuilderStep(app, { claim, proof })` from `@tendriller/core/log-page` with the committed nodes in local CAS. Recompute the output independently before challenging. The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires independent signed votes to impose sanctions.
+Before challenging a build claim, recompute its output independently (`verifyDerivationOutput` from `@chronolog/peer-session/kernel`, with the derivation's nodes in local CAS). The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires independent signed votes to impose sanctions.
 
 ## Reuse a reviewed public build
 
