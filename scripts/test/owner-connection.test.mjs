@@ -124,6 +124,20 @@ test('a fold waiting for an older key another member shares reads as a wait; ano
   }
 });
 
+test('a dropped members checkpoint adds a notice to a connected status and blocks nothing', () => {
+  const ready = { canAuthor: true, keyState: 'ready', extensions: { history: 'current' } };
+  const noticed = describeAdmissionStatus({ ...ready, authorityCheckpointWarnings: ['AUTHORITY_CHECKPOINT_MISMATCH: x'] });
+  assert.equal(noticed.phase, 'connected', 'Save stays available');
+  assert.equal(noticed.checkpointReplaced, true);
+  assert.match(noticed.title, /Local session ready/);
+  assert.match(noticed.notice, /read the history itself/);
+  assert.doesNotMatch(noticed.notice, /AUTHORITY_CHECKPOINT_MISMATCH/);
+  // Nearest other: no warnings, no notice
+  const plain = describeAdmissionStatus({ ...ready, authorityCheckpointWarnings: [] });
+  assert.equal(plain.notice, undefined);
+  assert.equal(plain.checkpointReplaced, undefined);
+});
+
 test('a late initial snapshot cannot flash readiness, undo admission, or mask removal', async t => {
   let reply, emit;
   const session = {status:{canAuthor:true}, extensions:{

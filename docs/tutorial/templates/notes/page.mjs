@@ -519,6 +519,8 @@ function renderConnection() {
     const access = describeAdmissionStatus(lastStatus, admissionState);
     text = access.phase === 'key-required' ? access.detail : 'This browser cannot write to the notebook yet. Check Devices and access.';
   }
+  // A notice, never a block: a members checkpoint this device dropped for not matching the history
+  else if (lastStatus && describeAdmissionStatus(lastStatus, admissionState).notice) { text = describeAdmissionStatus(lastStatus, admissionState).notice; tone = 'info'; }
   connectionStatus.textContent = text;
   // Machine-readable for test and chaos harnesses: who may write, peers, database phase.
   Object.assign(connectionStatus.dataset, {
