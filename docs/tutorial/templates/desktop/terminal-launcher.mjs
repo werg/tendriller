@@ -71,6 +71,12 @@ export function createProcessPrefetcher(session, { savesData, onError = warn } =
       if (seen.size > 64) seen.delete(seen.keys().next().value);
     }
     if (!keys.length) return;
+    // Keep descriptorRef as context when only checkpointRoot/ramRoot is newly discovered so
+    // `prefetchOsProcess` routes through `prefetchWasiDescriptor` (parallel metaRefs + adaptive
+    // memoryRoot) instead of falling back to a sequential checkpoint fetch.
+    if (!request.descriptorRef && typeof proc.descriptorRef === 'string' && proc.descriptorRef) {
+      request.descriptorRef = proc.descriptorRef;
+    }
     void session.extensions.call('os.prefetchProcess', [{ ...request, priority }]).catch(error => {
       for (const key of keys) if (seen.get(key) === request) seen.delete(key);
       onError(error, 'Process prefetch');
