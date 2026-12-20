@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { sha256Hex } from '../src/ids';
 import { inDO, req } from './helpers';
+import { teamExists } from '../src/team-releases';
 import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
@@ -223,4 +224,21 @@ it('public read-only release log routes allow cross-origin page checks while sub
     headers: { Origin: 'https://home-f4le.tendriller.site' },
   });
   expect(submitPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
+});
+
+it('public release reads for a name no team has answer 404 without waking an object', async () => {
+  const res = await req('/team/releases/zzzzzzzzzzzz/status', { anonymous: true });
+  expect(res.status).toBe(404);
+  expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  await res.body?.cancel();
+  const log = await req('/team/releases/zzzzzzzzzzzy/_tendril/log/genesisOf', { anonymous: true, method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  expect(log.status).toBe(404);
+  await log.body?.cancel();
+  // The answer is remembered a minute per isolate; a team created since is seen after it
+  const now = Date.now();
+  expect(await teamExists(env as never, 'zzzzzzzzzzzx', now)).toBe(false);
+  await env.ACCOUNTS.prepare('INSERT INTO teams (id,slug,name,created_by_account,created_at,updated_at) VALUES (?,?,?,?,?,?)')
+    .bind('zzzzzzzzzzzx', 'exists-probe', 'Exists probe', null, now, now).run();
+  expect(await teamExists(env as never, 'zzzzzzzzzzzx', now + 1)).toBe(false);
+  expect(await teamExists(env as never, 'zzzzzzzzzzzx', now + 60_001)).toBe(true);
 });

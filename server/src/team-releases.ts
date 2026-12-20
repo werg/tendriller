@@ -50,6 +50,17 @@ function withPublicCors(response: Response): Response {
   next.set('Access-Control-Allow-Origin', '*');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: next });
 }
+/** Per isolate: whether a team id names a team, for a minute (public reads are polled). */
+const TEAM_EXISTS_TTL_MS = 60_000;
+const teamsSeen = new Map<string, { exists: boolean; until: number }>();
+export async function teamExists(env: Env, team: string, now = Date.now()): Promise<boolean> {
+  const held = teamsSeen.get(team);
+  if (held && held.until > now) return held.exists;
+  const exists = !!(await env.ACCOUNTS.prepare('SELECT 1 AS x FROM teams WHERE id=?').bind(team).first());
+  if (teamsSeen.size >= 1024) teamsSeen.clear();
+  teamsSeen.set(team, { exists, until: now + TEAM_EXISTS_TTL_MS });
+  return exists;
+}
 export async function releaseRoute(env: Env, req: Request, url: URL) {
   const match = /^\/team\/releases\/([a-z2-7]{12})(\/.*)$/.exec(url.pathname);
   if (!match) return reply({}, 404);
@@ -64,6 +75,8 @@ export async function releaseRoute(env: Env, req: Request, url: URL) {
     await requireWritesOpen(env);
     if (!(await authorized(env, team))) return reply({}, 403);
   } else if (!read && req.method !== 'GET') return reply({}, 405);
+  // A public read never creates an object for a name no team has
+  if (publicRead && !(await teamExists(env, team))) return withPublicCors(reply({}, 404));
   const forwarded = new Headers();
   for (const k of ['accept', 'authorization', 'content-type'])
     if (req.headers.has(k)) forwarded.set(k, req.headers.get(k)!);
