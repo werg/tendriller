@@ -47,6 +47,11 @@ async function drawer(page, selector) {
   if (!(await page.locator('#sidebar').isVisible())) await page.locator('#dock-toggle').click();
   return page.locator(selector);
 }
+/** Where new windows open: the Desktop's Private/Shared scope, as its own e2e switches it (the controls may be hidden). */
+async function chooseScope(page, scope) {
+  await page.locator(`#scope-btn-${scope}`).evaluate(button => button.click());
+  await page.waitForFunction(scope => document.getElementById('app-scope')?.value === scope, scope, { timeout: 30_000 });
+}
 const desktopMarks = page => page.evaluate(names => Object.fromEntries(names.filter(name => name.startsWith('desktop.')).map(name => [name, performance.getEntriesByName(name)[0]?.startTime ?? null])), MARKS);
 /** Which host routes a step caused (count, bytes down and up), largest first. */
 const briefRoutes = items => aggregateRoutes(items).slice(0, 8).map(({ endpoint, count, statuses, bytes, requestBytes, errors }) => ({ endpoint, count, statuses, bytes, requestBytes, ...(errors ? { errors } : {}) }));
@@ -116,8 +121,8 @@ try {
     contexts.push(profile.context);
     const page = current = await profile.context.newPage();
     const run = { index, samples: [] };
-    // A visitor first gets the private sandbox; "Sign in" (as the desktop e2e does) makes this
-    // device a signed member, admitted by the agent, and enables the shared launchers.
+    // A visitor first gets the private sandbox or an anonymous shared one; "Sign in" (as the desktop e2e does)
+    // makes this device a signed member, admitted by the agent, and enables the Shared scope.
     const load = await timed('cold load', async () => {
       await page.goto(page0.page_url, { waitUntil: 'commit', timeout: 120_000 });
       await waitMark(page, 'desktop.interactive', 180_000);
@@ -128,10 +133,11 @@ try {
     run.samples.push(await timed('sign in to shared', async () => {
       const link = page.locator('#status a', { hasText: 'Sign in' });
       if (await link.count()) { await link.click(); await chooseSeparateAccess(page); }
-      await page.waitForFunction(() => !document.querySelector('#status a') && document.getElementById('open-shared-shell')?.disabled === false, null, { timeout: 180_000, polling: 50 });
+      await page.waitForFunction(() => !document.querySelector('#status a') && document.getElementById('scope-btn-shared')?.disabled === false, null, { timeout: 180_000, polling: 50 });
       return { marks: { ...await desktopMarks(page), canWrite: await page.evaluate(() => performance.now()) }, perf: await bootPerf(page) };
     }));
     // Private shell: a local window, nothing on the log.
+    await chooseScope(page, 'private');
     run.samples.push(await timed('local shell window', async () => {
       await (await drawer(page, '#open-local-shell')).click();
       const win = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
@@ -142,10 +148,11 @@ try {
     }));
     const local = page.locator('.wm-window.local[data-win-kind="terminal"]').last();
     for (let k = 0; k < commands; k++) run.samples.push(await timed('local echo', async () => ({ roundTripMs: await roundTrip(page, local, 'local') })));
-    // Shared shell: a process and window on the log.
+    // Shared shell: a process and window on the log (the Terminal launcher opens in the Shared scope).
+    await chooseScope(page, 'shared');
     run.samples.push(await timed('shared shell window', async () => {
       const before = await page.locator('.wm-window.shared[data-win-kind="terminal"]').count();
-      await (await drawer(page, '#open-shared-shell')).click();
+      await (await drawer(page, '#open-local-shell')).click();
       await page.waitForFunction(before => document.querySelectorAll('.wm-window.shared[data-win-kind="terminal"]').length > before, before, { timeout: 180_000, polling: 50 });
       const frameMs = Date.now();
       await page.locator('.wm-window.shared[data-win-kind="terminal"] .xterm').last().waitFor({ timeout: 180_000 });
@@ -153,10 +160,11 @@ try {
     }));
     const sharedWin = page.locator('.wm-window.shared[data-win-kind="terminal"]').last();
     for (let k = 0; k < commands; k++) run.samples.push(await timed('shared echo', async () => ({ roundTripMs: await roundTrip(page, sharedWin, 'shared') })));
-    // A shared app (the TUI REPL): its process and window are one operation (submitProcessWindow).
+    // A shared app (the Pi agent's TUI): its process and window are one operation (submitProcessWindow).
+    await page.waitForFunction(() => document.getElementById('open-pi')?.disabled === false, null, { timeout: 60_000, polling: 50 });
     run.samples.push(await timed('shared app window', async () => {
       const before = await page.locator('.wm-window.shared[data-win-kind="tui"]').count();
-      await (await drawer(page, '#open-tui')).click();
+      await (await drawer(page, '#open-pi')).click();
       await page.waitForFunction(before => document.querySelectorAll('.wm-window.shared[data-win-kind="tui"]').length > before, before, { timeout: 180_000, polling: 50 });
     }));
     // Another device of the room sees the shared shell's output.
