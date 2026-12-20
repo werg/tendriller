@@ -225,6 +225,9 @@ test('shards cover every unit exactly once, deterministically, and the summary r
   assert.match(verify({ expected, plan, reports: unproven }).problems.join('\n'), /claims reuse without naming the stored pass/);
   const skipped = [report(1, [{ id: 's:f0', status: 'not-run' }, ...expected.slice(1, 5).map(passed)]), all[1]];
   assert.match(verify({ expected, plan, reports: skipped }).problems.join('\n'), /s:f0: not-run/);
+  // A file whose tests were all skipped, or that registered none, passes node:test but proves nothing
+  const noTests = [report(1, [{ id: 's:f0', status: 'no-tests' }, ...expected.slice(1, 5).map(passed)]), all[1]];
+  assert.match(verify({ expected, plan, reports: noTests }).problems.join('\n'), /s:f0: no test passed/);
 });
 
 test('the store ignores results past the maximum age and prunes them', t => {

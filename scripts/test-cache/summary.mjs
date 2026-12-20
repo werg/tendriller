@@ -15,7 +15,8 @@ import { ResultStore } from './store.mjs';
 import { allUnits } from './suites.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
-const OK = new Set(['passed', 'reused', 'ran', 'no-tests']);
+// 'no-tests' (every test skipped, or none registered) is no evidence: only a test that ran and passed counts
+const OK = new Set(['passed', 'reused', 'ran']);
 const short = id => (id ?? 'unknown').slice(0, 12);
 
 function findFiles(dir, name) {
@@ -42,6 +43,7 @@ export function verify({ expected, plan, reports }) {
   for (const id of expected) {
     const row = seen.get(id);
     if (!row) problems.push(`${id} was neither run nor reused (no shard reported it)`);
+    else if (row.status === 'no-tests') problems.push(`${id}: no test passed (every test was skipped or the file registered none): no evidence`);
     else if (!OK.has(row.status)) problems.push(`${id}: ${row.status}${row.reasons?.length ? ` (${row.reasons.join('; ')})` : ''}`);
     else if (row.status === 'reused' && !(row.reusedFrom?.digest && row.reusedFrom?.commit)) problems.push(`${id} claims reuse without naming the stored pass`);
     else if (row.divergence?.kind === 'outcome') problems.push(`${id}: ${row.divergence.message}`);
