@@ -188,6 +188,9 @@ export const EXACT = Object.freeze({
   // Pages, branches and forks.
   PAGE_FORK_POPUP_BLOCKED: 'The browser blocked the window needed to hand the fork over. Allow pop-ups for this site and retry.',
   PAGE_FORK_CANCELLED: 'The fork was cancelled before it finished. Start it again if you still want it; nothing was published.',
+  PROC_DESTROYED: 'The process window or controller closed while a command was still preparing. Reopen the window and run the command again if needed.',
+  PROC_PREPARE_TIMEOUT: 'Preparing the shared process step timed out before signing (usually while fetching runtime data or Wasm checkpoints). Retry the step or cancel it safely.',
+  PROC_SEND_TIMEOUT: 'The signed process step timed out waiting for host confirmation. Check receipt or retry delivery under the same operation ID without duplicating the step.',
   // Content, CAS and storage.
   CAS_HASH_MISMATCH: 'Bytes did not match their content hash and were refused. Re-fetch them; if it repeats, the source is faulty or hostile.',
   CAS_READ_ONLY: 'This content store is read-only here. Write through the owner or a writable session.',

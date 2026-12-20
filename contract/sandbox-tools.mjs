@@ -33,6 +33,9 @@ export function decodeBase64Bytes(b64) {
   return out;
 }
 
+import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
+export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
+
 export function encodeBase64Bytes(bytes) {
   if (typeof Buffer === 'function') return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
   if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
@@ -444,8 +447,51 @@ async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, ap
   };
 }
 
-async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch }) {
+async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch, blobHost = null }) {
   const baseVfs = toVfsPath(pageDir);
+  const refusedStage = reason => Object.assign(new Error(`The source files could not be written to the page drive (${reason ?? 'refused'}).`), { code: 'sandbox_stage_refused', reason: reason ?? 'refused' });
+  const flush = async (updates, content = null) => {
+    if (updates.length === 0) return;
+    const opId = `stage.${globalThis.crypto.randomUUID()}`;
+    if (isBranch) {
+      const res = await target.submit({ operationId: opId, ...(content?.length ? { content } : {}), updates });
+      if (!res?.accepted) throw refusedStage(res?.rejectionCode ?? res?.outcomes?.find?.(o => o.outcome !== 'accepted' && o.status !== 'accepted')?.reason);
+    } else {
+      const op = await target.submit({ domain, operationId: opId, attest: true, ...(content?.length ? { content } : {}), updates });
+      const done = await op.materialized();
+      if (done?.outcome !== 'accepted') throw refusedStage(done?.rejectionCode ?? done?.reason);
+    }
+  };
+
+  let remainingEntries = Object.entries(sourceFiles).map(([rel, content]) => {
+    const cleanRel = String(rel).replace(/^\/+/u, '');
+    const fullVfs = baseVfs === '/' ? `/${cleanRel}` : `${baseVfs}/${cleanRel}`;
+    return content instanceof Uint8Array ? { path: fullVfs, bytes: content } : { path: fullVfs, text: String(content) };
+  });
+
+  // Fast CAS path for bulk staging and large individual files (>= 24 KiB).
+  const putBlob = await resolveVfsBlobUploader(blobHost ?? target, { domain });
+  if (putBlob) {
+    const checkDirExists = async dirPath => {
+      const st = await target.query(drive, { query: 'stat', arguments: { path: dirPath } }).catch(() => null);
+      return Boolean(st);
+    };
+    const { facts, inlineEntries } = await buildVfsCasWriteFacts(remainingEntries, {
+      putBlob,
+      vfsTopic: drive,
+      checkDirExists,
+    });
+    for (const fact of facts) {
+      await flush(fact.updates, fact.hashes);
+    }
+    remainingEntries = inlineEntries;
+  }
+
+  if (remainingEntries.length === 0) {
+    if (!isBranch && typeof target.sync === 'function') await target.sync();
+    return;
+  }
+
   const dirs = new Set();
   const pending = [];
   const addParents = vfsPath => {
@@ -470,33 +516,18 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
   }
   const MAX_BATCH_BYTES = 128 * 1024;
   const MAX_BATCH_UPDATES = 20;
-  for (const [rel, content] of Object.entries(sourceFiles)) {
-    const cleanRel = String(rel).replace(/^\/+/u, '');
-    const fullVfs = baseVfs === '/' ? `/${cleanRel}` : `${baseVfs}/${cleanRel}`;
+  for (const entry of remainingEntries) {
+    const fullVfs = entry.path;
     addParents(fullVfs);
-    const args = content instanceof Uint8Array
-      ? { path: fullVfs, base64: encodeBase64Bytes(content), parents: true }
-      : { path: fullVfs, text: String(content), parents: true };
+    const args = entry.bytes !== undefined
+      ? { path: fullVfs, base64: encodeBase64Bytes(entry.bytes), parents: true }
+      : { path: fullVfs, text: entry.text, parents: true };
     pending.push({
       bytes: fullVfs.length + (args.base64 ? args.base64.length : args.text.length) + 64,
       update: { topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: args } },
     });
   }
   if (pending.length === 0) return;
-  // A refused staging write must stop the build: building on would publish the drive's old sources
-  const refusedStage = reason => Object.assign(new Error(`The source files could not be written to the page drive (${reason ?? 'refused'}).`), { code: 'sandbox_stage_refused', reason: reason ?? 'refused' });
-  const flush = async updates => {
-    if (updates.length === 0) return;
-    const opId = `stage.${globalThis.crypto.randomUUID()}`;
-    if (isBranch) {
-      const res = await target.submit({ operationId: opId, updates });
-      if (!res?.accepted) throw refusedStage(res?.rejectionCode ?? res?.outcomes?.find?.(o => o.outcome !== 'accepted' && o.status !== 'accepted')?.reason);
-    } else {
-      const op = await target.submit({ domain, operationId: opId, attest: true, updates });
-      const done = await op.materialized();
-      if (done?.outcome !== 'accepted') throw refusedStage(done?.rejectionCode ?? done?.reason);
-    }
-  };
   let batch = [];
   let batchBytes = 0;
   for (const item of pending) {
@@ -567,7 +598,7 @@ export async function runSandboxPageBuild(session, {
   const target = preview ? await session.branch({ domain: resolvedDomain }) : session;
   try {
     if (sourceFiles && typeof sourceFiles === 'object' && Object.keys(sourceFiles).length > 0) {
-      await stageSourceFiles(target, { domain: resolvedDomain, drive, pageDir, sourceFiles, isBranch: preview });
+      await stageSourceFiles(target, { domain: resolvedDomain, drive, pageDir, sourceFiles, isBranch: preview, blobHost: session });
     }
 
     let resolvedPageDir = pageDir;
@@ -765,34 +796,81 @@ export async function runSandboxPageBuild(session, {
 
     const contentApi = target.content ?? session.content;
     const entries = new Array(relPaths.length);
-    const READ_CONCURRENCY = 4;
-    let nextIdx = 0;
-    await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, relPaths.length) }, async () => {
-      while (nextIdx < relPaths.length) {
-        const i = nextIdx++;
-        const relPath = relPaths[i];
-        let bytes = unpacked?.files?.get(relPath) ?? null;
-        const written = emittedWrites.get(relPath);
-        if (!bytes && written) {
-          const ref = written.casRef ?? written.ref;
-          if (typeof written.base64 === 'string') {
-            bytes = decodeBase64Bytes(written.base64);
-          } else if (typeof written.text === 'string') {
-            bytes = UTF8_ENCODER.encode(written.text);
-          } else if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
-            const hash = ref.slice('cas:sha256-'.length);
-            bytes = unpacked?.blobs?.get(hash) ?? (typeof contentApi?.get === 'function' ? await contentApi.get(hash).catch(() => null) : null);
+    const missing = [];
+    for (let i = 0; i < relPaths.length; i++) {
+      const relPath = relPaths[i];
+      let bytes = unpacked?.files?.get(relPath) ?? null;
+      const written = emittedWrites.get(relPath);
+      if (!bytes && written) {
+        const ref = written.casRef ?? written.ref;
+        if (typeof written.base64 === 'string') {
+          bytes = decodeBase64Bytes(written.base64);
+        } else if (typeof written.text === 'string') {
+          bytes = UTF8_ENCODER.encode(written.text);
+        } else if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref)) {
+          bytes = unpacked?.blobs?.get(ref.slice('cas:sha256-'.length)) ?? null;
+        }
+      }
+      if (bytes) {
+        entries[i] = { path: relPath, bytes, type: publicationMediaType(relPath) };
+      } else {
+        missing.push({ i, relPath, written });
+      }
+    }
+
+    if (missing.length > 0) {
+      // Batch-stat reused incremental outputs on one consistent readView when available.
+      const statsByIdx = new Map();
+      const needStat = missing.filter(m => !m.written?.casRef && !m.written?.ref);
+      if (needStat.length > 1 && typeof target.readView === 'function') {
+        const view = await target.readView().catch(() => null);
+        if (view) {
+          try {
+            if (typeof view.queryMany === 'function') {
+              for (let off = 0; off < needStat.length; off += 32) {
+                const slice = needStat.slice(off, off + 32);
+                const res = await view.queryMany(slice.map(m => ({
+                  topic: drive,
+                  input: { query: 'stat', arguments: { path: vfsOutBase === '/' ? `/${m.relPath}` : `${vfsOutBase}/${m.relPath}` } },
+                }))).catch(() => null);
+                if (Array.isArray(res) && res.length === slice.length) {
+                  for (let k = 0; k < slice.length; k++) {
+                    if (res[k]?.ok && res[k].value) statsByIdx.set(slice[k].i, res[k].value);
+                  }
+                }
+              }
+            }
+          } finally {
+            view.release?.();
           }
         }
-        if (!bytes) {
-          const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
-          bytes = await readVfsBinary(target, drive, vfsPath, contentApi).catch(err => {
-            throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath} (${err?.message ?? err})`), { code: 'sandbox_build_output_missing', cause: err });
-          });
-        }
-        entries[i] = { path: relPath, bytes, type: publicationMediaType(relPath) };
       }
-    }));
+
+      const readBlob = await resolveVfsBlobReader(target?.cas ? target : session);
+      const READ_CONCURRENCY = (target?.cas || session?.cas) ? 16 : 4;
+      let nextIdx = 0;
+      await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, missing.length) }, async () => {
+        while (nextIdx < missing.length) {
+          const { i, relPath, written } = missing[nextIdx++];
+          let bytes = null;
+          const directRef = written?.casRef ?? written?.ref;
+          const st = statsByIdx.get(i) ?? null;
+          const ref = (typeof directRef === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(directRef))
+            ? directRef
+            : (!st?.pageRoot && typeof st?.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(st.ref) ? st.ref : null);
+          if (ref && readBlob) {
+            bytes = await readBlob(ref.slice('cas:sha256-'.length)).catch(() => null);
+          }
+          if (!bytes) {
+            const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
+            bytes = await readVfsBinary(target, drive, vfsPath, contentApi).catch(err => {
+              throw Object.assign(new Error(`Missing built output file in VFS: ${vfsPath} (${err?.message ?? err})`), { code: 'sandbox_build_output_missing', cause: err });
+            });
+          }
+          entries[i] = { path: relPath, bytes, type: publicationMediaType(relPath) };
+        }
+      }));
+    }
 
     const pub = await prepareEntries(entries);
     if (typeof persistCas === 'function') await persistCas(pub);
