@@ -177,7 +177,7 @@ export function createRuntimeDirectP2pCard(api: RuntimeApi): RuntimeDirectP2pCar
     void (async () => {
       try {
         if (pendingOfferId) {
-          await ext.call!("peers.manualCancel", [{ offerId: pendingOfferId }]).catch(() => {});
+          await ext.call!("peers.manualCancel", [pendingOfferId]).catch(() => {});
           pendingOfferId = "";
         }
         const res = await ext.call!("peers.manualOffer", [{}]) as { offerId?: string; token?: string };
@@ -234,7 +234,7 @@ export function createRuntimeDirectP2pCard(api: RuntimeApi): RuntimeDirectP2pCar
     setStatus("Completing direct peer link…");
     void (async () => {
       try {
-        await ext.call!("peers.manualComplete", [{ offerId: pendingOfferId, token }]);
+        await ext.call!("peers.manualComplete", [pendingOfferId, token]);
         if (disposed) return;
         pendingOfferId = "";
         answerIn.value = "";
@@ -256,7 +256,7 @@ export function createRuntimeDirectP2pCard(api: RuntimeApi): RuntimeDirectP2pCar
     setStatus("Verifying offer & generating answer…");
     void (async () => {
       try {
-        const res = await ext.call!("peers.manualAccept", [{ token }]) as { token?: string };
+        const res = await ext.call!("peers.manualAccept", [token, {}]) as { token?: string };
         if (disposed) return;
         answerOut.value = res?.token ?? "";
         answerOut.hidden = false;
@@ -294,7 +294,7 @@ export function createRuntimeDirectP2pCard(api: RuntimeApi): RuntimeDirectP2pCar
       disposed = true;
       if (pendingOfferId) {
         const ext = getExtensions(api);
-        void ext?.call?.("peers.manualCancel", [{ offerId: pendingOfferId }]).catch(() => {});
+        void ext?.call?.("peers.manualCancel", [pendingOfferId]).catch(() => {});
         pendingOfferId = "";
       }
     },
