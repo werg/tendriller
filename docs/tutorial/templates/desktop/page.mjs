@@ -1926,6 +1926,38 @@ const boot = async () => {
 
   // The host injects the page ID in the HTML, before the configuration or owner is needed.
   const pageId = globalThis.__TENDRIL__?.id || configurationReady.then(value => value.pageId || value.applicationId);
+  // Intent-driven prefetch of an app's warm WASI runtime + pre-booted template checkpoint when the
+  // user opens the app (never on page boot, preserving lazy-replica conformance). Works identically
+  // in both Private Persisted and Shared VM workspaces, bundling descriptor + checkpointRoot into
+  // one parallel `active`-priority prefetch job.
+  function prefetchAppWarmTemplate(appName, { mode = 'shared' } = {}) {
+    const openedManifest = appManifestOf(appName);
+    if (openedManifest?.warmTemplate !== 'python-kernel' || savesData()) return;
+    const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+    if (!kernelDesc) return;
+    if (kernelDesc.startsWith('cas:sha256-')) {
+      const tplPid = `tpl-python-kernel-${kernelDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
+      const tplTopic = processTreeTopic(tplPid);
+      const cachedTpl = snapshot.trees?.[tplTopic]?.[tplPid];
+      if (cachedTpl?.checkpointRoot) {
+        prefetchProcess?.({ descriptorRef: kernelDesc, checkpointRoot: cachedTpl.checkpointRoot }, { priority: 'high' });
+      } else {
+        prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
+        void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
+          .then(tpl => {
+            if (tpl?.checkpointRoot) prefetchProcess?.({ descriptorRef: kernelDesc, checkpointRoot: tpl.checkpointRoot }, { priority: 'high' });
+          })
+          .catch(() => {});
+      }
+    } else {
+      prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
+    }
+    // Only an administrator boots a shared template; anyone else's notebook starts cold.
+    if (mode === 'shared' && administrator && canWrite() && kernelDesc) {
+      void notebookKernel?.warmTemplate?.('shared').catch(warnOn('Notebook warm-up'));
+    }
+  }
+
   const localApps = connectLocalApps({progress,
     // A game with seats opens shared whenever this visitor may write: it has no private mode
     shared: ({ force = false } = {}) => (force ? canWrite() : sharedScope()) ? gui : null,
@@ -1935,6 +1967,8 @@ const boot = async () => {
       if (args[3].branch?.recovery) localLayout = 'focus';
       else if (args[3].source) localLayout = 'grid';
       openLocalWorkspaceApp(...args);
+      const appName = args[3]?.appName ?? args[3]?.app?.id ?? args[3]?.branch?.app ?? null;
+      if (appName) prefetchAppWarmTemplate(appName, { mode: 'private' });
     },
     close(id) {
       if (!localWindows.delete(id)) return;
@@ -2438,16 +2472,35 @@ const boot = async () => {
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
       },
       async read(mode, pid) {
-        if (mode === 'private') return { proc: localTrees.get(localTopicFor(pid))?.[pid] ?? null };
-        const readOne = async topic => {
-          try { return slimProcessRecord(await readDesktopProcess(session, pid, topic, { history: 'refs' })); }
+        const readOne = async (topic, queryFn) => {
+          try { return slimProcessRecord(await queryFn(topic)); }
           catch (error) {
-            if (error.message === 'SESSION_TOPIC_NOT_QUERYABLE:' + topic || error.message === 'UNKNOWN_TOPIC:' + topic) return null;
+            if (/^(?:SESSION_TOPIC_NOT_QUERYABLE|UNKNOWN_TOPIC):/u.test(String(error?.message ?? ''))) return null;
             throw error;
           }
         };
+        if (mode === 'private') {
+          const cached = localTrees.get(localTopicFor(pid))?.[pid];
+          if (cached) return { proc: cached };
+          // Query the private persisted branch (which clones the hydrated shared templates
+          // read-only, plus retains persisted private kernels across page reloads).
+          const branch = ensureLocalSandboxBranch();
+          const queryLocal = topic => branch.query(topic, { query: 'get', arguments: { pid, history: 'refs' } });
+          const topic = localTopicFor(pid);
+          const found = await readOne(topic, queryLocal);
+          if (found) return { proc: found };
+          const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
+          const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
+          const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
+          if (tplTopic && tplTopic !== topic) {
+            const fromTpl = await readOne(tplTopic, queryLocal);
+            if (fromTpl) return { proc: fromTpl };
+          }
+          return { proc: null };
+        }
+        const queryShared = topic => readDesktopProcess(session, pid, topic, { history: 'refs' });
         const topic = kernelTopic(mode, pid);
-        const found = await readOne(topic);
+        const found = await readOne(topic, queryShared);
         if (found) return { proc: found };
         // A shared notebook kernel forked from the warm CPython template lives in the
         // template's `proc-tree/tpl-python-kernel-*` topic rather than `proc-tree/<childPid>`.
@@ -2455,7 +2508,7 @@ const boot = async () => {
         const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
         const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
         if (tplTopic && tplTopic !== topic) {
-          const fromTpl = await readOne(tplTopic);
+          const fromTpl = await readOne(tplTopic, queryShared);
           if (fromTpl) {
             kernelTopics.set(pid, tplTopic);
             return { proc: fromTpl };
@@ -2486,26 +2539,7 @@ const boot = async () => {
         await wmCommand('openWindow',args);
         // A shared kernel spawn writes to the room. Only the device that
         // opened this app should request its warm template, never a joining reader.
-        const openedManifest = appManifestOf(args.appName);
-        if (openedManifest?.warmTemplate === 'python-kernel' && !savesData()) {
-          const kernelDesc = snapshot.wm?.apps?.['python-kernel']?.descriptorRef;
-          if (kernelDesc) {
-            prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
-            if (kernelDesc.startsWith('cas:sha256-')) {
-              const tplPid = `tpl-python-kernel-${kernelDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
-              const tplTopic = processTreeTopic(tplPid);
-              const cachedTpl = snapshot.trees?.[tplTopic]?.[tplPid];
-              if (cachedTpl) prefetchProcess?.(cachedTpl, { priority: 'high' });
-              else void session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } })
-                .then(tpl => { if (tpl) prefetchProcess?.(tpl, { priority: 'high' }); })
-                .catch(() => {});
-            }
-          }
-          // Only an administrator boots a shared template; anyone else's notebook starts cold.
-          if (administrator && canWrite() && kernelDesc) {
-            void notebookKernel?.warmTemplate?.('shared').catch(warnOn('Notebook warm-up'));
-          }
-        }
+        prefetchAppWarmTemplate(args.appName, { mode: 'shared' });
       },
     });
     launchRoomPackage = async pkg => {

@@ -414,9 +414,15 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
           const rawReason = String(rejected?.reason ?? rejected?.rejectionCode ?? 'The kernel operation was refused.');
           const friendly = friendlyError(rawReason);
           const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
+          const forkOutcome = result?.outcomes?.[0];
+          const forkItselfRefused = Boolean(
+            template && args.pid === template.pid && updates[0].command === 'fork' &&
+            forkOutcome?.outcome !== 'accepted' &&
+            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes(forkOutcome?.reason ?? forkOutcome?.rejectionCode)
+          );
           throw refusal('kernel:refused', message, {
             reason: rawReason,
-            templateForkRefused: Boolean(template && args.pid === template.pid && updates[0].command === 'fork'),
+            templateForkRefused: forkItselfRefused,
           });
         };
         if (refused(preview)) throwRefused(preview);
@@ -451,9 +457,9 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         signedHere.add(options.operationId);
         try { onTree(mode, selectProcess.pid, topic); }
         catch (error) { onError(error, 'Tracking the committed kernel'); }
-        // A private window's sandbox runs the batch again under its own
-        // operation id; its committed state answers, not the preview.
-        return mode === 'private' ? null : procs;
+        // Both shared and local branches reuse the exact previewed fold under the same authorTimeMs,
+        // so `procs` matches the committed state directly without a redundant round-trip query.
+        return procs;
       },
       // A cell that fetches (`%pip install`) waits for the owner's HTTP receipt; the owner's
       // device delivers it, and that step finishes the cell. If another peer owns the kernel,
@@ -749,7 +755,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
       const runs = [];
       const granted = mode === 'shared' ? await permissions() : undefined;
-      const tplPid = mode === 'shared' ? templatePidForKernel(program.descriptorRef) : null;
+      // Both shared and private persisted workspaces can O(1) CoW-fork the pre-warmed kernel
+      // template (private branches inherit the read-only template in their cloned engine and write
+      // only to the local branch overlay, never to the shared log).
+      const tplPid = templatePidForKernel(program.descriptorRef);
       const template = named === null && tplPid && request.op === 'execute' ? {
         pid: tplPid, permissions: granted ?? {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'},
       } : null;
@@ -814,31 +823,14 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       }
       let result;
       try {
-        try {
-          if (mode === 'shared' && named?.pid && intent === 'run') {
-            await waitForProcessCatchup(mode, named, signal);
-          }
-          result = await kernelSession.execute({
-            named, cell, source, intent, signal, onProgress: progress,
-            ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
-            ...(stream === true && { stream: true }),
-          });
-        } catch (error) {
-          // Compatibility with SDKs that do not handle template refusal internally.
-          // Never replay a cell after signing its fork or delivering its input.
-          if (!template || !error?.templateForkRefused ||
-              !['proc:fork_denied', 'proc:compute_denied', 'proc:not_found', 'proc:unknown_pid', 'proc:unknown_checkpoint'].includes(error.reason)) throw error;
-          if (signal?.aborted) throw interrupted();
-          const coldSession = createKernelSession({
-            transport: transport(mode, runs, progress, null), window: win.id, descriptorRef: program.descriptorRef, topic,
-            ...(mode === 'shared' && { permissions: granted }),
-          });
-          result = await coldSession.execute({
-            named, cell, source, intent, signal, onProgress: progress,
-            ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
-            ...(stream === true && { stream: true }),
-          });
+        if (mode === 'shared' && named?.pid && intent === 'run') {
+          await waitForProcessCatchup(mode, named, signal);
         }
+        result = await kernelSession.execute({
+          named, cell, source, intent, signal, onProgress: progress,
+          ...(maxQuanta !== undefined && maxQuanta > 1 && { maxQuanta }),
+          ...(stream === true && { stream: true }),
+        });
       } finally {
         if (pidKey) {
           activeRuns.delete(`${mode}:${pidKey}`);

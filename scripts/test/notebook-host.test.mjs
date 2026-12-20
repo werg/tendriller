@@ -284,8 +284,8 @@ test('as of a time runs the cell on a fork of the kernel from then, and the pres
   assert.deepEqual(then.reply.outputs, [{ output_type: 'stream', name: 'stdout', text: 'x #3\n' }]);
   assert.equal(then.kernel.window, 'asof-w1');
   assert.notEqual(then.kernel.pid, kernel.pid);
-  assert.deepEqual(desk.log.submitted.at(-2).updates.map(update => update.command), ['fork']);
-  assert.equal(desk.log.submitted.at(-2).updates[0].input.arguments.fromStep, 3);
+  assert.deepEqual(desk.log.submitted.at(-1).updates.map(update => update.command), ['fork', 'deliver']);
+  assert.equal(desk.log.submitted.at(-1).updates[0].input.arguments.fromStep, 3);
   assert.deepEqual(desk.procs[kernel.pid], present, 'the present kernel is not touched');
   assert.equal(then.run, undefined, 'a comparison is not a run of the notebook');
 
@@ -612,7 +612,7 @@ test('concurrent notebook opens share a single warm-up and only the fork receive
   assert.equal(desk.log.submitted[0].updates[0].input.arguments.permissions.deliver,'admins');
   const result = await host({id:'nb-launch'},'shared')({op:'execute',cell:'c1',source:'1+1'});
   const fork = desk.log.submitted.find(s => s.updates[0].command==='fork');
-  assert.deepEqual(fork.updates.map(u=>u.command),['fork','setPermissions']);
+  assert.deepEqual(fork.updates.map(u=>u.command),['fork','setPermissions','deliver']);
   assert.deepEqual(fork.updates[1].input.arguments,{pid:result.kernel.pid,permissions});
   desk.procs[a.pid].inbox = [{kind:'stdin',data:'pending'}];
   assert.equal((await host.warmTemplate()).skipped,'dirty');
@@ -720,19 +720,45 @@ test('ensureWarmNotebookKernel pre-boots tpl-python-kernel once and reuses it on
   assert.equal(spawns, 1, 'repeat pre-warm must not spawn a second template');
 });
 
-test('a refused delivery after a successful template fork never retries the cell', async () => {
+test('a refused delivery inside an atomic template fork commits nothing and never retries cold spawn', async () => {
   const desk = fakeDesktop();
   const simulate = desk.deps.simulate;
   const host = notebookKernels({ ...desk.deps, simulate: async (mode, submission) => {
-    if (submission.updates[0].command === 'deliver') {
-      return { outcomes: [{ outcome: 'rejected', reason: 'proc:compute_denied' }] };
+    if (submission.updates.some(u => u.command === 'deliver')) {
+      return {
+        outcomes: submission.updates.map(u => u.command === 'deliver'
+          ? { outcome: 'rejected', reason: 'proc:compute_denied' }
+          : { outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' }),
+      };
     }
     return simulate(mode, submission);
   } });
   await host.warmTemplate('shared');
   const win = host({ id: 'nb-retry' }, 'shared');
   await assert.rejects(win({ op: 'execute', cell: 'c1', source: '1' }), { code: 'kernel:refused' });
-  assert.deepEqual(desk.log.submitted.map(s => s.updates[0].command), ['spawn', 'fork']);
+  assert.deepEqual(desk.log.submitted.map(s => s.updates[0].command), ['spawn']);
+});
+
+test('private mode O(1) forks an inherited warm template atomically in one commit without redundant readback', async () => {
+  const desk = fakeDesktop();
+  const host = notebookKernels(desk.deps);
+  // Seed a clean warm template (as inherited read-only from the shared domain in a private branch).
+  await host.warmTemplate('shared');
+  const readsBefore = [];
+  const origRead = desk.deps.read;
+  const privateHost = notebookKernels({
+    ...desk.deps,
+    read: async (mode, pid) => { readsBefore.push({ mode, pid }); return origRead(mode, pid); },
+  });
+  const win = privateHost({ id: 'nb-priv', isLocal: true }, 'private');
+  const first = await win({ op: 'execute', cell: 'c1', source: '40+2' });
+  assert.equal(first.decision, 'fork');
+  assert.equal(first.reply.outputs[0].text, '40+2 #1\n');
+  const privSubmits = desk.log.submitted.filter(s => s.mode === 'private');
+  assert.equal(privSubmits.length, 1, 'private first cell commits fork+setPermissions+deliver in 1 atomic op');
+  assert.deepEqual(privSubmits[0].updates.map(u => u.command), ['fork', 'setPermissions', 'deliver']);
+  // Verify no redundant post-submit read() of the newly forked child PID happened.
+  assert.equal(readsBefore.some(r => r.pid === first.kernel.pid), false, 'returns preview procs directly without extra read');
 });
 
 test('notebook startup reports a failed warm read and clears the outstanding warm-up', async () => {
