@@ -6,7 +6,7 @@ import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
 import { releaseBlobRef, releaseTreeRoot, setVersionTreeRoot, versionTreeRoot } from './release-tree';
 import { isSetupWatch, notifySetupChanged, openSetupHubStream } from './setup-watch';
-import { resolveBranchDeliveryForAccount } from './branch-delivery';
+import { resolveBranchDeliveryForAccount, resolveBranchDeliveryForAnonymous } from './branch-delivery';
 import { requireParanoidFor } from './paranoid';
 import { isPublicationWatch, notifyPublicationWatchers } from "./publication-watch";
 import { EXPIRES as LIFETIME_EXPIRES, ephemeralExpiry, lifetimeChangePending, recoverLifetimeChange } from './lifetime';
@@ -1136,9 +1136,11 @@ export class Tendril extends DurableObject<Env> {
     } else if (!requester || (requester !== owner && !openReaders)) {
       throw new HttpError(403, "forbidden", "Only the owner (or any signed-in user on a public page) can copy this page.");
     }
-    const delivery = transitoryFork
-      ? { allowed: true as const, branch: "main" }
-      : resolveBranchDeliveryForAccount(this, await logBranchState(this), requester, null);
+    // A room copies what its creator may read: the branch the page routes them to, under its read rules
+    const branchState = await logBranchState(this);
+    const delivery = transitoryFork && !requester
+      ? resolveBranchDeliveryForAnonymous(this, branchState, null)
+      : resolveBranchDeliveryForAccount(this, branchState, requester, null);
     if (!delivery.allowed) {
       throw new HttpError(delivery.status, delivery.code, delivery.message);
     }
