@@ -250,14 +250,57 @@ async function privateLayout(app, { publicCopy = false } = {}) {
       ...(b.initialState !== undefined ? { initialState: b.initialState } : {}),
       ...(b.config !== undefined ? { config: b.config } : {}),
     };
+    const refs = new Set();
     for (const ref of [b.module, ...Object.values(b.imports ?? {})]) {
       const hash = CAS_REF_RE.exec(ref ?? '')?.[1];
-      if (!hash || Object.hasOwn(modules, hash)) continue;
-      const node = await app.cas.get(hash, 'public');
-      if (!(node?.bytes instanceof Uint8Array)) throw refused('PAGE_FORK_DATA_MISSING', `This device lacks a program of the page (${hash.slice(0, 12)}). Open the page until it finishes syncing, then copy it.`);
-      bytes += node.bytes.byteLength;
-      if (bytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page\'s programs are too large to copy.');
-      modules[hash] = node.bytes;
+      if (hash) refs.add(hash);
+    }
+    collectPublicCasHashes(b.config, refs);
+    collectPublicCasHashes(b.initialState, refs);
+    const queue = [];
+    for (const hash of refs) {
+      if (!Object.hasOwn(modules, hash)) queue.push(hash);
+    }
+    while (queue.length > 0) {
+      const wave = [];
+      while (queue.length > 0 && wave.length < 128) {
+        const hash = queue.shift();
+        if (!Object.hasOwn(modules, hash) && !wave.includes(hash)) wave.push(hash);
+      }
+      if (wave.length === 0) break;
+      const missing = [];
+      const loaded = new Map();
+      for (const hash of wave) {
+        let node = await app.cas.get(hash, 'public');
+        if (!(node?.bytes instanceof Uint8Array) && typeof app.cas.ensureLoaded === 'function') {
+          await app.cas.ensureLoaded(hash).catch(() => {});
+          node = await app.cas.get(hash, 'public');
+        }
+        if (node?.bytes instanceof Uint8Array) loaded.set(hash, node);
+        else missing.push(hash);
+      }
+      if (missing.length > 0 && typeof app.session?.host?.getContent === 'function') {
+        const got = await app.session.host.getContent(app.logId, missing).catch(() => null);
+        const fetched = (got?.nodes ?? []).filter(n => n?.partition === 'public' && n.encoded instanceof Uint8Array && HEX64.test(n.hash ?? ''));
+        if (fetched.length > 0) {
+          await app.cas.putManyVerified(fetched.map(n => ({ hash: n.hash, bytes: n.encoded, partition: 'public' })));
+          for (const hash of missing) {
+            const node = await app.cas.get(hash, 'public');
+            if (node?.bytes instanceof Uint8Array) loaded.set(hash, node);
+          }
+        }
+      }
+      for (const hash of wave) {
+        const node = loaded.get(hash);
+        if (!(node?.bytes instanceof Uint8Array)) throw refused('PAGE_FORK_DATA_MISSING', `This device lacks a program of the page (${hash.slice(0, 12)}). Open the page until it finishes syncing, then copy it.`);
+        bytes += node.bytes.byteLength;
+        if (bytes > FORK_MAX_BYTES) throw refused('PAGE_FORK_TOO_LARGE', 'This page\'s programs are too large to copy.');
+        const links = Array.isArray(node.links) ? node.links : [];
+        modules[hash] = links.length > 0 ? { bytes: node.bytes, links } : node.bytes;
+        for (const link of links) {
+          if (HEX64.test(link) && !Object.hasOwn(modules, link)) queue.push(link);
+        }
+      }
     }
   }
   return { domains, bindings, modules };
@@ -418,6 +461,26 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
       }
       const rawState = (topicOverrides && Object.hasOwn(topicOverrides, topic)) ? topicOverrides[topic] : app.topic(topic);
       if (rawState === undefined || rawState === null) continue;
+      // Every standard Tendril auto-provisions lazy sandbox/source infrastructure (`os/*`, `procs`,
+      // `proc-tree/*`, `source`, and an empty `/shared` `vfs` drive) on its `app` domain. On a
+      // private domain (`!canCarryCas`), those infra topics hold public OS image refs or encrypted
+      // Git blobs that aren't user attachments; skip them when unportable instead of blocking every
+      // private page fork. Real private user files in `vfs` still reject with PAGE_FORK_RESOURCES_UNPORTED.
+      const isSandboxInfraTopic = topic === 'source' || topic.startsWith('source/')
+        || topic.startsWith('os/') || topic === 'procs' || topic === 'proc-tree' || topic.startsWith('proc-tree/');
+      const skipIfUnportablePrivateInfra = async candidate => {
+        if (canCarryCas || !unportedAttachmentRefs(candidate, { allowPublicCas: false })) return false;
+        if (isSandboxInfraTopic) return true;
+        if (topic === 'vfs' && typeof app.query === 'function') {
+          try {
+            const vfsRoot = typeof candidate?.treeRoot === 'string' ? CAS_REF_RE.exec(candidate.treeRoot)?.[1] : null;
+            if (vfsRoot && typeof app.cas?.ensureLoaded === 'function') await app.cas.ensureLoaded(vfsRoot).catch(() => {});
+            const tree = await app.query(topic, { query: 'tree', arguments: {} });
+            if (Array.isArray(tree?.entries) && tree.entries.every(entry => entry?.kind === 'dir')) return true;
+          } catch { /* fall through to refusal */ }
+        }
+        return false;
+      };
       const state = cleanWindows && topic === 'wm' && typeof rawState === 'object' && !Array.isArray(rawState)
         ? {
             ...rawState,
@@ -438,10 +501,12 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         seed = { command: 'seed', kind: 'json', state };
       } else if (root) {
         const { dbRoot, ...rest } = state;
+        if (await skipIfUnportablePrivateInfra(rest)) { skipped.push(topic); continue; }
         if (unportedAttachmentRefs(rest, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         if (canCarryCas) collectPublicCasHashes(rest, casHashes);
         seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, dbRoot, root, publicDomains.has(b.domain) ? 'public' : 'private')), rest };
       } else {
+        if (await skipIfUnportablePrivateInfra(state)) { skipped.push(topic); continue; }
         if (unportedAttachmentRefs(state, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         if (canCarryCas) collectPublicCasHashes(state, casHashes);
         seed = { command: 'seed', kind: 'json', state };
@@ -610,8 +675,12 @@ export async function seedForkLog(app, store, seed, { contentImports, parentUrl 
   const copyDomains = new Set(app.genesis.domains.map(d => d.domain));
   const defaultDomain = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? app.genesis.domains[0]?.domain;
   if (bindLayout) {
-    for (const [hash, bytes] of Object.entries(pending.layout?.modules ?? {})) {
-      if (await app.cas.put(bytes, [], 'public') !== hash) throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
+    for (const [hash, entry] of Object.entries(pending.layout?.modules ?? {})) {
+      const bytes = entry instanceof Uint8Array ? entry : entry?.bytes;
+      const links = entry instanceof Uint8Array ? [] : (Array.isArray(entry?.links) ? entry.links : []);
+      if (!(bytes instanceof Uint8Array) || await app.cas.put(bytes, links, 'public') !== hash) {
+        throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
+      }
     }
   }
   const targetByTopic = new Map(Array.isArray(targetBindings) ? targetBindings.map(b => [b.topic, b]) : []);

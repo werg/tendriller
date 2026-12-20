@@ -27,10 +27,14 @@ test('the owner Home Tendril shows active cards, archived pages, and usage meter
     await expect(page.locator('a.ds-item').first()).toBeVisible({ timeout: 15_000 });
 
     // Archived pages wait in a collapsed disclosure section.
-    const archived = page.locator('details', { hasText: `Archived pages (${SEEDED})` });
+    const archived = page.locator('section.home-archived-disclosure');
+    const archivedToggle = archived.locator('button.home-archived-toggle');
     await expect(archived).toBeVisible();
-    await expect(archived).not.toHaveAttribute('open', '');
-    await archived.locator(':scope > summary').click();
+    await expect(archived).toHaveAttribute('data-open', 'false');
+    await expect(archivedToggle).toContainText('Archived pages');
+    await expect(archivedToggle).toContainText(String(SEEDED));
+    await archivedToggle.click();
+    await expect(archived).toHaveAttribute('data-open', 'true');
     await expect(archived).toContainText('Session 07 notes');
     await expect(archived).toContainText('Host copy deleted');
     await page.screenshot({ path: join(shots, 'dashboard-desktop.png'), fullPage: true });

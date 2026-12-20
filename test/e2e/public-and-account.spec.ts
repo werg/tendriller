@@ -23,12 +23,13 @@ import {
 } from './local-helpers';
 
 test('public pages, interactive prompt builder, pricing toggle, platform guides, status & legal render cleanly', async ({ page, context }) => {
-  // Anonymous landing page & interactive prompt builder.
+  // Anonymous landing page & compact copy/paste agent prompt.
   await page.goto(`${SERVICE}/`);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  await page.locator('#prompt-email').fill('alice@example.test');
-  await page.locator('.idea-chip').first().click();
-  await expect(page.locator('#prompt-text')).toContainText('alice@example.test');
+  await expect(page.locator('#copy-prompt')).toBeVisible();
+  await page.locator('#toggle-prompt').click();
+  await expect(page.locator('#prompt-drawer')).toBeVisible();
+  await expect(page.locator('#prompt-text')).toContainText('email');
 
   // Pricing monthly/annual toggle.
   await page.goto(`${SERVICE}/pricing`);
@@ -52,6 +53,8 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
   await expect(page.locator('.home-welcome-cta')).toHaveAttribute('href','/home');
   await page.goto(`${SERVICE}/?home=1`);
   await expect(page).toHaveURL(`${SERVICE}/?home=1`);
+  await expect(page.locator('#copy-prompt')).toBeVisible();
+  await page.locator('#toggle-prompt').click();
   await expect(page.locator('#prompt-text')).toBeVisible();
 });
 

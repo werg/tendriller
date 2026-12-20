@@ -1723,7 +1723,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
       branch,
       readLinkToken,
       ...(encryptedRouteGroup ? { encryptedRoute: true, group: encryptedRouteGroup } : {}),
-      ...(restrictBranch && !encryptedRouteGroup ? { restricted: true, hidden: Boolean(flags.hidden) } : {}),
+      ...(restrictBranch ? { restricted: true, hidden: Boolean(flags.hidden) } : {}),
     } : {}),
     expiresAtMs: String(created.expiresAtMs),
     link,
