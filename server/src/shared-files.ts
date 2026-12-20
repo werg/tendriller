@@ -50,8 +50,17 @@ export const accountPrincipal = (accountId: string): string => `acct:${accountId
 export const isServicePrincipal = (principal: FilePrincipal): boolean =>
   typeof principal === 'string' && principal.startsWith('service:');
 
-/** A file `principal` may take without sending it: public, or held by a reference of its own. */
-const ADOPTABLE = `f.state = 'ready' AND (f.public = 1 OR EXISTS (SELECT 1 FROM shared_file_refs o WHERE o.hash = f.hash AND o.principal = ?))`;
+/**
+ * A file `principal` may take without sending it: held by a reference of its own, or public while
+ * it still is. `public` records that an open release once named it; whether that still makes it
+ * public is read live: a page that holds it is still active, not held (taken down) and publicly
+ * readable, and screening did not flag it (risk 5 and up, as versions are). A page made private, a
+ * page taken down or a flagged file stops lending its bytes; anyone else sends them instead.
+ */
+const ADOPTABLE = `f.state = 'ready' AND (
+  (f.public = 1 AND f.risk_score < 5 AND EXISTS (SELECT 1 FROM shared_file_refs p JOIN tendrils t ON t.id = p.page_id
+    WHERE p.hash = f.hash AND t.state = 'active' AND t.held = 0 AND t.open_readers = 1))
+  OR EXISTS (SELECT 1 FROM shared_file_refs o WHERE o.hash = f.hash AND o.principal = ?))`;
 
 /**
  * Which of `hashes` `principal` may take from the host without sending them (`ADOPTABLE`), with
@@ -141,7 +150,8 @@ export async function takeHeldSharedFiles(env: Env, tid: string, files: readonly
 
 /**
  * Files a page published openly (a release anyone may read): any page may take them without
- * sending them. Never unset: what was public stays known.
+ * sending them while a publicly readable, active page still holds them (`ADOPTABLE`). Never
+ * unset: what was public stays known; whether it still is, is read at adoption.
  */
 export async function markPublicFiles(env: Env, hashes: readonly string[]): Promise<void> {
   const unique = [...new Set(hashes)];
