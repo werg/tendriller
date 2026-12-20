@@ -184,13 +184,13 @@ function localSource(t: Tendril): DelegationSource {
   } as DelegationSource;
 }
 
-/** Whether a call `(method, args)` reads only `logId`'s `view` (or its genesis and takeovers). */
+/** Whether a call `(method, args)` reads only `logId`'s `view` (or its genesis). */
 const readsOnly = (method: string, args: unknown, logId: string | null, view: string) =>
   logId !== null && Array.isArray(args) && args[0] === logId && (method !== 'readExportedView' || args[1] === view);
 
 /**
  * `POST /log/home/<method>` and `/log/roster/<method>` on the page origin, for the page's devices
- * (and `log/home|roster/<method>` of a granted agent's page API): the genesis, takeovers and
+ * (and `log/home|roster/<method>` of a granted agent's page API): the genesis and
  * delegation view of the page's Home or of its team's roster. The page's owner and an agent that
  * manages the page may always ask (to set following up); anyone else signed in on the page only
  * while the page follows that log (its log then holds the same grants anyway). On a team's Home
@@ -270,7 +270,7 @@ async function formerTeamFollower(t: Tendril, pageId: unknown): Promise<boolean>
 
 /**
  * Internal routes between a Home's object and its pages' objects (`/home-delegation/*`): `info`
- * and `read` (Home's log id and its team's roster log id; their genesis, takeovers and views),
+ * and `read` (Home's log id and its team's roster log id; their genesis and views),
  * `subscribe` (a page that follows Home or the roster), on a page `advance` (a new cut to move
  * to), and on a team's Home `roster` (teams.ts: the roster changed).
  */

@@ -4,7 +4,7 @@ import { applicationQuery } from '@chronolog/peer-session';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
 
 // #171: the built-in Assistant (Page options -> Assistant) needs the agent request pipe on every starter page:
-// the agentMessage/agentReceipt commands, the agentFeed query and $reducers bindings for the declared transactional state owner.
+// the agentMessage/agentReceipt commands, the agentFeed query and the topic binding, with its pinned reducer, of the declared state owner.
 for (const name of ['inventory', 'notes', 'session', 'call']) {
   test(`the ${name} starter ships the whole chat pipe`, async () => {
     const base = ['inventory', 'call'].includes(name) ? '../../test/fixtures/templates' : '../../docs/tutorial/templates';
