@@ -156,8 +156,13 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
   if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream manifest request failed (${res.status}).`, { status: res.status });
   const manifestBytes = await boundedResponseBytes(res, MAX_MANIFEST_BYTES);
   if (await publicationFileHash(manifestBytes) !== pinnedManifestHash) {
+    // The host's manifest comes along only as its claim (never evidence): inspectUpstream uses it to
+    // tell a host serving this page's own build ahead of the channel from an unrelated manifest
+    let hostManifest = null;
+    try { hostManifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)); } catch { /* malformed */ }
     throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.', {
       ...(release ? { release } : {}),
+      ...(hostManifest && typeof hostManifest === 'object' && !Array.isArray(hostManifest) ? { hostManifest } : {}),
     });
   }
   const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes));
@@ -309,10 +314,21 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal, store });
   } catch (err) {
     if (err?.code === 'UPSTREAM_MANIFEST_HASH_MISMATCH' && resolved.releaseChannel && err.release) {
-      // Only the signed release entry may say this page is current. The host's manifest failed the
-      // signed pin, so nothing it claims (bundleHash, sourceCommit, treeRoot) is evidence: trusting
-      // it would let a host hide a newer signed release behind a verified "up-to-date".
+      // The host serves a manifest the signed release entry does not pin. Only that signed entry is
+      // evidence: what the host's manifest claims never makes the page verified, and never hides a
+      // newer signed release behind "up to date".
       const rel = err.release;
+      const signed = {
+        kind: 'home-bundle',
+        branch: resolved.branch,
+        revision: rel.seq ?? null,
+        version: rel.version ?? null,
+        sourceCommit: rel.commitSha ?? null,
+        treeRoot: rel.treeRoot ?? null,
+        verified: true,
+      };
+      const settled = (status, extra) => ({ status, fastForwardEligible: false, blockedReason: null, upstream: resolved,
+        remote: null, ahead: 0, behind: 0, changelog: [], derivation: null, verified: false, ...extra });
       const alreadyOnSigned = Boolean(
         (resolved.baseTreeRoot && rel.treeRoot && resolved.baseTreeRoot === rel.treeRoot)
         || (localTreeRoot && rel.treeRoot && localTreeRoot === rel.treeRoot)
@@ -320,28 +336,21 @@ export async function inspectUpstream(session, { upstream = null, configuration 
         || (resolved.baseCommitSha && rel.commitSha && resolved.baseCommitSha === rel.commitSha)
         || (resolved.baseReleaseRev !== null && rel.seq === resolved.baseReleaseRev),
       );
-      if (alreadyOnSigned) {
-        return {
-          status: 'up-to-date',
-          fastForwardEligible: false,
-          blockedReason: null,
-          upstream: resolved,
-          remote: {
-            kind: 'home-bundle',
-            branch: resolved.branch,
-            revision: rel.seq ?? null,
-            version: rel.version ?? null,
-            sourceCommit: rel.commitSha ?? null,
-            treeRoot: rel.treeRoot ?? null,
-            verified: true,
-          },
-          ahead: 0,
-          behind: 0,
-          changelog: [],
-          derivation: null,
-          verified: true,
-        };
+      if (alreadyOnSigned) return settled('up-to-date', { remote: signed, verified: true });
+      // A newer signed release this host does not serve (yet): shown as an update that waits for it
+      if (resolved.baseReleaseRev !== null && Number.isSafeInteger(rel.seq) && rel.seq > resolved.baseReleaseRev) {
+        return settled('blocked', { blockedReason: 'release_not_served', remote: signed, behind: 1 });
       }
+      // The host serves the build this page already runs, ahead of the signed channel (its claim:
+      // nothing to apply, nothing verified). Current, unverified, with the signed entry beside it.
+      const hm = err.hostManifest;
+      const hostServesThisBuild = Boolean(hm && (
+        (resolved.bundleHash && hm.bundleHash === resolved.bundleHash)
+        || (resolved.sourceCommit && hm.sourceCommit === resolved.sourceCommit)
+        || (resolved.baseCommitSha && hm.sourceCommit === resolved.baseCommitSha)
+        || (localTreeRoot && hm.treeRoot === localTreeRoot)
+      ));
+      if (hostServesThisBuild) return settled('up-to-date', { awaitingSignedRelease: true, signedRelease: signed });
     }
     throw err;
   }

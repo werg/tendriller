@@ -81,11 +81,24 @@ test('template inspection uses the pinned release log before accepting a new Hom
     upstream: { ...upstream, releaseChannel: { ...upstream.releaseChannel, logId: 'f'.repeat(64) } }, fetcher,
   }), { code: 'RELEASE_CHANNEL_UNAVAILABLE' });
   assert.equal(manifestReads, 2, 'a substituted log identity never authorizes a manifest fetch');
-  // A host manifest that fails the signed pin is no evidence that the page is current, even when it
-  // names the page's own bundle: only the signed entry may answer "up-to-date".
+  // A host manifest that fails the signed pin is no evidence: a host serving this page's own build
+  // ahead of the channel leaves it current but never verified, with the signed entry beside it
   const localBundle = 'b'.repeat(64);
   hostServes = JSON.stringify({ format: 'tendriller-home-bundle/v1', bundleHash: localBundle, sourceCommit: 'c'.repeat(40), files: [] });
-  await assert.rejects(inspectUpstream(null, { upstream: { ...upstream, bundleHash: localBundle, sourceCommit: 'c'.repeat(40) }, fetcher }),
+  const ahead = await inspectUpstream(null, { upstream: { ...upstream, bundleHash: localBundle, sourceCommit: 'c'.repeat(40) }, fetcher });
+  assert.equal(ahead.status, 'up-to-date');
+  assert.equal(ahead.verified, false);
+  assert.equal(ahead.remote, null);
+  assert.equal(ahead.awaitingSignedRelease, true);
+  assert.equal(ahead.signedRelease.revision, 2);
+  // ...but it never hides a newer signed release: one past the page's base revision stays an update
+  const behind = await inspectUpstream(null, { upstream: { ...upstream, bundleHash: localBundle, baseReleaseRev: 1 }, fetcher });
+  assert.equal(behind.status, 'blocked');
+  assert.equal(behind.blockedReason, 'release_not_served');
+  assert.equal(behind.remote.revision, 2);
+  assert.equal(behind.fastForwardEligible, false);
+  // A manifest that is neither the signed release nor this page's build stays an error
+  await assert.rejects(inspectUpstream(null, { upstream: { ...upstream, bundleHash: 'd'.repeat(64) }, fetcher }),
     { code: 'UPSTREAM_MANIFEST_HASH_MISMATCH' });
   const onSigned = await inspectUpstream(null, { upstream: { ...upstream, baseTreeRoot: treeRoot }, fetcher });
   assert.equal(onSigned.status, 'up-to-date');
