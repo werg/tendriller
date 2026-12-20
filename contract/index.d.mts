@@ -463,6 +463,7 @@ export interface RuntimeChatComposerNotice {
   readonly message: string;
   readonly actionLabel?: string;
   readonly actionUrl?: string;
+  readonly actionKind?: "connect-agent";
   readonly disableComposer?: boolean;
 }
 export interface RuntimeChatSnapshot {

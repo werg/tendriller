@@ -6,6 +6,7 @@ import type { IconName } from "./utility/icons";
 import { UTILITY_CSS } from "./utility/styles";
 import { observePageTheme } from "./utility/theme";
 import { createChatModal, type TalkDockState } from "./utility/chat-modal";
+import { parseDirectP2pHash } from "./utility/direct-p2p";
 import { chatView } from "./chat";
 import {
   createAgentsModal,
@@ -612,7 +613,7 @@ export function mountUtility(api: RuntimeApi): () => void {
         share: () => { modalContentSlot.append(shareModal.body); shareModal.onOpen(subTab as "device" | "person" | "links" | undefined); },
         agents: () => { modalContentSlot.append(agentsModal.body); agentsModal.onOpen(subTab as "roster" | "add" | "mcp" | undefined); },
         voice: () => { modalContentSlot.append(voiceModal.body); voiceModal.onOpen(); },
-        sync: () => { modalContentSlot.append(syncModal.body); syncModal.onOpen(); },
+        sync: () => { modalContentSlot.append(syncModal.body); syncModal.onOpen(subTab); },
         app: () => { modalContentSlot.append(appModal.body); appModal.onOpen(); },
         diagnostics: () => { modalContentSlot.append(diagModal.body); diagModal.onOpen(); },
         signout: () => { signOutStatus.textContent = ""; modalContentSlot.append(signOutBody); },
@@ -1048,6 +1049,18 @@ export function mountUtility(api: RuntimeApi): () => void {
   window.addEventListener("pagehide", hide);
   window.addEventListener("pageshow", show);
 
+  // Shareable Zero-Server Direct P2P invite links (`#clrtc1=...`): open Sync & Connections
+  // directly into Join mode with the token pre-filled, and strip the one-time token from the URL.
+  const openDirectP2pHash = () => {
+    const token = parseDirectP2pHash(typeof location !== "undefined" ? location.hash : "");
+    if (!token || disposed) return;
+    try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+    openModal("sync", optionsBtn, token);
+  };
+  window.addEventListener("hashchange", openDirectP2pHash);
+  const offP2pReady = api.on?.("application_ready", openDirectP2pHash) ?? (() => {});
+  queueMicrotask(openDirectP2pHash);
+
   root.append(style, themeStyle, announcer, broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
 
   const attach = () => { const parent = document.body || document.documentElement; if (host.parentNode !== parent) parent.append(host); };
@@ -1133,6 +1146,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     offChatOpen();
     offSession();
     offStorageNotice();
+    offP2pReady();
     offTheme();
     cancelSuggestion();
     observer.disconnect();
@@ -1145,6 +1159,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     document.removeEventListener("focusout", updateKeyboardLayout);
     window.removeEventListener("pagehide", hide);
     window.removeEventListener("pageshow", show);
+    window.removeEventListener("hashchange", openDirectP2pHash);
     host.remove();
   };
 }

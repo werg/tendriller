@@ -128,3 +128,34 @@ test('agentCardOf checks every field of an agent card, and presenceAgents keeps 
   const agents = presenceAgents([entry('a', { agent: card }), entry('b', { agent: { ...card, handle: '!' } }), entry('c', { who: { label: 'C' } })]);
   assert.deepEqual(agents.map(agent => agent.device), ['a']);
 });
+
+test('pagePresence observes and preserves sections updated through the shared owner state', async () => {
+  let sharedState = null;
+  const listeners = new Set();
+  const makeSource = () => ({
+    get state() { return sharedState; },
+    set(next) {
+      sharedState = next ?? null;
+      for (const l of listeners) l([]);
+      return Promise.resolve();
+    },
+    list: () => [],
+    members: () => [],
+    onChange(l) { listeners.add(l); return () => listeners.delete(l); },
+  });
+  const owner = pagePresence({ publicKeyHex: 'me', presence: makeSource() });
+  const consumer = pagePresence({ publicKeyHex: 'me', presence: makeSource() });
+  await owner.set('who', { label: 'Steward', kind: 'agent' });
+  assert.deepEqual(consumer.section('who'), { label: 'Steward', kind: 'agent' });
+  const heard = [];
+  const off = owner.onChange(() => heard.push(owner.section('agent')));
+  const card = { handle: 'chronolog-os-v8', workers: [{ consumerId: 'ag1', role: 'conversation', topics: ['chat'], state: 'listening', startedAtMs: 1 }] };
+  await consumer.set('agent', card);
+  assert.deepEqual(owner.section('agent'), card);
+  assert.deepEqual(owner.section('who'), { label: 'Steward', kind: 'agent' }, 'setting agent in attached process preserves owner who section');
+  assert.deepEqual(heard.at(-1), card);
+  await consumer.set('agent', null);
+  assert.equal(owner.section('agent'), null);
+  assert.deepEqual(owner.section('who'), { label: 'Steward', kind: 'agent' });
+  off();
+});

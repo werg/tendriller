@@ -1258,6 +1258,27 @@ export async function verifyWorkspaceComposition(root, { requireInstalled = true
     }
   }
 
+  const pkgJson = await readJson(join(dir, 'package.json'), true);
+  if (pkgJson && typeof pkgJson === 'object') {
+    const deps = { ...(pkgJson.dependencies ?? {}), ...(pkgJson.devDependencies ?? {}) };
+    for (const [pkgName, info] of expectedArchives) {
+      const spec = deps[pkgName];
+      if (typeof spec === 'string' && spec.startsWith('file:')) {
+        const specNorm = spec.replace(/^file:/u, '').replace(/^\.\//u, '');
+        const expectedSpec = `packages/${info.file}`;
+        if (specNorm !== expectedSpec) {
+          issues.push({
+            kind: 'package_json_pin_mismatch',
+            package: pkgName,
+            expected: `file:${expectedSpec}`,
+            actual: spec,
+            message: `package.json pins ${pkgName} to ${spec} instead of file:${expectedSpec}. Run tendril workspace upgrade to keep kit and @chronolog/* pins aligned.`,
+          });
+        }
+      }
+    }
+  }
+
   const lockfile = await readJson(join(dir, 'package-lock.json'), true);
   if (lockfile && typeof lockfile === 'object') {
     const lockPackages = lockfile.packages && typeof lockfile.packages === 'object' ? lockfile.packages : {};
@@ -1339,6 +1360,27 @@ export async function verifyWorkspaceComposition(root, { requireInstalled = true
           installedSourceCommit: toolsPkg.tendriller.sourceCommit,
           message: `Installed @tendriller/tools (${toolsPkg.tendriller.sourceCommit.slice(0, 8)}) does not match composition source ${expectedSource.slice(0, 8)}.`,
         });
+      }
+    }
+    const expectedSessionSource = composition.chronolog?.session?.source ?? null;
+    if (expectedArchives.has('@chronolog/peer-session')) {
+      const sessionPkg = await readJson(join(dir, 'node_modules/@chronolog/peer-session/package.json'), true);
+      if (!sessionPkg) {
+        issues.push({ kind: 'installed_package_missing', package: '@chronolog/peer-session', message: 'node_modules/@chronolog/peer-session is not installed.' });
+      } else if (expectedSessionSource) {
+        const expectedShort = expectedSessionSource.slice(0, 8);
+        const installedShort = typeof sessionPkg.chronolog?.source === 'string'
+          ? sessionPkg.chronolog.source.slice(0, 8)
+          : /-g([0-9a-f]{7,40})$/iu.exec(String(sessionPkg.version ?? ''))?.[1]?.slice(0, 8) ?? null;
+        if (installedShort && installedShort !== expectedShort) {
+          issues.push({
+            kind: 'installed_package_mismatch',
+            package: '@chronolog/peer-session',
+            expectedSourceCommit: expectedSessionSource,
+            installedSourceCommit: installedShort,
+            message: `Installed @chronolog/peer-session (${installedShort}) does not match composition chronolog session ${expectedShort}. Run tendril workspace upgrade to prevent runtime drift.`,
+          });
+        }
       }
     }
   }

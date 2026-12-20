@@ -590,6 +590,7 @@ const boot = async () => {
   let followPeers = false;
 
   let remotePeerCount = 0;
+  let remoteAgentCount = 0;
   let revision;
 
   // Who is here: the page's one presence (`session.presence`, read with the kit's
@@ -647,8 +648,10 @@ const boot = async () => {
     renderPresenceList();
     renderAgentPresence();
     for (const entry of mounted.values()) renderViewers(entry);
-    if (people.length !== remotePeerCount) {
+    const agentCount = people.filter(p => p.kind === 'agent').length;
+    if (people.length !== remotePeerCount || agentCount !== remoteAgentCount) {
       remotePeerCount = people.length;
+      remoteAgentCount = agentCount;
       updateRoomPills();
       syncRoomChat();
     }
@@ -3059,6 +3062,8 @@ const boot = async () => {
       connectAgent() { chat.close(); openConnectAgent(); },
     });
     let roomNotice;
+    const hasAnsweringAgent = () => people.some(p => p.kind === 'agent')
+      || Boolean(roomAgent?.relays?.()?.cloud || roomAgent?.relays?.()?.local);
     syncRoomChat = () => {
       if (!sharedScope()) {
         if (roomNotice !== 'private') {
@@ -3068,12 +3073,29 @@ const boot = async () => {
         }
         return;
       }
-      const next = !workspaceReady ? 'loading' : (signedIn() || anonymousWrite) ? 'open' : 'signin';
+      const next = !workspaceReady
+        ? 'loading'
+        : !(signedIn() || anonymousWrite)
+          ? 'signin'
+          : hasAnsweringAgent()
+            ? 'open'
+            : 'no-agent';
       if (next === roomNotice) return;
       roomNotice = next;
-      chat?.configure({ hidden: false, notice: next === 'loading' ? { message: 'Loading room…', disableComposer: true }
-        : next === 'signin' ? { message: 'Sign in to join the room chat.', ...(signInUrl ? { actionLabel: 'Sign in', actionUrl: signInUrl } : {}), disableComposer: true }
-          : null });
+      chat?.configure({
+        hidden: false,
+        notice: next === 'loading'
+          ? { message: 'Loading room…', disableComposer: true }
+          : next === 'signin'
+            ? { message: 'Sign in to join the room chat.', ...(signInUrl ? { actionLabel: 'Sign in', actionUrl: signInUrl } : {}), disableComposer: true }
+            : next === 'no-agent'
+              ? {
+                  message: 'No agent is connected to this Shared VM yet. Connect your local agent (Claude Code, Antigravity, or Codex) to chat with an AI here.',
+                  actionLabel: 'Connect Agent',
+                  actionKind: 'connect-agent',
+                }
+              : null,
+      });
     };
     syncRoomChat();
     let customPageTitle = document.title;

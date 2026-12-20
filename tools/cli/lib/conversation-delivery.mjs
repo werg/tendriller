@@ -158,16 +158,30 @@ const loadWorkspacePresence = async root => {
 };
 
 export function monitorConversationDelivery(session, { root, pageId, slug, declared, signal, report,
-  loadPresence = loadWorkspacePresence }) {
+  loadPresence = loadWorkspacePresence, keepaliveMs = 15_000 }) {
   if (typeof declared !== 'boolean' || signal.aborted) return Promise.resolve();
   let writer = recordConversationDeclaration(root, slug, { pageId, declared }).catch(() => {});
   if (!declared) return writer;
   let previous, last, lastWrite = 0;
   let checkEnded = false;
-  const publish = (live, checkFailure) => {
+  let keepalive = null;
+  const stopKeepalive = () => { if (keepalive) { clearInterval(keepalive); keepalive = null; } };
+  signal.addEventListener('abort', stopKeepalive, { once: true });
+  const publish = (live, checkFailure, force = false) => {
     const now = Date.now(), key = checkFailure ?? live;
-    if (signal.aborted || (key === last && now - lastWrite < 10_000)) return;
+    if (signal.aborted || (!force && key === last && now - lastWrite < 10_000)) return;
     last = key; lastWrite = now;
+    if (live === true && !checkFailure && !checkEnded) {
+      if (!keepalive && Number.isSafeInteger(keepaliveMs) && keepaliveMs > 0) {
+        keepalive = setInterval(() => {
+          if (signal.aborted || checkEnded || last !== true) { stopKeepalive(); return; }
+          publish(true, undefined, true);
+        }, keepaliveMs);
+        keepalive.unref?.();
+      }
+    } else {
+      stopKeepalive();
+    }
     const observedAt = live ? now : null;
     writer = writer.then(async () => {
       if (signal.aborted) return;

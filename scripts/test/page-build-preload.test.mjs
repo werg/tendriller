@@ -163,3 +163,45 @@ test('startup report counts shared imports once, excludes optional code and flag
   files.set('tendriller-boot.json', Buffer.from('{'));
   assert.match(pageStartupReport(files).warnings[0], /Invalid boot hints/);
 });
+
+test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root asset URLs inside chunks/', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'page-build-lazy-'));
+  try {
+    const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(dir, 'node_modules/@chronolog/fake');
+    await mkdir(pkg, { recursive: true }); await mkdir(src);
+    await writeFile(join(src, 'index.html'), '<!doctype html><html><head></head><body></body></html>');
+    await writeFile(join(src, 'page.mjs'), "import { asset } from './shared.mjs'; console.log(asset); document.onclick = () => import('./other.mjs');");
+    await writeFile(join(src, 'shared.mjs'), "export const asset = new URL('./widget.json', import.meta.url).href;");
+    await writeFile(join(src, 'other.mjs'), "import { asset } from './shared.mjs'; export default asset;");
+    await writeFile(join(src, 'widget.json'), '{"ok":true}');
+    await writeFile(join(src, 'worker.mjs'), "import { eager, optional } from '@chronolog/fake'; self.run = () => [eager(), optional()];");
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ name: '@chronolog/fake', type: 'module', exports: { '.': './index.mjs' } }));
+    await writeFile(join(pkg, 'index.mjs'), [
+      "export const eager = async () => (await import('./eager-sub.mjs')).value;",
+      "export const optional = async () => (await import(/*! @chronolog-lazy */ './heavy-opt.mjs')).heavy;",
+    ].join('\n'));
+    await writeFile(join(pkg, 'eager-sub.mjs'), "export const value = 'eager-sub';");
+    await writeFile(join(pkg, 'heavy-opt.mjs'), "export const heavy = 'heavy-opt';");
+
+    await buildPageDirectory({
+      workspaceRoot: dir,
+      pageDir: src,
+      output: out,
+      params: { entry: 'page.mjs', workerEntry: 'worker.mjs', copy: ['widget.json'], configuration: {} },
+    });
+    const chunksDir = join(out, 'chunks');
+    const sharedChunk = (await import('node:fs/promises')).readdir(chunksDir);
+    const chunkNames = await sharedChunk;
+    const chunkSources = await Promise.all(chunkNames.map(n => readFile(join(chunksDir, n), 'utf8')));
+    assert.ok(
+      chunkSources.some(s => s.includes('../widget.json')),
+      `Expected chunk-relative root asset URL to be rewritten to ../widget.json; chunks: ${chunkNames.join(', ')}`,
+    );
+    const workerOut = await readFile(join(out, 'worker.mjs'), 'utf8');
+    assert.match(workerOut, /eager-sub/, 'non-annotated internal session dynamic import is still eagerly lowered');
+    assert.match(workerOut, /import\(["']\.\/chunks\/heavy-opt-[^"']+\.mjs["']\)/, '/*! @chronolog-lazy */ dynamic import stays lazy without a hardcoded filename list');
+    assert.doesNotMatch(workerOut, /heavy-opt-payload/, 'heavy optional code is not inlined');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

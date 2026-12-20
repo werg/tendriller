@@ -147,3 +147,134 @@ test('tendril.json conversationDelivery and project-hub on-demand policy work wi
   assert.equal(inbox.finding.code, 'CONVERSATION_RECEIVER_UNCONFIRMED');
   assert.match(inbox.finding.nextAction, /codex-queue\.mjs/);
 });
+
+test('monitor refreshes observedAt while a live receiver stays steady and stops refreshing once it stops', async t => {
+  const root = await workspace(t), pageId = 'dddddddddddd', slug = 'steady', events = [];
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+  let publish;
+  await monitorConversationDelivery({ identity: { publicKey: 'ours' }, presence: { available: true } }, {
+    root, pageId, slug, declared: true, signal: lifetime.signal, keepaliveMs: 25,
+    report: value => events.push(value.conversationDelivery),
+    loadPresence: async () => ({ watchAgentsPresence(_session, { onChange }) { publish = onChange; return { done: new Promise(() => {}) }; } }),
+  });
+  publish({ ours: { chatReceiverActive: true } });
+  await sleep(15);
+  const first = (await readConversationReport(root, slug, { pageId })).observedAt;
+  assert.ok(Number.isSafeInteger(first));
+  await sleep(45);
+  const refreshed = (await readConversationReport(root, slug, { pageId })).observedAt;
+  assert.ok(Number.isSafeInteger(refreshed) && refreshed > first, 'keepalive refreshed observedAt without extra presence churn');
+  publish({ ours: { chatReceiverActive: false } });
+  await sleep(15);
+  const stopped = await readConversationReport(root, slug, { pageId });
+  assert.equal(stopped.conversationWake, 'not-established');
+  await sleep(45);
+  assert.equal((await readConversationReport(root, slug, { pageId })).conversationWake, 'not-established', 'keepalive stays stopped after receiver exits');
+});
+
+test('real IPC owner + attached client propagates agent presence into monitorConversationDelivery without clobbering sections', async t => {
+  const { serveLogApplication, connectLogApplication } = await import('@chronolog/peer-session/log-service');
+  const { pageSession } = await import('../../../session/page-session.mjs');
+  const { announceAgentPresence, watchAgentsPresence } = await import('../../../docs/tutorial/shared/helpers/agent-requests.mjs');
+  const root = await workspace(t), pageId = 'eeeeeeeeeeee', slug = 'ipc-live';
+  const lifetime = new AbortController();
+  t.after(() => lifetime.abort());
+
+  // Minimal owner app implementing the exact LogPresence local onChange + state contract over real MessageChannel IPC.
+  const ownerKey = 'a'.repeat(64);
+  let state = null;
+  const presenceListeners = new Set();
+  const statusListeners = new Set();
+  const ownerApp = {
+    applicationId: pageId,
+    logId: pageId,
+    profileId: 'test',
+    publicKeyHex: ownerKey,
+    genesis: { domains: [] },
+    session: { topicNames: () => [] },
+    status: { online: true, canAuthor: true, awaitingKeys: false, lastSyncAtMs: Date.now() },
+    isMember: () => true,
+    can: () => true,
+    roles: () => ['admin'],
+    groups: () => [],
+    holdsGroup: () => true,
+    groupOfTopic: () => null,
+    topic: () => undefined,
+    topics: () => [],
+    members: () => [{ principalHex: ownerKey, role: 'admin' }],
+    onStatus: fn => { statusListeners.add(fn); return () => statusListeners.delete(fn); },
+    onChange: () => () => {},
+    operations: { get: async () => null, retry: async () => null, subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
+    peers: { list: () => [], onChange: () => () => {} },
+    presence: {
+      enabled: true,
+      get state() { return state; },
+      list: () => [],
+      entries: () => [],
+      online: () => [],
+      members: () => [],
+      set: async next => {
+        state = next ?? null;
+        for (const fn of presenceListeners) fn([]);
+      },
+      clear: async () => {
+        state = null;
+        for (const fn of presenceListeners) fn([]);
+      },
+      onChange: fn => { presenceListeners.add(fn); return () => presenceListeners.delete(fn); },
+    },
+    close: async () => {},
+  };
+
+  const { port1, port2 } = new MessageChannel();
+  const stopServe = serveLogApplication(ownerApp, port1, { access: 'admin' });
+  t.after(() => {
+    stopServe();
+    port1.close();
+    port2.close();
+  });
+  const remote = await connectLogApplication(port2, { timeoutMs: 5000 });
+  t.after(async () => {
+    await Promise.resolve(remote.close?.()).catch(() => {});
+  });
+
+  const ownerSession = pageSession(ownerApp, { applicationId: pageId });
+  const attachedSession = pageSession(remote, { applicationId: pageId });
+
+  // Owner sets its `who` section first; attached consumer announces its `agent` card over real IPC.
+  await ownerSession.presence.set('who', { label: 'OwnerHost', kind: 'agent' });
+
+  const events = [];
+  await monitorConversationDelivery(ownerSession, {
+    root,
+    pageId,
+    slug,
+    declared: true,
+    signal: lifetime.signal,
+    keepaliveMs: 40,
+    report: value => events.push(value.conversationDelivery),
+    loadPresence: async () => ({ watchAgentsPresence }),
+  });
+
+  const announcement = announceAgentPresence(attachedSession, {
+    consumerId: 'chat-bridge-test',
+    role: 'conversation',
+    topics: ['chat'],
+    handle: 'chronos',
+    signal: lifetime.signal,
+  });
+  t.after(() => announcement.close());
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    const snap = await readConversationReport(root, slug, { pageId });
+    if (snap.conversationWake === 'listener-observed') break;
+    await sleep(15);
+  }
+  const live = await readConversationReport(root, slug, { pageId });
+  assert.equal(live.conversationWake, 'listener-observed', `Expected listener-observed over real IPC, got: ${JSON.stringify(live)}`);
+  assert.deepEqual(ownerSession.presence.section('who'), { label: 'OwnerHost', kind: 'agent' }, 'Attached consumer must not clobber owner who section');
+  assert.equal(ownerSession.presence.section('agent')?.handle, 'chronos', 'Owner observes attached consumer agent section');
+  assert.deepEqual(attachedSession.presence.section('who'), { label: 'OwnerHost', kind: 'agent' }, 'Attached consumer observes owner who section');
+});

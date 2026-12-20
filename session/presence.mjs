@@ -49,17 +49,51 @@ export function pagePresence(session) {
   }
   const existing = instances.get(source);
   if (existing) return existing;
+  const hasOwnerState = 'state' in source;
+  const isPlainState = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const sections = new Map();
   let publishing = null;
-  const state = (map = sections) => map.size ? Object.fromEntries([...map].sort(([a], [b]) => a < b ? -1 : 1)) : null;
+  let publishSeq = 0;
+  // When `source` exposes this device's live owner state (`LogPresenceApi.state` or attached
+  // `RemoteLogApplicationSession.presence.state`), merge sections published by other processes
+  // sharing the same native owner (such as an attached chat consumer announcing `agent`).
+  const currentSections = () => {
+    const merged = new Map();
+    if (hasOwnerState && isPlainState(source.state)) {
+      for (const name of PRESENCE_SECTIONS) {
+        if (Object.hasOwn(source.state, name) && source.state[name] !== null && source.state[name] !== undefined) {
+          merged.set(name, source.state[name]);
+        }
+      }
+    }
+    for (const [name, value] of sections) {
+      if (value === null || value === undefined) merged.delete(name);
+      else merged.set(name, value);
+    }
+    return merged;
+  };
+  const state = (map = currentSections()) => map.size ? Object.fromEntries([...map].sort(([a], [b]) => a < b ? -1 : 1)) : null;
   const bytesWith = (section, value) => {
-    const next = new Map(sections);
+    const next = currentSections();
     if (value === null || value === undefined) next.delete(section); else next.set(section, value);
     return new TextEncoder().encode(JSON.stringify(state(next))).byteLength;
   };
   const publish = () => {
     // Coalesce the sections set in one turn into one signed frame
-    publishing ??= Promise.resolve().then(() => { publishing = null; return source.set(state()); });
+    publishing ??= Promise.resolve().then(() => {
+      publishing = null;
+      const seq = publishSeq;
+      const next = state();
+      const pending = Promise.resolve(source.set(next));
+      if (hasOwnerState) {
+        return pending.then(() => {
+          if (seq === publishSeq && JSON.stringify(source.state ?? null) === JSON.stringify(next ?? null)) {
+            sections.clear();
+          }
+        });
+      }
+      return pending;
+    });
     return publishing;
   };
   const self = selfOf(session);
@@ -74,13 +108,14 @@ export function pagePresence(session) {
       if (bytes > MAX_PRESENCE_STATE_BYTES) {
         return Promise.reject(presenceError('PRESENCE_STATE_TOO_LARGE', `This device's presence would be ${bytes} bytes; Chronolog carries at most ${MAX_PRESENCE_STATE_BYTES}. Shorten the "${section}" section.`));
       }
-      if (value === null || value === undefined) sections.delete(section); else sections.set(section, value);
+      publishSeq += 1;
+      sections.set(section, value ?? null);
       return publish();
     },
     /** Whether this device's state would stay within Chronolog's 1 KiB with `section` set to `value`. */
     fits: (section, value) => PRESENCE_SECTIONS.includes(section) && bytesWith(section, value) <= MAX_PRESENCE_STATE_BYTES,
-    /** This device's own section, as last set here. */
-    section: name => sections.get(name) ?? null,
+    /** This device's own section, as last set here or by another process sharing this owner. */
+    section: name => currentSections().get(name) ?? null,
     /** Every other device's latest unexpired presence (offline ones until they expire). */
     entries: () => source.list().filter(entry => entry.device !== self),
     /** Online devices other than this one. */

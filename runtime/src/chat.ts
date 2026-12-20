@@ -115,6 +115,7 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
         message: next.message.trim(),
         ...(typeof next.actionLabel === "string" && next.actionLabel.trim() ? { actionLabel: next.actionLabel.trim() } : {}),
         ...(typeof next.actionUrl === "string" && /^(?:https?:\/\/|\/)/i.test(next.actionUrl.trim()) ? { actionUrl: next.actionUrl.trim() } : {}),
+        ...(next.actionKind === "connect-agent" ? { actionKind: "connect-agent" as const } : {}),
         ...(next.disableComposer === true ? { disableComposer: true } : {}),
       })
     : null;

@@ -177,3 +177,117 @@ export async function buildNixWasiPackage(installable, { useCargo = false, name 
   const inferredName = sanitizeToolName(name || basename(wasmPath, '.wasm'));
   return { ...validated, name: inferredName, buildTool };
 }
+
+/**
+ * Resolve a `.wasm` binary from a single user spec — either an existing `.wasm` file, a local
+ * Cargo/Nix project directory, or a Nix flake installable — check whether the exact SHA-256 is
+ * already installed in the target VM's `/pkg` environment, and install it with provenance.
+ */
+export async function resolveWasiPackageSpec(spec, { useCargo = false, name = '', signal } = {}) {
+  const raw = String(spec || '').trim();
+  if (!raw) throw Object.assign(Error('Package spec is required (path to .wasm, local directory, or Nix flake ref).'), { code: 'WASM_SPEC_REQUIRED' });
+  const localPath = resolve(raw);
+  const info = await stat(localPath).catch(() => null);
+  if (info?.isFile() && localPath.endsWith('.wasm')) {
+    const validated = await validateWasmBinary(localPath);
+    const inferredName = sanitizeToolName(name || basename(localPath, '.wasm'));
+    return { ...validated, name: inferredName, buildTool: 'wasm-file', spec: raw };
+  }
+  if (info?.isDirectory()) {
+    const hasFlake = Boolean(await stat(join(localPath, 'flake.nix')).catch(() => null));
+    const hasCargo = Boolean(await stat(join(localPath, 'Cargo.toml')).catch(() => null));
+    const built = await buildNixWasiPackage(localPath, {
+      useCargo: Boolean(useCargo) || (hasCargo && !hasFlake),
+      name,
+      signal,
+    });
+    return { ...built, spec: raw };
+  }
+  const built = await buildNixWasiPackage(raw, { useCargo: Boolean(useCargo), name, signal });
+  return { ...built, spec: raw };
+}
+
+export async function addNixOrWasiPackage(spec, {
+  session,
+  pagePackageInstall,
+  discoverLogTools,
+  name = '',
+  kind = 'cli',
+  title,
+  description,
+  useCargo = false,
+  preview = false,
+  force = false,
+  topic,
+  operationId,
+  signal,
+} = {}) {
+  const resolved = await resolveWasiPackageSpec(spec, { useCargo, name, signal });
+  if (!session) {
+    return {
+      ok: true,
+      installed: false,
+      cached: false,
+      name: resolved.name,
+      buildTool: resolved.buildTool,
+      wasmPath: resolved.path,
+      size: resolved.size,
+      sha256: resolved.sha256,
+      provenance: { spec: resolved.spec, sha256: resolved.sha256, buildTool: resolved.buildTool },
+    };
+  }
+  const osTopic = typeof topic === 'string' && topic
+    ? topic
+    : ((await discoverLogTools?.(session).catch(() => []))?.find(t => typeof t?.topic === 'string' && t.topic.startsWith('os/'))?.topic || 'os/desktop');
+  if (!force && !preview && kind === 'cli') {
+    const env = await session.query(osTopic, { query: 'environment', arguments: {} }).catch(() => null);
+    const existingList = Array.isArray(env?.packages)
+      ? env.packages
+      : Array.isArray(env?.tools)
+        ? env.tools
+        : env?.tools && typeof env.tools === 'object'
+          ? Object.entries(env.tools).map(([k, v]) => ({ name: k, ...(v && typeof v === 'object' ? v : {}) }))
+          : [];
+    const expectedRef = `cas:sha256-${resolved.sha256}`;
+    const match = existingList.find(entry => {
+      const entryName = sanitizeToolName(entry?.name || entry?.id || '', '');
+      const entrySha = entry?.sha256 || (typeof entry?.ref === 'string' && entry.ref.startsWith('cas:sha256-') ? entry.ref.slice('cas:sha256-'.length) : '');
+      return entryName === resolved.name && (entrySha === resolved.sha256 || entry?.ref === expectedRef);
+    });
+    if (match) {
+      return {
+        ok: true,
+        installed: true,
+        cached: true,
+        alreadyInstalled: true,
+        name: resolved.name,
+        buildTool: resolved.buildTool,
+        wasmPath: resolved.path,
+        size: resolved.size,
+        sha256: resolved.sha256,
+        ref: expectedRef,
+        provenance: { spec: resolved.spec, sha256: resolved.sha256, buildTool: resolved.buildTool },
+      };
+    }
+  }
+  const res = await pagePackageInstall(session, {
+    kind,
+    name: resolved.name,
+    ...(typeof title === 'string' ? { title } : {}),
+    ...(typeof description === 'string' ? { description } : {}),
+    wasmBase64: resolved.bytes.toString('base64'),
+    preview: Boolean(preview),
+    topic: osTopic,
+    ...(typeof operationId === 'string' ? { operationId } : {}),
+  });
+  return {
+    ...res,
+    cached: false,
+    alreadyInstalled: false,
+    buildTool: resolved.buildTool,
+    wasmPath: resolved.path,
+    size: resolved.size,
+    sha256: resolved.sha256,
+    provenance: { spec: resolved.spec, sha256: resolved.sha256, buildTool: resolved.buildTool },
+  };
+}
