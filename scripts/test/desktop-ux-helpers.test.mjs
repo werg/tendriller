@@ -213,7 +213,8 @@ test('desktop-shell people count includes local tab plus remote presence pills a
   assert.match(shellSrc, /String\(remote \+ 1\)/u, 'people-count must add 1 for the local participant');
 
   const pageSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  assert.match(pageSrc, /\/\^help\(\?:\\s\+--\?\\w\+\)\?\$\/u\.test\(cmd\)/u, 'help interceptor must only match standalone help');
+  const shellWinSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
+  assert.match(shellWinSrc, /\/\^help\(\?:\\s\+--\?\\w\+\)\?\$\/u\.test\(cmd\)/u, 'help interceptor must only match standalone help');
   assert.match(pageSrc, /else if \(isTransitoryRoom\(\)\) void openTerminal\(\{ shared: true \}\)/u, 'transitory shared room must open clean shared terminal');
 
   const wsSrc = await readFile(new URL('../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url), 'utf8');

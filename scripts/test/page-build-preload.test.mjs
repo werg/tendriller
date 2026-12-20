@@ -96,7 +96,7 @@ test('the Worker loads the session packages\' lazy chunks with its first wave; i
       '../node_modules/@chronolog/fake/helper.mjs': "export const helper = value => value;",
     };
     for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
-    await writeFile(join(src, 'index.html'), '<!doctype html><html><head></head><body></body></html>');
+    await writeFile(join(src, 'index.html'), '<!doctype html><html><head><style>/* big comment */\n  .desktop-shell {\n    display: grid;\n    gap: 12px;\n    padding: 16px;\n  }\n</style></head><body></body></html>');
     await buildPage(dir, src, out);
     const worker = await readFile(join(out, 'worker.mjs'), 'utf8');
     const statics = [...worker.matchAll(/import\s*"\.\/([^"]+)"/g)].map(match => match[1]);
@@ -169,7 +169,7 @@ test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root
   try {
     const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(dir, 'node_modules/@chronolog/fake');
     await mkdir(pkg, { recursive: true }); await mkdir(src);
-    await writeFile(join(src, 'index.html'), '<!doctype html><html><head></head><body></body></html>');
+    await writeFile(join(src, 'index.html'), '<!doctype html><html><head><style>/* big comment */\n  .desktop-shell {\n    display: grid;\n    gap: 12px;\n    padding: 16px;\n  }\n</style></head><body></body></html>');
     await writeFile(join(src, 'page.mjs'), "import { asset } from './shared.mjs'; console.log(asset); document.onclick = () => import('./other.mjs');");
     await writeFile(join(src, 'shared.mjs'), "export const asset = new URL('./widget.json', import.meta.url).href;");
     await writeFile(join(src, 'other.mjs'), "import { asset } from './shared.mjs'; export default asset;");
@@ -197,6 +197,8 @@ test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root
       chunkSources.some(s => s.includes('../widget.json')),
       `Expected chunk-relative root asset URL to be rewritten to ../widget.json; chunks: ${chunkNames.join(', ')}`,
     );
+    const builtHtml = await readFile(join(out, 'index.html'), 'utf8');
+    assert.match(builtHtml, /<style>\.desktop-shell\{display:grid;gap:12px;padding:16px\}<\/style>/u, 'inline <style> CSS is minified deterministically');
     const workerOut = await readFile(join(out, 'worker.mjs'), 'utf8');
     assert.match(workerOut, /eager-sub/, 'non-annotated internal session dynamic import is still eagerly lowered');
     assert.match(workerOut, /import\(["']\.\/chunks\/heavy-opt-[^"']+\.mjs["']\)/, '/*! @chronolog-lazy */ dynamic import stays lazy without a hardcoded filename list');

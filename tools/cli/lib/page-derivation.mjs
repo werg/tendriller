@@ -135,19 +135,32 @@ async function lowerEagerDynamicImports(source, esbuild) {
     : code;
 }
 
-/** Resolve dynamic-import targets explicitly marked `@chronolog-lazy` inside emitted chunk bytes. */
-function collectLazyImportTargets(files) {
+/**
+ * Resolve input module paths targeted by `import(/* @chronolog-lazy *\/ ...)` in pre-minified
+ * source files, using esbuild's metafile import graph (works for both relative and bare specifiers,
+ * even when esbuild minification strips inline comments from emitted output).
+ */
+async function collectLazyInputPaths(metafile, readInput) {
   const lazy = new Set();
-  for (const [path, bytes] of files) {
-    if (!path.endsWith('.mjs')) continue;
-    const text = decoder.decode(bytes);
-    if (!text.includes('@chronolog-lazy')) continue;
-    const baseDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
-    for (const match of text.matchAll(LAZY_DYNAMIC_TARGET)) {
-      const spec = match[1];
-      if (!spec.startsWith('.')) continue;
-      const resolved = new URL(spec, `https://tendril.local/${baseDir}`).pathname.replace(/^\/+/u, '');
-      lazy.add(resolved);
+  for (const [inp, meta] of Object.entries(metafile?.inputs ?? {})) {
+    const dynImports = (meta?.imports ?? []).filter(item => item.kind === 'dynamic-import' && !item.external && item.path);
+    if (!dynImports.length) continue;
+    const text = await readInput(inp);
+    if (!text || !text.includes('@chronolog-lazy')) continue;
+    const lazySpecs = new Set();
+    for (const match of text.matchAll(LAZY_DYNAMIC_TARGET)) lazySpecs.add(match[1]);
+    if (!lazySpecs.size) continue;
+    for (const item of dynImports) {
+      if (item.original && lazySpecs.has(item.original)) {
+        lazy.add(item.path);
+        continue;
+      }
+      const baseDir = inp.includes('/') ? inp.slice(0, inp.lastIndexOf('/') + 1) : '';
+      for (const spec of lazySpecs) {
+        if (!spec.startsWith('.')) continue;
+        const resolved = new URL(spec, `https://tendril.local/${baseDir}`).pathname.replace(/^\/+/u, '');
+        if (item.path === resolved || item.path.endsWith(`/${resolved}`)) lazy.add(item.path);
+      }
     }
   }
   return lazy;
@@ -179,6 +192,38 @@ export function rewriteChunkRootAssetUrls(out) {
   return rewritten;
 }
 
+/**
+ * Minify inline `<style>` blocks deterministically using the pinned esbuild CSS minifier.
+ * Leaves non-CSS style tags untouched and falls back verbatim on any parse warning/error.
+ */
+export async function minifyHtmlStyles(html, esbuild) {
+  if (!html || !esbuild?.transform || !/<style\b/iu.test(html)) return html;
+  const parts = [];
+  const re = /(<style\b([^>]*)>)([\s\S]*?)(<\/style>)/giu;
+  let last = 0;
+  for (const match of html.matchAll(re)) {
+    const [full, open, attrs, css, close] = match;
+    parts.push(html.slice(last, match.index));
+    last = match.index + full.length;
+    const typeMatch = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/iu.exec(attrs ?? '');
+    const mime = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase();
+    if ((mime && mime !== 'text/css') || css.trim().length < 64) {
+      parts.push(full);
+      continue;
+    }
+    try {
+      const result = await esbuild.transform(css, { loader: 'css', minify: true, legalComments: 'none', target: 'es2022' });
+      const minified = result.code.trim();
+      parts.push(minified.length < css.length ? `${open}${minified}${close}` : full);
+    } catch {
+      parts.push(full);
+    }
+  }
+  if (last === 0) return html;
+  parts.push(html.slice(last));
+  return parts.join('');
+}
+
 /** The session's eager chunks reachable from `entry` that it does not load statically. */
 function sessionChunks(outputs, entry, lazyTargets) {
   if (!outputs.has(entry)) return [];
@@ -197,7 +242,7 @@ function sessionChunks(outputs, entry, lazyTargets) {
     for (const target of staticEdges(outputs, path, 'dynamic-import')) {
       const ep = outputs.get(target)?.entryPoint ?? '';
       if (loaded.has(target) || !SESSION_PACKAGES.test(ep)) continue;
-      if (!lazyTargets?.has(target)) closure([target], loaded);
+      if (!lazyTargets?.has(ep) && !lazyTargets?.has(target)) closure([target], loaded);
     }
   }
   return [...loaded].filter(path => !initial.has(path)).sort();
@@ -322,7 +367,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     }));
   }
   const entries = entriesOf(params);
-  const options = { ...BUNDLER, legalComments: 'inline', absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
+  const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
   const add = result => {
     for (const file of result.outputFiles) {
       const path = outPath(file.path);
@@ -354,7 +399,11 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   }
   rewriteChunkRootAssetUrls(out);
   const pageOutputs = outputsOf(page.metafile), workerOutputs = outputsOf(worker.metafile);
-  const lazyTargets = collectLazyImportTargets(out);
+  const lazyTargets = await collectLazyInputPaths(worker.metafile, inp => {
+    const clean = inp.replace(/^[^:]+:/u, '').replace(/^\/+/u, '');
+    const bytes = vfs.get(clean) ?? vfs.get(`/${clean}`);
+    return bytes ? decoder.decode(bytes) : '';
+  });
   const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
   if (eager.length) out.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(out.get('worker.mjs'))));
   const modules = firstLevelImports(pageOutputs, 'page.mjs');
@@ -367,7 +416,8 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
   const htmlPath = `${params.root}/${htmlEntry}`;
   const htmlBytes = vfs.get(htmlPath);
   if (!htmlBytes) throw failure('page_build_entry_missing', `${htmlPath} is missing.`);
-  const html = fillHtml(decoder.decode(htmlBytes), params.html?.params ?? {}, params.html?.pageName ?? '');
+  const htmlRaw = fillHtml(decoder.decode(htmlBytes), params.html?.params ?? {}, params.html?.pageName ?? '');
+  const html = await minifyHtmlStyles(htmlRaw, esbuild);
   // SDK pages emit two flat entry bundles. Relative externals therefore work in a Dedicated
   // Worker, which does not inherit the document import map, and under any /~branch/ prefix.
   const map = imports ? '<script type="importmap">' + JSON.stringify({ imports }).replaceAll('<', '\\u003c') + '</script>' : '';
@@ -1137,7 +1187,11 @@ export async function buildTwoLayerPrivatePage({
   const workerOutputs = outputsOf(workerBuild.metafile);
   // Keep optional verification and guest execution import() boundaries intact.
   // Their bytes still ship and are verified when the corresponding operation runs.
-  const eager = sessionChunks(workerOutputs, 'worker.mjs', collectLazyImportTargets(publicFiles));
+  const workerLazyInputs = await collectLazyInputPaths(workerBuild.metafile, async inp => {
+    if (inp.includes(':')) return '';
+    return readFile(resolve(rootDir, inp), 'utf8').catch(() => '');
+  });
+  const eager = sessionChunks(workerOutputs, 'worker.mjs', workerLazyInputs);
   if (eager.length) {
     publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
   }

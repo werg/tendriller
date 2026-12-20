@@ -592,7 +592,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
   return {
     mode: 'bundle', source, pageDir, label: declaration?.label ?? source.manifest?.title ?? source.manifest?.name ?? slug,
     publication,
-    params: { entry: 'page.mjs', workerEntry, ...(declaration?.sharedRuntime ? { sharedRuntime: true, runtimeGroups: 1 } : { compactWorker: true }), ...(declaration?.compactPage && { compactPage:true }), configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
+    params: { entry: 'page.mjs', workerEntry, ...(declaration?.sharedRuntime ? { sharedRuntime: true, runtimeGroups: 1 } : declaration?.compactWorker ? { compactWorker: true } : {}), ...(declaration?.compactPage && { compactPage:true }), configuration, html: { params, pageName: context.page.name ?? '' }, ...(modules.length ? { modules } : {}), ...(copy.length ? { copy } : {}) },
     collect: { workspaceRoot: workspace.root, pageDir, rootDir: source.directory, entry: 'page.mjs', workerEntry, sharedDir },
   };
 }

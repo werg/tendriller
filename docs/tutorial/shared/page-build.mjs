@@ -4,7 +4,7 @@
 // machine and re-derivable from the published source. A template (or page) declares only what
 // differs: its label, extra public configuration, standalone modules and copied files.
 
-const OPTIONS = new Set(['label', 'configuration', 'modules', 'copy', 'publication', 'encryptedAssets', 'publicAssets']);
+const OPTIONS = new Set(['label', 'configuration', 'modules', 'copy', 'publication', 'encryptedAssets', 'publicAssets', 'compactWorker']);
 const RELATIVE = /^(?![./])(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._/-]+$/u;
 
 function normalizePublicationConfig(publication, encryptedAssets, publicAssets) {
@@ -73,10 +73,12 @@ function normalizePublicationConfig(publication, encryptedAssets, publicAssets) 
  * - `publication`: `'encrypted' | 'public' | { mode?, genericWorker?, publicBranding?, publicDependencies?, publicAssets?, encryptedAssets?, encryptedBlobs? }`.
  * - `encryptedAssets` / `publicAssets`: explicit asset partition lists.
  */
-export function defineStandardBuild({ label = 'Page', compactPage = false, sharedRuntime = false, configuration, modules = [], copy = [], publication, encryptedAssets = [], publicAssets = [], ...rest } = {}) {
+export function defineStandardBuild({ label = 'Page', compactPage = false, compactWorker = false, sharedRuntime = false, configuration, modules = [], copy = [], publication, encryptedAssets = [], publicAssets = [], ...rest } = {}) {
   if (typeof compactPage !== 'boolean') throw TypeError('compactPage must be a boolean');
+  if (typeof compactWorker !== 'boolean') throw TypeError('compactWorker must be a boolean');
   if (typeof sharedRuntime !== 'boolean') throw TypeError('sharedRuntime must be a boolean');
   if (sharedRuntime && compactPage) throw TypeError('sharedRuntime requires splitting. Remove compactPage.');
+  if (sharedRuntime && compactWorker) throw TypeError('sharedRuntime requires splitting. Remove compactWorker.');
   const unknown = Object.keys(rest).filter(key => !OPTIONS.has(key));
   if (unknown.length) throw TypeError(`defineStandardBuild has no option ${unknown.join(', ')}`);
   if (configuration !== undefined && typeof configuration !== 'function') throw TypeError('configuration must be a function of the page context');
@@ -87,6 +89,7 @@ export function defineStandardBuild({ label = 'Page', compactPage = false, share
     label,
     ...(sharedRuntime ? { sharedRuntime } : {}),
     ...(compactPage ? { compactPage } : {}),
+    ...(compactWorker ? { compactWorker } : {}),
     ...(configuration ? { configuration } : {}),
     modules: Object.freeze([...modules]),
     copy: Object.freeze([...copy]),

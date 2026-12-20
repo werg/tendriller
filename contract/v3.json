@@ -244,6 +244,49 @@
             "state",
             "follow"
           ]
+        },
+        "transitory": {
+          "type": "boolean"
+        },
+        "visibility": {
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "participantCap": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 64
+        },
+        "style": {
+          "type": "object",
+          "properties": {
+            "wallpaper": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "accent": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "theme": {
+              "enum": [
+                "system",
+                "light",
+                "dark"
+              ]
+            },
+            "chrome": {
+              "enum": [
+                "glass",
+                "crisp",
+                "retro"
+              ]
+            }
+          },
+          "required": [],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -334,6 +377,12 @@
         "open_url": {
           "type": "string"
         },
+        "bare_url": {
+          "type": "string"
+        },
+        "invite_url": {
+          "type": "string"
+        },
         "application": {
           "type": "object",
           "properties": {
@@ -363,6 +412,25 @@
             }
           ]
         },
+        "transitory": {
+          "type": "boolean"
+        },
+        "visibility": {
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "participantCap": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "forkHandoff": {
           "$ref": "#/$defs/pageForkHandoff"
         }
@@ -371,8 +439,7 @@
         "id",
         "name",
         "page_url",
-        "application",
-        "forkHandoff"
+        "application"
       ],
       "additionalProperties": true
     },
