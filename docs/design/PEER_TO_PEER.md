@@ -119,9 +119,9 @@ From the conformance audit (2026-12-13). Each item goes or is replaced by the pr
 - `contract/transport-policy.mjs`, hard-coded STUN in `sfu-transport.mjs`, `iceServers: []` →
   the one ICE policy.
 - Host peer stack nobody uses: `contract/{client,hub,peers,introductions,discovery,
-  discovery-watch,invitations,relay,transport-policy,transport-probe}.mjs`,
-  `server/src/{peers,peer-relay,peer-invitations,discovery}.ts` (keeping `peers/ice`),
-  `host.peers`.
+  discovery-watch,invitations,relay,transport-policy,transport-probe}.mjs` and `host.peers`.
+  (Server side done: `server/src/{peer-relay,peer-invitations,discovery}.ts` are gone and
+  `server/src/peers.ts` serves only `peers/ice` and the SFU call room.)
 - Unwired SFU transport. (Wired instead: the call room's mesh-to-SFU promotion.)
 - Seven presence paths (os.presence heartbeat, BroadcastChannel, writer inference, call presence,
   agent presence, discovery advertisements, chat presence status) → one presence topic. (Done in
