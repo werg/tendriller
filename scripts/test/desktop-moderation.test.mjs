@@ -463,3 +463,25 @@ test('two guest devices and a fresh reader agree on demo close after an ordinary
     assert.equal((await app.query('wm', { query: 'wm', arguments: {} })).demoMode, true);
   }
 });
+
+test('withdrawSince pages to the end even when commands carry no author time', async () => {
+  const by = 'ab'.repeat(32);
+  // 300 final commands; the first page ends in commands without an author time (a cursor read
+  // from those as time 0 restarted the walk from the start, forever)
+  const all = Array.from({ length: 300 }, (_, i) => ({ factId: i.toString(16).padStart(64, '0'), authorHex: by,
+    authorTimeMs: i >= 250 && i < 256 ? null : 1_000 + i, parts: [{ topic: 'chat', outcome: 'accepted' }] }));
+  let calls = 0;
+  const finalCommands = (_domain, { after, limit }) => {
+    if (++calls > 50) throw new Error('withdrawSince kept paging');
+    const at = all.findIndex(c => c.factId === after.factId && c.authorTimeMs === after.authorTimeMs);
+    return all.slice(at + 1, at + 1 + limit);
+  };
+  let withdrawn = null;
+  const app = { genesis: { domains: [{ domain: 'app' }] },
+    session: { finalCommands, provisionalCommands: () => [] },
+    withdraw: async ids => { withdrawn = ids; }, sync: async () => {} };
+  const result = await withdrawSince(app, { by, sinceMs: 0 });
+  assert.equal(result.withdrawn, 300, 'every command once, the undated ones included');
+  assert.equal(new Set(withdrawn).size, 300);
+  assert.equal(calls, 2);
+});
