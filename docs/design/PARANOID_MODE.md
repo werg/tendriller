@@ -8,6 +8,14 @@
 
 Status: implemented (stages 1–6 of the paranoid/checkpoint work). Chronolog P1 and P2 landed in 909c603a.
 
+> **Current representation (page logs).** The sections below describe the first implementation on the
+> retired `$admission` topic and its `$reducers`/`$seals` updates. A page log keeps the switch as the
+> `admission_mode` authority relation: `approval` is paranoid (a signed-in device's attestation only
+> asks to join and an administrator approves it), and any other value auto-admits signed-in devices.
+> The host reads it through `pageLogRegisters(t).admissionMode` (`server/src/paranoid.ts`,
+> `server/src/log-service.ts`). The decisions, the inventory in section 2 and the host rules still hold;
+> the `$admission`, `setMode`, `$seals` and `createPageGenesis` names do not exist any more.
+
 ## 1. On-log representation
 
 **Paranoid is `$admission.admission.mode === 'paranoid'`** (the std `chronolog/admission` value; **P1, done**). `setMode` accepts only `attested` and `paranoid`; a stored `'strict'` from before the rename reads as paranoid, a fail-safe the host and Tendriller checks share. Computation verification is mandatory in every mode. Tendriller exposes the mode only as *paranoid*; `attested` appears in no Tendriller API, CLI or UI.
