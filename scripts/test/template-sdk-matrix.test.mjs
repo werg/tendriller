@@ -42,12 +42,14 @@ function listJsFiles(dir, prefix = '') {
   return out;
 }
 
-test('every official and contrib template browser import is covered by contract/sdk-importmap.mjs', () => {
+test('every official template browser import (and every contrib template\'s, where tendriller-contrib sits beside this checkout) is covered by contract/sdk-importmap.mjs', () => {
   const importMap = defaultRuntimeImportmap().imports;
   const templates = walkTemplateDirs();
-  const hasContrib = existsSync(CONTRIB_TEMPLATES);
-  const minDeclarative = hasContrib ? 10 : 9;
-  assert.ok(templates.length >= minDeclarative, `Expected >= ${minDeclarative} declarative templates, found ${templates.length}`);
+  // The official floor is the same everywhere (CI has no tendriller-contrib beside it); contrib adds its own when it is there
+  const contrib = templates.filter(tpl => tpl.dir.startsWith(CONTRIB_TEMPLATES));
+  const official = templates.length - contrib.length;
+  assert.ok(official >= 9, `Expected >= 9 official declarative templates, found ${official}`);
+  if (existsSync(CONTRIB_TEMPLATES)) assert.ok(contrib.length >= 1, `Expected >= 1 contrib declarative template, found ${contrib.length}`);
   const missing = [];
   for (const tpl of templates) {
     for (const file of listJsFiles(tpl.dir)) {
@@ -71,9 +73,10 @@ test('every standard declarative template builds cleanly with Oxc Wasm (buildPor
     if (manifest.name === 'home' || manifest.name === 'desktop' || manifest.name === 'chronolog-desktop' || manifest.name === 'copy-editor') return false;
     return existsSync(join(tpl.dir, manifest.entry ?? 'page.mjs'));
   });
-  const hasContrib = existsSync(CONTRIB_TEMPLATES);
-  const minPortable = hasContrib ? 8 : 6;
-  assert.ok(templates.length >= minPortable, `Expected >= ${minPortable} portable templates, found ${templates.length}`);
+  const contrib = templates.filter(tpl => tpl.dir.startsWith(CONTRIB_TEMPLATES));
+  const official = templates.length - contrib.length;
+  assert.ok(official >= 6, `Expected >= 6 official portable templates, found ${official}`);
+  if (existsSync(CONTRIB_TEMPLATES)) assert.ok(contrib.length >= 2, `Expected >= 2 contrib portable templates, found ${contrib.length}`);
 
   const appId = 'a'.repeat(64);
   const pubKey = 'b'.repeat(3904);
