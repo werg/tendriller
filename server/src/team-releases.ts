@@ -95,11 +95,15 @@ async function resume(logs: TeamLogs) {
   if (pending) await commit(logs, pending.result, pending.at, pending.product);
 }
 export async function renewReleases(t: Tendril) {
-  const logs = new TeamLogs(t);
   await t.ctx.storage.setAlarm(t.now() + DAY);
-  await resume(logs);
-  await logs.refresh();
-  if (t.db.get('backup-needed', false)) await saveBackup(t);
+  // Serialized with submits and manage actions, which save under the same block: an older
+  // manifest never lands after a newer one
+  await t.ctx.blockConcurrencyWhile(async () => {
+    const logs = new TeamLogs(t);
+    await resume(logs);
+    await logs.refresh();
+    if (t.db.get('backup-needed', false)) await saveBackup(t);
+  });
 }
 
 function activeState(logs: TeamLogs): State {
