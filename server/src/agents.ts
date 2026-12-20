@@ -312,8 +312,14 @@ async function grantAgentFromJoinCode(
   if (sponsored) {
     parsedScopes = [...SPONSORED_AGENT_SCOPES];
   } else {
-    try { parsedScopes = agentScopes(JSON.parse(rawScopes)); }
-    catch { parsedScopes = [...AGENT_SCOPES]; }
+    // A code whose stored scopes no longer all validate (a scope renamed or retired since it was
+    // issued) grants the ones that still exist, never more than it named
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(rawScopes); } catch { /* refused below */ }
+    const stored: unknown[] = Array.isArray(parsed) ? parsed : [];
+    const known = AGENT_SCOPES.filter(scope => stored.includes(scope));
+    if (!known.length) throw new HttpError(400, 'invalid_code', 'This code no longer names any agent access. Ask for a new one.');
+    parsedScopes = known;
   }
   const res = await pageGrantCall(env, pageId, 'put', {
     agentId: agent.id,
