@@ -252,7 +252,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
 
     const p2pB = await openManualP2p(pageB);
     await p2pB.locator('button[data-p2p-tab="join"]').click();
-    await p2pB.locator('textarea[aria-label="Peer P2P invite link or offer token"]').fill(offerToken);
+    await p2pB.locator('textarea[aria-label="Peer P2P offer token"]').fill(offerToken);
     await p2pB.locator('button', { hasText: 'Step 1: Accept Offer & Create Answer' }).click();
     const outBoxB = p2pB.locator('textarea[aria-label="Generated P2P answer token"]');
     await outBoxB.waitFor({ state: 'visible', timeout: 25_000 });
