@@ -191,7 +191,8 @@ On a private page the `source` input is salted under the source key group's curr
 the public derivation node names no private tree; members re-derive it by passing the tree's
 files to `createPageBuildRunner({ readSource })`. The other inputs (`deps`, `lock`) are public:
 the built page code contains them anyway. Anyone who rebuilds the tree differently can challenge
-the claim in `$builders` (`tendril --page <slug> builders challenge|attest|prove|pardon …`).
+the claim in `$builders` (its challenge, attest, prove and pardon commands; read its policy and
+challenges with the `page_builders` tool). The CLI has no `builders` command.
 
 `tendril source status <slug>` (and the `source_publication` tool) compares the served release's
 source tree with `ref` (default HEAD): `drift: true` means the branch moved since the last publish.
