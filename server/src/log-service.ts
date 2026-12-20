@@ -169,11 +169,15 @@ interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | un
 const signalHosts = new WeakMap<Tendril, SignalHost>();
 /** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
 const authorityMarks = new WeakMap<Tendril, string>();
+/** The mark a socket's frames last read, and when (`socketAuthorityMark`). */
+const socketMarks = new WeakMap<Tendril, { mark: string; at: number }>();
 
 /** A Worker request or notice named the authority it last committed. */
 export function noteAuthorityMark(tendril: Tendril, mark: string | null): void {
   if (mark === null || mark === '' || authorityMarks.get(tendril) === mark) return;
   authorityMarks.set(tendril, mark);
+  // A push names a newer mark than a socket's remembered read: frames take it from now on
+  if (socketMarks.has(tendril)) socketMarks.set(tendril, { mark, at: Date.now() });
   const held = signalHosts.get(tendril);
   if (held !== undefined && held.mark !== mark) signalHosts.delete(tendril);
 }
@@ -538,6 +542,20 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   }
 }
 
+/** How long a socket's relayed frames reuse the authority mark they last read (frames come at cursor rate). */
+export const SOCKET_MARK_TTL_MS = 1_000;
+/**
+ * The committed authority mark for a socket's frame: one D1 read a second per page, not one a frame.
+ * A member removed is refused within that second (and at once when the change's push arrives).
+ */
+export async function socketAuthorityMark(tendril: Tendril, now = Date.now()): Promise<string> {
+  const held = socketMarks.get(tendril);
+  if (held && now - held.at < SOCKET_MARK_TTL_MS && held.at <= now) return held.mark;
+  const mark = await relayAuthorityMark(tendril.env, tendril.tid);
+  socketMarks.set(tendril, { mark, at: now });
+  return mark;
+}
+
 /**
  * A relayed frame from a listening signal socket, authorized as a `relaySignalFrame` request: the
  * page's traffic budget and the service's write switch, then the authority mark the Worker last
@@ -553,7 +571,7 @@ async function relayOverSocket(tendril: Tendril, ws: WebSocket, message: string 
     const args = decoded.args as unknown[];
     await admitPageTraffic(tendril.env, tendril.tid, null);
     await requireWritesOpen(tendril.env);
-    noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
+    noteAuthorityMark(tendril, await socketAuthorityMark(tendril));
     if (!signalHostWarm(tendril)) await refreshNotaryProjection(tendril);
     const result = await relayFrame(tendril, args);
     ws.send(encodeLogWire({ relayed: relay, result }));
