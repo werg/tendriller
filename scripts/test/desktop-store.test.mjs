@@ -11,7 +11,7 @@ import {
 } from '../../docs/tutorial/templates/desktop/desktop-store.mjs';
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
 import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
-import { createOsBridge } from '../../session/os-bridge.mjs';
+import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
   const queries = [];
@@ -176,53 +176,55 @@ test('createAdmissionCache avoids redundant admission.state RPCs and coalesces c
   assert.equal(calls, 1);
 });
 
-test('os.run signs the run alone with its write capability, submits a writing command at once, and submits a read-only one that wrote under its simulation\'s id and time', async () => {
-  const calls = [];
-  let wrote = false;
+test('selectWriteTopicsForCommand skips unused mail/sudo reducers on routine commands', () => {
+  const topics = ['mail', 'sudo'];
+  assert.deepEqual(selectWriteTopicsForCommand('ls -la /mnt/shared', topics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('cat /mnt/shared/notes.txt | wc -l', topics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('echo hi > /mnt/shared/a.txt', topics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('git status', topics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('python -c "print(1+1)"', topics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('chronolog mail send alice hi', topics), ['mail', 'sudo']);
+  assert.deepEqual(selectWriteTopicsForCommand('sudo ls', topics), ['sudo']);
+  assert.deepEqual(selectWriteTopicsForCommand('mail -s hi bob', topics), ['mail']);
+  assert.deepEqual(selectWriteTopicsForCommand('./script.sh', topics), ['mail', 'sudo']);
+  assert.deepEqual(selectWriteTopicsForCommand('sh /mnt/shared/run.sh', topics), ['mail', 'sudo']);
+});
+
+test('os.run omits unused writeTopics on routine ls and transparently retries on os:undeclared_write', async () => {
+  const submitted = [];
+  let failFirstUndeclared = false;
   const session = {
     async query(topic, input) {
-      if (input?.query === 'accountCount') return { count: 1 };
       if (topic === 'os/desktop' && input?.query === 'result') {
         return { operationId: input.operationId, result: { exitCode: 0, stdout: 'ok\n', stderr: '', cwd: '/mnt/shared' } };
       }
       return null;
     },
-    async simulate(sub) {
-      calls.push(['simulate', sub]);
-      const results = [{ operationId: sub.operationId, result: { exitCode: 0, stdout: 'ok\n', stderr: '' } }];
-      return { outcomes: [{ outcome: 'accepted' }], states: { 'os/desktop': { results, driveOutput: { commands: wrote ? [{}] : [] } } } };
-    },
     async submit(sub) {
-      calls.push(['submit', sub]);
-      return { async materialized() { return { outcome: 'accepted' }; } };
+      submitted.push(sub);
+      const shouldFail = failFirstUndeclared && !sub.updates.some(u => u.topic === 'mail');
+      return {
+        async materialized() {
+          return shouldFail ? { outcome: 'rejected', rejectionCode: 'os:undeclared_write' } : { outcome: 'accepted' };
+        },
+      };
     },
   };
   const os = createOsBridge(session, { topic: 'os/desktop', vfsTopic: 'vfs', writeTopics: ['mail', 'sudo'], domain: 'os' });
 
-  const committed = await os.run('custom-bin --flag', { journal: { topic: 'os/journals', stream: 'sh:1:t:' }, mode: 'commit' });
-  assert.equal(committed.ok, true);
-  assert.deepEqual(calls.map(c => c[0]), ['submit']);
-  assert.deepEqual(calls[0][1].updates.map(u => u.topic), ['os/desktop', 'os/journals'], 'no signed applyFrom part: the run applies what it wrote');
-  assert.deepEqual(calls[0][1].updates[0].input.writes, ['mail', 'sudo'], 'what a run may write is a capability, not a guess');
+  const res1 = await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
+  assert.equal(res1.ok, true);
+  assert.equal(submitted.length, 1);
+  assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals'], 'must omit mail and sudo applyFrom');
 
-  calls.length = 0;
-  const built = await os.run('make -C /mnt/shared/proj');
-  assert.equal(built.ephemeral, false);
-  assert.deepEqual(calls.map(c => c[0]), ['submit'], 'a writing command is never simulated first');
-
-  calls.length = 0;
-  const listed = await os.run('ls -la /mnt/shared');
-  assert.equal(listed.ephemeral, true);
-  assert.deepEqual(calls.map(c => c[0]), ['simulate'], 'a read-only command that wrote nothing is never logged');
-
-  calls.length = 0;
-  wrote = true;
-  const surprise = await os.run('ls -la /mnt/shared', { operationId: 'os.run.surprise' });
-  assert.deepEqual(calls.map(c => c[0]), ['simulate', 'submit']);
-  assert.equal(surprise.ephemeral, false);
-  assert.equal(calls[1][1].operationId, 'os.run.surprise', 'one id: no retry under another');
-  assert.equal(calls[1][1].operationId, calls[0][1].operationId);
-  assert.equal(calls[1][1].authorTimeMs, calls[0][1].authorTimeMs, 'the submit reuses the simulated run');
+  // Fallback when an unhinted binary actually writes to an undeclared topic:
+  submitted.length = 0;
+  failFirstUndeclared = true;
+  const res2 = await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
+  assert.equal(res2.ok, true);
+  assert.equal(submitted.length, 2);
+  assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'vfs', 'os/journals']);
+  assert.deepEqual(submitted[1].updates.map(u => u.topic), ['os/desktop', 'vfs', 'mail', 'sudo', 'os/journals']);
 });
 
 test('createShellWarmer supports prefetchOnly at boot, pre-warms run-lane worker without running commands, and cancels pending idle warm', async () => {

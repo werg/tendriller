@@ -416,12 +416,14 @@ export async function recordAccountUsage(
 ): Promise<void> {
   const statement = accountUsageStatement(env, accountId, delta, now, options);
   if (!statement) return;
+  let res: D1Result;
   try {
-    await statement.run();
+    res = await statement.run();
   } catch {
     /* Non-fatal if account was deleted concurrently */
     return;
   }
+  if (!res.meta?.changes) return;
   // Only fixed numeric counters cross into service analytics; never accountId.
   try { await recordServiceUsage(env, { mcpCalls: delta.mcpCalls ?? 0, mediaBytes: delta.mediaBytes ?? 0 }, now); } catch { /* Analytics cannot fail an operation. */ }
 }

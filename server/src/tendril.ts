@@ -397,10 +397,8 @@ export class Tendril extends DurableObject<Env> {
         await this.destroy();
         return new Response(null, { status: 204 });
       }
-      // The Worker's anchor and guest-meter calls read no projection: they never pay its R2 read
-      if (url.pathname === '/log/anchor-due' || url.pathname === '/log/guest-upload') return await handleNotaryControl(this,req,url.pathname);
       await refreshNotaryProjection(this);
-      if (['/log/check-link','/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due','/log/guest-upload'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
       }

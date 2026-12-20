@@ -142,6 +142,7 @@ describe("Aggressive publication version GC and oldest-version pruning", () => {
     });
 
     // Mark the service:home file public (as an open Home bundle is) and adopt it from another page as acct:<owner>.
+    await env.ACCOUNTS.prepare("UPDATE tendrils SET open_readers = 1 WHERE id = ?").bind(h1.id).run();
     await env.ACCOUNTS.prepare("UPDATE shared_files SET public = 1 WHERE hash = ?").bind(serviceHash).run();
     await inDO(h2.id, async (t) => {
       const missing = await takeHeldContent(t, [serviceHash], { principal: accountPrincipal(h2.account!) });

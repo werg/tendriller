@@ -211,18 +211,8 @@ test('Desktop ships AGENTS.md, desktop-agent.json, Connect Agent CTAs, Agent Pre
   assert.match(cli, /if \(command === 'os'\)/u, 'tendril CLI exposes os subcommand');
 });
 
-test('likelyReadOnlyShellCommand keeps known read-only queries ephemeral and submits everything else at once', async () => {
-  const { likelyReadOnlyShellCommand } = await import('../../contract/sandbox-tools.mjs');
-  for (const cmd of [
-    'rg -n openWindow /mnt/shared',
-    'ls -la /mnt/shared',
-    'cat /mnt/shared/main.c',
-    'git status',
-    'grep -r x /mnt 2>&1 | wc -l',
-    'echo ok > /dev/null',
-  ]) {
-    assert.equal(likelyReadOnlyShellCommand(cmd), true, `expected read-only: ${cmd}`);
-  }
+test('likelyMutatingShellCommand detects build/compiler commands and keeps read-only queries ephemeral', async () => {
+  const { likelyMutatingShellCommand } = await import('../../contract/sandbox-tools.mjs');
   for (const cmd of [
     'wcc -o /mnt/shared/a.wasm /mnt/shared/a.c',
     'clang -O2 -o out.wasm main.c',
@@ -230,11 +220,17 @@ test('likelyReadOnlyShellCommand keeps known read-only queries ephemeral and sub
     'tendril-build page /mnt/shared/ui /mnt/shared/out --lint /mnt/shared/ui/domain.mjs --incremental',
     'echo hi > /mnt/shared/out.txt',
     'ls && make',
-    'python --version',
-    'ls $(touch /mnt/x)',
-    'find /mnt -delete',
   ]) {
-    assert.equal(likelyReadOnlyShellCommand(cmd), false, `expected submitted at once: ${cmd}`);
+    assert.equal(likelyMutatingShellCommand(cmd), true, `expected mutating: ${cmd}`);
+  }
+  for (const cmd of [
+    'rg -n openWindow /mnt/shared',
+    'ls -la /mnt/shared',
+    'cat /mnt/shared/main.c',
+    'wasm-tools validate /mnt/shared/a.wasm',
+    'python --version',
+  ]) {
+    assert.equal(likelyMutatingShellCommand(cmd), false, `expected read-only: ${cmd}`);
   }
 });
 

@@ -15,6 +15,7 @@ async function seed(id: string, owner: string, indexOpenReaders: 0 | 1, objectOp
     t.db.set('id', id);
     t.db.set('owner_account', owner);
     t.db.set('open_readers', objectOpenReaders);
+    t.db.set('application', { id: 'a'.repeat(64) });
     t.db.run("INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', 'fixture', 'fixture', 'owner', 'main', ?, NULL)", t.now());
     const summary = await pageSummary(t, true);
     await persistPageSummary(env, id, owner, summary);
