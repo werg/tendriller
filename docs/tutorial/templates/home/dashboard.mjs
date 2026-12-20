@@ -412,8 +412,9 @@ const pageSheet = mountSheet({
 
     if (item.accountPage) {
       const s = item.accountPage.summary;
-      const visLabel = s?.visibility === 'public-write' ? 'Public · Open write'
-        : s?.visibility === 'public-read' ? 'Public · Read-only'
+      const vis = s?.visibility ?? (s?.open_writers ? 'public-write' : s?.open_readers ? 'public-read' : 'private');
+      const visLabel = vis === 'public-write' ? 'Public · Open write'
+        : vis === 'public-read' ? 'Public · Read-only'
         : 'Private · E2EE';
       const metaBits = [
         visLabel,
@@ -1185,8 +1186,9 @@ function pageCardBadge(item) {
   if (s?.guests_waiting > 0) return { text: `${s.guests_waiting} waiting`, tone: 'warn' };
   if (item.log_id) return { text: 'Instant unlock', tone: 'ok' };
   if (item.accountPage && !s) return { text: 'Unavailable', tone: 'warn' };
-  if (s?.visibility === 'public-write') return { text: 'Public · Open write', tone: 'info' };
-  if (s?.visibility === 'public-read') return { text: 'Public · Read-only', tone: 'info' };
+  const vis = s?.visibility ?? (s?.open_writers ? 'public-write' : s?.open_readers ? 'public-read' : null);
+  if (vis === 'public-write') return { text: 'Public · Open write', tone: 'info' };
+  if (vis === 'public-read') return { text: 'Public · Read-only', tone: 'info' };
   if (item.accountPage) return { text: 'Private', tone: 'neutral' };
   return null;
 }
