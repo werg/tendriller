@@ -20,6 +20,19 @@ function configured(env: Env) {
 }
 const keyFor = (source: Cached['source']) => `service/release-notices/${source.logId}/${source.viewName}.json`;
 
+/** Per isolate, per bucket: the cached cut, read from R2 at most once a minute (MCP `initialize` reads it). */
+export const CHANNEL_NOTICES_TTL_MS = 60_000;
+const held = new WeakMap<object, Map<string, { value: Cached | null; until: number }>>();
+async function readCached(env: Env, key: string, now: number): Promise<Cached | null> {
+  let byKey = held.get(env.FILES);
+  if (!byKey) held.set(env.FILES, byKey = new Map());
+  const hit = byKey.get(key);
+  if (hit && hit.until > now) return hit.value;
+  const value = (await (await env.FILES.get(key))?.json<Cached>()) ?? null;
+  byKey.set(key, { value, until: now + CHANNEL_NOTICES_TTL_MS });
+  return value;
+}
+
 // Only the scheduled job contacts the pinned log. A delayed job cannot overwrite a newer cut.
 export async function refreshChannelNotices(env: Env, fetcher: typeof fetch = fetch) {
   const pin = configured(env);
@@ -41,14 +54,14 @@ export async function refreshChannelNotices(env: Env, fetcher: typeof fetch = fe
   }
   const value: Cached = { source, cut: { authKind: 'quorum', cutTimeMs: cut.cutTimeMs, viewRoot: cut.viewRoot }, active };
   await env.FILES.put(key, JSON.stringify(value), { onlyIf: old ? { etagMatches: old.etag } : { etagDoesNotMatch: '*' } });
+  held.get(env.FILES)?.delete(key);
 }
 
-export async function channelNotices(env: Env, audiences: string[]) {
+export async function channelNotices(env: Env, audiences: string[], now = Date.now()) {
   const pin = configured(env);
   if (!pin) return null;
-  const value = await (await env.FILES.get(keyFor(pin)))?.json<Cached>();
+  const value = await readCached(env, keyFor(pin), now);
   if (!value) return null;
-  const now = Date.now();
   return { ...value, stale: now - value.cut.cutTimeMs > pin.expectedCadenceMs,
     active: value.active.filter(n => (n.expiresAtMs == null || n.expiresAtMs > now) && audiences.some(a => n.audiences.includes(a))) };
 }
