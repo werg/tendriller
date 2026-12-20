@@ -1,4 +1,4 @@
-import { serveWorkerWebRtcConnections } from '@chronolog/peer-session/webrtc';
+import { serveWorkerWebRtcConnections } from '@chronolog/peer-session/browser';
 
 export const BROWSER_RTC_PROTOCOL = 'tendriller/browser-rtc-provider/v2';
 export const MAX_RTC_MESSAGE_BYTES = 2 * 1024 * 1024 + 65536;
