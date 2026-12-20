@@ -18,7 +18,7 @@ import { getPageSubdomain, isSemanticPageSubdomain, setPageSubdomain, subdomainP
 import { getAccountEntitlements } from './billing/entitlements';
 import { hostApprovalBinding, requireHostApprovalBinding, requireHostApprovalPolicy } from './owner-review';
 import { createJoinCode, listAccountAgents, type AccountAgent } from './agents';
-import { deleteAgentGrant, mirroredAgents, notifyRosterChanged, pageAgents, putAgentGrant, setPrimaryAgent } from './agent-grants';
+import { deleteAgentGrant, mirroredAgents, notifyRosterChanged, pageAgents, putAgentGrant, revokeSponsoredAgentGrants, setPrimaryAgent } from './agent-grants';
 import { accountCanManageTeamPage } from './teams';
 
 export interface PageManagementView {
@@ -380,9 +380,11 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
     } else if (action === 'revoke-link') {
       const id = form.get('link_id') ?? '';
       if (!id || id === 'l_main') throw new HttpError(400, 'cannot_delete', 'The main owner link cannot be revoked here');
+      let guests: string[] = [];
       await commit(() => {
         const existing = t.db.one<{ role: string; label: string | null }>('SELECT role, label FROM links WHERE id=?', id);
         if (!existing) throw new HttpError(404, 'not_found', 'No such link');
+        guests = t.db.all<{ account_id: string }>('SELECT account_id FROM guest_accounts WHERE link_id=?', id).map(g => g.account_id);
         t.db.run('DELETE FROM links WHERE id=?', id);
         t.db.del(`link_email:${id}`);
         t.db.del(`link_invite:${id}`);
@@ -390,6 +392,7 @@ export async function handleManagement(t: Tendril, req: Request, base: string, p
         t.closeLinkSockets(id);
         addActivity(t, { kind: 'link', summary: `Revoked ${existing.role} link${existing.label ? ` (${existing.label})` : ''}`, by: `owner:${principal.accountId}` });
       });
+      await revokeSponsoredAgentGrants(t, guests, `owner:${principal.accountId}`);
       message = 'Share link revoked.';
     } else if (action === 'set-subdomain') {
       const rawSub = (form.get('subdomain') ?? '').trim();

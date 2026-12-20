@@ -1,6 +1,7 @@
 import type { Tendril } from './tendril';
 import { HttpError } from './http';
 import type { Env } from './env';
+import { revokeSponsoredAgentGrants } from './agent-grants';
 
 interface Revocation { id: number; token: string; owner_account: string | null }
 
@@ -34,6 +35,8 @@ export async function applyPageSessionRevocation(t: Tendril, account: string, pe
     t.db.set(key,pending.id);
     return true;
   });
+  // The agents the member added itself leave with it
+  if (applied) await revokeSponsoredAgentGrants(t, [account], 'team');
   if (acknowledge) {
     await t.env.ACCOUNTS.prepare('DELETE FROM page_session_revocations WHERE page_id=? AND account_id=? AND token=?')
       .bind(t.tid, account, pending.token).run();

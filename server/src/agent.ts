@@ -17,7 +17,7 @@ import { HttpError, intParam, json, readJson } from './http';
 import { newPageKey, sha256Hex } from './ids';
 import { serviceDescriptor } from './descriptor';
 import { type AgentGrantor, agentScopes, authenticateAgent, hasAgentScope, isParticipantGrant, localAgentGrant, requireAgentScope, scopesForAgentRole, type AgentPrincipal } from './access';
-import { closeAgentSockets, isCustomAgentProfile, notifyAgentHub, notifyRosterChanged, operatorAgents, pageAgents, requireValidPageAgentHandle, setPageAgentProfile, writeLocalGrant } from './agent-grants';
+import { closeAgentSockets, isCustomAgentProfile, notifyAgentHub, revokeSponsoredAgentGrants, notifyRosterChanged, operatorAgents, pageAgents, requireValidPageAgentHandle, setPageAgentProfile, writeLocalGrant } from './agent-grants';
 import { closeAllHubSubscribers } from './hub-streams';
 import { onboardingDescriptor } from './onboarding';
 import { publicBase } from './urls';
@@ -370,16 +370,18 @@ route("POST", /^links$/, async (t, req) => {
 
 route("GET", /^links$/, (t) => json({ links: t.listLinks().filter((l) => l.role !== "display") }));
 
-route("DELETE", /^links\/([^/]+)$/, (t, req, url, by, [id]) => {
+route("DELETE", /^links\/([^/]+)$/, async (t, req, url, by, [id]) => {
   if (id === "l_main") throw new HttpError(400, "cannot_delete", "The main link cannot be deleted; rotate it instead");
   const link = t.db.one<{ role: string }>("SELECT role FROM links WHERE id = ?", id);
   if (!link) throw new HttpError(404, "not_found", "No such link");
   if (link.role === "display") throw new HttpError(403, "forbidden", "Only the owner can manage display links");
+  const guests = t.db.all<{ account_id: string }>("SELECT account_id FROM guest_accounts WHERE link_id = ?", id).map(g => g.account_id);
   t.db.run("DELETE FROM links WHERE id = ?", id);
   t.db.del(`link_email:${id}`);
   t.db.del(`link_invite:${id}`);
   t.db.run("DELETE FROM guest_accounts WHERE link_id = ?", id);
   t.closeLinkSockets(id);
+  await revokeSponsoredAgentGrants(t, guests, by);
   return new Response(null, { status: 204 });
 });
 

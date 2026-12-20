@@ -424,6 +424,27 @@ export async function deleteAgentGrant(t: Tendril, agentId: string, by: string):
   return removed;
 }
 
+/** Whether `account` still stands on the page as a member who may sponsor agents (as `put` requires). */
+function standsAsMember(t: Tendril, account: string): boolean {
+  return account === t.db.get<string | null>('owner_account', null)
+    || Boolean(t.db.one('SELECT 1 FROM guest_accounts WHERE account_id=? AND approved=1', account))
+    || Boolean(t.db.one('SELECT 1 FROM page_sessions WHERE account_id=? AND role!=? AND expires_at>?', account, 'display', t.now()));
+}
+
+/**
+ * After a member's standing is withdrawn (a revoked guest link, a Team removal): the agents it
+ * added itself (`member:<account>`) lose the page with it, unless it still stands as a member.
+ */
+export async function revokeSponsoredAgentGrants(t: Tendril, accounts: Iterable<string>, by: string): Promise<number> {
+  let removed = 0;
+  for (const account of new Set(accounts)) {
+    if (standsAsMember(t, account)) continue;
+    const rows = t.db.all<{ agent_id: string }>('SELECT agent_id FROM agent_grants WHERE granted_by=?', `member:${account}`);
+    for (const { agent_id } of rows) if (await deleteAgentGrant(t, agent_id, by)) removed++;
+  }
+  return removed;
+}
+
 /** Internal grant & roster routes, called by account surfaces after their D1 ownership checks. */
 export async function handleAgentGrants(t: Tendril, req: Request, url: URL): Promise<Response> {
   if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
