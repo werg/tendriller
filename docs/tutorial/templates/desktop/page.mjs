@@ -2501,7 +2501,8 @@ const boot = async () => {
                 .catch(() => {});
             }
           }
-          if (canWrite() && kernelDesc) {
+          // Only an administrator boots a shared template; anyone else's notebook starts cold.
+          if (administrator && canWrite() && kernelDesc) {
             void notebookKernel?.warmTemplate?.('shared').catch(warnOn('Notebook warm-up'));
           }
         }
