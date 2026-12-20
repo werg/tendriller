@@ -375,6 +375,38 @@ it('a pinned host serves cached quorum advisories separately and refuses older c
   expect((await channelNotices(host, ['mcp']))?.active).toEqual([]);
 });
 
+it('channel notices are read from R2 once a minute per isolate, and at once after a refresh publishes', async () => {
+  const { releaseChannelFixture } = await import('../../tools/cli/test/fixtures/release-channel.mjs');
+  const { refreshChannelNotices, channelNotices, CHANNEL_NOTICES_TTL_MS } = await import('../src/channel-notices');
+  const fixture = await releaseChannelFixture();
+  let gets = 0;
+  const files = new Proxy(env.FILES, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop === 'get') return (...args: unknown[]) => { gets++; return (value as (...a: unknown[]) => unknown).apply(target, args); };
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const host = { FILES: files, OFFICIAL_RELEASE_CHANNEL_LOG_ID: fixture.source.logId,
+    OFFICIAL_RELEASE_CHANNEL_LOG_URL: fixture.source.logUrl } as unknown as Env;
+  const entry = { id: 'cached', title: 'Cached', kind: 'upgrade', severity: 'info', audiences: ['mcp'] };
+  await fixture.publish({ 'advisory/cached': entry });
+  await refreshChannelNotices(host, fixture.fetch);
+  const now = Date.now();
+  gets = 0;
+  expect((await channelNotices(host, ['mcp'], now))?.active).toHaveLength(1);
+  expect((await channelNotices(host, ['mcp'], now + 10))?.active).toHaveLength(1);
+  expect(gets).toBe(1);
+  // A refresh that publishes a newer cut is seen by the next read, with no wait
+  await fixture.publish({ 'advisory/cached': { ...entry, revoked: true } });
+  await refreshChannelNotices(host, fixture.fetch);
+  gets = 0;
+  expect((await channelNotices(host, ['mcp'], now + 20))?.active).toEqual([]);
+  expect(gets).toBe(1);
+  expect((await channelNotices(host, ['mcp'], now + 20 + CHANNEL_NOTICES_TTL_MS))?.active).toEqual([]);
+  expect(gets).toBe(2);
+});
+
 describe("broadcast cursors and notices being signed", () => {
   it("a reader's cursor stops before a notice still being signed, and reads it once it is signed", async () => {
     const e = env as unknown as Env;

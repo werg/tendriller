@@ -955,7 +955,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     }
 
     if (method === 'initialize') {
-      const mcpFeed = await listActiveBroadcasts(env, { audiences: ['mcp', 'agents'] }).catch(() => null);
+      const [mcpFeed, channel] = await Promise.all([
+        listActiveBroadcasts(env, { audiences: ['mcp', 'agents'] }).catch(() => null),
+        channelNotices(env, ['mcp', 'agents']).catch(() => null),
+      ]);
       const urgent = mcpFeed?.broadcasts.filter(b => b.payload.severity === 'urgent' || b.payload.severity === 'critical') ?? [];
       const notices = mcpFeed?.broadcasts.filter(b => b.payload.severity !== 'urgent' && b.payload.severity !== 'critical') ?? [];
       const parts: string[] = [];
@@ -965,7 +968,6 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       if (notices.length) {
         parts.push(`Active platform notices (${notices.length}): ${notices.slice(0, 3).map(b => `[${b.payload.kind}] ${b.payload.title}`).join('; ')}. Call get_broadcasts or tendril_guide(topic: "changelog") for details.`);
       }
-      const channel = await channelNotices(env, ['mcp', 'agents']).catch(() => null);
       if (channel?.active.length) parts.push(`Verified release notices (${channel.active.length}${channel.stale ? ', cached and stale' : ''}). Call get_broadcasts for details.`);
       const advisoryNote = parts.length ? ' ' + parts.join(' ') : '';
       return result(id, {
