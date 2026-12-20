@@ -1245,6 +1245,11 @@ try {
     await writeFile(values.out, JSON.stringify(report, null, 2));
     console.log(`Saved waterfall report to ${values.out}`);
   }
+  // A failed stage, an action over its budget or a page error is a failed run: the scorecard is printed and the report saved first.
+  if (over.length || failed.length || report.errors.length) {
+    console.error(`WAN waterfall failed: ${over.length} over budget, ${failed.length} failed, ${report.errors.length} page errors`);
+    process.exitCode = 1;
+  }
 } finally {
   await Promise.all(peers.map(p => p.context.close().catch(() => {})));
   await browser.close().catch(() => {});
