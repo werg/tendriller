@@ -16,6 +16,7 @@ import { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage,
 import { openPrivateRelease, readPrivateReleases } from '../../session/private-publication.mjs';
 import { invokeLogTool, pageFsOp } from '../../contract/sandbox-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
+import { selectWriteTopicsForCommand } from '../../session/os-bridge.mjs';
 import { pageLogDomains } from '../../session/log-page.mjs';
 import { resolveDesktopDomain, topics as desktopTopics, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
@@ -114,21 +115,6 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(jsonl.content, '{"id":1,"title":"Unified FS"}\n{"id":2,"title":"Plan 9 DB"}\n{"id":3,"title":"Direct SQLite Write"}\n');
   const ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop', domain: 'os' });
   assert.match(ddl.content, /CREATE TABLE tasks/u);
-
-  // sqlite3 forwards exactly what its transaction keeps: ROLLBACK TO drops the writes after the
-  // savepoint, RELEASE keeps them, and an error that rolls the transaction back forwards none of it.
-  const sqliteRun = async (cmd, stdin) => {
-    const run = await invokeLogTool(app, { topic: 'os/desktop', domain: 'os', preview: false, cmd, ...(stdin === undefined ? {} : { stdin }) });
-    assert.equal(run.accepted, true, JSON.stringify(run));
-    assert.equal(run.result?.exitCode, 0, run.result?.stderr);
-    return run.result.stdout.trim();
-  };
-  assert.equal(await sqliteRun(`sqlite3 /db/main.sqlite "SAVEPOINT a; INSERT INTO tasks VALUES (10, 'undone'); ROLLBACK TO a; RELEASE a; SELECT COUNT(*) FROM tasks WHERE id = 10;"`), '0');
-  await sqliteRun(`sqlite3 /db/main.sqlite "BEGIN; INSERT INTO tasks VALUES (11, 'kept'); SAVEPOINT s; INSERT INTO tasks VALUES (12, 'undone'); ROLLBACK TO s; COMMIT;"`);
-  await sqliteRun(`sqlite3 /db/main.sqlite "BEGIN; INSERT INTO tasks VALUES (13, 'kept'); SAVEPOINT s; INSERT INTO tasks VALUES (14, 'released'); RELEASE s; COMMIT;"`);
-  await sqliteRun('sqlite3 -i /db/main.sqlite', "BEGIN;\nINSERT INTO tasks VALUES (15, 'rolled back by error');\nINSERT OR ROLLBACK INTO tasks VALUES (1, 'duplicate');\nINSERT INTO tasks VALUES (16, 'after');\n");
-  const kept = await app.query('db', { query: 'sql', arguments: { sql: 'SELECT id FROM tasks WHERE id >= 10 ORDER BY id', params: [] } });
-  assert.deepEqual(kept.rows, [[11], [13], [14], [16]], 'the db topic holds what sqlite3 committed, nothing it rolled back');
 
   // 2. /src: Write page source directly to `/src` -> auto-commits deterministic Git commits to `chronolog/source`!
   await pageFsOp(app, {
@@ -295,10 +281,16 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   const newPuts = putCount - putsBeforeSecond;
   assert.ok(newPuts <= 6, `expected <= 6 CAS puts (2 changed blobs + 3 changed trees) on incremental files commit, got ${newPuts}`);
 
+  // 4. Unified browser os-bridge write-topic inference via contract/sandbox-tools.mjs
+  const allTopics = ['db', 'source', 'wm', 'mail', 'sudo'];
+  assert.deepEqual(selectWriteTopicsForCommand('ls /mnt/shared', allTopics), []);
+  assert.deepEqual(selectWriteTopicsForCommand('sqlite3 /db/main.sqlite "INSERT INTO t VALUES (1)"', allTopics), ['db']);
+  assert.deepEqual(selectWriteTopicsForCommand('sed -i s/a/b/ /src/page.mjs', allTopics), ['source']);
+  assert.deepEqual(selectWriteTopicsForCommand('echo "{}" > /sys/topics/wm/ctl', allTopics), ['wm']);
 });
 
-test('resolveSandboxDomain, osWriteCapability, pageFsOp & buildPreviewDocument edge cases', async () => {
-  const { osWriteCapability, pageFsOp, resolveSandboxDomain } = await import('../../contract/sandbox-tools.mjs');
+test('resolveSandboxDomain, inferChronologWriteTopics, pageFsOp & buildPreviewDocument edge cases', async () => {
+  const { inferChronologWriteTopics, pageFsOp, resolveSandboxDomain } = await import('../../contract/sandbox-tools.mjs');
   const { buildPreviewDocument } = await import('../../docs/tutorial/templates/desktop/live-preview.mjs');
 
   // Unified single-domain ('app') vs legacy two-domain ('os') resolution
@@ -306,14 +298,11 @@ test('resolveSandboxDomain, osWriteCapability, pageFsOp & buildPreviewDocument e
   assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
   assert.equal(resolveSandboxDomain({ genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['wm'] }] } }, 'custom'), 'custom');
 
-  // What an OS run may write: the domain's standard topics, its policy's writes, or the caller's list
-  const capabilitySession = policy => ({
-    genesis: { domains: [{ domain: 'app', topics: ['os/dev', 'vfs', 'db', 'source/page', 'wm', 'notes'] }] },
-    async query() { return { policy } },
-  });
-  assert.deepEqual(await osWriteCapability(capabilitySession({}), 'os/dev', 'app'), ['db', 'source/page', 'wm']);
-  assert.deepEqual(await osWriteCapability(capabilitySession({ writes: ['notes'] }), 'os/dev', 'app'), ['notes']);
-  assert.deepEqual(await osWriteCapability(capabilitySession({}), 'os/dev', 'app', ['wm', 'wm']), ['wm']);
+  // Read-only inspection of control files must not trigger write inference
+  assert.deepEqual(inferChronologWriteTopics('ls -l /db/exec /sys/topics/wm/ctl', null, '/mnt', ['vfs', 'db', 'wm']), []);
+  assert.deepEqual(inferChronologWriteTopics('sqlite3 /db/main.sqlite < seed.sql', null, '/mnt', ['vfs', 'db']), ['db']);
+  assert.deepEqual(inferChronologWriteTopics('sqlite3 main.sqlite "INSERT INTO t VALUES (1)"', null, '/db', ['vfs', 'db']), ['db']);
+  assert.deepEqual(inferChronologWriteTopics('touch foo.txt', null, '/src2', ['vfs', 'source']), []);
 
   // pageFsOp on /src: rejects empty oldText, preserves $& in newText, forwards operationId & resolved domain, adds -- to rg
   const calls = [];

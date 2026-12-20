@@ -295,6 +295,18 @@ interface GrantedPageInfo {
   granted: true;
 }
 
+function resolveJoinCodeScopes(rawScopes: string, sponsored: boolean): AgentScope[] {
+  if (sponsored) return [...SPONSORED_AGENT_SCOPES];
+  // A code whose stored scopes no longer all validate (a scope renamed or retired since it was
+  // issued) grants the ones that still exist, never more than it named
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(rawScopes); } catch { /* refused below */ }
+  const stored: unknown[] = Array.isArray(parsed) ? parsed : [];
+  const known = AGENT_SCOPES.filter(scope => stored.includes(scope));
+  if (!known.length) throw new HttpError(400, 'invalid_code', 'This code no longer names any agent access. Ask for a new one.');
+  return known;
+}
+
 async function grantAgentFromJoinCode(
   env: Env,
   accountId: string,
@@ -308,19 +320,7 @@ async function grantAgentFromJoinCode(
     ? await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id=? AND state='active'").bind(pageId).first()
     : await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id=? AND owner_account=? AND state='active'").bind(pageId, accountId).first();
   if (!pageRow) throw new HttpError(404, 'not_found', 'This page is no longer available for granting.');
-  let parsedScopes: AgentScope[];
-  if (sponsored) {
-    parsedScopes = [...SPONSORED_AGENT_SCOPES];
-  } else {
-    // A code whose stored scopes no longer all validate (a scope renamed or retired since it was
-    // issued) grants the ones that still exist, never more than it named
-    let parsed: unknown = null;
-    try { parsed = JSON.parse(rawScopes); } catch { /* refused below */ }
-    const stored: unknown[] = Array.isArray(parsed) ? parsed : [];
-    const known = AGENT_SCOPES.filter(scope => stored.includes(scope));
-    if (!known.length) throw new HttpError(400, 'invalid_code', 'This code no longer names any agent access. Ask for a new one.');
-    parsedScopes = known;
-  }
+  const parsedScopes = resolveJoinCodeScopes(rawScopes, sponsored);
   const res = await pageGrantCall(env, pageId, 'put', {
     agentId: agent.id,
     handle: agent.handle,
@@ -369,6 +369,7 @@ async function redeemPageJoinCode(req: Request, env: Env, agent: GrantedAgent): 
   const joinRow = await env.ACCOUNTS.prepare(`SELECT account_id, scopes, page_id, sponsored FROM agent_join_codes WHERE code_hash=? AND used_at IS NULL AND expires_at>?`)
     .bind(hash, now).first<{ account_id: string; scopes: string; page_id: string | null; sponsored: number }>();
   if (!joinRow || joinRow.account_id !== agent.account_id || !joinRow.page_id) throw await fail();
+  resolveJoinCodeScopes(joinRow.scopes, Boolean(joinRow.sponsored));
   const consumed = await env.ACCOUNTS.prepare(`UPDATE agent_join_codes SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>? AND account_id=? AND page_id IS NOT NULL`)
     .bind(now, hash, now, agent.account_id).run();
   if (!consumed.meta.changes) throw await fail();
@@ -398,6 +399,7 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
   const joinRow = await env.ACCOUNTS.prepare(`SELECT account_id, scopes, page_id, sponsored FROM agent_join_codes WHERE code_hash=? AND used_at IS NULL AND expires_at>?`)
     .bind(hash, now).first<{ account_id: string; scopes: string; page_id: string | null; sponsored: number }>();
   if (!joinRow) throw await fail();
+  if (joinRow.page_id) resolveJoinCodeScopes(joinRow.scopes, Boolean(joinRow.sponsored));
   const ent = await getAccountEntitlements(env, joinRow.account_id, now);
   const effectiveCap = ent.quotas.agents ?? 1_000_000;
   let results: D1Result[];

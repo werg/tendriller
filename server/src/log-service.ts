@@ -169,16 +169,11 @@ interface SignalHost { host: LogServiceHost; loadedAt: number; mark: string | un
 const signalHosts = new WeakMap<Tendril, SignalHost>();
 /** The latest authority mark the Worker named (`relayAuthorityMark`): a relay host loaded under another is stale. */
 const authorityMarks = new WeakMap<Tendril, string>();
-/** The mark a socket's frames last read, and when (`socketAuthorityMark`). */
-const socketMarks = new WeakMap<Tendril, { mark: string; at: number }>();
 
 /** A Worker request or notice named the authority it last committed. */
 export function noteAuthorityMark(tendril: Tendril, mark: string | null): void {
   if (mark === null || mark === '' || authorityMarks.get(tendril) === mark) return;
   authorityMarks.set(tendril, mark);
-  projectionStates.delete(tendril);
-  // A push names a newer mark than a socket's remembered read: frames take it from now on
-  if (socketMarks.has(tendril)) socketMarks.set(tendril, { mark, at: Date.now() });
   const held = signalHosts.get(tendril);
   if (held !== undefined && held.mark !== mark) signalHosts.delete(tendril);
 }
@@ -264,7 +259,6 @@ export function evictLogServiceHost(tendril: Tendril): void {
   signalRooms.delete(tendril);
   signalHosts.delete(tendril);
   authorityMarks.delete(tendril);
-  projectionStates.delete(tendril);
   opening.delete(tendril);
 }
 
@@ -557,20 +551,6 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   }
 }
 
-/** How long a socket's relayed frames reuse the authority mark they last read (frames come at cursor rate). */
-export const SOCKET_MARK_TTL_MS = 1_000;
-/**
- * The committed authority mark for a socket's frame: one D1 read a second per page, not one a frame.
- * A member removed is refused within that second (and at once when the change's push arrives).
- */
-export async function socketAuthorityMark(tendril: Tendril, now = Date.now()): Promise<string> {
-  const held = socketMarks.get(tendril);
-  if (held && now - held.at < SOCKET_MARK_TTL_MS && held.at <= now) return held.mark;
-  const mark = await relayAuthorityMark(tendril.env, tendril.tid);
-  socketMarks.set(tendril, { mark, at: now });
-  return mark;
-}
-
 /**
  * A relayed frame from a listening signal socket, authorized as a `relaySignalFrame` request: the
  * page's traffic budget and the service's write switch, then the authority mark the Worker last
@@ -586,7 +566,7 @@ async function relayOverSocket(tendril: Tendril, ws: WebSocket, message: string 
     const args = decoded.args as unknown[];
     await admitPageTraffic(tendril.env, tendril.tid, null);
     await requireWritesOpen(tendril.env);
-    noteAuthorityMark(tendril, await socketAuthorityMark(tendril));
+    noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
     if (!signalHostWarm(tendril)) await refreshNotaryProjection(tendril);
     const result = await relayFrame(tendril, args);
     ws.send(encodeLogWire({ relayed: relay, result }));
@@ -713,7 +693,6 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
       recordLogFinality(tendril, (args[0] as { readonly genesis: DomainLogGenesis }).genesis, serviceKeys(tendril).anchorKeyHex);
       await setNotaryPageState(tendril.env,tendril.tid,{logId:pageLogId(tendril)});
-      projectionStates.delete(tendril);
       await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?').bind(pageLogId(tendril),tendril.tid).run();
       invalidateNotaryPage(tendril.tid);
       await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
@@ -1836,29 +1815,10 @@ export async function serveSettledReleases(tendril: Tendril): Promise<void> {
   await servePageLogReleases(tendril, registers.releases, registers.routes.get('default') ?? DEFAULT_BRANCH, openBranch);
 }
 
-/**
- * How long the object trusts the page state it last read from R2 (`tendriller/page`) for its
- * projections. A page load's burst of requests reads it once; a write this object makes, an
- * authority sync, a newer authority mark or a host eviction drops it at once.
- */
-export const PROJECTION_STATE_TTL_MS = 5_000;
-type HeldPageState = { state: Awaited<ReturnType<typeof notaryPageState>>; at: number; mark: string | undefined };
-const projectionStates = new WeakMap<Tendril, HeldPageState>();
-/** The object wrote the page state, or learned the log's authority changed: read it again next time. */
-export function invalidateProjectionState(t: Tendril): void { projectionStates.delete(t); }
-async function projectionPageState(t: Tendril, now: number) {
-  const held = projectionStates.get(t);
-  if (held && held.at <= now && now - held.at < PROJECTION_STATE_TTL_MS && held.mark === authorityMarks.get(t)) return held.state;
-  const mark = authorityMarks.get(t);
-  const state = await notaryPageState(t.env, t.tid);
-  projectionStates.set(t, { state, at: now, mark });
-  return state;
-}
-
 /** Refresh DO-owned projections only when a consumer actually wakes the page. */
-export async function refreshNotaryProjection(t: Tendril, now = Date.now()) {
+export async function refreshNotaryProjection(t: Tendril) {
   if (!pageLogId(t) && !pageLogToRestore(t)) return;
-  const state = await projectionPageState(t, now);
+  const state = await notaryPageState(t.env,t.tid);
   if (!state) return;
   if (state.deleted && state.logId === null) {
     t.db.set(DELETED_LOG_KEY(state.deleted),true); t.db.set(LAST_DELETED_LOG_KEY,state.deleted); t.db.set(LOG_KEY,null); return;
@@ -1906,7 +1866,7 @@ export function countGuestUpload(t: Tendril, body: Record<string, unknown>): { o
   const { logId, uploadId, bucket, windowMs, subjects } = body as { logId?: unknown; uploadId?: unknown; bucket?: unknown; windowMs?: unknown; subjects?: unknown };
   if (typeof logId !== 'string' || !/^[a-f0-9]{64}$/u.test(logId) || typeof uploadId !== 'string' || !/^[a-f0-9]{32,64}$/u.test(uploadId) ||
       !Number.isSafeInteger(bucket) || !Number.isSafeInteger(windowMs) || (windowMs as number) <= 0 || !Array.isArray(subjects) || subjects.length > 3 ||
-      !subjects.every(s => Array.isArray(s) && typeof s[0] === 'string' && s[0].length <= 200 && Number.isSafeInteger(s[1]) && s[1] >= 0))
+      !subjects.every(s => Array.isArray(s) && typeof s[0] === 'string' && s[0].length <= 4200 && Number.isSafeInteger(s[1]) && s[1] >= 0))
     throw new HttpError(400, 'bad_request');
   const key = `guest_uploads:${logId}`;
   let w = t.db.get<GuestUploadWindow | null>(key, null);
@@ -1925,12 +1885,12 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
   if (path === '/log/anchor-due') {
     const logId = pageLogId(t);
     if (logId !== null) {
-      const genesis = await cachedGenesis(logServiceHost(t).service, logId);
+      const genesis = await logServiceHost(t).service.genesisOf(logId);
       if (hostAnchorsLog(genesis, serviceKeys(t).anchorKeyHex)) noteAnchorDue(t, hostInterval(genesis));
     }
     return json({ok:true});
   }
-  if (path === '/log/guest-upload') return json(countGuestUpload(t, await readJson(req, 4096)));
+  if (path === '/log/guest-upload') return json(countGuestUpload(t, await readJson(req, 8192)));
   if (path === '/log/check-session') {
     const {view,logId} = await readJson<{view:boolean;logId:string}>(req,1024);
     const p = await pagePrincipal(t,req);
@@ -1938,8 +1898,6 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     return json({ok:true});
   }
   const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string}>();
-  // The Worker committed an authority change: the next projection refresh reads the page state again
-  projectionStates.delete(t);
   if (body.delegation) scheduleHomeDelegationPush(t);
   else {
     const regs = await pageLogRegisters(t);

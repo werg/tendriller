@@ -7,7 +7,7 @@
  * - `page_presence_announce`: what the agent is doing, in its device's presence (`session.presence`)
  */
 
-import { createOsBridge } from '@tendriller/core/os-bridge';
+const loadOsBridge = () => import('@tendriller/core/os-bridge').then(m => m.createOsBridge);
 
 const invalid = message => Object.assign(Error(message), { code: 'invalid_arguments' });
 const fail = (code, message) => Object.assign(Error(message), { code });
@@ -178,6 +178,7 @@ export async function runStudioTool(session, key, args, { signal } = {}) {
     // The OS bridge's write is the Desktop's own: guarded by the file's revision (a concurrent edit is refused, not
     // overwritten), chunked under the wire limit, parents created with it, pushed to the host, and a refused write
     // throws (vfs_write_rejected:<code>) instead of coming back inside a success.
+    const createOsBridge = await loadOsBridge();
     const materialized = await createOsBridge(session, { vfsTopic }).writeFiles(
       [{ path, text: args.text, mediaType }], { push: typeof session.submit === 'function', signal, operationId: args.operationId });
     return { vfsTopic, path, preview: false, operationId: args.operationId, materialized };

@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, rm, link } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
 import { createHash } from 'node:crypto';
-import { createOsBridge } from '@tendriller/core/os-bridge';
+const loadOsBridge = () => import('@tendriller/core/os-bridge').then(m => m.createOsBridge);
 import { desktopHome } from './desktop-project.mjs';
 
 export async function copyFile(session, [from,to], {force}) {
@@ -10,6 +10,7 @@ export async function copyFile(session, [from,to], {force}) {
   const remote = (upload ? to : from).slice(1);
   if (!remote.startsWith('/mnt/') || remote !== remote.trim() || /\/(?:\.{1,2})?(?:\/|$)/u.test(remote))
     throw Error('Use an absolute Desktop file under :/mnt/ without . or ..');
+  const createOsBridge = await loadOsBridge();
   const file = createOsBridge(session).file(remote);
   let bytes;
   if (upload) {
@@ -49,7 +50,7 @@ export async function shellEditor(session,flags,cwd,jobs) {
     const base = prefix.slice(0,prefix.lastIndexOf('/')+1);
     const dir = posix.resolve(cwd(),base);
     if (!dir.startsWith('/mnt/') && dir !== '/mnt') return done(null,[[],prefix]);
-    createOsBridge(session).tree(dir).list().then(rows=>{
+    loadOsBridge().then(createOsBridge => createOsBridge(session).tree(dir).list()).then(rows=>{
       const choices = rows.map(r=>base+posix.basename(r.path)+(r.kind==='dir'?'/':''))
         .filter(s=>s.startsWith(prefix) && /^[a-zA-Z0-9_./-]+$/u.test(s));
       done(null,[choices,prefix]);

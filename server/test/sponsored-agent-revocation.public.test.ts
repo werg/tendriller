@@ -15,6 +15,7 @@ const grants = (t: Parameters<Parameters<typeof inDO>[1]>[0]) =>
 it('a member removed from the Team takes the agents it added with it; the owner\'s agents stay', async () => {
   const h = await create();
   const left = await inDO(h.id, async t => {
+    t.db.run('DELETE FROM agent_grants');
     t.db.run("INSERT INTO guest_accounts (account_id, link_id, approved, created_at) VALUES ('acct_member', '__org__', 1, ?)", t.now());
     seedGrant(t, AGENT_A, 'member:acct_member');
     seedGrant(t, AGENT_O, 'owner');
@@ -27,6 +28,7 @@ it('a member removed from the Team takes the agents it added with it; the owner\
 it('a member who still stands on the page through another link keeps the agents it added', async () => {
   const h = await create();
   const left = await inDO(h.id, async t => {
+    t.db.run('DELETE FROM agent_grants');
     t.db.run("INSERT INTO guest_accounts (account_id, link_id, approved, created_at) VALUES ('acct_still', 'l_other', 1, ?)", t.now());
     seedGrant(t, AGENT_B, 'member:acct_still');
     seedGrant(t, AGENT_A, 'member:acct_gone');

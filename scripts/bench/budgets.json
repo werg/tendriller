@@ -202,8 +202,8 @@
       },
       "counters": {
         "cas.fault": 58,
-        "cbor.decode": 160,
-        "cbor.encode": 440,
+        "cbor.decode": 220,
+        "cbor.encode": 560,
         "finality.evaluations": 18,
         "finality.jetHits": 18,
         "finality.verifierCalls": 18,

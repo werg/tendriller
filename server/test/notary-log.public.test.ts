@@ -23,7 +23,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { createAuthorityFact, deviceSubjectOf, signLogSignalFrame, signalKeyId } from '@chronolog/peer-session';
-import { anchorDutyDue, invalidateProjectionState, noteAuthorityMark, PROJECTION_STATE_TTL_MS, refreshNotaryProjection, runPageAnchorDuty, socketAuthorityMark, SOCKET_MARK_TTL_MS } from '../src/log-service';
+import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
 import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
 import { createPureR2LogStore } from '../src/notary-log';
@@ -959,65 +959,4 @@ it('a failed anchoring run stays owed and retries after an interval; a page with
     const ran = await runAnchorDutyIfDue(t, null, failing as never, 'k');
     return [ran, anchorDutyDue(t)];
   })).toEqual([0, null]);
-});
-
-it('relayed socket frames read the committed authority mark once a second, and take a pushed mark at once', async () => {
-  let reads = 0;
-  let committed = 'mark-1';
-  const fake = {
-    tid: 'mark-probe',
-    env: { ACCOUNTS: { prepare: () => ({ bind: () => ({ first: async () => { reads++; return committed; } }) }) } },
-  } as unknown as Parameters<typeof socketAuthorityMark>[0];
-  const t0 = 1_000_000;
-  expect(await socketAuthorityMark(fake, t0)).toBe('mark-1');
-  expect(await socketAuthorityMark(fake, t0 + 10)).toBe('mark-1');
-  expect(await socketAuthorityMark(fake, t0 + SOCKET_MARK_TTL_MS - 1)).toBe('mark-1');
-  expect(reads).toBe(1);
-  // A member removed: the next frame after the second reads the new mark
-  committed = 'mark-2';
-  expect(await socketAuthorityMark(fake, t0 + SOCKET_MARK_TTL_MS)).toBe('mark-2');
-  expect(reads).toBe(2);
-  // A push naming a newer mark is taken by the very next frame, with no read
-  noteAuthorityMark(fake, 'mark-3');
-  expect(await socketAuthorityMark(fake)).toBe('mark-3');
-  expect(reads).toBe(2);
-});
-
-it('a page object reads its R2 page state once per burst, and again at once after an authority change or its own write', async () => {
-  let r2 = 0;
-  const files = new Proxy(env.FILES, {
-    get(target, prop) {
-      const value = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? (...args: unknown[]) => { r2++; return (value as (...a: unknown[]) => unknown).apply(target, args); } : value;
-    },
-  });
-  const meta = new Map<string, unknown>([['log_service_log', 'ab'.repeat(32)]]);
-  const fake = {
-    tid: 'projection-probe',
-    env: { ...env, FILES: files },
-    db: { get: (k: string, d: unknown) => (meta.has(k) ? meta.get(k) : d), set: (k: string, v: unknown) => { meta.set(k, v); } },
-  } as unknown as Parameters<typeof refreshNotaryProjection>[0];
-  const t0 = Date.now();
-  await refreshNotaryProjection(fake, t0);
-  const first = r2;
-  expect(first).toBeGreaterThan(0);
-  // The rest of a page load's burst reads nothing
-  await refreshNotaryProjection(fake, t0 + 10);
-  await refreshNotaryProjection(fake, t0 + PROJECTION_STATE_TTL_MS - 1);
-  expect(r2).toBe(first);
-  // The Worker named a newer authority: the next request reads again
-  noteAuthorityMark(fake, 'projection-mark-2');
-  await refreshNotaryProjection(fake, t0 + 20);
-  const second = r2;
-  expect(second).toBeGreaterThan(first);
-  // This object wrote the page state
-  invalidateProjectionState(fake);
-  await refreshNotaryProjection(fake, t0 + 30);
-  const third = r2;
-  expect(third).toBeGreaterThan(second);
-  await refreshNotaryProjection(fake, t0 + 40);
-  expect(r2).toBe(third);
-  // And once the trust window passes
-  await refreshNotaryProjection(fake, t0 + 30 + PROJECTION_STATE_TTL_MS);
-  expect(r2).toBeGreaterThan(third);
 });
