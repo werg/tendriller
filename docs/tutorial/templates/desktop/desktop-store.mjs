@@ -11,12 +11,10 @@ import {
   slimStepHistory,
   stepHasContent,
 } from '@chronolog/wasm-os/proc-interactions';
-import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
 import { fileVersions } from './startup.mjs';
 
 export { slimProcessRecord, slimProcessTree, slimStepHistory, stepHasContent };
 
-const WARM_TEMPLATE_TOPIC_RE = /^proc-tree\/tpl-/u;
 const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/nb-/u;
 const PROC_TOPIC_RE = /^proc-tree\//u;
 const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
@@ -252,21 +250,4 @@ export function createAdmissionCache(session) {
       return (await this.ensure())?.guests ?? null;
     },
   };
-}
-
-/** Find a clean, ready warm process template matching `topicPrefix` and optional `descriptorRef`. */
-export function findWarmProcessTemplate(trees, topicPrefix, { descriptorRef = null, member = false, readyCheck = null } = {}) {
-  if (!trees || typeof trees !== 'object' || !topicPrefix) return null;
-  for (const [treeTopic, tree] of Object.entries(trees)) {
-    if (!treeTopic.startsWith(topicPrefix)) continue;
-    for (const proc of Object.values(tree ?? {})) {
-      if (!proc || !proc.pid) continue;
-      if (!isCleanTemplateProcess(proc, { descriptorRef })) continue;
-      if (descriptorRef && proc.descriptorRef !== descriptorRef) continue;
-      if (!member && proc.permissions?.fork !== 'anyone') continue;
-      if (typeof readyCheck === 'function' && !readyCheck(proc, treeTopic)) continue;
-      return { topic: treeTopic, pid: proc.pid };
-    }
-  }
-  return null;
 }

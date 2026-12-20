@@ -40,7 +40,6 @@ function normalizeGuiEntry(entry) {
     syncPolicy: isSim ? 'rollback' : 'attested',
     bundleCost,
     warmTemplate: isNotebook ? 'python-kernel' : null,
-    warmTemplateTopicPrefix: isNotebook ? 'proc-tree/tpl-python-kernel-' : null,
     virtualHttp: false,
     stagedEditor: false,
     rebaseLineMode: false,
