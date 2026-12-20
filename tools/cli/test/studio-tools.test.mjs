@@ -4,13 +4,16 @@ import { isStudioTool, runStudioTool, studioTools } from '../lib/studio-tools.mj
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
 import { pagePresence } from '../../../session/presence.mjs';
 
-function makeStudioFixture() {
+function makeStudioFixture({ refuse = null } = {}) {
   const files = new Map([
     ['/shared/app/index.html', '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'],
     ['/shared/app/page.tsx', 'const title: string = "v1";\ndocument.getElementById("app").textContent = title;\n'],
     ['/shared/app/tendril.json', '{"entry":"page.tsx","html":"index.html"}'],
   ]);
   const dirs = new Set(['/', '/shared', '/shared/app']);
+  // Each file's revision, as chronolog/vfs reports it; a write names the one it was made against and is refused on a mismatch
+  const versions = new Map([...files.keys()].map(path => [path, 1]));
+  const batches = [];
   // Each state this device's presence published (Chronolog's app.presence.set)
   const published = [];
 
@@ -45,7 +48,7 @@ function makeStudioFixture() {
         const q = req?.query;
         const p = req?.arguments?.path;
         if (q === 'stat') {
-          if (files.has(p)) return { path: p, type: 'file', size: Buffer.byteLength(files.get(p)) };
+          if (files.has(p)) return { path: p, type: 'file', size: Buffer.byteLength(files.get(p)), version: versions.get(p) };
           if (dirs.has(p)) return { path: p, type: 'dir' };
           return null;
         }
@@ -66,23 +69,30 @@ function makeStudioFixture() {
     async simulate({ updates }) {
       return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: {} };
     },
+    async readView() {
+      return { query: (topic, input) => session.query(topic, input), release() {} };
+    },
     async submit({ updates }) {
-      for (const u of updates) {
-        if (u.topic === 'vfs') {
-          const cmd = u.input?.command ?? u.command;
-          const args = u.input?.arguments ?? {};
-          if (cmd === 'mkdir') dirs.add(args.path);
-          if (cmd === 'writeFile') files.set(args.path, args.text);
-        }
+      batches.push(updates);
+      let outcome = { outcome: 'accepted' };
+      if (refuse) outcome = { outcome: 'rejected', rejectionCode: refuse };
+      else for (const u of updates) {
+        if (u.topic !== 'vfs') continue;
+        const cmd = u.input?.command ?? u.command;
+        const args = u.input?.arguments ?? {};
+        if (cmd === 'mkdir') { dirs.add(args.path); continue; }
+        if (cmd !== 'writeFile' && cmd !== 'append') continue;
+        if (args.expectedVersion !== (versions.get(args.path) ?? 0)) { outcome = { outcome: 'rejected', rejectionCode: 'vfs:version_conflict' }; break; }
+        const piece = args.base64 !== undefined ? Buffer.from(args.base64, 'base64').toString('utf8') : args.text;
+        files.set(args.path, cmd === 'append' ? files.get(args.path) + piece : piece);
+        versions.set(args.path, args.expectedVersion + 1);
       }
-      return {
-        materialized: async () => ({ outcome: 'accepted' }),
-      };
+      return { materialized: async () => outcome };
     },
     async sync() {},
   };
 
-  return { session, files, published };
+  return { session, files, published, batches };
 }
 
 test('studioTools exports and validates VFS and presence tools', async () => {
@@ -120,6 +130,13 @@ test('studioTools exports and validates VFS and presence tools', async () => {
   assert.equal(liveWrite.preview, false);
   assert.equal(files.get('/shared/tmp.txt'), 'live-ok');
 
+  // A live write replaces a file the way the Desktop does: against the revision it read
+  const replaced = await runStudioTool(session, 'page_vfs_write', {
+    path: '/shared/app/page.tsx', text: 'const title = "v2";\n', preview: false, operationId: 'op.vfs.2',
+  });
+  assert.equal(replaced.preview, false);
+  assert.equal(files.get('/shared/app/page.tsx'), 'const title = "v2";\n');
+
   // What the agent is doing goes into its device's presence, with zero log writes
   const pres = await runStudioTool(session, 'page_presence_announce', {
     phase: 'editing', label: 'Claude Code', summary: 'Updating widget', targetPath: '/shared/app/page.tsx',
@@ -131,6 +148,36 @@ test('studioTools exports and validates VFS and presence tools', async () => {
     activity: { phase: 'editing', path: '/shared/app/page.tsx', summary: 'Updating widget' },
     who: { label: 'Claude Code', kind: 'agent' },
   }]);
+});
+
+test('a large live write is chunked under the wire limit, in guarded batches that land in order', async () => {
+  const { session, files, batches } = makeStudioFixture();
+  const text = Array.from({ length: 4000 }, (_, i) => `line ${i} of a large generated file\n`).join('');
+  assert.ok(text.length > 100_000);
+  const done = await runStudioTool(session, 'page_vfs_write', { path: '/shared/big.txt', text, preview: false, operationId: 'op.vfs.big' });
+  assert.equal(done.preview, false);
+  assert.equal(files.get('/shared/big.txt'), text);
+  const updates = batches.flat();
+  assert.ok(updates.length > 1 && batches.length > 1, 'one update per slice, in several batches');
+  assert.deepEqual(updates.map(update => update.input.command), ['writeFile', ...updates.slice(1).map(() => 'append')]);
+  assert.deepEqual(updates.map(update => update.input.arguments.expectedVersion), updates.map((_, i) => i), 'each chunk names the revision the one before made');
+  for (const batch of batches) assert.ok(JSON.stringify(batch).length < 64 * 1024, 'a batch stays under the wire limit');
+});
+
+test('a refused live write is an error, never a success carrying the refusal', async () => {
+  const { session, files } = makeStudioFixture({ refuse: 'vfs:version_conflict' });
+  await assert.rejects(runStudioTool(session, 'page_vfs_write', { path: '/shared/app/page.tsx', text: 'x', preview: false, operationId: 'op.vfs.3' }),
+    error => error.code === 'vfs:version_conflict' && /vfs_write_rejected:vfs:version_conflict/.test(error.message));
+  assert.match(files.get('/shared/app/page.tsx'), /"v1"/, 'the refused write changed nothing');
+  // A write made against a revision that has since moved is refused by the same guard
+  const moved = makeStudioFixture();
+  const stat = moved.session.query.bind(moved.session);
+  moved.session.query = async (topic, request) => {
+    const result = await stat(topic, request);
+    return request?.query === 'stat' && result?.type === 'file' ? { ...result, version: result.version + 1 } : result;
+  };
+  await assert.rejects(runStudioTool(moved.session, 'page_vfs_write', { path: '/shared/app/page.tsx', text: 'x', preview: false, operationId: 'op.vfs.4' }),
+    { code: 'vfs:version_conflict' });
 });
 
 test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async () => {
