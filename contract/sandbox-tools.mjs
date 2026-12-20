@@ -1523,6 +1523,11 @@ export async function notebookSandboxOp(session, {
   throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });
 }
 
+async function gunzipBytes(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
 async function sha256Hex(bytes) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
@@ -1797,15 +1802,23 @@ export async function desktopDrawExcalidraw(session, {
   let appState = { viewBackgroundColor: '#ffffff' };
   let files = [];
   if (!replace && head?.content && typeof session.content?.get === 'function') {
+    // The desktop saves most drawings gzipped (gui-runtime.mjs `encode`). A scene this cannot read
+    // is refused, not started over: the new point would become the window's drawing without it
+    let parsed = null;
     try {
-      const prevBytes = await session.content.get(head.content, { cache: true });
-      if (prevBytes) {
-        const parsed = JSON.parse(new TextDecoder().decode(prevBytes));
-        if (Array.isArray(parsed?.elements)) existingElements = parsed.elements;
-        if (parsed?.appState && typeof parsed.appState === 'object') appState = { ...appState, ...parsed.appState };
-        if (Array.isArray(parsed?.files)) files = parsed.files;
-      }
-    } catch { /* start fresh if prior point was gzipped or unreadable */ }
+      let prevBytes = await session.content.get(head.content, { cache: true });
+      if (prevBytes && head.gzip === true) prevBytes = await gunzipBytes(prevBytes);
+      if (prevBytes) parsed = JSON.parse(new TextDecoder().decode(prevBytes));
+    } catch { parsed = null; }
+    if (!parsed || typeof parsed !== 'object') {
+      throw Object.assign(
+        new Error('The open drawing could not be read, so adding shapes would replace it. Try again once it has loaded, or pass replace: true to start a new drawing.'),
+        { code: 'excalidraw_scene_unreadable' },
+      );
+    }
+    if (Array.isArray(parsed.elements)) existingElements = parsed.elements;
+    if (parsed.appState && typeof parsed.appState === 'object') appState = { ...appState, ...parsed.appState };
+    if (Array.isArray(parsed.files)) files = parsed.files;
   }
   const added = makeExcalidrawElements(shapes);
   const byId = new Map(existingElements.map(e => [e.id, e]));
