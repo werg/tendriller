@@ -211,6 +211,65 @@ describe("TURN credentials for direct links", () => {
     // And the page now answers STUN only
     expect((await ice(h)).turnUnavailable.reason).toBe("media_quota_exhausted");
   });
+
+  async function turnFixture() {
+    const h = await create();
+    const fake = fakeCloudflare();
+    await applyPlanToAccount(env, h.account!, "unlimited");
+    await inDO(h.id, t => { t.env = { ...t.env, ...TURN_ENV, ...METERING_ENV }; });
+    expect((await ice(h)).turnEnabled).toBe(true);
+    const ident = fake.calls.find(call => call.url.includes("generate-ice-servers"))!.body.customIdentifier;
+    const issued = (await env.ACCOUNTS!.prepare("SELECT issued_at FROM turn_credentials WHERE ident = ?").bind(ident).first<{ issued_at: number }>())!.issued_at;
+    await env.ACCOUNTS!.prepare("DELETE FROM turn_usage_reconciled").run();
+    await env.ACCOUNTS!.prepare("UPDATE turn_credentials SET issued_at = ? WHERE ident != ?").bind(issued, ident).run();
+    return { h, fake, ident, issued };
+  }
+
+  it("charges nothing and keeps the window when the charge fails, then charges it once on the next run", async () => {
+    const { h, ident, issued } = await turnFixture();
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => String(input) === METERING_ENV.CF_ANALYTICS_API_BASE
+      ? new Response(JSON.stringify({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [
+        { dimensions: { customIdentifier: ident }, sum: { egressBytes: GB } },
+      ] }] } }, errors: null }), { status: 200 })
+      : new Response(null, { status: 204 }));
+    const now = issued + TURN_USAGE_LAG_MS + 5 * 60_000;
+    const failing = { ...env, ...TURN_ENV, ...METERING_ENV, ACCOUNTS: new Proxy(env.ACCOUNTS!, { get(target, name) {
+      if (name === "batch") return async () => { throw new Error("D1 unavailable"); };
+      const value = Reflect.get(target, name, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    } }) } as typeof env;
+    await expect(reconcileTurnUsage(failing, now)).rejects.toThrow(/D1 unavailable/);
+    expect(await env.ACCOUNTS!.prepare("SELECT reconciled_until FROM turn_usage_reconciled").first()).toBeNull();
+    expect(await mediaBytes(h)).toBe(0);
+    const retried = await reconcileTurnUsage({ ...env, ...TURN_ENV, ...METERING_ENV }, now);
+    expect(retried).toMatchObject({ chargedBytes: GB, accounts: 1 });
+    expect(await mediaBytes(h)).toBe(GB);
+    expect(await reconcileTurnUsage({ ...env, ...TURN_ENV, ...METERING_ENV }, now)).toBeNull();
+    expect(await mediaBytes(h)).toBe(GB);
+  });
+
+  it("reads past a full analytics page by splitting the window down to minutes, charging every minute", async () => {
+    const { h, ident, issued } = await turnFixture();
+    const windows: number[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (String(input) !== METERING_ENV.CF_ANALYTICS_API_BASE) return new Response(null, { status: 204 });
+      const { variables } = JSON.parse(String(init!.body));
+      const span = Date.parse(variables.end) - Date.parse(variables.start);
+      windows.push(span);
+      // Any window longer than a minute comes back as a full page of other identifiers
+      const groups = span > 60_000
+        ? Array.from({ length: 10_000 }, (_, i) => ({ dimensions: { customIdentifier: `other-${i}` }, sum: { egressBytes: 1 } }))
+        : [{ dimensions: { customIdentifier: ident }, sum: { egressBytes: GB } }];
+      return new Response(JSON.stringify({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: groups }] } }, errors: null }), { status: 200 });
+    });
+    const now = issued + TURN_USAGE_LAG_MS + 5 * 60_000;
+    const result = await reconcileTurnUsage({ ...env, ...TURN_ENV, ...METERING_ENV }, now);
+    const minutes = (result!.windowEnd - result!.windowStart) / 60_000;
+    expect(minutes).toBeGreaterThan(1);
+    expect(windows.filter(span => span === 60_000)).toHaveLength(minutes);
+    expect(result).toMatchObject({ chargedBytes: minutes * GB, accounts: 1 });
+    expect(await mediaBytes(h)).toBe(minutes * GB);
+  });
 });
 
 describe("Call SFU metering", () => {
