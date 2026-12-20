@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS branch_versions (branch TEXT PRIMARY KEY, version INT
 CREATE TABLE IF NOT EXISTS version_files (version INTEGER NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL,
   type TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (version, path));
 CREATE TABLE IF NOT EXISTS stored_files (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at INTEGER NOT NULL, risk_score INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL CHECK(status IN ('writing','ready','deleting')), quota_exempt INTEGER NOT NULL DEFAULT 0);
+  status TEXT NOT NULL CHECK(status IN ('writing','ready','deleting')));
 CREATE TABLE IF NOT EXISTS trusted_versions (account_id TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (account_id, version));
 CREATE TABLE IF NOT EXISTS page_sessions (hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, role TEXT NOT NULL,
   expires_at INTEGER NOT NULL);
@@ -190,19 +190,24 @@ export class Db {
         if (missing.length > 0) {
           throw new StorageSchemaError(`stored revision ${STORAGE_SCHEMA_REVISION} is missing required tables (${missing.join(', ')})`);
         }
-        const storedCols = this.all<{ name: string }>('PRAGMA table_info(stored_files)');
-        if (!storedCols.some(col => col.name === 'quota_exempt')) {
-          this.run('ALTER TABLE stored_files ADD COLUMN quota_exempt INTEGER NOT NULL DEFAULT 0');
-        }
+        this.ensureStoredFilesQuotaExempt();
         return;
       }
       if (objects.length) throw new StorageSchemaError('existing application tables have no schema identity');
 
       this.run(SCHEMA);
+      this.ensureStoredFilesQuotaExempt();
       this.run('CREATE TABLE storage_schema (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)');
       this.run('INSERT INTO storage_schema(id,revision) VALUES(1,?)', STORAGE_SCHEMA_REVISION);
     });
     this.preloadMeta();
+  }
+
+  private ensureStoredFilesQuotaExempt(): void {
+    const storedCols = this.all<{ name: string }>('PRAGMA table_info(stored_files)');
+    if (!storedCols.some(col => col.name === 'quota_exempt')) {
+      this.run('ALTER TABLE stored_files ADD COLUMN quota_exempt INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   /** Load the hot metadata keys in one statement. */

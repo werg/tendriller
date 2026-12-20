@@ -78,6 +78,8 @@ export const EXACT = Object.freeze({
   DISPLAY_NAME_INVALID: 'A join or guest write carried a name that is empty, longer than 64 characters or has control characters. Fix the name in the name line and join or post again.',
   LOG_RTC_SELF: 'A device cannot open a direct connection to itself. Pick another member of the page to connect to.',
   LOG_RTC_CLOSED: 'The page closed before the other member answered, so no direct connection was made. Open the page again; the call asks for the connection again by itself.',
+  EVENT_FORWARDER_READ_INCOHERENT: 'The event forwarder skipped an incoherent read while the page state was catching up. Wait for the page to finish syncing; the forwarder retries automatically once state is coherent.',
+  EVENT_FORWARDER_UNVERIFIED_READ: 'The event forwarder refused an unverified read before checkpoint or log verification finished. Wait for the session to verify and catch up, then let the forwarder deliver verified events.',
   LOG_RTC_NOT_A_MEMBER: 'Direct connections are only between current members of the page. Ask an administrator to let that device in, or connect to someone who is a member.',
   LOG_RTC_PEER_RESTARTED: 'The other member reopened the page while the direct connection was coming up, so this attempt ended. The page links to its new session by itself; nothing needs doing.',
   LOG_RTC_MANUAL_UNKNOWN_OFFER: 'The manual WebRTC answer does not match any pending offer on this device (it may have expired, already completed, or come from another device). Create a fresh manual offer and exchange the pair again.',
