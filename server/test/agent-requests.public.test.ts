@@ -232,6 +232,21 @@ it('hosted MCP grants share the exact same review and trusted delegation path', 
   expect(immediate.status).toBe(200);
   expect(immediate.body).toMatchObject({ state: 'completed', mode: 'trusted', result: { deleted: page2.id } });
   expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page2.id).first()).toBeNull();
+
+  // A trusted join code: the live answer carries the code once; the audit row and a later poll never do
+  const { SHOWN_ONCE, storedReceipt } = await import('../src/agent-actions');
+  const trustedPrincipal = { kind: 'mcp' as const, id: grantId, principal: `mcp:${grantId}`, accountId: owner.accountId, label: 'test-mcp-client', delegation: 'trusted' as const };
+  const joinCode = await submitAgentAction(env, trustedPrincipal, { action: 'account.agent_join_code' });
+  const live = joinCode.body.result as { code: string; blurb: string; expires_at: number };
+  expect(live.code).toMatch(/^tj_[a-z2-7]{26}$/);
+  const row = await env.ACCOUNTS.prepare('SELECT receipt FROM agent_actions WHERE id=?').bind(joinCode.body.id).first<{ receipt: string }>();
+  expect(row!.receipt).not.toContain(live.code);
+  expect(JSON.parse(row!.receipt)).toMatchObject({ code: SHOWN_ONCE, blurb: SHOWN_ONCE, expires_at: live.expires_at });
+  const polled = await submitAgentAction(env, trustedPrincipal, null, { requestId: joinCode.body.id as string });
+  expect(JSON.stringify(polled.body)).not.toContain(live.code);
+  // Keyed page links are bearer links too; plain page ids and bare URLs stay
+  expect(storedReceipt({ page: { id: 'abcdefghijkl', page_url: 'https://abcdefghijkl.example/s/k3y_secret/', bare_url: 'https://abcdefghijkl.example/' } }))
+    .toEqual({ page: { id: 'abcdefghijkl', page_url: SHOWN_ONCE, bare_url: 'https://abcdefghijkl.example/' } });
 });
 
 it('decline, expiry, revocation and missing GitHub identity guard pending actions', async () => {

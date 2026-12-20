@@ -980,6 +980,25 @@ export async function listPendingActions(env: Env, accountId: string) {
   });
 }
 
+/** What a receipt keeps in place of a one-time secret: the live response carried it, once. */
+export const SHOWN_ONCE = '[shown once in the live response]';
+/** Receipt fields that carry a bearer secret: join codes and their prompts, invitation links. */
+const SECRET_RECEIPT_KEYS = new Set(['code', 'blurb', 'command', 'existing_command', 'prompt', 'invite_url']);
+/** A keyed page link (`/s/<key>/`) admits whoever holds it. */
+const KEYED_LINK = /\/s\/[^/\s"]+\//u;
+
+/**
+ * The audit copy of a trusted action's receipt (`agent_actions.receipt`): the same shape, with every
+ * join code, prompt, invitation link and keyed page link replaced by `SHOWN_ONCE`. The trusted
+ * caller gets the full receipt in its live response; the table keeps no bearer credentials.
+ */
+export function storedReceipt(value: unknown, key = ''): unknown {
+  if (typeof value === 'string') return SECRET_RECEIPT_KEYS.has(key) || KEYED_LINK.test(value) ? SHOWN_ONCE : value;
+  if (Array.isArray(value)) return value.map(item => storedReceipt(item, key));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, storedReceipt(v, k)]));
+  return value;
+}
+
 export async function submitAgentAction(
   env: Env,
   principal: ActionPrincipal,
@@ -1060,7 +1079,7 @@ export async function submitAgentAction(
       db.prepare(
         `INSERT INTO agent_actions(id, account_id, principal, label, intent, expires, state, receipt)
          VALUES(?, ?, ?, ?, ?, ?, 'completed', ?)`,
-      ).bind(id, principal.accountId, principal.principal, principal.label, JSON.stringify(parsed), now, JSON.stringify(receipt)),
+      ).bind(id, principal.accountId, principal.principal, principal.label, JSON.stringify(parsed), now, JSON.stringify(storedReceipt(receipt))),
     ]);
     return {
       status: 200,
