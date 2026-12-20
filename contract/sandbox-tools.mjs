@@ -402,21 +402,29 @@ async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, ap
 async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, isBranch }) {
   const baseVfs = toVfsPath(pageDir);
   const dirs = new Set();
-  const updates = [];
+  const pending = [];
   const addParents = vfsPath => {
     const parts = vfsPath.split('/').filter(Boolean);
     for (let i = 1; i < parts.length; i++) {
       const dir = '/' + parts.slice(0, i).join('/');
       if (!dirs.has(dir)) {
         dirs.add(dir);
-        updates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: dir, parents: true } } });
+        pending.push({
+          bytes: dir.length + 64,
+          update: { topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: dir, parents: true } } },
+        });
       }
     }
   };
   if (baseVfs !== '/') {
     dirs.add(baseVfs);
-    updates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: baseVfs, parents: true } } });
+    pending.push({
+      bytes: baseVfs.length + 64,
+      update: { topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: baseVfs, parents: true } } },
+    });
   }
+  const MAX_BATCH_BYTES = 128 * 1024;
+  const MAX_BATCH_UPDATES = 20;
   for (const [rel, content] of Object.entries(sourceFiles)) {
     const cleanRel = String(rel).replace(/^\/+/u, '');
     const fullVfs = baseVfs === '/' ? `/${cleanRel}` : `${baseVfs}/${cleanRel}`;
@@ -424,21 +432,39 @@ async function stageSourceFiles(target, { domain, drive, pageDir, sourceFiles, i
     const args = content instanceof Uint8Array
       ? { path: fullVfs, base64: encodeBase64Bytes(content), parents: true }
       : { path: fullVfs, text: String(content), parents: true };
-    updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: args } });
+    pending.push({
+      bytes: fullVfs.length + (args.base64 ? args.base64.length : args.text.length) + 64,
+      update: { topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: args } },
+    });
   }
-  if (updates.length === 0) return;
-  const opId = `stage.${globalThis.crypto.randomUUID()}`;
+  if (pending.length === 0) return;
   // A refused staging write must stop the build: building on would publish the drive's old sources
   const refusedStage = reason => Object.assign(new Error(`The source files could not be written to the page drive (${reason ?? 'refused'}).`), { code: 'sandbox_stage_refused', reason: reason ?? 'refused' });
-  if (isBranch) {
-    const res = await target.submit({ operationId: opId, updates });
-    if (!res.accepted) throw refusedStage(res.outcomes?.find(o => o.outcome !== 'accepted')?.reason);
-  } else {
-    const op = await target.submit({ domain, operationId: opId, attest: true, updates });
-    const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw refusedStage(done.rejectionCode ?? done.reason);
-    if (typeof target.sync === 'function') await target.sync();
+  const flush = async updates => {
+    if (updates.length === 0) return;
+    const opId = `stage.${globalThis.crypto.randomUUID()}`;
+    if (isBranch) {
+      const res = await target.submit({ operationId: opId, updates });
+      if (!res?.accepted) throw refusedStage(res?.rejectionCode ?? res?.outcomes?.find?.(o => o.outcome !== 'accepted' && o.status !== 'accepted')?.reason);
+    } else {
+      const op = await target.submit({ domain, operationId: opId, attest: true, updates });
+      const done = await op.materialized();
+      if (done?.outcome !== 'accepted') throw refusedStage(done?.rejectionCode ?? done?.reason);
+    }
+  };
+  let batch = [];
+  let batchBytes = 0;
+  for (const item of pending) {
+    if (batch.length > 0 && (batch.length >= MAX_BATCH_UPDATES || batchBytes + item.bytes > MAX_BATCH_BYTES)) {
+      await flush(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(item.update);
+    batchBytes += item.bytes;
   }
+  await flush(batch);
+  if (!isBranch && typeof target.sync === 'function') await target.sync();
 }
 
 export async function inspectPageAstOnSandbox(session, { topic = undefined, domain = null, path }) {
