@@ -24,7 +24,7 @@ import { actionCommand, homeCommand, teamCommand, templateLibraryCommand } from 
 import { attachOrOpenPageSession, createPageFromTemplate, describeTemplate, detectRepoRoot, ejectInstance, listTemplates, rawParams, scaffoldTemplate, syncTemplateInstances, initializeWorkspacePage, initializeAndPublishWorkspacePage, buildWorkspacePage, buildAndPublishWorkspacePage, checkpointWorkspacePage, publishFromSource, publishFromCommit } from './templates.mjs';
 import { connectProvider, listConnections, listProviders, pullAgentConnections, revokeConnection } from './connections.mjs';
 import { createInvocationWatchdog, limitBySilence, progressPrinter, reportProgress } from './progress.mjs';
-import { buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
+import { addNixOrWasiPackage, buildNixWasiPackage, scaffoldNixWasiPackage } from './nix-wasi.mjs';
 
 export const usage = `Usage: tendril <command> [options]
 
@@ -1136,6 +1136,15 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         };
       }
     }
+    if (group === 'pkg' && sub === 'add' && !flags.page && !flags.install) {
+      const spec = arg2 || (typeof flags.flake === 'string' ? flags.flake : (typeof flags.file === 'string' ? flags.file : ''));
+      if (!spec) throw invalid('Use: tendril os pkg add <path.wasm|dir|flake> [--page <slug>] [--name <name>] [--cargo] [--force] [--preview]');
+      return await addNixOrWasiPackage(spec, {
+        useCargo: Boolean(flags.cargo),
+        ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
+        signal,
+      });
+    }
     const targetPage = flags.page ?? (group === 'snapshot' ? sub : null);
     const page = await workspace.page(targetPage);
     const entry = await attachPage(workspace, page.id, { signal });
@@ -1189,8 +1198,27 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
         throw invalid('Use: tendril os env inspect|diff|apply --page <slug> [--lock <file.json>] [--prune]');
       }
       if (group === 'pkg') {
+        if (sub === 'add') {
+          const spec = arg2 || (typeof flags.flake === 'string' ? flags.flake : (typeof flags.file === 'string' ? flags.file : ''));
+          if (!spec) throw invalid('Use: tendril os pkg add <path.wasm|dir|flake> [--page <slug>] [--name <name>] [--cargo] [--force] [--preview]');
+          return await addNixOrWasiPackage(spec, {
+            session: entry.session,
+            pagePackageInstall,
+            discoverLogTools,
+            kind: flags.kind === 'gui' ? 'gui' : 'cli',
+            ...(typeof flags.name === 'string' ? { name: flags.name } : {}),
+            ...(typeof flags.title === 'string' ? { title: flags.title } : {}),
+            ...(typeof flags.description === 'string' ? { description: flags.description } : {}),
+            useCargo: Boolean(flags.cargo),
+            preview: Boolean(flags.preview),
+            force: Boolean(flags.force),
+            ...(typeof flags.topic === 'string' ? { topic: flags.topic } : {}),
+            ...(typeof flags['operation-id'] === 'string' ? { operationId: flags['operation-id'] } : {}),
+            signal,
+          });
+        }
         if (sub !== 'install' && sub !== 'remove') {
-          throw invalid('Use: tendril os pkg install|remove|build-nix|scaffold-nix <path|flake> [--page <slug>] [--name <name>] [--cargo] [--preview]');
+          throw invalid('Use: tendril os pkg add|install|remove|build-nix|scaffold-nix <path|flake> [--page <slug>] [--name <name>] [--cargo] [--force] [--preview]');
         }
         const kind = flags.kind === 'gui' ? 'gui' : 'cli';
         const isRemove = sub === 'remove' || Boolean(flags.remove);

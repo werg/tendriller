@@ -226,39 +226,41 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
       { timeout: 30_000 },
     );
 
-    // 4. Browser-to-Browser Zero-Server Direct P2P handshake (signed ML-DSA-65 + ML-KEM-768 clrtc1.* tokens)
+    // 4. Browser-to-Browser Zero-Server Direct P2P handshake (explicit 2-step Invite / Join with #clrtc1= link)
     const openManualP2p = async page => {
       const pill = page.locator('#net-pill');
       await pill.waitFor({ state: 'visible', timeout: 25_000 });
       await pill.click();
       const details = page.locator('#net-pop details[data-net="manual-p2p"]');
       await details.waitFor({ state: 'visible', timeout: 10_000 });
-      await details.locator('summary').click();
+      if (!(await details.evaluate(el => el.open))) await details.locator('summary').click();
       return details;
     };
 
     const p2pA = await openManualP2p(sharedA);
-    await p2pA.locator('button', { hasText: 'Create Offer Token' }).click();
-    const outBoxA = p2pA.locator('textarea[aria-label="Generated P2P token"]');
+    await p2pA.locator('button[data-p2p-tab="invite"]').click();
+    await p2pA.locator('button', { hasText: 'Step 1: Create Offer & Invite Link' }).click();
+    const outBoxA = p2pA.locator('textarea[aria-label="Generated P2P offer token"]');
     try {
       await outBoxA.waitFor({ state: 'visible', timeout: 25_000 });
     } catch (err) {
-      const p2pStatus = await p2pA.locator('p').last().innerText().catch(() => '');
+      const p2pStatus = await p2pA.locator('[data-p2p="status"]').innerText().catch(() => '');
       throw new Error(`Manual P2P offer failed (status: "${p2pStatus}"): ${err.message}`);
     }
     const offerToken = (await outBoxA.inputValue()).trim();
     assert.ok(offerToken.startsWith('clrtc1.'), `Expected clrtc1.* offer token, got: ${offerToken.slice(0, 32)}`);
 
     const p2pB = await openManualP2p(pageB);
-    await p2pB.locator('textarea[aria-label="Peer P2P token"]').fill(offerToken);
-    await p2pB.locator('button', { hasText: 'Apply Peer Token' }).click();
-    const outBoxB = p2pB.locator('textarea[aria-label="Generated P2P token"]');
+    await p2pB.locator('button[data-p2p-tab="join"]').click();
+    await p2pB.locator('textarea[aria-label="Peer P2P invite link or offer token"]').fill(offerToken);
+    await p2pB.locator('button', { hasText: 'Step 1: Accept Offer & Create Answer' }).click();
+    const outBoxB = p2pB.locator('textarea[aria-label="Generated P2P answer token"]');
     await outBoxB.waitFor({ state: 'visible', timeout: 25_000 });
     const answerToken = (await outBoxB.inputValue()).trim();
     assert.ok(answerToken.startsWith('clrtc1.'), `Expected clrtc1.* answer token, got: ${answerToken.slice(0, 32)}`);
 
-    await p2pA.locator('textarea[aria-label="Peer P2P token"]').fill(answerToken);
-    await p2pA.locator('button', { hasText: 'Apply Peer Token' }).click();
+    await p2pA.locator('textarea[aria-label="Peer P2P answer token"]').fill(answerToken);
+    await p2pA.locator('button', { hasText: 'Step 2: Complete Connection' }).click();
     await sharedA.waitForFunction(() => {
       const wire = document.querySelector('#net-pop [data-net="wire"]')?.textContent || '';
       return /zero-server P2P/u.test(wire);

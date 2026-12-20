@@ -105,23 +105,18 @@ function firstLevelImports(outputs, entry) {
   if (!outputs.has(entry)) return [];
   return [entry, ...new Set(staticEdges(outputs, entry, 'import-statement').filter(p => p.endsWith('.mjs') && (outputs.get(p)?.bytes ?? 1) > 0))];
 }
-/** Heavy optional `@chronolog/*` modules that stay on-demand (never lowered or eagerly imported at Worker boot). */
-const LAZY_SESSION_MODULES = [
-  'page-replay-wasm', 'attest-quorum-wasm', 'finality-verifiers-wasm', 'sequence-verifier',
-  'sqlite-cas', 'log-rtc', 'machine-provider', 'derivation-table', 'derivation-job',
-  'wasi-proc-v3', 'wasi-process-derive-runner', 'browser-capabilities',
-  'content-mirror', 'finality-certificate', 'page-observation', 'release-observation', 'reducer-worker-serve',
-];
-const DEFER_SESSION_CHUNKS = new RegExp(`(?:${LAZY_SESSION_MODULES.join('|')})`, 'u');
-const PRESERVED_IMPORT_CALL = new RegExp(
-  `\\bimport\\(\\s*(?:/\\*[^*]*\\*/\\s*)*(['"](?:node:|https?:|data:|binaryen|\\.\\/sandbox-build\\.mjs|\\.\\/page-compute\\.mjs|@tendriller\\/core\\/sandbox-build|[^'"]*(?:${LAZY_SESSION_MODULES.join('|')})[^'"]*)['"])\\s*\\)`,
-  'gu',
-);
+/**
+ * Dynamic `import(...)` calls that stay strictly on-demand and are never lowered or force-preloaded:
+ * - Any import explicitly marked by its package with `@chronolog-lazy` (Chronolog itself is the
+ *   single source of truth for its optional heavy WASM/WebRTC/observation modules)
+ * - External / Node / URL / optional compiler & sandbox-build modules
+ */
+const PRESERVED_IMPORT_CALL = /\bimport\(\s*(?:\/\*!?[^*]*@chronolog-lazy[^*]*\*\/\s*['"][^'"]+['"]|(?:\s*\/\*[^*]*\*\/\s*)*['"](?:node:|https?:|data:|binaryen|\.\/sandbox-build\.mjs|\.\/page-compute\.mjs|@tendriller\/core\/sandbox-build)['"])\s*\)/gu;
+const LAZY_DYNAMIC_TARGET = /\bimport\(\s*\/\*!?[^*]*@chronolog-lazy[^*]*\*\/\s*['"]([^'"]+)['"]\s*\)/gu;
 
 /**
- * Lower internal tiny dynamic `import()` boundaries inside bundled runtime packages into
- * synchronous chunks while preserving every external and heavy on-demand `import(...)`
- * (`sqlite-cas`, `log-rtc`, `sequence-verifier`, `wasi-proc-v3`, etc.).
+ * Lower tiny internal dynamic `import()` boundaries inside bundled runtime packages into
+ * synchronous chunks while preserving every `@chronolog-lazy` and external `import(...)`.
  */
 async function lowerEagerDynamicImports(source, esbuild) {
   if (!source.includes('import(')) return null;
@@ -133,14 +128,59 @@ async function lowerEagerDynamicImports(source, esbuild) {
   if (!masked.includes('import(')) return null;
   const { code } = await esbuild.transform(masked, {
     format: 'esm', target: 'es2022', supported: { 'dynamic-import': false },
-    legalComments: 'none', charset: 'utf8',
+    legalComments: 'inline', charset: 'utf8',
   });
   return saved.length
     ? code.replace(/__TENDRIL_KEEP_IMPORT_(\d+)__\(\)/gu, (_, i) => saved[Number(i)])
     : code;
 }
-/** The session's lazy chunks reachable from `entry` that it does not load statically. */
-function sessionChunks(outputs, entry, defer) {
+
+/** Resolve dynamic-import targets explicitly marked `@chronolog-lazy` inside emitted chunk bytes. */
+function collectLazyImportTargets(files) {
+  const lazy = new Set();
+  for (const [path, bytes] of files) {
+    if (!path.endsWith('.mjs')) continue;
+    const text = decoder.decode(bytes);
+    if (!text.includes('@chronolog-lazy')) continue;
+    const baseDir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
+    for (const match of text.matchAll(LAZY_DYNAMIC_TARGET)) {
+      const spec = match[1];
+      if (!spec.startsWith('.')) continue;
+      const resolved = new URL(spec, `https://tendril.local/${baseDir}`).pathname.replace(/^\/+/u, '');
+      lazy.add(resolved);
+    }
+  }
+  return lazy;
+}
+
+/**
+ * Rewrite `new URL("./<asset>", import.meta.url)` inside `chunks/*.mjs` to `../<asset>` whenever
+ * `<asset>` is a copied release-root asset (not present under `chunks/`), preventing split-chunk
+ * 404s platform-wide across every Tendriller page.
+ */
+export function rewriteChunkRootAssetUrls(out) {
+  const rewritten = [];
+  for (const [path, bytes] of out) {
+    if (!path.startsWith('chunks/') || !path.endsWith('.mjs')) continue;
+    const text = decoder.decode(bytes);
+    if (!text.includes('import.meta.url')) continue;
+    let changed = false;
+    const next = text.replace(
+      /new URL\(\s*(['"])\.\/([^'"/][^'"]*)\1\s*,\s*import\.meta\.url\s*\)/gu,
+      (full, q, rel) => {
+        if (out.has(`chunks/${rel}`) || !out.has(rel)) return full;
+        changed = true;
+        rewritten.push({ chunk: path, asset: rel });
+        return `new URL(${q}../${rel}${q}, import.meta.url)`;
+      },
+    );
+    if (changed) out.set(path, encoder.encode(next));
+  }
+  return rewritten;
+}
+
+/** The session's eager chunks reachable from `entry` that it does not load statically. */
+function sessionChunks(outputs, entry, lazyTargets) {
   if (!outputs.has(entry)) return [];
   const closure = (start, into) => {
     for (const stack = [...start]; stack.length;) {
@@ -157,7 +197,7 @@ function sessionChunks(outputs, entry, defer) {
     for (const target of staticEdges(outputs, path, 'dynamic-import')) {
       const ep = outputs.get(target)?.entryPoint ?? '';
       if (loaded.has(target) || !SESSION_PACKAGES.test(ep)) continue;
-      if (!defer?.test(target) && !defer?.test(ep)) closure([target], loaded);
+      if (!lazyTargets?.has(target)) closure([target], loaded);
     }
   }
   return [...loaded].filter(path => !initial.has(path)).sort();
@@ -282,7 +322,7 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     }));
   }
   const entries = entriesOf(params);
-  const options = { ...BUNDLER, absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
+  const options = { ...BUNDLER, legalComments: 'inline', absWorkingDir: '/', outdir: '/dist', splitting: !imports, plugins: [plugin(vfs)] };
   const add = result => {
     for (const file of result.outputFiles) {
       const path = outPath(file.path);
@@ -312,8 +352,10 @@ async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = '
     if (!bytes) throw failure('page_input_missing', `${params.root}/${file} is missing.`);
     out.set(file, bytes);
   }
+  rewriteChunkRootAssetUrls(out);
   const pageOutputs = outputsOf(page.metafile), workerOutputs = outputsOf(worker.metafile);
-  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', DEFER_SESSION_CHUNKS);
+  const lazyTargets = collectLazyImportTargets(out);
+  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
   if (eager.length) out.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(out.get('worker.mjs'))));
   const modules = firstLevelImports(pageOutputs, 'page.mjs');
   const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
@@ -1090,11 +1132,12 @@ export async function buildTwoLayerPrivatePage({
     const rel = relative(pubOutDir, file.path).split(sep).join('/');
     publicFiles.set(rel, file.contents);
   }
+  rewriteChunkRootAssetUrls(publicFiles);
   const pubOutputs = outputsOf(publicBuild.metafile);
   const workerOutputs = outputsOf(workerBuild.metafile);
   // Keep optional verification and guest execution import() boundaries intact.
   // Their bytes still ship and are verified when the corresponding operation runs.
-  const eager = sessionChunks(workerOutputs, 'worker.mjs', DEFER_SESSION_CHUNKS);
+  const eager = sessionChunks(workerOutputs, 'worker.mjs', collectLazyImportTargets(publicFiles));
   if (eager.length) {
     publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
   }

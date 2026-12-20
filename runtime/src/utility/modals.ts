@@ -5,6 +5,7 @@ import { encodePublicationPath } from "../paths";
 import { renderQrSvg } from "../qr";
 import { nameTransportAgents } from "../transport";
 import { mountTransportInspector } from "../transport-view";
+import { createRuntimeDirectP2pCard } from "./direct-p2p";
 import { btn, clearChildren, el, formatCountdown, formatExpiry, iconEl } from "./dom";
 
 export type ShareLink = {
@@ -1554,6 +1555,9 @@ export function createSyncModal(api: RuntimeApi) {
   const offAppReady = api.on?.("application_ready", bindApp) ?? (() => {});
   if (api.application?.available) bindApp();
 
+  // Zero-Server Direct P2P pairing (available on every page with `peers.manual*` extensions)
+  const directP2p = createRuntimeDirectP2pCard(api);
+
   // Transport inspector (authenticated local links only; samples explicitly on open/Refresh)
   const inspector = mountTransportInspector(api.transport);
   // Links to a page agent show its public @handle; admission state names the rest.
@@ -1561,12 +1565,13 @@ export function createSyncModal(api: RuntimeApi) {
   nameLinks();
   const offAgents = api.agents?.onChange?.(() => { if (!disposed) nameLinks(); }) ?? (() => {});
 
-  body.append(appCard, inspector.element);
+  body.append(appCard, directP2p.element, inspector.element);
 
   return {
     body,
-    onOpen() {
+    onOpen(initialP2pToken?: string) {
       renderAppStatus();
+      directP2p.sync(initialP2pToken);
       inspector.open();
     },
     dispose() {
@@ -1574,6 +1579,7 @@ export function createSyncModal(api: RuntimeApi) {
       offAppStatus();
       offAppReady();
       offAgents();
+      directP2p.dispose();
       inspector.close();
       nameTransportAgents(api.transport, null);
     },

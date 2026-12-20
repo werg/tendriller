@@ -676,7 +676,17 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   providerNoticeLink.hidden = true;
   providerNoticeLink.target = "_top";
   providerNoticeLink.rel = "noopener";
-  providerNotice.append(providerNoticeText, providerNoticeLink);
+  const providerNoticeBtn = btn("", "btn sm primary");
+  providerNoticeBtn.hidden = true;
+  providerNoticeBtn.addEventListener("click", () => {
+    const notice = chatSnap()?.composerNotice;
+    if (notice?.actionKind === "connect-agent") {
+      const connect = chatView(api.chat)?.options.connectAgent;
+      if (typeof connect === "function") void Promise.resolve(connect()).catch(() => {});
+      else callbacks.onOpenAgentsModal();
+    }
+  });
+  providerNotice.append(providerNoticeText, providerNoticeLink, providerNoticeBtn);
 
   // Composer (unified, context-adaptive single-action bar — zero dead buttons)
   const composer = el("div", undefined, "chat-composer");
@@ -2671,10 +2681,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       providerNoticeText.textContent = activeProviderNotice.message;
       const safeHref = activeProviderNotice.actionUrl && /^(?:https?:\/\/|\/)/i.test(activeProviderNotice.actionUrl)
         ? activeProviderNotice.actionUrl : "";
-      providerNoticeLink.hidden = !(safeHref && activeProviderNotice.actionLabel);
-      if (safeHref && activeProviderNotice.actionLabel) {
+      const hasConnectAction = activeProviderNotice.actionKind === "connect-agent" && Boolean(activeProviderNotice.actionLabel);
+      providerNoticeLink.hidden = hasConnectAction || !(safeHref && activeProviderNotice.actionLabel);
+      if (!providerNoticeLink.hidden && safeHref && activeProviderNotice.actionLabel) {
         providerNoticeLink.textContent = activeProviderNotice.actionLabel;
         providerNoticeLink.href = safeHref;
+      }
+      providerNoticeBtn.hidden = !hasConnectAction;
+      if (hasConnectAction && activeProviderNotice.actionLabel) {
+        providerNoticeBtn.textContent = activeProviderNotice.actionLabel;
       }
     }
 

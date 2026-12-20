@@ -31,6 +31,8 @@ test('a page configures what the chat can do; the messages are always the conver
   assert.throws(() => api.configure({ room: 'Not A Room!' }), /lowercase name/);
   api.configure({ notice: { message: '  Sign in to chat ', disableComposer: true, actionUrl: 'javascript:alert(1)' } });
   assert.deepEqual({ ...api.snapshot().composerNotice }, { message: 'Sign in to chat', disableComposer: true });
+  api.configure({ notice: { message: 'No agent connected', actionLabel: 'Connect Agent', actionKind: 'connect-agent' } });
+  assert.deepEqual({ ...api.snapshot().composerNotice }, { message: 'No agent connected', actionLabel: 'Connect Agent', actionKind: 'connect-agent' });
 });
 
 test('snapshots are frozen copies of the conversation', () => {

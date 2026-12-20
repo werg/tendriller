@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
+import { addNixOrWasiPackage, scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
 import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
-import { buildPreviewDocument } from '../../docs/tutorial/templates/desktop/live-preview.mjs';
+import { buildPreviewDocument } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
+import { buildDirectP2pInviteUrl, extractDirectP2pToken, parseDirectP2pHash } from '../../docs/tutorial/shared/helpers/direct-p2p.mjs';
+import { releaseUrl } from '../../session/release-url.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 
 test('scaffoldNixWasiPackage creates a complete Nix + Rust wasm32-wasip1 starter and validateWasmBinary enforces magic bytes', async () => {
@@ -208,4 +210,60 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   assert.equal(unifiedBatches.length, 1);
   assert.equal(unifiedBatches[0][0].domain, 'app');
   assert.equal(unifiedBatches[0][0].interpreter, 'native');
+});
+
+test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-256, and honors force', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tendril-pkg-add-'));
+  try {
+    const wasmFile = join(dir, 'demo-tool.wasm');
+    const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    await writeFile(wasmFile, wasmBytes);
+    const { sha256 } = await validateWasmBinary(wasmFile);
+
+    const installedCalls = [];
+    const fakeInstall = async (_session, opts) => { installedCalls.push(opts); return { ok: true, installed: true, name: opts.name }; };
+    const envWithTool = { packages: [{ name: 'demo-tool', sha256, ref: `cas:sha256-${sha256}` }] };
+    const fakeSession = { query: async () => envWithTool };
+    const fakeDiscover = async () => [{ topic: 'os/desktop' }];
+
+    // 1. Matching SHA-256 already installed -> cached skip!
+    const cached = await addNixOrWasiPackage(wasmFile, {
+      session: fakeSession,
+      pagePackageInstall: fakeInstall,
+      discoverLogTools: fakeDiscover,
+    });
+    assert.equal(cached.cached, true);
+    assert.equal(cached.alreadyInstalled, true);
+    assert.equal(cached.sha256, sha256);
+    assert.equal(installedCalls.length, 0);
+
+    // 2. force: true bypasses cache and installs with provenance
+    const forced = await addNixOrWasiPackage(wasmFile, {
+      session: fakeSession,
+      pagePackageInstall: fakeInstall,
+      discoverLogTools: fakeDiscover,
+      force: true,
+    });
+    assert.equal(forced.cached, false);
+    assert.equal(forced.provenance.sha256, sha256);
+    assert.equal(installedCalls.length, 1);
+    assert.equal(installedCalls[0].name, 'demo-tool');
+    assert.equal(installedCalls[0].wasmBase64, wasmBytes.toString('base64'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Direct P2P token/invite-URL helpers and releaseUrl work across root and split chunks', () => {
+  const tok = 'clrtc1.abcDEF_0123-xyz';
+  const url = buildDirectP2pInviteUrl(tok, 'https://chronolog-os.tendriller.site/room');
+  assert.equal(url, `https://chronolog-os.tendriller.site/room#clrtc1=${tok}`);
+  assert.equal(extractDirectP2pToken(url), tok);
+  assert.equal(extractDirectP2pToken(`paste ${tok} here`), tok);
+  assert.equal(parseDirectP2pHash(`#clrtc1=${tok}`), tok);
+  assert.equal(parseDirectP2pHash('#other=1'), '');
+
+  assert.equal(releaseUrl('icon.png', 'https://example.test/page.mjs').href, 'https://example.test/icon.png');
+  assert.equal(releaseUrl('./icon.png', 'https://example.test/chunks/chunk-ABC123.mjs').href, 'https://example.test/icon.png');
+  assert.equal(releaseUrl('assets/app.wasm', 'https://example.test/sub/chunks/chunk-ABC123.mjs').href, 'https://example.test/sub/assets/app.wasm');
 });
