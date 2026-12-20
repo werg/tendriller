@@ -1396,7 +1396,11 @@ function summarizeKernelProc(proc, pid, deviceKey = null) {
   if (isHttp) {
     const lastFetch = parseKernelFramesLocal(proc.stdout ?? proc.stdoutDelta)
       .findLast(f => f.type === 'progress' && f.event === 'fetch' && typeof f.url === 'string');
-    if (lastFetch) waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? lastFetch.url);
+    if (lastFetch) {
+      const name = String(lastFetch.url).split(/[?#]/u)[0].split('/').filter(Boolean).at(-1) ?? String(lastFetch.url);
+      // The URL is the guest's: a malformed escape shows as written rather than failing the status
+      try { waiting = decodeURIComponent(name); } catch { waiting = name; }
+    }
   }
   return {
     state,
@@ -1995,7 +1999,7 @@ export async function pageEnvApply(session, {
     });
   }
   for (const [rawPath, text] of seeds) {
-    const cleanPath = toVfsPath(rawPath);
+    const cleanPath = normalizeSafeVfsPath(rawPath);
     const exists = await session.query(drive, { query: 'stat', arguments: { path: cleanPath } }).catch(() => null);
     if (!exists) {
       updates.push({
@@ -2014,7 +2018,7 @@ export async function pageEnvApply(session, {
   }
   if (!updates.length) return { ...plan, applied: false };
   const opId = typeof operationId === 'string' && operationId ? operationId : `env-apply.${globalThis.crypto.randomUUID()}`;
-  const sub = await session.submit({ domain, operationId: opId, attest: true, updates });
+  const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
   const done = await sub.materialized();
   if (typeof session.sync === 'function') await session.sync();
   if (done.outcome !== 'accepted') {
@@ -2091,6 +2095,10 @@ async function readVfsBinary(session, drive, rawPath, contentOverride = null) {
     chunks.push(part);
     offset += part.byteLength;
     if (res.eof === true) break;
+  }
+  // A read that stopped short is no file: a truncated binary must not be installed or published
+  if (offset !== size) {
+    throw Object.assign(new Error(`Read ${offset} of ${size} bytes of ${vfsPath}; try again once the drive has synced.`), { code: 'file_read_incomplete' });
   }
   if (chunks.length === 1) return chunks[0];
   const merged = new Uint8Array(chunks.reduce((s, c) => s + c.byteLength, 0));
