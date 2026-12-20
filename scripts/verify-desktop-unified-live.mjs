@@ -8,7 +8,7 @@
  *    popover (Direct P2P Zero-Server handshake controls) & running Game of Life without errors.
  *
  * Run against live or local Desktop:
- *   DESKTOP_E2E_URL=https://chronolog-os.tendriller.site/ node --test scripts/test/browser/desktop-unified-e2e.test.mjs
+ *   DESKTOP_E2E_URL=https://chronolog-os.tendriller.site/ npm run test:desktop-e2e
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
