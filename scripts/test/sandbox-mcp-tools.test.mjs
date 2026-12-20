@@ -12,6 +12,7 @@ import {
   desktopDrawExcalidraw,
   pageFsOp,
   runSandboxPageBuild,
+  runSourceCheck,
   searchSandboxCode,
 } from '../../contract/sandbox-tools.mjs';
 import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedback.mjs';
@@ -284,4 +285,44 @@ test('notebook status survives a malformed fetch URL, and env apply writes to th
   await pageEnvApply(session, { lock: { packages: { jq: 'cas:sha256-' + '1'.repeat(64) } }, topic: 'os/desktop', preview: false });
   assert.equal(submitted.domain, 'os');
   await assert.rejects(pageEnvApply(session, { lock: { seeds: { '/mnt/../etc/x': 'y' } }, topic: 'os/desktop', preview: false }), err => err.code === 'invalid_path');
+});
+
+test('a source check runs its tests on the checked commit, and refuses a commit it cannot read', async () => {
+  const enc = new TextEncoder();
+  const blobs = new Map([
+    ['tree-root', enc.encode(JSON.stringify({ entries: [['test.sh', '100644', 'x', 'blob-test']] }))],
+    ['blob-test', enc.encode('exit 0\n')],
+  ]);
+  const branchCalls = [];
+  let liveRuns = 0;
+  const branch = {
+    async submit({ updates }) {
+      branchCalls.push(updates.map(u => `${u.topic}:${u.command}`).join(','));
+      const run = updates[0].command === 'run';
+      return { accepted: true, outcomes: [], states: run ? { 'os/dev': { results: [{ result: { exitCode: 0, stdout: 'ok', stderr: '' } }] } } : {} };
+    },
+    async query() { return null; },
+    async close() {},
+  };
+  const session = {
+    genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev', 'source'] }] },
+    async query(topic, req) {
+      if (topic !== 'source') return null;
+      if (req.kind === 'summary') return { defaultBranch: 'main', head: 'a'.repeat(40) };
+      if (req.kind === 'resolve') return { sha: 'b'.repeat(40) };
+      if (req.kind === 'commits') return { commits: [{ treeRef: 'tree-root' }] };
+      return null;
+    },
+    content: { async get(ref) { return blobs.get(ref) ?? null; } },
+    async branch() { return branch; },
+    async submit() { liveRuns += 1; return { materialized: async () => ({ outcome: 'accepted' }) }; },
+  };
+  const checked = await runSourceCheck(session, { ref: 'feature', topic: 'os/dev', cmd: 'sh /mnt/src/test.sh', build: false, lint: false });
+  assert.equal(checked.ok, true);
+  assert.equal(checked.commitSha, 'b'.repeat(40));
+  assert.deepEqual(branchCalls, ['vfs:mkdir,vfs:writeFile', 'os/dev:run'], 'the tests ran on the branch that holds the staged commit');
+  assert.equal(liveRuns, 0);
+  // A file of the commit that cannot be read refuses the check instead of checking the drive
+  blobs.delete('blob-test');
+  await assert.rejects(runSourceCheck(session, { ref: 'feature', topic: 'os/dev', cmd: 'true', build: false, lint: false }), err => err.code === 'source_ref_unreadable');
 });
