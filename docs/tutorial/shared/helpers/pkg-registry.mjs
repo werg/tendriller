@@ -16,8 +16,31 @@
 import { sha256Hex } from './wasm-builder.mjs';
 
 const TEXT_DECODER = new TextDecoder();
-const MAX_SINGLE_FILE_BYTES = 180 * 1024;
-const MAX_TOTAL_PACKAGE_BYTES = 1536 * 1024;
+const MAX_SINGLE_FILE_BYTES = 1024 * 1024;
+const MAX_TOTAL_PACKAGE_BYTES = 8 * 1024 * 1024;
+
+function bytesToBase64(bytes) {
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64();
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return globalThis.btoa(binary);
+}
+
+async function verifyNpmIntegrity(bytes, integrity) {
+  if (typeof integrity !== 'string' || !integrity.trim() || !globalThis.crypto?.subtle) return;
+  for (const token of integrity.trim().split(/\s+/u)) {
+    const alg = token.startsWith('sha512-') ? 'SHA-512' : token.startsWith('sha256-') ? 'SHA-256' : null;
+    if (!alg) continue;
+    const expected = token.slice(token.indexOf('-') + 1);
+    const digest = new Uint8Array(await globalThis.crypto.subtle.digest(alg, bytes));
+    if (bytesToBase64(digest) !== expected) {
+      throw new Error('NPM_INTEGRITY_MISMATCH: downloaded tarball does not match registry integrity digest');
+    }
+    return;
+  }
+}
 
 async function decompressStream(bytes, format) {
   const ds = new DecompressionStream(format);
@@ -220,92 +243,106 @@ export async function installNpmPackage(os, spec, {
   const installed = [];
   let totalBytes = 0;
 
-  while (queue.length > 0 && installed.length < maxPackages) {
-    const next = queue.shift();
-    if (!next || visited.has(next.name)) continue;
-    visited.add(next.name);
-    if (!next.direct && lock.packages?.[`node_modules/${next.name}`]) continue;
-
+  const fetchNpm = url => fetchImpl(url, { credentials: 'omit' });
+  const resolveOnePackage = async next => {
     const lookupVer = normalizeNpmRange(next.version);
     onProgress(`Resolving npm:${next.name}@${lookupVer}…`);
-    let metaRes = await fetchImpl(`https://registry.npmjs.org/${encodeURIComponent(next.name)}/${encodeURIComponent(lookupVer)}`);
+    let metaRes = await fetchNpm(`https://registry.npmjs.org/${encodeURIComponent(next.name)}/${encodeURIComponent(lookupVer)}`);
     if (!metaRes.ok && lookupVer !== 'latest') {
-      metaRes = await fetchImpl(`https://registry.npmjs.org/${encodeURIComponent(next.name)}/latest`);
+      metaRes = await fetchNpm(`https://registry.npmjs.org/${encodeURIComponent(next.name)}/latest`);
     }
     if (!metaRes.ok) {
       if (next.direct) throw new Error(`npm registry returned ${metaRes.status} for ${next.name}@${next.version}`);
-      continue;
+      return null;
     }
     const meta = await metaRes.json();
     const resolvedVersion = meta.version || lookupVer;
     const tarballUrl = meta.dist?.tarball;
     if (!tarballUrl) {
       if (next.direct) throw new Error(`No tarball URL in registry response for ${next.name}@${resolvedVersion}`);
-      continue;
+      return null;
     }
-
     onProgress(`Downloading ${next.name}@${resolvedVersion}…`);
-    const tgzRes = await fetchImpl(tarballUrl);
+    const tgzRes = await fetchNpm(tarballUrl);
     if (!tgzRes.ok) {
       if (next.direct) throw new Error(`Failed downloading tarball (${tgzRes.status})`);
-      continue;
+      return null;
     }
     const tgzBytes = new Uint8Array(await tgzRes.arrayBuffer());
+    await verifyNpmIntegrity(tgzBytes, meta.dist?.integrity);
     const tarBytes = await decompressStream(tgzBytes, 'gzip');
     const rawEntries = parseTar(tarBytes);
+    return { next, meta, resolvedVersion, tarballUrl, rawEntries };
+  };
 
-    const baseDir = `${rootTarget}/node_modules/${next.name}`;
-    const filePaths = new Set();
-    let pkgBytes = 0;
-    let pkgFiles = 0;
+  while (queue.length > 0 && installed.length < maxPackages) {
+    const wave = [];
+    while (queue.length > 0 && wave.length < 4 && installed.length + wave.length < maxPackages) {
+      const candidate = queue.shift();
+      if (!candidate || visited.has(candidate.name)) continue;
+      visited.add(candidate.name);
+      if (!candidate.direct && lock.packages?.[`node_modules/${candidate.name}`]) continue;
+      wave.push(candidate);
+    }
+    if (wave.length === 0) break;
 
-    for (const item of rawEntries) {
-      const rel = item.name.replace(/^[^/]+\//u, '');
-      if (!isUsefulNpmFile(rel)) continue;
-      if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
-      if (totalBytes + item.bytes.byteLength > MAX_TOTAL_PACKAGE_BYTES) break;
-      totalBytes += item.bytes.byteLength;
-      pkgBytes += item.bytes.byteLength;
-      pkgFiles++;
-      filePaths.add(rel);
-      writes.push({
-        path: `${baseDir}/${rel}`,
-        text: TEXT_DECODER.decode(item.bytes),
-        mediaType: rel.endsWith('.json') ? 'application/json' : 'text/javascript',
-      });
-    }
-    if (pkgFiles === 0 && next.direct) {
-      throw new Error(`No usable JS/ESM files found inside ${next.name}@${resolvedVersion}`);
-    }
+    const fetched = await Promise.all(wave.map(resolveOnePackage));
+    for (const itemRes of fetched) {
+      if (!itemRes) continue;
+      const { next, meta, resolvedVersion, tarballUrl, rawEntries } = itemRes;
+      const baseDir = `${rootTarget}/node_modules/${next.name}`;
+      const filePaths = new Set();
+      let pkgBytes = 0;
+      let pkgFiles = 0;
 
-    const entryRel = resolveNpmEntry(meta, filePaths);
-    const entryMountPath = entryRel ? `/mnt${baseDir}/${entryRel}` : null;
-    if (entryMountPath) existingMap[next.name] = entryMountPath;
-    if (next.direct) {
-      pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}), [next.name]: `^${resolvedVersion}` };
-    }
-    lock.packages = {
-      ...(lock.packages ?? {}),
-      [`node_modules/${next.name}`]: {
+      for (const item of rawEntries) {
+        const rel = item.name.replace(/^[^/]+\//u, '');
+        if (!isUsefulNpmFile(rel)) continue;
+        if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
+        if (totalBytes + item.bytes.byteLength > MAX_TOTAL_PACKAGE_BYTES) break;
+        totalBytes += item.bytes.byteLength;
+        pkgBytes += item.bytes.byteLength;
+        pkgFiles++;
+        filePaths.add(rel);
+        writes.push({
+          path: `${baseDir}/${rel}`,
+          text: TEXT_DECODER.decode(item.bytes),
+          mediaType: rel.endsWith('.json') ? 'application/json' : 'text/javascript',
+        });
+      }
+      if (pkgFiles === 0 && next.direct) {
+        throw new Error(`No usable JS/ESM files found inside ${next.name}@${resolvedVersion}`);
+      }
+
+      const entryRel = resolveNpmEntry(meta, filePaths);
+      const entryMountPath = entryRel ? `/mnt${baseDir}/${entryRel}` : null;
+      if (entryMountPath) existingMap[next.name] = entryMountPath;
+      if (next.direct) {
+        pkgJson.dependencies = { ...(pkgJson.dependencies ?? {}), [next.name]: `^${resolvedVersion}` };
+      }
+      lock.packages = {
+        ...(lock.packages ?? {}),
+        [`node_modules/${next.name}`]: {
+          version: resolvedVersion,
+          resolved: tarballUrl,
+          integrity: meta.dist?.integrity ?? null,
+          entry: entryRel,
+        },
+      };
+      installed.push({
+        name: next.name,
         version: resolvedVersion,
-        resolved: tarballUrl,
+        entry: entryMountPath,
+        bytes: pkgBytes,
         integrity: meta.dist?.integrity ?? null,
-        entry: entryRel,
-      },
-    };
-    installed.push({
-      name: next.name,
-      version: resolvedVersion,
-      entry: entryMountPath,
-      bytes: pkgBytes,
-      integrity: meta.dist?.integrity ?? null,
-      direct: next.direct,
-    });
+        direct: next.direct,
+      });
 
-    if (next.depth < maxDepth && meta.dependencies && typeof meta.dependencies === 'object') {
-      for (const [depName, depRange] of Object.entries(meta.dependencies)) {
-        if (!visited.has(depName)) {
-          queue.push({ name: depName, version: String(depRange), depth: next.depth + 1, direct: false });
+      if (next.depth < maxDepth && meta.dependencies && typeof meta.dependencies === 'object') {
+        for (const [depName, depRange] of Object.entries(meta.dependencies)) {
+          if (!visited.has(depName)) {
+            queue.push({ name: depName, version: String(depRange), depth: next.depth + 1, direct: false });
+          }
         }
       }
     }

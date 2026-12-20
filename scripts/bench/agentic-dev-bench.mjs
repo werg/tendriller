@@ -81,6 +81,7 @@ const {
 
 const { STARTER_BUILD_APPS } = await import(pathToFileURL(join(ROOT, 'docs/tutorial/shared/helpers/wasm-builder.mjs')).href);
 const { nativeJets } = await import(pathToFileURL(join(ROOT, 'docs/tutorial/shared/helpers/native-jets.mjs')).href);
+const { createOsBridge } = await import(pathToFileURL(join(ROOT, 'session/os-bridge.mjs')).href);
 
 // Collect real Desktop UI source files (all browser/worker .mjs, index.html, tendril.json, AGENTS.md, desktop-agent.json)
 function loadDesktopUiSources() {
@@ -435,17 +436,11 @@ try {
 
     // Stage Desktop UI once into /shared/desktop-ui (as an agent checkout from `source`)
     const r3stage = await timed('w3:stage Desktop UI sources into /shared/desktop-ui', async () => {
-      const updates = [
-        { topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path: '/shared/desktop-ui/sim', parents: true } } },
-        ...Object.entries(desktopSources).map(([rel, text]) => ({
-          topic: 'vfs',
-          command: 'writeFile',
-          input: { command: 'writeFile', arguments: { path: `/shared/desktop-ui/${rel}`, text } },
-        })),
-      ];
-      const op = await session.submit({ domain: 'os', operationId: `stage-ui.${crypto.randomUUID()}`, attest: true, updates });
-      await op.materialized();
-      await session.sync();
+      const osBridge = createOsBridge(session, { domain: 'os', osTopic: 'os/desktop', vfsTopic: 'vfs' });
+      await osBridge.writeFiles(
+        Object.entries(desktopSources).map(([rel, text]) => ({ path: `/shared/desktop-ui/${rel}`, text })),
+        { push: true },
+      );
       return { files: fileCount };
     });
     record({ ...r3stage, meta: r3stage.value });

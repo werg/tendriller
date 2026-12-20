@@ -286,6 +286,57 @@ export function createShellWindowMounter(ctx) {
             focusJobPid = pid;
             return followJob();
           }
+          // Fast, SRI-verified browser-to-CAS `npm install` (uses chunked `writeTree` so large packages
+          // like `lodash` with 1,000+ files install in ~1s without hitting WASI `applyFrom` reducer fuel limits).
+          // Offline subcommands (`npm --help`, `npm init`, `npm run`, `npm test`, `npm ls`, `npx`) stay on native WASI.
+          const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
+          if (npmBare) {
+            if (win.isLocal) {
+              term.appendBlock({ command: cmd, text: 'Run `npm install` in a Shared terminal so packages are committed to `/mnt/shared/node_modules`.', meta: 'npm', promptLabel: beforePrompt });
+              return;
+            }
+            try {
+              const { installNpmFromManifest } = await loadPkgRegistry();
+              const out = await installNpmFromManifest(os, { onProgress: msg => report(msg) });
+              const text = out.installed.length
+                ? out.installed.map(i => `\x1b[32m+ ${i.name}@${i.version}\x1b[0m (${i.fileCount} files)`).join('\n')
+                : (out.message || 'Up to date.');
+              await live.refresh();
+              term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+            } catch (err) {
+              term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
+            }
+            return;
+          }
+          const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
+          if (npmMatch && !/\s(?:--help|-h)\b/u.test(cmd)) {
+            if (win.isLocal) {
+              term.appendBlock({ command: cmd, text: `Run \`${cmd}\` in a Shared terminal so packages are committed to \`/mnt/shared/node_modules\`.`, meta: 'npm', promptLabel: beforePrompt });
+              return;
+            }
+            const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
+            if (specs.length === 0) {
+              term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
+              return;
+            }
+            const { installNpmPackage } = await loadPkgRegistry();
+            const lines = [];
+            let failed = false;
+            for (const spec of specs) {
+              try {
+                const info = await installNpmPackage(os, spec, { onProgress: msg => report(msg) });
+                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
+                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
+                lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
+              } catch (err) {
+                failed = true;
+                lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
+              }
+            }
+            await live.refresh();
+            term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
+            return;
+          }
           if (effect.mode === 'job' && effect.argv) {
             const program = effect.program || effect.argv[0].split('/').pop();
             const needsHttp = effect.effects?.includes('http');
@@ -319,49 +370,7 @@ export function createShellWindowMounter(ctx) {
             term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
             return;
           }
-          // Network package fetches (`npm install` / `cargo add`) use the browser bridge into shared CAS VFS
-          // because one-shot shell runs have no HTTP egress; `npm --help`, `npm init`, `npm run`, `npm test`,
-          // `npm ls`, `npm uninstall`, and `npx` run directly inside the native WASI `chronolog-tools` guest.
-          const npmBare = /^npm\s+(?:i|install)$/u.exec(cmd);
-          if (npmBare) {
-            try {
-              const { installNpmFromManifest } = await loadPkgRegistry();
-              const out = await installNpmFromManifest(os);
-              const text = out.installed.length
-                ? out.installed.map(i => `\x1b[32m+ ${i.name}@${i.version}\x1b[0m (${i.fileCount} files)`).join('\n')
-                : (out.message || 'Up to date.');
-              await live.refresh();
-              term.appendBlock({ command: cmd, text, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
-            } catch (err) {
-              term.appendBlock({ command: cmd, text: `\x1b[31mnpm ERR!\x1b[0m ${err?.message ?? err}`, error: true, meta: 'npm', promptLabel: beforePrompt });
-            }
-            return;
-          }
-          const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
-          if (npmMatch) {
-            const specs = npmMatch[1].split(/\s+/u).filter(tok => tok && !tok.startsWith('-'));
-            if (specs.length === 0) {
-              term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
-              return;
-            }
-            const { installNpmPackage } = await loadPkgRegistry();
-            const lines = [];
-            let failed = false;
-            for (const spec of specs) {
-              try {
-                const info = await installNpmPackage(os, spec);
-                const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
-                lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
-                lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);
-              } catch (err) {
-                failed = true;
-                lines.push(`\x1b[31mnpm ERR!\x1b[0m ${spec}: ${err?.message ?? err}`);
-              }
-            }
-            await live.refresh();
-            term.appendBlock({ command: cmd, text: lines.join('\n'), error: failed, meta: 'npm -> CAS VFS', promptLabel: beforePrompt });
-            return;
-          }
+          // `cargo fetch`/`cargo add` use the browser FOD bridge into shared CAS VFS.
           const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
           if (cargoFetch) {
             try {

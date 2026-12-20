@@ -19,6 +19,7 @@ import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 export { shellQuote };
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.mjs';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.mjs';
+import { buildVfsCasWriteFacts, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.mjs';
 
 function normalizeVfsPath(raw) {
   let p = String(raw || '/').trim();
@@ -267,13 +268,62 @@ export function createOsBridge(session, {
     if(push && !session.submit) throw Error('Pushed VFS writes require a signed session.');
     if (!Array.isArray(entries) || entries.length === 0) return null;
     const normalized = entries.map(e => ({ ...e, path: normalizeVfsPath(e.path) }));
+    const rootId = operationId ?? 'vfs.batch.' + crypto.randomUUID();
+    let index = 0;
+    const batchId = () => index <= 1 ? rootId : rootId + '.' + index;
+    let last = null;
+    let remaining = normalized;
+
+    // Fast CAS path for bulk writes and individual large files (>= 24 KiB):
+    // uploads blobs in parallel, emits disjoint `writeTree` updates on fresh subtrees and O(1)
+    // CAS-ref `writeFile` updates for oversized flat dirs / existing dirs / large single files.
+    if (typeof session.submit === 'function') {
+      const putBlob = await resolveVfsBlobUploader(session, { domain });
+      if (putBlob) {
+        try {
+          const checkDirExists = async dirPath => {
+            const st = await session.query(vfsTopic, { query: 'stat', arguments: { path: dirPath } }).catch(() => null);
+            return Boolean(st);
+          };
+          const { facts, inlineEntries } = await buildVfsCasWriteFacts(normalized, {
+            putBlob,
+            vfsTopic,
+            checkDirExists,
+            signal,
+          });
+          for (const fact of facts) {
+            signal?.throwIfAborted();
+            index++;
+            last = await track(batchId(), id => session.submit({
+              domain,
+              operationId: id,
+              content: fact.hashes,
+              updates: fact.updates,
+              ...(signal && { signal }),
+            }), acceptedWrite);
+          }
+          remaining = inlineEntries;
+        } catch (error) {
+          if (signal?.aborted && error === signal.reason) throw error;
+          const fields = { batchOperationId: rootId, operationId: batchId(), phase: error?.phase ?? 'sync' };
+          if (error instanceof Error && Object.isExtensible(error)) throw Object.assign(error, fields);
+          throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), fields, { code: error?.code });
+        }
+      }
+    }
+
+    if (remaining.length === 0) {
+      if (push) await session.sync?.();
+      return last;
+    }
+
     // VFS creates parents in the same update. Pin all implicit bases to one read view.
-    const implicit = normalized.filter(e => e.expectedVersion === undefined);
+    const implicit = remaining.filter(e => e.expectedVersion === undefined);
     if (implicit.length) {
       const view = await session.readView();
       try {
         const stats = await readStats(view, implicit.map(entry => entry.path));
-        implicit.forEach((entry, index) => Object.assign(entry, revision(stats[index])));
+        implicit.forEach((entry, i) => Object.assign(entry, revision(stats[i])));
       } finally { view.release?.(); }
     }
     const MAX_RAW_CHUNK = 30 * 1024;
@@ -320,17 +370,13 @@ export function createOsBridge(session, {
       return chunks;
     };
 
-    const updates = normalized.flatMap(entry => {
+    const updates = remaining.flatMap(entry => {
       const items = expandEntry(entry);
       versions.set(entry.path, (versions.get(entry.path) ?? entry.expectedVersion) + items.length);
       return items;
     });
-    const rootId = operationId ?? 'vfs.batch.' + crypto.randomUUID();
-    let index = 0;
-    const batchId = () => index <= 1 ? rootId : rootId + '.' + index;
     try {
       if (typeof session.submit === 'function') {
-        let last = null;
         let batch = [];
         let batchBytes = 0;
         const flush = async () => {
@@ -354,7 +400,6 @@ export function createOsBridge(session, {
         if (push) await session.sync?.();
         return last;
       }
-      let last = null;
       for (const {update} of updates) {
         index++;
         last = await writeFileOperation(update.command, update.input, batchId());
@@ -374,8 +419,19 @@ export function createOsBridge(session, {
     const read = async (encoding, snapshot = false) => {
       const range = {query:'readRange', arguments:{path,encoding}};
       const readable = res => typeof res?.text === 'string' || (encoding === 'base64' && typeof res?.base64 === 'string');
+      const hydrateCasRef = async res => {
+        if (!res || readable(res) || res.pageRoot || typeof res.ref !== 'string' || !/^cas:sha256-[0-9a-f]{64}$/u.test(res.ref)) {
+          return res;
+        }
+        const hash = res.ref.slice('cas:sha256-'.length);
+        const readBlob = await resolveVfsBlobReader(session);
+        const bytes = readBlob ? await readBlob(hash).catch(() => null) : null;
+        if (!(bytes instanceof Uint8Array)) return res;
+        if (encoding === 'base64') return { ...res, base64: bytesToBase64(bytes) };
+        return { ...res, text: TEXT_DECODER.decode(bytes) };
+      };
       if (!snapshot && canQueryTopic(vfsTopic)) {
-        const result = await session.query(vfsTopic, range);
+        const result = await hydrateCasRef(await session.query(vfsTopic, range));
         if (readable(result)) return result;
         // A null range can also mean unreadable content. Recheck both
         // range and existence at one cut before reporting absence.
@@ -383,7 +439,7 @@ export function createOsBridge(session, {
       }
       const view = await session.readView();
       try {
-        const res = await view.query(vfsTopic, range);
+        const res = await hydrateCasRef(await view.query(vfsTopic, range));
         if (res === null && await view.query(vfsTopic, {query:'stat', arguments:{path}}) === null) return null;
         if (!readable(res))
           throw Error('vfs:unreadable_file:' + path);
