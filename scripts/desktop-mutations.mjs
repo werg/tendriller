@@ -83,14 +83,14 @@ export const sites = [
   ]],
   // Typed input refused after its terminal showed it is kept in the tray; refused at once, the terminal tells it
   [refusalsTest, 'typed input this device showed and the log refused later is told once and kept in the tray; refused at once, its terminal tells it', refusals, [
-    ["const PROCESS_INPUT = new Set(['deliver', 'resize', 'step']);", "const PROCESS_INPUT = new Set(['resize', 'step']);",
+    ["const PROCESS_INPUT = new Set(['interact', 'deliver', 'resize', 'step']);", "const PROCESS_INPUT = new Set(['interact', 'resize', 'step']);",
       'only the input refused after it showed is told'],
   ]],
   // Typed input is an append: it claims no position in its process's input, so others' input never
-  // refuses it (Chronolog bc14fd9c, TerminalInput.tla AppendsLand); the planner reads no topic's last write
-  ['scripts/test/terminal-admission.test.mjs', 'a write typed right after admission survives a reload, in the second tab too', 'docs/tutorial/shared/helpers/proc-operation.mjs', [
-    ['const submission = { updates, operationId: id, authorTimeMs, assumes: [] };',
-      "const submission = { updates: updates.map(u => u.command === 'deliver' ? { ...u, input: { ...u.input, arguments: { ...u.input.arguments, inputAfter: proc.lastInput ?? null } } } : u), operationId: id, authorTimeMs, assumes: [] };",
+  // refuses it (Chronolog bc14fd9c, TerminalInput.tla AppendsLand); the planner reads no topic's last write.
+  // The planner is Chronolog OS's (@chronolog/wasm-os/proc-interactions), so the mutation is made in a private copy of that package
+  ['scripts/test/terminal-admission.test.mjs', 'a write typed right after admission survives a reload, in the second tab too', 'node_modules/@chronolog/wasm-os/src/proc-interactions.mjs', [
+    ["  if (conditional || guardInput) {\n    if (!simulate) throw processRefusal('proc:prompt_changed')", "  if (true) {\n    if (!simulate) throw processRefusal('proc:prompt_changed')",
       "Bob's input is not refused for others' input"],
   ]],
   // The shared roots' key sees the installed peer-session, and a key that cannot is never trusted
@@ -165,7 +165,7 @@ export const sites = [
       'only the holder readies its seat'],
   ]],
   [lobbyTest, 'a spectator watches, may take a free seat, never a held one; a reader may take none', lobby, [
-    ["    const disabled = !canWrite || !action || (action !== 'leave' && seat >= 0);", "    const disabled = !action || (action !== 'leave' && seat >= 0);",
+    ["    const disabled = !canWrite || !action || (held >= 0 && held !== slot);", "    const disabled = !action || (held >= 0 && held !== slot);",
       'a reader may take no seat'],
   ]],
   [lobbyTest, 'a gated match holds its clock only before its first input, until everyone seated is ready', lobby, [
@@ -193,7 +193,7 @@ export const sites = [
     ["  else if (id === 'ctrl-c') return '\\x03';", "  else if (id === 'ctrl-c') return '\\x1b';", 'Ctrl-C is ETX, which interrupts a job'],
   ]],
   ['scripts/test/desktop-friendly.test.mjs', 'an OS refusal code is replaced by plain words, with the code kept on a dim line', 'docs/tutorial/templates/desktop/friendly-failures.mjs', [
-    ['    if (explained && /^\\s*[\\w:/.-]+\\s*$/u.test(text)) {', '    if (explained) {', 'a program’s own output is kept'],
+    ["  if (text.includes('\\n') && !isErrorMeta) return null;\n", '', 'a program’s own output is kept'],
   ]],
   ['scripts/test/desktop-friendly.test.mjs', 'a short drop reconnects without a change on screen; a long one shows Offline, then the sync', 'docs/tutorial/templates/desktop/offline-grace.mjs', [
     ['      if (!shown || left <= 0) { stopTimer(); return summary; }', '      if (!shown) { stopTimer(); return summary; }', 'after the grace the pill says Offline'],
@@ -222,7 +222,7 @@ export const sites = [
     ['if (!read || read.tab === selfTab) return false;', 'if (!read) return false;', 'this tab\'s own frames are ignored'],
   ]],
   [presenceTest, 'two tabs see each other\'s pointer and typing, throttled, and nothing is sent while alone', presence, [
-    ['    if (!viewers()) return; // Nobody else here: keep the state for when someone comes\n', '', 'alone: the state is kept, not sent'],
+    ['    if (!viewers()) {\n      // Nobody else here right now', '    if (false) {\n      // Nobody else here right now', 'alone: the state is kept, not sent'],
   ]],
   ['scripts/test/desktop-tour.test.mjs', 'the built-in steps come in order and only when their app is here and the visitor can write', 'docs/tutorial/templates/desktop/tour.mjs', [
     ['.filter(step => { try { return !step.available || Boolean(step.available(ctx)); } catch { return false; } })', '.filter(() => true)', 'a reader without apps is only invited'],
@@ -269,12 +269,13 @@ export const sites = [
   ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
+  'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
 const EXPECTED = 78;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
-if (import.meta.main) {
+if (import.meta.main ?? process.argv[1] === import.meta.filename) {
   const root = resolve(import.meta.dirname, '..');
   const cwd = mkdtempSync(join(root, '.desktop-mutations-'));
   let killed = 0;
