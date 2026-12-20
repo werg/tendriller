@@ -765,8 +765,8 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
           // Held facts neither final nor refused
           unfinal: app.session.unfinalFacts?.(spec.domain) ?? null,
           ...(app.checkpointNotes.has(spec.domain) ? { note: app.checkpointNotes.get(spec.domain) } : {}),
-          // A fold stopped at content or a key this device lacks
-          ...(app.session.interruptedFolds?.has(spec.domain) ? { interrupted: (({ reason, missing, message, factId, derivation }) => ({ reason, missing: missing?.slice(0, 4), message, factId, derivation }))(app.session.interruptedFolds.get(spec.domain)) } : {}),
+          // A fold stopped at content or a key this device lacks (`key-missing` names the group and epoch)
+          ...(app.session.interruptedFolds?.has(spec.domain) ? { interrupted: (({ reason, missing, message, factId, derivation, key }) => ({ reason, missing: missing?.slice(0, 4), message, factId, derivation, key }))(app.session.interruptedFolds.get(spec.domain)) } : {}),
         };
       });
     },
