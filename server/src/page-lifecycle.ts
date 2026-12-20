@@ -208,8 +208,9 @@ export async function listAccountPages(env: Env, accountId: string, query: PageL
 }
 
 /**
- * Pages this account takes part in without owning them (attested memberships, invite
- * redemptions, guest links; mirrored by each page object into `page_participants`).
+ * Pages this account takes part in without owning them: members of the page log, listed in
+ * `page_participants` by the Worker on each authority change and reconciled once per log by the
+ * page's object (`reconcileMembershipStatements`).
  */
 export async function listSharedPages(env: Env, accountId: string, limit = 100): Promise<ListedPage[]> {
   const rows = await env.ACCOUNTS.prepare(`${SELECT_ROW} JOIN page_participants p ON p.page_id = t.id
