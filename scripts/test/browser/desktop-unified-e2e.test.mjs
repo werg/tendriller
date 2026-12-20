@@ -91,12 +91,33 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
 
     // Wait for workspace session to finish connecting so launches execute immediately
     await pageA.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 30_000 });
+    // Regression guard: worker module bundling must not explode into a 60+ chunk waterfall
+    assert.ok(
+      allResponses.size <= 35,
+      `Expected compact cold-boot JS bundle (<= 35 JS/MJS files before session-ready), got ${allResponses.size}`,
+    );
 
     // Close welcome window if open
     const closeWelcome = pageA.locator('#welcome-close');
     if (await closeWelcome.isVisible().catch(() => false)) {
       await closeWelcome.click();
     }
+
+    // 1b. Terminal mount & command execution regression check (catches eager top-level binding capture bugs)
+    await launchApp(pageA, 'open-local-shell');
+    const lsChip = pageA.locator('.wm-window button', { hasText: 'ls /mnt/shared' }).first();
+    await lsChip.waitFor({ state: 'visible', timeout: 25_000 });
+    await lsChip.click();
+    await pageA.waitForFunction(() => {
+      const text = [...document.querySelectorAll('.wm-window .wm-body')].map(el => el.textContent || '').join('\n');
+      return /\b(?:notes\.txt|app|demo)\b/u.test(text);
+    }, { timeout: 25_000 });
+    const toastErrors = await pageA.locator('.os-toast').allInnerTexts().catch(() => []);
+    assert.equal(
+      toastErrors.filter(t => /cannot read|undefined|failed/iu.test(t)).length,
+      0,
+      `Unexpected error toasts after opening Terminal: ${toastErrors.join(' | ')}`,
+    );
 
     // 2. File Explorer unified Plan 9 / POSIX mounts (direct regression check for TDZ fix)
     await launchApp(pageA, 'open-files');
@@ -142,12 +163,27 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
     await pageA.locator('#open-connect-agent-top').waitFor({ state: 'visible', timeout: 30_000 });
     assert.equal(errorsA.length, 0, `Unexpected page errors on Private reload: ${errorsA.join('; ')}`);
 
-    // 6. Second independent browser context (Peer B) — verify clean boot, Shared VMs modal & Game of Life launch
+    // 6. Second independent browser context (Peer B) — verify #clrtc1= Direct P2P invite link opens
+    //    runtime Sync & Connections modal with Direct P2P card visible & token pre-filled, plus Shared VMs & Game of Life
     const pageB = await ctxB.newPage();
     pageB.on('pageerror', err => errorsB.push(err.message || String(err)));
     pageB.on('response', res => { if (res.status() === 404) notFoundB.push(res.url()); });
-    await pageB.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    const p2pTestToken = 'clrtc1.regressionCheckToken123';
+    const inviteUrl = new URL(TARGET_URL);
+    inviteUrl.hash = `clrtc1=${p2pTestToken}`;
+    await pageB.goto(inviteUrl.href, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     await pageB.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 30_000 });
+    await pageB.waitForFunction(expected => {
+      const host = document.querySelector('tendril-utility');
+      const sr = host?.shadowRoot;
+      if (!sr) return false;
+      const card = sr.querySelector('[data-runtime-direct-p2p]');
+      const input = sr.querySelector('textarea[aria-label="Peer P2P invite link or offer token"]');
+      return Boolean(card && !card.hidden && input && input.value === expected);
+    }, p2pTestToken, { timeout: 20_000 });
+    assert.equal(await pageB.evaluate(() => location.hash), '', 'Expected #clrtc1= hash to be stripped once Direct P2P modal opened');
+    // Dismiss runtime modal so we can interact with Desktop UI cleanly
+    await pageB.keyboard.press('Escape');
     const closeWelcomeB = pageB.locator('#welcome-close');
     if (await closeWelcomeB.isVisible().catch(() => false)) await closeWelcomeB.click();
     await pageB.locator('#open-shared-rooms').click();

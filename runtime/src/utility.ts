@@ -6,7 +6,7 @@ import type { IconName } from "./utility/icons";
 import { UTILITY_CSS } from "./utility/styles";
 import { observePageTheme } from "./utility/theme";
 import { createChatModal, type TalkDockState } from "./utility/chat-modal";
-import { parseDirectP2pHash } from "./utility/direct-p2p";
+import { getDirectP2pExtensions, onDirectP2pReady, parseDirectP2pHash } from "./utility/direct-p2p";
 import { chatView } from "./chat";
 import {
   createAgentsModal,
@@ -1049,16 +1049,24 @@ export function mountUtility(api: RuntimeApi): () => void {
   window.addEventListener("pagehide", hide);
   window.addEventListener("pageshow", show);
 
-  // Shareable Zero-Server Direct P2P invite links (`#clrtc1=...`): open Sync & Connections
-  // directly into Join mode with the token pre-filled, and strip the one-time token from the URL.
+  // Shareable Zero-Server Direct P2P invite links (`#clrtc1=...`): hold the token until the page's
+  // owner extensions are attached so the Direct P2P card is actually visible before stripping the hash.
+  let pendingP2pToken = parseDirectP2pHash(typeof location !== "undefined" ? location.hash : "");
   const openDirectP2pHash = () => {
-    const token = parseDirectP2pHash(typeof location !== "undefined" ? location.hash : "");
-    if (!token || disposed) return;
-    try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+    if (disposed) return;
+    const fromHash = parseDirectP2pHash(typeof location !== "undefined" ? location.hash : "");
+    if (fromHash) pendingP2pToken = fromHash;
+    if (!pendingP2pToken || !getDirectP2pExtensions(api)) return;
+    const token = pendingP2pToken;
+    pendingP2pToken = "";
+    try {
+      if (parseDirectP2pHash(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+    } catch { /* ignore */ }
     openModal("sync", optionsBtn, token);
   };
   window.addEventListener("hashchange", openDirectP2pHash);
   const offP2pReady = api.on?.("application_ready", openDirectP2pHash) ?? (() => {});
+  const offDirectP2pReady = onDirectP2pReady(openDirectP2pHash);
   queueMicrotask(openDirectP2pHash);
 
   root.append(style, themeStyle, announcer, broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
@@ -1147,6 +1155,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     offSession();
     offStorageNotice();
     offP2pReady();
+    offDirectP2pReady();
     offTheme();
     cancelSuggestion();
     observer.disconnect();

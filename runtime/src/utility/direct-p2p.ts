@@ -1,6 +1,9 @@
 import type { RuntimeApi } from "../../../contract/index.mjs";
+import { getAttachedDirectP2pExtensions, onDirectP2pReady, type DirectP2pExtensionsCaller } from "../direct-p2p-bridge";
 import { renderQrSvg } from "../qr";
 import { btn, clearChildren, el } from "./dom";
+
+export { onDirectP2pReady };
 
 const TOKEN_RE = /(clrtc1\.[A-Za-z0-9_-]+)/u;
 
@@ -38,14 +41,16 @@ export function buildDirectP2pInviteUrl(token: string, baseUrl = typeof location
   }
 }
 
-type ExtensionsCaller = { call?: (name: string, args: unknown[]) => Promise<unknown> };
-
-function getExtensions(api: RuntimeApi): ExtensionsCaller | null {
+export function getDirectP2pExtensions(api: RuntimeApi): DirectP2pExtensionsCaller | null {
+  const attached = getAttachedDirectP2pExtensions();
+  if (attached) return attached;
   const backend = api.application?.available
-    ? (api.application.backend as unknown as { extensions?: ExtensionsCaller })
+    ? (api.application.backend as unknown as { extensions?: DirectP2pExtensionsCaller })
     : null;
   return typeof backend?.extensions?.call === "function" ? backend.extensions : null;
 }
+
+const getExtensions = getDirectP2pExtensions;
 
 export interface RuntimeDirectP2pCard {
   readonly element: HTMLElement;

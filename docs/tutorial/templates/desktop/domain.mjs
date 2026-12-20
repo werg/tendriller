@@ -551,12 +551,17 @@ const implementation = {
       const handlerPath = typeof input.handlerPath === 'string' && input.handlerPath.startsWith('/') ? input.handlerPath.slice(0, 160) : null;
       const rawErrors = Array.isArray(input.consoleErrors) ? input.consoleErrors.slice(-16) : [];
       const consoleErrors = rawErrors
-        .filter(e => e && typeof e === 'object' && typeof e.message === 'string' && e.message.trim())
-        .map(e => ({
-          level: e.level === 'warn' ? 'warn' : 'error',
-          message: e.message.trim().slice(0, 500),
-          ...(Number.isFinite(e.at) ? { at: Math.floor(e.at) } : { at }),
-        }));
+        .map(e => {
+          if (!e || typeof e !== 'object') return null;
+          const rawText = typeof e['message'] === 'string' ? e['message'].trim() : '';
+          if (!rawText) return null;
+          return {
+            level: e.level === 'warn' ? 'warn' : 'error',
+            message: rawText.slice(0, 500),
+            ...(Number.isFinite(e.at) ? { at: Math.floor(e.at) } : { at }),
+          };
+        })
+        .filter(Boolean);
       cur.previewStatus = {
         appDir,
         status,
@@ -710,7 +715,7 @@ export const definition = defineApplication({
         properties: {
           name: { type: 'string', description: 'Unique app identifier.' },
           descriptorRef: { type: 'string', description: 'CAS reference (cas:sha256-...) for the app descriptor.' },
-          kind: { type: 'string', enum: ['terminal', 'tui', 'canvas', 'view'], description: 'Presentation surface for the app.' },
+          kind: { type: 'string', enum: ['terminal', 'tui', 'canvas', 'view', 'kernel'], description: 'Presentation surface for the app (or "kernel" for background runtimes like python-kernel).' },
           title: { type: 'string', description: 'Display title for the registered app.' },
         },
         required: ['name', 'descriptorRef'],
@@ -728,7 +733,7 @@ export const definition = defineApplication({
           kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Freedoom/Puzzles; "terminal" for POSIX shell/Python).' },
           title: { type: 'string', description: 'Window title shown in titlebar and taskbar.' },
           appName: { type: 'string', description: 'Built-in app id (excalidraw, notebook, life, chess, freedoom, fifteen, net, mines, ...) or installed pkg-* name.' },
-          pid: { type: 'string', description: 'Optional process ID for terminal/tui/canvas/view windows.' },
+          pid: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional process ID for terminal/tui/canvas/view windows.' },
           procTopic: { type: 'string', description: 'Optional proc-tree/<name> topic hosting the process.' },
           seed: { type: 'string', description: 'Optional deterministic seed for puzzles or simulations.' },
           pinned: { type: 'boolean', description: 'Admin-only: prevent non-admins from closing this window.' },
@@ -881,7 +886,7 @@ export const definition = defineApplication({
         properties: {
           id: { type: 'string', description: 'ID of the shared window to close.' },
           order: { type: 'integer', description: 'Optional expected window order guard.' },
-          pid: { type: 'string', description: 'Optional expected PID guard.' },
+          pid: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional expected PID guard.' },
         },
         required: ['id'],
         additionalProperties: false,
@@ -908,7 +913,7 @@ export const definition = defineApplication({
         type: 'object',
         properties: {
           name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name of this VM.' },
-          description: { type: 'string', maxLength: 240, description: 'Short subtitle/description for this VM.' },
+          description: { anyOf: [{ type: 'string', maxLength: 240 }, { type: 'null' }], description: 'Short subtitle/description for this VM.' },
           style: { anyOf: [desktopStyleSchema, { type: 'null' }] },
           scope: { type: 'string', enum: ['shared', 'private'], description: 'Default "shared" for the VM; "private" for local-only metadata.' },
         },
@@ -969,7 +974,7 @@ export const definition = defineApplication({
           id: { type: 'string', description: 'Unique fork record ID.' },
           name: { type: 'string', description: 'Display name for the fork.' },
           branch: { type: 'string', description: 'Chronolog branch ID.' },
-          genesis: { type: 'string', description: 'JSON-encoded branch genesis.' },
+          genesis: { anyOf: [{ type: 'string' }, { type: 'object', properties: {}, additionalProperties: true }], description: 'JSON-encoded branch genesis.' },
           moment: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional moment/opId forked from.' },
         },
         required: ['id', 'name', 'branch', 'genesis'],

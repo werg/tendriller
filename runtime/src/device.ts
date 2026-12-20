@@ -3,6 +3,7 @@ import type { Bus, TendrilConfig } from "./types";
 import { runtimeMark } from "./perf";
 import { watchNameNotice } from "./name-notice";
 import { watchBuiltinLoading } from "./builtin-loading";
+import { attachDirectP2pExtensions } from "./direct-p2p-bridge";
 
 /** Query parameter of a navigation that must reach the host (the service worker never answers it from a saved copy). */
 export const SIGN_IN_PARAM = "_tendril_signin";
@@ -487,6 +488,8 @@ export function createDevice(cfg: TendrilConfig, { bus, installation }: { bus: B
       try { watchNameNotice(extensions); } catch { /* No notice. */ }
       // While the page waits on SQL or the Linux machine to load: a small line saying so (builtin-loading.ts)
       try { watchBuiltinLoading(extensions); } catch { /* No line. */ }
+      // Enable Zero-Server Direct P2P pairing in Sync & Connections on every page with an owner
+      try { attachDirectP2pExtensions(extensions); } catch { /* No manual P2P. */ }
     },
   };
 }
