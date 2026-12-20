@@ -136,6 +136,14 @@ function deleteSession(t: Tendril, id: string): void {
   if (ids.length) t.db.set(SESSIONS_KEY, ids); else t.db.del(SESSIONS_KEY);
 }
 
+/** SFU sessions a request is opening at Cloudflare on this page's object (not yet saved). */
+const openingSeats = new WeakMap<Tendril, Map<symbol, { callId: string; peerId: string }>>();
+function openingSessions(t: Tendril): Map<symbol, { callId: string; peerId: string }> {
+  let seats = openingSeats.get(t);
+  if (!seats) openingSeats.set(t, seats = new Map());
+  return seats;
+}
+
 /** When the sweep must next look at a session: its lease lapsing or its heartbeat going quiet. */
 function sessionDue(s: SfuSessionRecord): number {
   // A close that failed is retried after a pause, not at once: its heartbeat deadline has long
@@ -696,39 +704,50 @@ export async function handleRealtimeSfu(
       if (existing.callId === callId && existing.peerId === peerId && existing.route === route) await endSfuSession(t, existing.sessionId);
     }
     const sessions = loadSfuSessions(t);
-    const activeInCall = sessions.filter(entry => entry.callId === callId && entry.peerId !== peerId && !entry.ending);
-    if (ent.quotas.sfuMaxPeers > 0 && activeInCall.length >= ent.quotas.sfuMaxPeers) {
+    // Sessions being opened at Cloudflare right now count too: the check and the reservation below
+    // run with no await between them, so parallel requests cannot all pass one free seat
+    const opening = openingSessions(t);
+    const openingInCall = [...opening.values()].filter(entry => entry.callId === callId && entry.peerId !== peerId).length;
+    const activeInCall = sessions.filter(entry => entry.callId === callId && entry.peerId !== peerId && !entry.ending).length + openingInCall;
+    if (ent.quotas.sfuMaxPeers > 0 && activeInCall >= ent.quotas.sfuMaxPeers) {
       throw quotaError({
         env: t.env,
         status: 429,
         quota: "sfu",
         plan: ent.plan,
-        used: activeInCall.length,
+        used: activeInCall,
         limit: ent.quotas.sfuMaxPeers,
         resetsAt: null,
         message: `This SFU room reached its ${ent.quotas.sfuMaxPeers}-participant limit on ${ent.plan}.`,
         localAlternative: "Upgrade to Team for up to 50 SFU participants, or self-host with your own Cloudflare Realtime credentials.",
       });
     }
-    if (sessions.length >= MAX_PAGE_SFU_SESSIONS) {
+    if (sessions.length + opening.size >= MAX_PAGE_SFU_SESSIONS) {
       throw new HttpError(429, "sfu_sessions_full", `This page holds ${MAX_PAGE_SFU_SESSIONS} SFU sessions already.`);
     }
-    const cfPayload: Record<string, unknown> = {};
-    if (isPlainObject(body.sessionDescription)) cfPayload.sessionDescription = body.sessionDescription;
-    const created = await sfuFetch<{ sessionId: string; sessionDescription?: unknown }>(
-      t.env, "POST", "/sessions/new", Object.keys(cfPayload).length ? cfPayload : undefined,
-    );
-    const sessionId = validId(created.sessionId, 160);
-    const now = t.now();
-    saveSession(t, {
-      sessionId, callId, peerId, route,
-      createdAt: now,
-      lastHeartbeatAt: now,
-      published: [],
-      pulled: [],
-      chargedBytes: 0,
-      reportedBytes: 0,
-    });
+    const seat = Symbol("sfu-seat");
+    opening.set(seat, { callId, peerId });
+    let created: { sessionId: string; sessionDescription?: unknown };
+    try {
+      const cfPayload: Record<string, unknown> = {};
+      if (isPlainObject(body.sessionDescription)) cfPayload.sessionDescription = body.sessionDescription;
+      created = await sfuFetch<{ sessionId: string; sessionDescription?: unknown }>(
+        t.env, "POST", "/sessions/new", Object.keys(cfPayload).length ? cfPayload : undefined,
+      );
+      const sessionId = validId(created.sessionId, 160);
+      const now = t.now();
+      saveSession(t, {
+        sessionId, callId, peerId, route,
+        createdAt: now,
+        lastHeartbeatAt: now,
+        published: [],
+        pulled: [],
+        chargedBytes: 0,
+        reportedBytes: 0,
+      });
+    } finally {
+      opening.delete(seat);
+    }
     return json({
       ...capAnswer(created, ent),
       maxPeers: ent.quotas.sfuMaxPeers,
