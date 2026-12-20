@@ -203,6 +203,22 @@ test('the reporter counts a crashed or empty file as no pass', () => {
   assert.equal(fileOutcomes([event('test:pass', 'a.test.mjs'), event('test:complete', 'a.test.mjs')].join('\n')).get('/r/a.test.mjs').status, 'no-tests');
   assert.equal(fileOutcomes([event('test:pass', 'skipped', { skip: true })].join('\n')).get('/r/a.test.mjs').status, 'no-tests');
   assert.equal(fileOutcomes([event('test:pass', 'works'), event('test:fail', 'a.test.mjs')].join('\n')).get('/r/a.test.mjs').status, 'failed');
+  // a describe() whose tests were all skipped passes as a suite, which is not a test that ran
+  assert.equal(fileOutcomes([event('test:pass', 'skipped', { skip: true, nesting: 1 }), event('test:pass', 'group', { suite: true })].join('\n')).get('/r/a.test.mjs').status, 'no-tests');
+  assert.equal(fileOutcomes([event('test:pass', 'works', { nesting: 1 }), event('test:pass', 'group', { suite: true })].join('\n')).get('/r/a.test.mjs').status, 'passed');
+});
+
+test('a stored pass with an unreadable date or a non-numeric maximum age is stale, not fresh', t => {
+  const now = Date.parse('2026-12-20T00:00:00Z');
+  for (const [passedAt, options] of [['not a date', {}], ['2026-12-19T00:00:00Z', { maxAgeDays: Number.NaN }]]) {
+    const store = new ResultStore(tempDirSync(t, 'test-cache-age-'), { now, ...options });
+    store.byKey = new Map([['k', [{ digest: 'd', passedAt, inputs: {}, commit: 'abcdef0123456789' }]]]);
+    const found = store.lookup('k', {});
+    assert.equal(found.entry, null, passedAt);
+    assert.match(found.why, /older than/);
+  }
+  const store = new ResultStore(tempDirSync(t, 'test-cache-age-'), { now });
+  assert.equal(store.fresh({ passedAt: '2026-12-19T00:00:00Z' }), true);
 });
 
 test('shards cover every unit exactly once, deterministically, and the summary rejects a missing, duplicated or unproven unit', () => {

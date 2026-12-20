@@ -73,6 +73,8 @@ export class ResultStore {
     this.byKey = null;
   }
   get entriesDir() { return join(this.dir, 'entries'); }
+  /** Within the maximum age. An unreadable `passedAt` or a non-numeric maximum is stale, never fresh: the test just runs again. */
+  fresh(entry) { return this.now - Date.parse(entry.passedAt) <= this.maxAgeMs; }
   load() {
     this.byKey = new Map();
     let names = [];
@@ -97,7 +99,7 @@ export class ResultStore {
     if (candidates.length === 0) return { entry: null, why: 'no passing result with this key' };
     let why = null;
     for (const entry of candidates.slice(0, 5)) {
-      if (this.now - Date.parse(entry.passedAt) > this.maxAgeMs) { why ??= `the newest passing result is older than ${this.maxAgeMs / 86_400_000} days`; continue; }
+      if (!this.fresh(entry)) { why ??= `the newest passing result is older than ${this.maxAgeMs / 86_400_000} days`; continue; }
       const check = validateInputs(ctx, entry.inputs);
       if (check.valid) return { entry, digest: entry.digest };
       why ??= `${check.mismatch.kind} ${check.mismatch.path} changed since ${entry.commit.slice(0, 12)}`;
@@ -120,7 +122,7 @@ export class ResultStore {
     let removed = 0;
     for (const list of (this.byKey ?? this.load().byKey).values()) {
       list.forEach((entry, index) => {
-        if (index < keep && this.now - Date.parse(entry.passedAt) <= this.maxAgeMs) return;
+        if (index < keep && this.fresh(entry)) return;
         rmSync(join(this.entriesDir, `${entry.digest}.json`), { force: true });
         removed += 1;
       });
