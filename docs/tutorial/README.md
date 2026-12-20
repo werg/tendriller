@@ -71,7 +71,7 @@ creates the log; a browser-first page sets them after its first open with
 `tendril page owner-grant` and `tendril page paranoid`. Declared key groups
 (below) are fixed when the log is created.
 
-A page log has no path seals or history admission schedules. The one seal Tendriller makes is a protected repository's program binding ([protected merges](../PROTECTED_MERGES.md)).
+A page log has no path seals or history admission schedules. Only a protected repository's program binding ([protected merges](../PROTECTED_MERGES.md)) and an effects program are sealed.
 `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash, and any sealed action.
 
 Use `session.simulate({ updates })` (or `tendril --page <slug> simulate <topic> <json>`) to inspect the outcome before signing an irreversible command.
