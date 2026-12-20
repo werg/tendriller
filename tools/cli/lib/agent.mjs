@@ -179,6 +179,7 @@ export async function runAgent(workspace, {
   onDemand = false,
   idleGraceMs = 60_000,
   leaseSweepMs = 10_000,
+  allowBurst = false,
 } = {}) {
   callerSignal?.throwIfAborted();
   const idleAbort = onDemand ? new AbortController() : null;
@@ -600,9 +601,9 @@ export async function runAgent(workspace, {
         report,
         signal: pageSignal,
       });
-      // Opt-in native Burst Compute executor (`TENDRIL_ALLOW_BURST=1` or `options.allowBurst === true`).
+      // Opt-in native Burst Compute executor (`TENDRIL_ALLOW_BURST=1` or `allowBurst === true`).
       entry.burstRunner = attachNativeBurstRunner(owner.session, {
-        enabled: process.env.TENDRIL_ALLOW_BURST === '1' || options?.allowBurst === true,
+        enabled: process.env.TENDRIL_ALLOW_BURST === '1' || allowBurst === true,
         report: value => report({ page: id, slug: entry.slug, ...value }),
         signal: pageSignal,
       });

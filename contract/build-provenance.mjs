@@ -19,12 +19,43 @@ export const SLSA_PROVENANCE_FORMAT = 'tendriller/slsa-provenance/v1';
 
 const TEXT_ENCODER = new TextEncoder();
 
+function bytesToHex(bytes) {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+function normalizeOptionalString(value) {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * Strip `cas:` prefix so provenance embedded in private encrypted releases never carries
+ * raw `cas:sha256-` strings that Chronolog's content-declaration validator rejects as undeclared.
+ */
+function sanitizeCasMetadataRef(value, replacementPrefix = '') {
+  const s = normalizeOptionalString(value);
+  if (!s) return null;
+  if (s.startsWith('cas:sha256-')) return `${replacementPrefix}sha256-${s.slice('cas:sha256-'.length)}`;
+  return s;
+}
+
+function canonicalDigestRef(value) {
+  const s = normalizeOptionalString(value);
+  if (!s) return null;
+  return s.replace(/^(?:cas|build|tree):/u, '');
+}
+
+function normalizeBuilderKeyHex(value) {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (value instanceof Uint8Array && value.byteLength > 0) return bytesToHex(value);
+  return null;
+}
+
 async function sha256HexBytes(bytes) {
   const buf = bytes instanceof Uint8Array ? bytes : TEXT_ENCODER.encode(String(bytes ?? ''));
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', buf));
-  let hex = '';
-  for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
-  return hex;
+  return bytesToHex(digest);
 }
 
 function canonicalStringify(value) {
@@ -103,8 +134,8 @@ export async function createSlsaBuildProvenance({
     : null;
 
   const subject = {
-    treeRoot: buildResult?.treeRoot ?? null,
-    entry: buildResult?.entry ?? 'index.html',
+    treeRoot: sanitizeCasMetadataRef(buildResult?.treeRoot, 'build:'),
+    entry: normalizeOptionalString(buildResult?.entry) ?? 'index.html',
     fileCount: Object.keys(outputFileDigests).length,
     outputFileDigests,
   };
@@ -112,12 +143,12 @@ export async function createSlsaBuildProvenance({
   const predicate = {
     builder: {
       id: 'chronolog-os/tendril-build',
-      compilerRef: compilerRef ?? null,
+      compilerRef: sanitizeCasMetadataRef(compilerRef, ''),
       sdkImportmapHash,
-      builderKeyHex: builderKeyHex ?? null,
+      builderKeyHex: normalizeBuilderKeyHex(builderKeyHex),
     },
     materials: {
-      sourceCommit: sourceCommit ?? null,
+      sourceCommit: normalizeOptionalString(sourceCommit),
       sourceTreeHash,
       lockfileHash,
       packageIntegrities,
@@ -170,7 +201,7 @@ export async function verifySlsaBuildProvenance(provenance, {
   if (expectedSourceCommit && materials.sourceCommit !== expectedSourceCommit) {
     mismatches.push(`Source commit mismatch (expected ${expectedSourceCommit}, got ${materials.sourceCommit}).`);
   }
-  if (expectedCompilerRef && builder.compilerRef !== expectedCompilerRef) {
+  if (expectedCompilerRef && canonicalDigestRef(builder.compilerRef) !== canonicalDigestRef(expectedCompilerRef)) {
     mismatches.push(`Compiler ref mismatch (expected ${expectedCompilerRef}, got ${builder.compilerRef}).`);
   }
   if (requirePassingTests && verification.testSummary?.ok !== true) {
@@ -179,7 +210,7 @@ export async function verifySlsaBuildProvenance(provenance, {
 
   if (reproducedBuild) {
     const expectedTreeRoot = provenance.subject?.treeRoot ?? null;
-    if (expectedTreeRoot && reproducedBuild.treeRoot && reproducedBuild.treeRoot !== expectedTreeRoot) {
+    if (expectedTreeRoot && reproducedBuild.treeRoot && canonicalDigestRef(reproducedBuild.treeRoot) !== canonicalDigestRef(expectedTreeRoot)) {
       mismatches.push(`Reproduced treeRoot mismatch (expected ${expectedTreeRoot}, got ${reproducedBuild.treeRoot}).`);
     }
     const attestedDigests = provenance.subject?.outputFileDigests ?? {};
