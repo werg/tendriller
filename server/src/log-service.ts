@@ -496,6 +496,9 @@ export function closeLogSignalSocket(tendril: Tendril, ws: WebSocket, code = 100
  * session's relayed frames (`{ relay, args }`, answered `{ relayed, result | error }`), each checked
  * as a `relaySignalFrame` request is (`relayOverSocket`).
  */
+/** Sockets past the participant cap check whose watch is not attached yet, by signer. */
+const joiningSigners = new WeakMap<Tendril, Map<WebSocket, string>>();
+
 export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
   if (signalSocketState(tendril, ws) !== null) { await relayOverSocket(tendril, ws, message); return; }
   try {
@@ -505,7 +508,11 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
     const { signerHex, signerId } = await service.authorizeSignalWatch(request);
     // Soft simultaneous participant cap: returning signers within the rejoin grace window
     // and additional tabs of an already-connected signer are always admitted.
-    const { activeSigners, participantCap } = roomParticipantInfo(tendril, ws);
+    // Joiners still reading the room (below) count too: simultaneous joins cannot overrun the cap
+    const { activeSigners: attached, participantCap } = roomParticipantInfo(tendril, ws);
+    const joining = joiningSigners.get(tendril) ?? new Map<WebSocket, string>();
+    joiningSigners.set(tendril, joining);
+    const activeSigners = new Set([...attached, ...[...joining].filter(([other]) => other !== ws).map(([, id]) => id)]);
     const alreadyActive = activeSigners.has(signerId);
     if (participantCap !== null && participantCap > 0) {
       const now = tendril.now();
@@ -524,7 +531,9 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
       const entries = Object.entries(recent).sort((a, b) => b[1] - a[1]).slice(0, ROOM_RECENT_SIGNERS_MAX);
       tendril.db.set(ROOM_RECENT_SIGNERS_KEY, Object.fromEntries(entries));
     }
-    const answer = await signalRoom(tendril).read(signerId, request.body, item => service.signalFor(request.logId, signerHex, item));
+    joining.set(ws, signerId);
+    const answer = await signalRoom(tendril).read(signerId, request.body, item => service.signalFor(request.logId, signerHex, item))
+      .finally(() => joining.delete(ws));
     ws.serializeAttachment({ kind: SIGNAL_TAG, logId: request.logId, signerHex, signerId, ring: answer.ring } satisfies SignalSocketState);
     ws.send(encodeLogWire({ ring: answer.ring, cursor: answer.cursor, signals: answer.signals }));
     if (!alreadyActive && tendril.db.get<string | null>('parent_id', null)) {
