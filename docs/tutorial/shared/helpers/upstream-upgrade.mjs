@@ -601,7 +601,21 @@ export function mountUpstreamUpdateBanner(container, {
       return;
     }
 
-    // Blocked: the update does not meet this page's safety settings
+    // A newer signed release this service does not serve yet: nothing to do but wait
+    if (inspection.blockedReason === 'release_not_served') {
+      renderBanner(
+        el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
+          badge('Update published', 'info'),
+          el('strong', `Update ${versionLabel} is on its way`),
+        ),
+        el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
+          'This update is published and verified, and this service does not offer it yet. Keep using the current version; it updates once the service has it.'),
+        el('div.home-bounce-actions', checkAgain(), dismissBtn),
+      );
+      return;
+    }
+
+    // Blocked: the update does not meet this page’s safety settings
     const reasonText = 'The update does not meet this page’s safety settings. Ask its maintainer to review it.';
     renderBanner(
       el('div', { style: 'display:flex;align-items:center;gap:.5rem;flex-wrap:wrap' },
