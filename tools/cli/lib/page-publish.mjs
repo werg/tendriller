@@ -575,9 +575,10 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
   }
   const hasCustomBundlerOpts = (Array.isArray(plan.publication?.sharedDependencies) && plan.publication.sharedDependencies.length > 0)
     || (plan.publication?.encryptedBlobs && Object.keys(plan.publication.encryptedBlobs).length > 0)
+    || (Array.isArray(plan.params?.modules) && plan.params.modules.length > 0)
     || Boolean(plan.params?.workerEntry && plan.publication?.genericWorker !== true);
   if (hasCustomBundlerOpts) {
-    if (requireSandbox) throw failure('sandbox_custom_bundler_required', 'This page declares custom bundler options (sharedDependencies/encryptedBlobs/custom worker.mjs) not supported by the in-log Oxc builder.');
+    if (requireSandbox) throw failure('sandbox_custom_bundler_required', 'This page declares custom bundler options (sharedDependencies/encryptedBlobs/modules/custom worker.mjs) not supported by the in-log Oxc builder.');
     return null;
   }
   const { findOsTopic } = await import('@tendriller/core/tool-discovery');

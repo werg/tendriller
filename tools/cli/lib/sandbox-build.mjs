@@ -72,7 +72,9 @@ export function usePortableBuild(plan) {
   const pub = source.manifest?.publication;
   const pubOk = pub == null || pub === 'public' || pub === 'auto' || pub === 'encrypted'
     || (typeof pub === 'object' && !Array.isArray(pub) && !(Array.isArray(pub.sharedDependencies) && pub.sharedDependencies.length > 0));
+  const hasExtraModules = Array.isArray(source.manifest?.modules) && source.manifest.modules.length > 0;
   return mode === 'bundle' && (source.kind === 'declarative' || (source.kind === 'instance' && Boolean(source.manifest))) &&
+    !hasExtraModules &&
     !existsSync(join(source.directory, 'build.mjs')) && !existsSync(join(source.directory, 'publish.mjs')) &&
     /^page\.(mjs|jsx|tsx?)$/u.test(source.manifest.entry ?? 'page.mjs') &&
     (!source.manifest.worker || typeof source.manifest.worker === 'object' || source.manifest.worker === 'worker.mjs') &&
