@@ -714,7 +714,7 @@ export const PRESETS = Object.freeze({
     'media.open': 2, 'media.join': 3, 'media.leave': 1, 'media.camera': 1.5, 'media.mic': 1.5, 'media.screen': 0.5, 'media.reload': 0.7,
     'media.close': 0.5,
     'browser.offline': 2, 'browser.online': 3, 'net.dropSockets': 2, 'net.shape': 1, 'agent.kill': 0.7, 'host.restart': 0.4 }),
-  // Unified Chronolog/Tendriller preset: exercises `/_tendril/log/*` 1-RTT boot + authority-jet Prolly proofs,
+  // Unified Chronolog/Tendriller preset: exercises `/_tendril/log/*` 1-RTT boot + Prolly proofs,
   // Negentropy reconciliation, `409 EPOCH_ROTATION_REQUIRED` honest rewrap & Layer-1 wakeups, reference-counted
   // `/retain` CAS GC, and confidential `#~<branch>` switches alongside regular authoring, offline spells, and restarts.
   unified: Object.freeze({ 'log.reconcile': 5, 'log.epochRewrap': 4, 'branch.encryptedSwitch': 3,

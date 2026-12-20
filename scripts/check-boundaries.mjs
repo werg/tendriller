@@ -63,7 +63,7 @@ const portablePeerSession = new Set([
 ]);
 // workerd compiles no wasm at run time: the Worker installs peer-session's one ML-DSA-65 module.
 const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/mldsa65.wasm']);
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|settlement|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|authority-jet|mldsa65)\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);
