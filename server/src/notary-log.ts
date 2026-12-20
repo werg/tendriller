@@ -287,7 +287,7 @@ import { createLogServiceHandler, decodeLogWire, encodeLogWire, type DomainLogGe
 // The host may not load Chronolog's application package here (scripts/check-boundaries.mjs)
 const bytesToHex = (bytes: Uint8Array): string => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 import { anchorDutyAfterWrite } from './log-anchors';
-import { guestContentStanding, isJoined, openReads, openRolesOf, openWrites, orgGroupGrantsOf } from './log-authority';
+import { cachedGenesis, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, orgGroupGrantsOf, participantStatements, registersParanoid } from './log-authority';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';
@@ -523,10 +523,22 @@ export async function handleStatelessLogRoute(
     if (authority) {
       const { before, after } = authority as Parameters<NonNullable<typeof host.service.authorityListener>>[1];
       authorityMark = crypto.randomUUID();
-      await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,authority_mark=? WHERE id=?')
-        .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), authorityMark, tid)
+      // The Worker that committed the change is authoritative for these columns (a lagging page
+      // object never writes them): open reads and writes, paranoid mode, and who takes part
+      await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,paranoid=?,authority_mark=? WHERE id=?')
+        .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), +registersParanoid(after), authorityMark, tid)
         .run();
       invalidateNotaryPage(tid);
+      if (effectiveLogId) {
+        // The change is committed: a failure here is logged, never turned into a failed write the client retries
+        try {
+          const genesis = await cachedGenesis(host.service, effectiveLogId);
+          const participants = participantStatements(env.ACCOUNTS, tid, memberAccountIds(genesis, before), memberAccountIds(genesis, after), Date.now());
+          if (participants.length) await env.ACCOUNTS.batch(participants);
+        } catch (err) {
+          console.error('page participants mirror failed', tid, err);
+        }
+      }
       const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
       const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
       if (

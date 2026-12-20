@@ -116,6 +116,50 @@ export function pageMembers(genesis: DomainLogGenesis, regs: AuthorityRegisters)
   return out;
 }
 
+/** Paranoid mode on the page log: signed-in devices wait for approval (`admission_mode` `approval`). */
+export const registersParanoid = (regs: Pick<AuthorityRegisters, 'admissionMode'>): boolean => regs.admissionMode === 'approval';
+
+/** The browser accounts taking part in the page (members holding a page role), for "Shared with you". */
+export function memberAccountIds(genesis: DomainLogGenesis, regs: AuthorityRegisters): Set<string> {
+  const out = new Set<string>();
+  // Agents and hosted connections (`agent:`, `mcp:`) are not accounts
+  for (const { accountId } of pageMembers(genesis, regs)) if (accountId !== null && !accountId.includes(':')) out.add(accountId);
+  return out;
+}
+
+/**
+ * The `page_participants` rows a membership change makes: an account that joined is listed (if it
+ * is an account), one that left is not. `before` null: only list (a backfill never removes).
+ */
+export function participantStatements(db: D1Database, tid: string, before: ReadonlySet<string> | null, after: ReadonlySet<string>, now: number): D1PreparedStatement[] {
+  const out: D1PreparedStatement[] = [];
+  for (const account of after) if (!before?.has(account)) out.push(db.prepare(
+    'INSERT OR IGNORE INTO page_participants(account_id, page_id, recorded_at) SELECT ?, ?, ? WHERE EXISTS(SELECT 1 FROM accounts WHERE id = ?)',
+  ).bind(account, tid, now, account));
+  if (before) for (const account of before) if (!after.has(account)) out.push(db.prepare(
+    'DELETE FROM page_participants WHERE account_id = ? AND page_id = ?',
+  ).bind(account, tid));
+  return out;
+}
+
+/**
+ * A page object's one-time reconcile of the D1 mirror (paranoid, `page_participants`) from the
+ * registers it read, under the authority mark it read from D1 *before* them: if the Worker commits
+ * an authority change in between, the mark moved and every statement here is a no-op, so a lagging
+ * object never overwrites what the Worker wrote.
+ */
+export function reconcileMembershipStatements(db: D1Database, tid: string, mark: string, paranoid: boolean, members: ReadonlySet<string>, now: number): D1PreparedStatement[] {
+  const unchanged = `EXISTS(SELECT 1 FROM tendrils WHERE id = ? AND COALESCE(authority_mark, '') = ?)`;
+  const listed = [...members];
+  return [
+    db.prepare(`UPDATE tendrils SET paranoid = ? WHERE id = ? AND COALESCE(authority_mark, '') = ?`).bind(+paranoid, tid, mark),
+    db.prepare(`DELETE FROM page_participants WHERE page_id = ? AND account_id NOT IN (SELECT value FROM json_each(?)) AND ${unchanged}`)
+      .bind(tid, JSON.stringify(listed), tid, mark),
+    ...listed.map(account => db.prepare(`INSERT OR IGNORE INTO page_participants(account_id, page_id, recorded_at)
+      SELECT ?, ?, ? WHERE EXISTS(SELECT 1 FROM accounts WHERE id = ?) AND ${unchanged}`).bind(account, tid, now, account, tid, mark)),
+  ];
+}
+
 /** Whether a page role administers the page (the host's `isAdministrator`: owners and administrators). */
 export const administers = (role: string | null | undefined): boolean => role === 'owner' || role === 'admin';
 

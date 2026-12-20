@@ -60,7 +60,7 @@ import { centralAccessOffer, centralAccessStatus, centralKeysFor, handleCentralA
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush, HOME_DELEGATION_VIEW } from './home-delegation';
 import { TEAM_ROSTER_ALIAS, teamRosterLogId } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
-import { PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, openReads, openRolesOf, openWrites, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
+import { PAGE, SIGNED_IN, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
 
 /** What this tier runs: every Log Service rule, on the page's own Durable Object. */
 export function logServiceCapabilities() {
@@ -1103,7 +1103,8 @@ export async function pageLogRegisters(tendril: Tendril) {
 
 /** Paranoid mode on the page log: signed-in devices wait for approval (`admission_mode` `approval`). */
 export async function pageLogParanoid(tendril: Tendril): Promise<boolean> {
-  return (await pageLogRegisters(tendril))?.admissionMode === 'approval';
+  const regs = await pageLogRegisters(tendril);
+  return regs !== null && registersParanoid(regs);
 }
 
 /** A granted agent's account on the page log: its devices join attested as it. */
@@ -1863,11 +1864,34 @@ export async function refreshNotaryProjection(t: Tendril, now = Date.now()) {
     t.db.set(DELETED_LOG_KEY(state.deleted),true); t.db.set(LAST_DELETED_LOG_KEY,state.deleted); t.db.set(LOG_KEY,null); return;
   }
   if (state.logId && state.logId !== pageLogId(t)) await noteRestoredLog(t,state.logId);
-  if (!state.logId || !state.authority || state.authority === t.db.get('notary_projection','')) return;
-  const regs = await logServiceHost(t).service.authorityRegisters(state.logId);
-  noteMemberAccounts(t,await cachedGenesis(logServiceHost(t).service,state.logId),regs); noteOpenRoles(t,openRolesOf(regs)); noteOrgGroupRules(t,orgGroupGrantsOf(regs));
-  t.db.set('notary_projection',state.authority);
+  if (!state.logId) return;
+  const stale = !!state.authority && state.authority !== t.db.get('notary_projection','');
+  // Once per log, the object reconciles D1's paranoid flag and "Shared with you" rows (pages from
+  // before the Worker wrote them, and a log opened here, which no Worker authority change saw)
+  const unmirrored = !!t.env.ACCOUNTS && t.db.get<string | null>(D1_MEMBERSHIP_KEY, null) !== state.logId;
+  if (!stale && !unmirrored) return;
+  // The mark first: registers read after it reflect every change committed before it
+  const mark = unmirrored ? await relayAuthorityMark(t.env, t.tid) : '';
+  const service = logServiceHost(t).service;
+  const [regs, genesis] = await Promise.all([service.authorityRegisters(state.logId), cachedGenesis(service, state.logId)]);
+  if (stale) {
+    noteMemberAccounts(t,genesis,regs); noteOpenRoles(t,openRolesOf(regs)); noteOrgGroupRules(t,orgGroupGrantsOf(regs));
+    t.db.set('notary_projection',state.authority);
+  }
+  if (unmirrored) {
+    try {
+      const db = t.env.ACCOUNTS!;
+      await db.batch(reconcileMembershipStatements(db, t.tid, mark, registersParanoid(regs), memberAccountIds(genesis, regs), t.now()));
+      t.db.set(D1_MEMBERSHIP_KEY, state.logId);
+    } catch (err) {
+      // The page still serves; the next request tries again
+      console.error('page membership mirror failed', t.tid, err);
+    }
+  }
 }
+
+/** The page log whose paranoid flag and participants this object reconciled into D1. */
+const D1_MEMBERSHIP_KEY = 'd1_membership_log';
 
 /** Upload ids a window remembers, so a retried transaction's upload is counted once. */
 const GUEST_UPLOADS_REMEMBERED = 2048;
