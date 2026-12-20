@@ -98,6 +98,9 @@ export const sites = [
     ["    peerSession: installed(peerSession),", "    peerSession: installed(null),", 'a new peer-session version computes new roots'],
     ["  files: directoryDigest(dir),\n};", "};", 'new peer-session contents compute new roots'],
   ]],
+  ['scripts/test/os-images-cache.test.mjs', 'a host image stores the prebuilt tool builds its root pins, so the fill step can send them', 'scripts/lib/os-images.mjs', [
+    ["    await os.storeOsImageBuilds?.(cas, { exceptions });\n", "", 'the builds of the profile prepared are stored'],
+  ]],
   ['scripts/test/os-images-cache.test.mjs', 'a peer-session found nowhere is never keyed as absent: the roots are computed each time and not cached', 'scripts/lib/os-images.mjs', [
     ["  if (missing.length === 0 && cached?.key === key && complete(cached))", "  if (cached?.key === key && complete(cached))", 'a key that cannot see peer-session is not trusted'],
     ["  if (missing.length > 0) return { osImages, kitContent: kitContentRoots, osImageBuilds };\n", "", 'nothing is cached under such a key'],
@@ -271,7 +274,7 @@ export const sites = [
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 78;
+const EXPECTED = 79;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
