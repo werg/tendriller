@@ -593,8 +593,8 @@ const TOOL_SPECS = [
     }, required: ['name'], additionalProperties: false },
   },
   {
-    name: 'seals_inspect',
-    description: 'The actions sealed on this page\'s log and the program (content hash) each topic is bound to.',
+    name: 'reducers_inspect',
+    description: 'The program (content hash) each topic is bound to on this page\'s log (`tendril reducers inspect`).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ];

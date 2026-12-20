@@ -9,7 +9,7 @@
 
 const ownerUnreachable = () => Object.assign(Error('Publishing reducers needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
 
-/** The log's bindings as the owner serves them (`log.bindings`): `{ domains, topics, sealed }`. */
+/** The log's bindings as the owner serves them (`log.bindings`): `{ logId, domains, topics }`. */
 export async function logBindings(session) {
   if (typeof session.extensions?.call !== 'function') throw ownerUnreachable();
   return session.extensions.call('log.bindings', []);

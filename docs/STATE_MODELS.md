@@ -19,7 +19,7 @@ Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: 
 | Small, bounded settings or document state, custom reducer logic | Declarative ES Module via `defineReducer` (`chronolog/reducer`) |
 | Multiple independent SQL databases or zero-trust cross-page SQL `JOIN`s | Bind multiple topics to `{ module: 'chronolog/sql' }`; join across separately encrypted local pages with `queryFederatedSql` |
 | Governance and cross-topic invariants | The log's roles (`ctx.can`, owners and admins hold `bind`), invites, approvals and the optional M-of-N quorum ([Membership](MEMBERSHIP.md)); a reducer enforces its own invariants. Custom admission programs and history admission schedules are not on the page log yet |
-| Irreversible rule locks or frozen/append-only JSON subtrees | Not on the page log yet (seals: `chronolog/seals` `monotonicSeals`, `session.seal()`) |
+| Irreversible rule locks or frozen/append-only JSON subtrees | None on the page log. Pin a rule by binding its topic to a module by content address (`tendril reducers inspect` shows the program hash); only a holder of `bind` changes it |
 | Multi-participant tasks, claims, fan-in | An ordinary reducer on the page log that records `tx.author` and `tx.opId` ([Multi-participant composition](MULTIPARTICIPANT.md)) |
 | Disposable presence, typing, telemetry | Ephemeral [signals](APPLICATION_SIGNALS.md) (relayed by the page's log service to the log's readers) |
 

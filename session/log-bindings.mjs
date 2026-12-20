@@ -1,6 +1,6 @@
 // The page owner's `log.*` methods over a log application session: what the log binds each topic
-// to (its pinned program), which actions are sealed, and binding topics to new modules. An
-// attached terminal (`tendril reducers`, `tendril seals`) calls them through the owner port's
+// to (its pinned program) and binding topics to new modules. An
+// attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
 import { domainLabel } from '@chronolog/peer-session';
 import { bindPageTopics, contentImports } from './log-page.mjs';
@@ -9,7 +9,7 @@ const refused = (code, message) => Object.assign(Error(message), { code });
 const SPECIFIER = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._/-]{0,127}$/u;
 const CAS_REF = /^cas:sha256-[0-9a-f]{64}$/u;
 
-/** The log's bindings and sealed actions, as the devices of the page see them. */
+/** The log's bindings, as the devices of the page see them. */
 export function logBindings(app) {
   const registers = app.session.authority?.latest().registers;
   const topics = {};
@@ -20,7 +20,7 @@ export function logBindings(app) {
   const bound = [...(registers?.bindings ?? new Map())];
   const domains = app.genesis.domains.map(d => ({ domain: d.domain, label: domainLabel(d) === 'public' ? 'public' : 'group',
     topics: [...new Set([...d.topics, ...bound.filter(([, b]) => b.domain === d.domain).map(([t]) => t)])].sort() }));
-  return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
+  return { logId: app.logId, domains, topics };
 }
 
 /**

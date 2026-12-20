@@ -78,7 +78,7 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Application contract](docs/APPLICATION_BACKENDS.md) — commands, stored and materialized operations, coherent reads, and optional finality
 - [Browser API](docs/BROWSER_API.md) — session adapter, Home Screen setup, sensors, voice, and offline cache
 - [Participant protocol](docs/PROTOCOL.md) — the page log service routes, sync, attestation, and releases
-- [Membership](docs/MEMBERSHIP.md) — Datalog authority, seals, key groups (pure PQ ML-KEM-768 TreeKEM & PQ-MLS), private groups, Paranoid mode, and revocation
+- [Membership](docs/MEMBERSHIP.md) — Datalog authority, key groups (pure PQ ML-KEM-768 TreeKEM & PQ-MLS), private groups, Paranoid mode, and revocation
 - [Authority records and publications](docs/AUTHORITY_AND_PUBLICATIONS.md) — height-stratified clocks, takeover fences, `authority-jet.wasm`, releases, and derivations
 - [Local-first page loading](docs/LOCAL_FIRST.md) — opening from the device, boot and catch-up, intrinsic Negentropy, offline rewrap retry, and removal wipes
 - [Deploy guide](docs/DEPLOYMENT_GUIDE.md) — agent runtime hosts and the self-hosted Node 24+ Log Service (`deploy/Dockerfile.node-service`, `deploy/tendriller-node-service.service`)

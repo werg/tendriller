@@ -229,7 +229,8 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
   signal <topic> <json> [--ttl MILLISECONDS]
   topic <name> | sql <query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict> [json|file.sql|opId] [--topic sql] [--table T] [--limit N] [--all] [--resolution TEXT] [--policies file.json] [--operation ID]
   reducers [inspect] | reducers publish <spec> <file.mjs|.ts> [--pack] [--verify] [--skip-dry-run] [--bind topic=spec[:export],...]
-                                        Bind topics to a module on the page log (by content address); the module is
+                                        Inspect lists each topic's bound module and program hash. Publish binds topics
+                                        to a module on the page log (by content address); the module is
                                         first loaded in QuickJS unless --skip-dry-run
   admission [members|status] | set-member <{publicKey, role: admin|writer|reader}> | remove-member <pk> (rotates the page key)
   admission invite [<{role?, maxUses?, expiresInMs?}>] | revoke-invite <invite-id>
@@ -241,7 +242,6 @@ Page application session (attaches to tendril agent run; --page <slug|id>):
                                         Key groups (declared in tendril.json "groups", fixed when the page log is
                                         created): who holds each; members are owner, agents, role:admin|writer|reader,
                                         account:<id> or pk:<key fingerprint>. Leaving a group rotates its key
-  seals [inspect]                       Sealed actions and each topic's program hash on the page log
   simulate <topic> <json> | simulate <updates-json-array>   Dry-run against the current state without signing
   blueprint export [out.json] [--title TEXT] [--no-schema]
   forks [status]                        The page's lineage and fork family (follow and merge: tendril page follow|merge)
@@ -259,7 +259,7 @@ Chronolog owns signing, exact retry and durable identity. The page log's sequenc
 every write; a timed out waiter keeps its original operation and author time.`;
 
 const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'describe', 'query', 'command', 'command-batch', 'operation', 'retry',
-  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'seals', 'simulate', 'blueprint', 'forks', 'content',
+  'events', 'watch', 'logs', 'signal', 'topic', 'sql', 'reducers', 'admission', 'groups', 'simulate', 'blueprint', 'forks', 'content',
   'definition', 'publication']);
 const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'activity', 'remove']);
 const flagsByCommand = {
@@ -273,7 +273,7 @@ const flagsByCommand = {
   logs: ['topics', 'latest'],
   signal: ['ttl'], topic: [], sql: ['topic', 'policies', 'table', 'limit', 'all', 'resolution', 'operation', 'author-time', 'wait'],
   reducers: ['bind', 'pack', 'verify', 'skip-dry-run'],
-  seals: [], simulate: [], groups: [],
+  simulate: [], groups: [],
   admission: [], blueprint: ['title', 'no-schema'], forks: [], content: ['visibility', 'no-dedup', 'type'], definition: [], publication: [],
   guide: ['server'], probe: ['server', 'check-network', 'project'],
   handoff: ['project'],
@@ -295,7 +295,7 @@ const flagsByCommand = {
 };
 const arity = { bench:[1,1],up:[0,1],down:[0,1],context:[0,2],cp:[2,2],inspect:[0,1],shell:[0,0], exec:[0,Infinity], ps:[0,0], 'room-mcp':[0,0], self: [0, 0], endpoints: [0, 0], doctor: [0, 0], describe: [0, 0], status: [0, 0], query: [1, 2], command: [2, 2],
   'command-batch': [1, 1], operation: [1, 1], retry: [1, 1],
-  events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], seals: [0, 1], simulate: [1, 2],
+  events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], handoff: [2, 2],
   readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],

@@ -128,7 +128,7 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 
 None of these is on the page log yet.
 
-- **Seals.** Pages cannot create path seals. `tendril --page <slug> seals inspect` lists sealed actions and program hashes. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **Seals.** There are none: a page cannot lock a rule or JSON path irreversibly. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
 - **History admission schedules.** There are none: a page log's writes become final through its settlement signers' anchor statements, so there is no separate signed frontier to close.
 - **Settlement consensus.** There is none on the page log. Sealed external effects and replayable query witnesses are not on the page log either.
 
