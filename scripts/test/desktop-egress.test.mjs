@@ -193,3 +193,26 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
   egress.stop();
   assert.deepEqual(events, ['+proc-tree/a','-proc-tree/a','+proc-tree/b','-proc-tree/b']);
 });
+
+test('desktop HTTP listeners match device-key processes when signed in with an account id', () => {
+  const started = [];
+  const deviceKey = 'ab'.repeat(32);
+  const egress = mountEgress({
+    session: {},
+    storage: memoryStorage(),
+    procTopic: 'proc-tree',
+    deviceKey,
+    createEgressGateway: (_, options) => ({
+      start() { started.push({ topic: options.procTopic, owner: options.owner }); },
+      stop() {},
+    }),
+  });
+  egress.setOwner('acc_signed_in_user');
+  egress.setTrees({
+    'proc-tree/npm-1': {
+      'npm-1': { pid: 'npm-1', owner: deviceKey, ownerKey: deviceKey, httpRequest: { id: 'req1', url: 'https://registry.npmjs.org/lodash' }, status: 'waiting' },
+    },
+  });
+  egress.stop();
+  assert.deepEqual(started, [{ topic: 'proc-tree/npm-1', owner: deviceKey }]);
+});

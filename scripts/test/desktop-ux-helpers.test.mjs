@@ -514,3 +514,74 @@ test('desktop page.mjs passes lazy getters to createShellWindowMounter for all b
     );
   }
 });
+
+test('PQ keyName, size-based Open App gating, Freedoom controls strip, terminal job status, and decluttered Chess bundle', async () => {
+  const { gunzipSync } = await import('node:zlib');
+  const { keyName } = await import('../../docs/tutorial/templates/desktop/trust-ui.mjs');
+  const { appManifestOf, INLINE_APP_IDS } = await import('../../docs/tutorial/templates/desktop/app-manifest.mjs');
+  const { AUTO_OPEN_MAX_BYTES } = await import('../../docs/tutorial/templates/desktop/gui-catalog.mjs');
+  const { describeRunningJob } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
+
+  // 1. ML-DSA-65 public keys (3904 hex chars) render as friendly guest names, never raw 24-char hex
+  const pqKey = 'c50b166cf763ee978077be5b'.padEnd(3904, 'a');
+  const label = keyName(pqKey);
+  assert.doesNotMatch(label, /^c50b166c/u, 'ML-DSA-65 public key must not render as raw hex');
+  assert.match(label, /^[A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2}$/u);
+  assert.equal(keyName(pqKey, { me: pqKey }), 'you');
+
+  // 2. Principled size-based Open App gating: <= 512 KiB puzzles auto-open, multi-MB engines keep gate
+  assert.equal(AUTO_OPEN_MAX_BYTES, 512 * 1024);
+  assert.equal(appManifestOf('puzzle-blackbox')?.openGate, false);
+  assert.equal(INLINE_APP_IDS.has('puzzle-blackbox'), true);
+  assert.equal(appManifestOf('fifteen')?.openGate, false);
+  assert.equal(appManifestOf('chess')?.openGate, true);
+  assert.ok((appManifestOf('chess')?.assetBytes ?? 0) > AUTO_OPEN_MAX_BYTES);
+  assert.equal(appManifestOf('freedoom')?.openGate, true);
+  assert.ok((appManifestOf('freedoom')?.assetBytes ?? 0) > 10 * 1024 * 1024);
+
+  // 3. Generalized foreground terminal job status surfaces HTTP waits and compute steps
+  const npmWaiting = {
+    argv: ['npm', 'install', 'lodash'],
+    status: 'waiting',
+    waitReason: 'http:req1',
+    owner: pqKey,
+    httpRequest: { id: 'req1', url: 'https://registry.npmjs.org/lodash' },
+  };
+  assert.equal(
+    describeRunningJob(npmWaiting, { pid: 'npm-1234', me: [pqKey] }),
+    'npm · waiting for network access (registry.npmjs.org)…',
+  );
+  assert.match(
+    describeRunningJob(npmWaiting, { pid: 'npm-1234', me: ['other-key'] }),
+    /^npm · waiting for .+ to allow network access \(registry\.npmjs\.org\)…$/u,
+  );
+  assert.equal(
+    describeRunningJob({ argv: ['npm', 'install', 'lodash'], status: 'yielded', step: 4 }, { pid: 'npm-1234' }),
+    'npm is running (step 4)…',
+  );
+
+  // 4. Simulation controls strip is always rendered outside the More-options toggle
+  const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
+  assert.equal((simSrc.match(/class="sim-controls-strip"/gu) ?? []).length, 2, 'both shared and solo simulations render an always-visible controls strip');
+
+  // 5. Rebuilt Chess bundle fixes [hidden] override and groups secondary controls under game-options
+  const chessAsset = JSON.parse(readFileSync(new URL('../../docs/tutorial/templates/desktop-assets/chess.json', import.meta.url), 'utf8'));
+  const chessHtml = gunzipSync(Buffer.from(chessAsset.data, 'base64')).toString('utf8');
+  assert.match(chessHtml, /\[hidden\]\{display:none!important\}/u);
+  assert.match(chessHtml, /<details class="game-options">/u);
+  assert.match(chessHtml, /details\.licenses\[open\]/u);
+
+  // 6. Stall diagnostics and friendly errors surface actionable recovery guidance
+  const { diagnoseStalledJob } = await import('../../docs/tutorial/templates/desktop/shell-window.mjs');
+  const { friendlyError } = await import('../../docs/tutorial/templates/desktop/friendly-failures.mjs');
+  assert.equal(diagnoseStalledJob(npmWaiting, { pid: 'npm-1', elapsedMs: 5_000, me: [pqKey] }), null);
+  const httpStall = diagnoseStalledJob(npmWaiting, { pid: 'npm-1', elapsedMs: 16_000, me: [pqKey] });
+  assert.equal(httpStall?.action, 'retry-network');
+  assert.match(httpStall?.message ?? '', /registry\.npmjs\.org.*Retry network/u);
+  const yieldStall = diagnoseStalledJob({ argv: ['npm', 'install', 'lodash'], status: 'yielded', step: 12 }, { pid: 'npm-1', elapsedMs: 25_000 });
+  assert.equal(yieldStall?.action, 'stop');
+  assert.match(yieldStall?.message ?? '', /step 12/u);
+  assert.match(friendlyError('PROC_PREPARE_TIMEOUT')?.title ?? '', /timed out/iu);
+  assert.match(friendlyError('COPROCESSOR_EXHAUSTED')?.next ?? '', /Continue/u);
+  assert.match(friendlyError('fetch_response_too_large')?.title ?? '', /8 MiB/u);
+});

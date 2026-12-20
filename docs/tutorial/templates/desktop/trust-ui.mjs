@@ -25,7 +25,7 @@ export const TRUST_VERIFIED_EVENT = 'trust:verified';
 export function keyName(key, { me = null } = {}) {
   if (typeof key !== 'string' || !key) return 'someone';
   if (me && key === me) return 'you';
-  return /^[0-9a-f]{64}$/iu.test(key) ? guestName(key.slice(0, 4)) ?? key.slice(0, 8) : key.slice(0, 24);
+  return /^[0-9a-f]{64,}$/iu.test(key) ? guestName(key.slice(0, 4)) ?? key.slice(0, 8) : key.slice(0, 24);
 }
 
 // The tour's "Verify it yourself": done only when this browser's own check of a signed result

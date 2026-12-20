@@ -39,6 +39,7 @@ function normalizeGuiEntry(entry) {
     inputModel,
     syncPolicy: isSim ? 'rollback' : 'attested',
     bundleCost,
+    assetBytes: Number.isFinite(entry.assetBytes) ? entry.assetBytes : null,
     warmTemplate: isNotebook ? 'python-kernel' : null,
     virtualHttp: false,
     stagedEditor: false,
@@ -61,9 +62,9 @@ for (const [id, spec] of Object.entries(PROCESS_MANIFESTS)) {
 /** Full unified manifest list across simulations, document/puzzle apps, and interactive processes. */
 export const APP_MANIFEST = Object.freeze([...MANIFEST_MAP.values()]);
 
-/** Set of app IDs whose assets are inline/lightweight and open immediately without an Open gate. */
+/** Set of app IDs whose assets are inline or lightweight (<= 512 KiB) and open immediately without an Open gate. */
 export const INLINE_APP_IDS = new Set(
-  APP_MANIFEST.filter(app => app.bundleCost === 'inline').map(app => app.id),
+  APP_MANIFEST.filter(app => !app.openGate).map(app => app.id),
 );
 
 /** Look up the declarative manifest for any Desktop app or interactive process name. */

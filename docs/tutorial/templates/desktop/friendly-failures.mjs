@@ -40,6 +40,12 @@ const EXTRA_CODES = Object.freeze({
   host_unavailable: { title: 'The workspace host could not be reached.', next: 'Check your connection and try again.', kind: 'network' },
   do_daily_quota_exceeded: { title: 'Daily page service quota reached.', next: 'Wait until UTC midnight or ask the page owner to check plan limits.', kind: 'unavailable' },
   'wm:job_already_running': { title: 'Another program is already running in this terminal.', next: 'Attaching to the running program, or open a new terminal to run a second one.', kind: 'conflict' },
+  PROC_PREPARE_TIMEOUT: { title: 'Preparing terminal input timed out.', next: 'Downloading the process checkpoint or running the step took too long. Click Retry or Discard draft.', kind: 'network' },
+  PROC_SEND_TIMEOUT: { title: 'Sending terminal input timed out.', next: 'Click Check receipt to verify whether the input landed without sending it twice.', kind: 'network' },
+  fetch_response_too_large: { title: 'The downloaded response exceeded the 8 MiB single-request limit.', next: 'Try a smaller package or fetch a narrower URL.', kind: 'limit-size' },
+  fetch_destination_blocked: { title: 'This network destination is blocked by the host relay.', next: 'Private network addresses and restricted endpoints cannot be fetched from the workspace.', kind: 'denied' },
+  HTTP_NO_RESPONSE: { title: 'The network request did not complete.', next: 'Check the URL or your connection and try again.', kind: 'network' },
+  COPROCESSOR_EXHAUSTED: { title: 'This program paused after reaching its automatic step batch limit.', next: 'Click Continue to keep running, or Stop to cancel it.', kind: 'limit-compute' },
 });
 
 // Messages the Desktop itself throws (os-bridge, page.mjs), with the OS's words where one applies.

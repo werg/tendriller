@@ -209,9 +209,20 @@ function lifeControls(canvas, app, tools, onTool, onHover = () => {}, register =
   };
 }
 
+function escapeHtml(text) {
+  return String(text ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 function controlsHintHtml(app) {
   if (app.pointer === 'life') {
     return '<kbd>Drag</kbd> Draw · <kbd>Right-drag</kbd> Erase · <kbd>R</kbd> Rotate stamp';
+  }
+  if (typeof app.help === 'string' && app.help.trim()) {
+    // Generalized kbd rendering from catalog `app.help` (`W S move · A D strafe · ← → turn · Space use · F action`)
+    return app.help.split(/\s*·\s*/u).filter(Boolean).map(segment => {
+      const m = /^((?:[A-Z0-9←→↑↓+-]|Space|Enter|Esc|Shift|Ctrl|Tab|Drag|Click|Right-drag)(?:\s+(?:[A-Z0-9←→↑↓+-]|Space|Enter|Esc|Shift|Ctrl|Tab))*)\s+(.+)$/u.exec(segment.trim());
+      return m ? `<kbd>${escapeHtml(m[1])}</kbd> ${escapeHtml(m[2])}` : escapeHtml(segment.trim());
+    }).join(' · ');
   }
   return '<kbd>W A S D</kbd> Move · <kbd>← →</kbd> Turn · <kbd>Space</kbd> Use · <kbd>F</kbd> Fire';
 }
@@ -264,6 +275,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       <span class="sim-at"></span>
       <button data-sim="takeover">Take over from here</button><button data-sim="live">Back to live</button>
     </div>
+    <div class="sim-controls-strip" aria-label="Controls"></div>
     <div class="sim-readout" hidden><span role="status"></span></div>
     <div class="sim-net" hidden><span class="sim-net-dot" aria-hidden="true"></span><span class="sim-net-text"></span></div>
     <ol class="sim-feed" aria-label="Who did what" aria-live="polite" hidden></ol>
@@ -279,7 +291,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   el('.sim-overlay-kicker').textContent = `${app.seats}-PLAYER P2P CO-OP · ZERO SERVER`;
   el('.sim-overlay-title').textContent = app.id === 'freedoom' ? 'Freedoom' : app.title;
   el('.sim-overlay-sub').textContent = app.intro || 'Peer-to-peer real-time multiplayer running directly in your browser.';
-  el('.sim-overlay-keys').innerHTML = controlsHintHtml(app);
+  const controlsMarkup = controlsHintHtml(app);
+  el('.sim-overlay-keys').innerHTML = controlsMarkup;
+  el('.sim-controls-strip').innerHTML = (app.pointer ? '' : '<span class="sim-controls-lead">Click game to focus</span> · ') + controlsMarkup;
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);
   el('.sim-help span').textContent = (app.pointer ? '' : 'Click the view for controls · ') + app.help;
   if (app.licenses) {
@@ -1347,6 +1361,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       <div class="sim-touch" hidden><div class="sim-stick" aria-label="Move" role="application"><span></span></div>
         <div class="sim-touch-buttons"></div></div>
     </div>
+    <div class="sim-controls-strip" aria-label="Controls"></div>
     <div class="sim-readout" hidden><span role="status"></span></div>`;
   body.replaceChildren(root);
   const el = s => root.querySelector(s), btn = name => el('[data-sim="' + name + '"]');
@@ -1358,7 +1373,9 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
   el('.sim-overlay-sub').textContent = isFreedoom
     ? 'Play Freedoom solo right now in WebAssembly — or launch a Shared VM for 4-player P2P co-op.'
     : (app.intro || 'Running locally in WebAssembly in your browser.');
-  el('.sim-overlay-keys').innerHTML = controlsHintHtml(app);
+  const localControlsMarkup = controlsHintHtml(app);
+  el('.sim-overlay-keys').innerHTML = localControlsMarkup;
+  el('.sim-controls-strip').innerHTML = (app.pointer ? '' : '<span class="sim-controls-lead">Click game to focus</span> · ') + localControlsMarkup;
   el('.sim-role').replaceChildren(badge(isLife ? 'Live · Local Wasm' : 'Solo · Local Wasm', 'accent', { dot: true }));
   if (onStartCoop && (app.seats ?? 1) > 1) {
     const barCoop = btn('coop');

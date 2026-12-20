@@ -41,7 +41,7 @@ import { followRefusals, mountRefusals, refusalLog, refusalWords } from './refus
 import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
-import { createDesktopTrust } from './trust-ui.mjs';
+import { createDesktopTrust, keyName } from './trust-ui.mjs';
 import { trustBadge } from '@tendriller/kit/helpers/trust';
 import { guestName } from './guest-name.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
@@ -889,6 +889,12 @@ const boot = async () => {
     localWindows,
     mountTuiBody: (...args) => mountTuiBody(...args),
     normalizeMountPath,
+    nudgeEgress: () => {
+      if (snapshot?.trees) egress?.setTrees?.(snapshot.trees);
+      const curOwner = names?.account || session?.publicKeyHex;
+      if (curOwner) egress?.setOwner?.(curOwner);
+      return egress?.nudge?.() ?? { ready: false, activeCount: 0 };
+    },
     openFileInWorkspace: path => openFileInWorkspace(path),
     procOf: (...args) => procOf(...args),
     get processTreeTopic() { return processTreeTopic; },
@@ -1323,8 +1329,12 @@ const boot = async () => {
         if (win.kind === 'gui') {
           el.dataset.sharedApp = win.appName;
           const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win),link:cell => copyCellLink(win, cell)});
-          controller = partHere(win) ? live() : mountObservedWindow(body, win, { live, isPart: partHere, previews: signedPictures,
-            open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); } });
+          controller = partHere(win) ? live() : mountObservedWindow(body, win, {
+            live, isPart: partHere, previews: signedPictures,
+            who: id => keyName(id, { me: session?.publicKeyHex }),
+            sizeBytes: appManifestOf(win.appName)?.assetBytes ?? null,
+            open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start(); focusAnyWindow(win); },
+          });
         } else if (win.isLocal && win.kind === 'local-app') {
           el.dataset.localApp = win.app.id;
           if (win.app?.runtime === 'fixed') {
@@ -2532,7 +2542,14 @@ const boot = async () => {
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
     void loadEgress().then(({ desktopEgress }) => {
       egress = desktopEgress({ session, simulate: simulateSubmission, storage: processStorage.storage, procTopic: PROCS_TOPIC,
-        onError: error => console.warn('Network access:', error) });
+        onError: error => {
+          console.warn('Network access:', error);
+          const plain = friendlyError(error);
+          toast(plain ? `${plain.title} ${plain.next}` : `Network access failed: ${error?.message ?? error}`, { tone: 'warn', ms: 6000 });
+        } });
+      const initialOwner = names?.account || session.publicKeyHex;
+      if (initialOwner) egress.setOwner(initialOwner);
+      if (snapshot?.trees) egress.setTrees(snapshot.trees);
       window.addEventListener('pagehide', () => egress?.stop?.());
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
