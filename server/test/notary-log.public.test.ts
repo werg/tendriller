@@ -918,3 +918,27 @@ it('a boot begun before a write cannot refill the invalidated entry', async () =
   });
   expect(await (await read(async () => answer('new'))).text()).toBe('new');
 });
+
+it('a failed anchoring run stays owed and retries after an interval; a page without a log owes nothing', async () => {
+  const { anchorDutyDue, noteAnchorDue, runAnchorDutyIfDue } = await import('../src/log-anchors');
+  const h = await create();
+  const failing = {
+    genesisOf: async () => { throw Error('R2 unavailable'); },
+    anchor: async () => [],
+  };
+  const { before, after } = await inDO(h.id, async t => {
+    noteAnchorDue(t);
+    const before = anchorDutyDue(t);
+    await expect(runAnchorDutyIfDue(t, 'a'.repeat(64), failing as never, 'k')).rejects.toThrow(/R2 unavailable/u);
+    return { before, after: anchorDutyDue(t) };
+  });
+  expect(before).not.toBeNull();
+  expect(after).not.toBeNull();
+  expect(after!).toBeGreaterThan(before!);
+  // Nearest rejected case: with no page log the duty is dropped, not retried
+  expect(await inDO(h.id, async t => {
+    noteAnchorDue(t);
+    const ran = await runAnchorDutyIfDue(t, null, failing as never, 'k');
+    return [ran, anchorDutyDue(t)];
+  })).toEqual([0, null]);
+});
