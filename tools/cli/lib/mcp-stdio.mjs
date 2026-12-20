@@ -595,7 +595,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'reducers_inspect',
-    description: 'The program (content hash) each topic is bound to on this page\'s log (`tendril reducers inspect`).',
+    description: 'The program (content hash) each topic is bound to on this page\'s log, and any sealed action such as a protected repository\'s binding (`tendril reducers inspect`).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ];

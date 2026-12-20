@@ -175,8 +175,8 @@ export async function handleMcpAdminTool({ name, args, session }) {
   }
   if (name === 'reducers_inspect') {
     const { logBindings } = await import('./reducer-publish.mjs');
-    const { topics } = await logBindings(session);
-    return { page: args.page, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
+    const { sealed, topics } = await logBindings(session);
+    return { page: args.page, sealed, programs: Object.fromEntries(Object.entries(topics).map(([topic, b]) => [topic, b.programHash])) };
   }
   throw Object.assign(new Error(`Unknown admin MCP tool: ${name}`), { code: 'unknown_tool' });
 }
