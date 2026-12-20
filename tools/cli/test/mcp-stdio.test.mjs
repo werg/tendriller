@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TOOLS, findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
+import { handleMcpAdminTool } from '../lib/mcp-admin-handlers.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
@@ -195,6 +196,28 @@ test('proving starts the prover with RISC Zero\'s r0vm, and refuses before readi
   // An explicit RISC0_SERVER_PATH wins, and must exist
   process.env.RISC0_SERVER_PATH = join(dir, 'missing-r0vm');
   assert.equal(findR0vm(), null);
+});
+
+test('proving stops its prover when the call is cancelled or the client goes away', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tendril-prove-cancel-'));
+  const saved = process.env.RISC0_SERVER_PATH;
+  t.after(() => { if (saved === undefined) delete process.env.RISC0_SERVER_PATH; else process.env.RISC0_SERVER_PATH = saved; rmSync(dir, { recursive: true, force: true }); });
+  const prover = join(dir, 'prove.mjs'), pidFile = join(dir, 'pid'), r0vm = join(dir, 'r0vm');
+  writeFileSync(r0vm, '');
+  process.env.RISC0_SERVER_PATH = r0vm;
+  // A stand-in prover that records its pid and then runs until it is killed
+  writeFileSync(prover, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
+  const session = { extensions: { call: async () => ({ authenticate: {}, project: {} }) } };
+  const lifetime = new AbortController();
+  const proving = handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session, signal: lifetime.signal });
+  const outcome = proving.then(() => 'finished', error => error.code);
+  for (let waited = 0; !existsSync(pidFile) && waited < 10_000; waited += 25) await new Promise(resolve => setTimeout(resolve, 25));
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  lifetime.abort(new Error('MCP input closed'));
+  assert.equal(await outcome, 'page_proof_cancelled');
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the prover is gone');
+  // A call already cancelled never starts one
+  await assert.rejects(handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session, signal: AbortSignal.abort(new Error('gone')) }), /gone/);
 });
 
 test('page_access reads and sets who reads and writes without an invite', async () => {
