@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { BOOLEAN, parseArgs } from '../lib/args.mjs';
+import { usePortableBuild } from '../lib/sandbox-build.mjs';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
 
 const decoder = new TextDecoder();
@@ -293,5 +294,30 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     assert.ok(openedPage.includes('hello-v2-from-private-os'));
   } finally {
     await app.close();
+  }
+});
+
+test('usePortableBuild skips manifests declaring extra compiled modules (e.g. desktop sim/worker-extensions)', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'use-portable-build-'));
+  try {
+    writeFileSync(join(dir, 'domain.mjs'), 'export const definition = {};\n');
+    const base = {
+      mode: 'bundle',
+      source: {
+        kind: 'instance',
+        directory: dir,
+        manifest: { entry: 'page.mjs', worker: { derive: 'submitters' } },
+      },
+    };
+    assert.equal(usePortableBuild(base), true);
+    assert.equal(usePortableBuild({
+      ...base,
+      source: { ...base.source, manifest: { ...base.source.manifest, modules: ['sim', 'worker-extensions.mjs'] } },
+    }), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
