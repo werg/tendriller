@@ -13,11 +13,11 @@ function tar(entries){
  for(const[name,content]of entries){const bytes=Buffer.from(content),h=Buffer.alloc(512);h.write(name);h.write(bytes.length.toString(8).padStart(11,'0')+'\0',124);h.fill(32,148,156);h.write('0',156);h.write('ustar\0',257);const sum=h.reduce((a,b)=>a+b,0);h.write(sum.toString(8).padStart(6,'0')+'\0 ',148);buffers.push(h,bytes,Buffer.alloc((512-bytes.length%512)%512));}
  return Buffer.concat([...buffers,Buffer.alloc(1024)]);
 }
-function fixture(t,{proof={},source='a'.repeat(40),pin='file:archives/session.tgz',native=true,duplicate=false,transform=x=>x}={}){
+function fixture(t,{proof={},source='a'.repeat(40),pin='file:archives/session.tgz',native=true,duplicate=false,version='0.2.5',transform=x=>x}={}){
  const dir=mkdtempSync(join(tmpdir(),'session-pin-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));mkdirSync(join(dir,'archives'));
  writeFileSync(join(dir,'package.json'),JSON.stringify({devDependencies:{'@chronolog/peer-session':pin}}));
  const provenance={format:'chronolog-peer-session-package/v3',repository:'werg/chronolog',source,sourceTree:'b'.repeat(40),dirty:false,profile:'chronolog-interpretation-v1',zeroNativeBuild:true,...proof};
- const entries=[['package/package.json',JSON.stringify({name:'@chronolog/peer-session',exports:{'./webrtc-native':{types:'./native.d.ts',import:'./native.mjs'}}})],['package/provenance.json',JSON.stringify(provenance)]];
+ const entries=[['package/package.json',JSON.stringify({name:'@chronolog/peer-session',version,exports:{'./webrtc-native':{types:'./native.d.ts',import:'./native.mjs'}}})],['package/provenance.json',JSON.stringify(provenance)]];
  if(native)entries.push(['package/native.mjs','export const rtc = true;']);if(duplicate)entries.push(entries[1]);
  writeFileSync(join(dir,'archives/session.tgz'),transform(gzipSync(tar(entries))));return dir;
 }
@@ -30,6 +30,11 @@ test('selected local archive determines outputs when the source changes',t=>{
 for(const[reason,proof]of[
  ['format',{format:'other'}],['repository',{repository:'other/chronolog'}],['short source',{source:'abc12345'}],['injected source',{source:'a'.repeat(40)+'\nsql_archive=other'}],['short tree',{sourceTree:'abc12345'}],['missing tree',{sourceTree:null}],['dirty',{dirty:true}],['unproven clean',{dirty:'false'}],['profile',{profile:'custom'}],['native build',{zeroNativeBuild:false}],
 ])test(`rejects invalid ${reason} provenance`,t=>assert.throws(()=>readSessionPin(fixture(t,{proof}))));
+// CI's `npm ci` rejects a snapshot pin (ERESOLVE: @chronolog/wasm-os peers @chronolog/peer-session >=0.2.0, which a prerelease never satisfies)
+test('a release pin passes and a snapshot or malformed version is rejected before installation',t=>{
+ assert.deepEqual(readSessionPin(fixture(t,{version:'0.2.4'})),{source:'a'.repeat(40)});
+ for(const version of ['0.2.3-g90278d57','0.2.4-rc.1','0.2.4+build','v0.2.4','0.2',null])assert.throws(()=>readSessionPin(fixture(t,{version})),/RELEASE_SESSION_VERSION_REQUIRED/);
+});
 test('rejects missing native RTC export bytes, duplicate metadata and broken archives',t=>{
  for(const options of [{native:false},{duplicate:true},{transform:()=>Buffer.from('not gzip')},{transform:bytes=>bytes.subarray(0,bytes.length-10)}])assert.throws(()=>readSessionPin(fixture(t,options)));
 });
