@@ -821,8 +821,14 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     // Inline Game of Life mounts live in Ada's tab without an observed-window Open gate.
     for (const tab of [tabA, tabB]) await lifeGeneration(tab, lifeCopy, before + 1);
     await lifeView(tabB).locator('[data-sim="live"]').click();
-    // Opening the copy put it on Ada's stage (two windows at most): her taskbar brings the original back
-    await tabA.locator(`.wtab[data-tab-win-id="${simWindows.life}"]`).click();
+    // Opening the copy put it on Ada's stage (two windows at most): her taskbar (or stacked menu) brings the original back
+    const directLifeTab = tabA.locator(`.wtab[data-tab-win-id="${simWindows.life}"]`);
+    if (await directLifeTab.isVisible().catch(() => false)) {
+      await directLifeTab.click();
+    } else {
+      await tabA.locator('#window-tabs .wtab[data-stack]', { hasText: 'Game of Life' }).first().click();
+      await tabA.locator(`#window-stack button[data-tab-win-id="${simWindows.life}"]`).click();
+    }
     await lifeView(tabA).locator('[data-sim="step"]').click();
     await lifeGeneration(tabB, life, before + 2);
     await lifeGeneration(tabB, lifeCopy, before + 1);
@@ -835,7 +841,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await tabA.locator('.wm-window.focused [data-action="maximize"]').click();
     await expect(tabA.locator('#desktop')).not.toHaveClass(/layout-focus/);
     await tabB.waitForFunction(
-      () => [...document.querySelectorAll('#window-tabs .wtab')].length >= 3,
+      () => [...document.querySelectorAll('#window-tabs .wtab:not([data-tab-win-id="welcome"])')]
+        .reduce((n, el) => n + Math.max(1, Number(el.querySelector('b')?.textContent) || 1), 0) >= 3,
       null,
       { timeout: 30_000 },
     );
@@ -1899,7 +1906,7 @@ async function piModel(page, win, name) {
 
 async function checkPi(tabA){
     await tabA.locator('#open-pi:not([disabled])').waitFor({ state: 'attached', timeout: 15_000 });
-    await (await inWelcome(tabA, '.tour-actions [data-quick-exp=pi]')).click();
+    await (await inWelcome(tabA, '[data-quick-exp="pi"]')).click();
     const piWin = tabA.locator('.wm-window.shared[data-app-name="pi"]').first();
     await piWin.waitFor({ timeout: 60_000 });
     await piWin.locator('.llm-bar').waitFor({ timeout: 15_000 });
