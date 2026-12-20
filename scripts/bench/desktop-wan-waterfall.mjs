@@ -509,13 +509,8 @@ async function ensureSharedTerminal(peer, { forceNew = false } = {}) {
     if (!(await page.locator('#sidebar').isVisible().catch(() => false))) {
       await page.locator('#dock-toggle').click().catch(() => {});
     }
-    const newBtn = page.locator('#new-shared-shell');
-    if (forceNew && (await newBtn.isVisible().catch(() => false))) {
-      await newBtn.click();
-      openedNew = true;
-    } else {
-      await page.locator('#open-local-shell').click();
-    }
+    // The Terminal launcher opens a shared terminal in the Shared scope chosen above (the stack menu's "+ New" is tried first)
+    await page.locator('#open-local-shell').click();
   }
   const id = await page.waitForFunction(({ old, mustBeNew }) => {
     const els = [...document.querySelectorAll('.wm-window.shared[data-win-kind="terminal"]')];
