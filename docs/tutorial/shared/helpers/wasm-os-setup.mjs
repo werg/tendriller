@@ -172,10 +172,14 @@ async function putToolPackages(app, tools) {
     [cas => putToolWasm(cas, bytes), ...(libZip ? [cas => putToolLib(cas, libZip)] : [])]));
   let at = 0;
   const parts = read.map(tool => ({ ...tool, hash: hashes[at++], libRoot: tool.libZip ? casRef(hashes[at++]) : null }));
-  return Promise.all(parts.map(async ({ pkgName, description, hash, libRoot, builder }) => {
-    if (builder) return prepareSandboxBuilder(app.cas, { pkgName, wasmHash: hash });
+  const refs = [];
+  for (const { pkgName, description, hash, libRoot, builder } of parts) {
+    if (builder) {
+      refs.push(await prepareSandboxBuilder(app.cas, { pkgName, wasmHash: hash }));
+      continue;
+    }
     const entry = `${pkgName}.wasm`;
-    return (await putPackageDag(app.cas, {
+    refs.push((await putPackageDag(app.cas, {
       name: `@chronolog/${pkgName}`,
       version: '0.3.0',
       runtime: 'wasi-proc-v3',
@@ -183,8 +187,9 @@ async function putToolPackages(app, tools) {
       fileRefs: { [entry]: casRef(hash) },
       wasm: { entry, abi: 'wasi-proc-v3' },
       tool: { bin: { [pkgName]: entry }, ...(libRoot ? { libRoot } : {}), description },
-    }, 'public')).ref;
-  }));
+    }, 'public')).ref);
+  }
+  return refs;
 }
 
 /** Install a single WASI tool binary (`.wasm`) and optional `.lib.zip` as a hot `/pkg/<pkgName>` package on an `os/<name>` topic. */
@@ -340,10 +345,8 @@ async function preparePackages(app, wasmOsDir, { installBuilder, installSdk, sdk
     missing.push({ pkgName, description: tool.description, replace,
       wasmPath, libZipPath: tryWasmOsArtifact(wasmOsDir, `${pkgName}.lib.zip`) });
   }
-  const [refs, sdkPackage] = await Promise.all([
-    putToolPackages(app, missing),
-    sdk ? prepareTendrillerSdkPackage(app.cas, { releaseChannel: sdkReleaseChannel }) : null,
-  ]);
+  const refs = await putToolPackages(app, missing);
+  const sdkPackage = sdk ? await prepareTendrillerSdkPackage(app.cas, { releaseChannel: sdkReleaseChannel }) : null;
   const inputs = missing.map(({ pkgName, description, replace }, i) => ({ name: pkgName, ref: refs[i], ...(description ? { description } : {}), ...(replace ? { replace: true } : {}) }));
   if (sdkPackage) inputs.splice(builder ? 1 : 0, 0, { name: 'tendriller-sdk', ref: sdkPackage.ref });
   return inputs;
@@ -461,26 +464,25 @@ export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = nu
  * `ensureProcTreeTopic` that need no binding). Returns `{ std, module, registeredApps }`.
  */
 export async function prepareProcTree(app, { apps = [], artifactsDir = null, wasmOsDir = null, maxMemoryBytes = 4 * 1024 * 1024, maxFuel = 5_000_000 } = {}) {
-  const [std, putApps] = await Promise.all([
-    seedStandardModules(app.cas),
-    (wasmOsDir || artifactsDir)
-      ? Promise.all(apps.map(async ({ name, kind }) => {
-          const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
-          if (!prog) return null;
-          const progRef = casRef(await putUnlessHostHolds(app, cas => putAppProgram(cas, prog)));
-          const descRef = await putWasiProcV3Descriptor(app.cas, {
-            format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
-            profile: WASI_PROC_V3_PROFILE,
-            program: progRef,
-            // The descriptor admits what its program declares (pi takes 8 MiB): Chronolog refuses a
-            // program whose memory exceeds its descriptor's
-            maxMemoryBytes: Number.isSafeInteger(prog.maxMemoryBytes) ? Math.max(prog.maxMemoryBytes, maxMemoryBytes) : maxMemoryBytes,
-            maxFuel,
-          });
-          return { name, kind, descriptorRef: descRef };
-        }))
-      : [],
-  ]);
+  const std = await seedStandardModules(app.cas);
+  const putApps = [];
+  if (wasmOsDir || artifactsDir) {
+    for (const { name, kind } of apps) {
+      const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
+      if (!prog) continue;
+      const progRef = casRef(await putUnlessHostHolds(app, cas => putAppProgram(cas, prog)));
+      const descRef = await putWasiProcV3Descriptor(app.cas, {
+        format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
+        profile: WASI_PROC_V3_PROFILE,
+        program: progRef,
+        // The descriptor admits what its program declares (pi takes 8 MiB): Chronolog refuses a
+        // program whose memory exceeds its descriptor's
+        maxMemoryBytes: Number.isSafeInteger(prog.maxMemoryBytes) ? Math.max(prog.maxMemoryBytes, maxMemoryBytes) : maxMemoryBytes,
+        maxFuel,
+      });
+      putApps.push({ name, kind, descriptorRef: descRef });
+    }
+  }
   const { putProcTreeProgram } = await import(pathToFileURL(join(wasmOsDir ?? resolveWasmOsDir(), 'src', 'proc-tree.mjs')).href);
   return { std, module: await putProcTreeProgram(app.cas), registeredApps: putApps.filter(Boolean) };
 }
@@ -654,17 +656,16 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
   };
   const allowMinimalShell = packageOptions.allowMinimalShell;
   const creating = !bindings()?.has(osTopic(name));
-  const [prepared, preparedImage, preparedPackages] = await Promise.all([
-    creating && !bindings()?.has(procOptions.topic) && (procDomain === domain || (procDomain === undefined && wantsProcs([])))
-      ? traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null,
-    sharedOsImage(app, os, host, { exceptions: spec.exceptions, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
-      .catch(error => {
-        if (allowMinimalShell && /^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(error?.message))) return null;
-        throw error;
-      }),
-    creating && (packageOptions.installBuilder || packageOptions.tools.length)
-      ? traceSpan('sandbox:packages', () => preparePackages(app, wasmOsDir, packageOptions)) : undefined,
-  ]);
+  // Keep `app.cas` writes serialized across proc-tree/image/package prep so optimistic CAS retention never contends.
+  const prepared = creating && !bindings()?.has(procOptions.topic) && (procDomain === domain || (procDomain === undefined && wantsProcs([])))
+    ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
+  const preparedImage = await sharedOsImage(app, os, host, { exceptions: spec.exceptions, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
+    .catch(error => {
+      if (allowMinimalShell && /^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(String(error?.message))) return null;
+      throw error;
+    });
+  const preparedPackages = creating && (packageOptions.installBuilder || packageOptions.tools.length)
+    ? await traceSpan('sandbox:packages', () => preparePackages(app, wasmOsDir, packageOptions)) : undefined;
   const procBindings = config => {
     const jobs = jobDescriptors(config);
     return prepared && wantsProcs(jobs)

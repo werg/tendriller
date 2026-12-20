@@ -111,7 +111,11 @@ const HOLDS_CONTENT_HASHES = 256;
  */
 export async function putAllUnlessHostHolds(app, puts) {
   const host = app.session?.host, logId = app.session?.logId;
-  if (!host || typeof host.holdsContent !== 'function' || typeof logId !== 'string') return Promise.all(puts.map(put => put(app.cas)));
+  if (!host || typeof host.holdsContent !== 'function' || typeof logId !== 'string') {
+    const out = [];
+    for (const put of puts) out.push(await put(app.cas));
+    return out;
+  }
   const hashes = await Promise.all(puts.map(put => put(new ContentAddressedStore({ store: new MemoryBytesStore() }))));
   const unique = [...new Set(hashes)];
   const held = new Set();
@@ -120,5 +124,10 @@ export async function putAllUnlessHostHolds(app, puts) {
     const answer = await host.holdsContent(logId, unique.slice(i, i + HOLDS_CONTENT_HASHES)).then(a => a?.held ?? [], () => []);
     for (const hash of answer) held.add(hash);
   }
-  return Promise.all(puts.map((put, i) => held.has(hashes[i]) ? hashes[i] : put(app.cas)));
+  // Write sequentially into `app.cas` so parallel multi-chunk DAGs do not contend on CAS retention revision.
+  const out = [];
+  for (let i = 0; i < puts.length; i++) {
+    out.push(held.has(hashes[i]) ? hashes[i] : await puts[i](app.cas));
+  }
+  return out;
 }

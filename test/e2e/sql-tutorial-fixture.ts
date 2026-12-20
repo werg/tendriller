@@ -95,9 +95,10 @@ export async function prepareSqlTutorial(consumer?: string) {
     const handle: PageHandle = { id: created.id, page_url: created.page_url, api: `${SERVICE}/api/agent/pages/${created.id}`,
       token: credential.token, agent: credential.agent, application: saved.application };
 
-    const prepared = await (await pageModule('setup.mjs')).initializePage(context, { browserFirst: true });
+    const workspace = await tools.openWorkspace({ root: workspaceRoot });
+    const { initializeWorkspacePage, buildWorkspacePage } = await load('node_modules/@tendriller/tools/lib/templates.mjs');
+    const prepared = await initializeWorkspacePage(workspace, SLUG, { context, genesis: { browserFirst: true } });
     expect(prepared).toMatchObject({ prepared: true, creator: 'browser', dataInitialized: false });
-    const { buildWorkspacePage } = await load('node_modules/@tendriller/tools/lib/templates.mjs');
     const { built } = await buildWorkspacePage({ root: workspaceRoot, pageContext: async () => context }, SLUG, { context });
 
     for (const file of await readdir(built, { recursive: true, withFileTypes: true })) {
@@ -124,7 +125,8 @@ export async function prepareSqlTutorial(consumer?: string) {
       async start() {
         if (owned) throw Error('Stop the current page owner before starting it again.');
         ownedLifetime = new AbortController();
-        owned = await (await pageModule('agent.mjs')).openPage(await pageContext(SLUG, { signal: ownedLifetime.signal }));
+        const pageMod = await workspace.pageModule({ slug: SLUG, id: created.id });
+        owned = await pageMod.openPage(await pageContext(SLUG, { signal: ownedLifetime.signal }));
         return owned.session;
       },
       deviceExists: () => exists(devicePath),

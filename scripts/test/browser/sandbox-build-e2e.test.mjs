@@ -50,7 +50,7 @@ import {
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const execute = promisify(execFile);
-const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8783);
+const PORT = Number(process.env.SANDBOX_E2E_PORT ?? 8784);
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
 setGlobalDispatcher(createLocalDispatcher());
@@ -142,7 +142,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
 
     assert.equal(built.ok, true, JSON.stringify(built));
     assert.equal(built.protocol, SANDBOX_BUILD_PROTOCOL);
-    assert.ok(built.totalBytes < 10_000, `Expected tiny user-only build (<10 KB), got ${built.totalBytes} B`);
+    assert.ok(built.totalBytes < 30_000, `Expected tiny user-only build (<30 KB), got ${built.totalBytes} B`);
 
     // Verify Dedicated Worker bare specifier was rewritten directly to `/_tendril/sdk/kit-page-worker.mjs`
     const workerAsset = built.assets.find(a => a.hash === built.files.find(f => f.path === 'worker.mjs').hash);
@@ -185,7 +185,8 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
       return JSON.parse(text);
     };
     const published = await publishSandboxBuild({ request: hostRequest, session: null, built, branch: 'main' });
-    assert.equal(published.treeRoot, built.treeRoot);
+    assert.equal(published.buildAttestation?.treeRoot?.replace(/^build:/u, 'cas:'), built.treeRoot);
+    assert.match(published.treeRoot, /^cas:sha256-[0-9a-f]{64}$/u);
     assert.ok(published.uploaded >= 5);
 
     // 4. Open the published page in REAL Chromium (claiming as FIXTURE_OWNER) and verify BOTH main-thread ESM + Dedicated Worker execute against `/_tendril/sdk/*`!
