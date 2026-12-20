@@ -218,7 +218,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
           subdomainAllowed: true, subdomainUsed: 1, subdomainLimit: 10,
           linkedProviders: ['github'], providersConfigured: { github: true, google: true },
           limits: { activePages: 25, agents: 10, storageBytes: 1073741824, mcpCallsPerMonth: 10000 },
-          usage: { active_pages: 2, agents: 1, storageBytes: 204800, mcpCalls: 42 },
+          usage: { active_pages: 2, agents: 1, storageBytes: 1253376, activeStorageBytes: 204800, archivedStorageBytes: 1048576, archivedHostDataPages: 1, mcpCalls: 42 },
         },
         billing: { plan: 'pro', billingPlan: 'pro', planName: 'Pro', unlimitedHost: false, checkoutLive: true, portalLive: true, payg: { allowed: true, enabled: false, spendCapCents: 2500, overageCents: 0 } },
         homes: { account: { id: 'home00000001', bare_url: `http://127.0.0.1:${server.address().port}/` }, orgs: [{ scope: 'github-org:acme', display_name: 'Acme', id: 'org000000001', bare_url: 'https://acme-home.tendriller.site/' }] },
@@ -265,7 +265,7 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
             },
           },
         ],
-        archived: [{ id: 'arch00000001', name: 'Old Draft' }],
+        archived: [{ id: 'arch00000001', name: 'Old Draft', bytes: 1048576 }],
         shared: [{ id: 'shrd00000001', name: 'Shared Board', open_url: 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1' }],
         agents: [{ id: 'ag_1', handle: 'review-pilot', bio: 'Reviews PRs', grants: 2 }],
         grants: { note00000001: ['ag_1'] },
@@ -459,9 +459,11 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
       assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
 
-      // 1b. Integrated bulk selection on the normal grid (no separate duplicate list) + sleek archived bar
+      // 1b. Integrated bulk selection on the normal grid (no separate duplicate list) + sleek archived bar with active/archived storage split
       assert.equal(await page.locator('summary:has-text("Bulk manage pages")').count(), 0, 'legacy separate Bulk manage box is gone');
-      await page.waitForSelector('.home-archived-disclosure > summary:has-text("Archived pages")');
+      await page.waitForSelector('.home-stat:has-text("Active storage"):has-text("+ 1.0 MB archived")');
+      await page.waitForSelector('.home-archived-disclosure .home-archived-toggle:has-text("Archived pages")');
+      await page.waitForSelector('.home-archived-disclosure [data-action="free-archived-host-data"]:has-text("Free archived host copies (1.0 MB)")');
       await page.click('.home-select-btn');
       await page.waitForSelector('.home-bulk-bar:not([hidden])');
       await page.click('a.ds-item:has-text("Project Roadmap")');

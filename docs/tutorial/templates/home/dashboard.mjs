@@ -1030,6 +1030,8 @@ function renderHero() {
     const activeUsed = usage.active_pages ?? accountOverview.pagesTotal ?? mergedPages.length;
     const activeCap = limits.activePages ?? null;
     const storageUsed = usage.storageBytes ?? usage.storage_bytes ?? 0;
+    const archivedStorageBytes = usage.archivedStorageBytes ?? (accountOverview.archived ?? []).reduce((sum, p) => sum + (p.bytes ?? 0), 0);
+    const activeStorageBytes = usage.activeStorageBytes ?? Math.max(0, storageUsed - archivedStorageBytes);
     const storageCap = limits.storageBytes ?? null;
     const agentsUsed = usage.agents ?? accountOverview.agents?.length ?? 0;
     const agentsCap = limits.agents ?? null;
@@ -1042,11 +1044,26 @@ function renderHero() {
         ratio: activeCap ? activeUsed / activeCap : null,
       }),
       statTile({
-        value: fmtBytes(storageUsed),
+        value: fmtBytes(activeStorageBytes),
         cap: storageCap != null ? `/ ${fmtBytes(storageCap)}` : '',
-        label: 'Host storage',
+        label: archivedStorageBytes > 0 ? 'Active storage' : 'Host storage',
+        hint: archivedStorageBytes > 0 ? `+ ${fmtBytes(archivedStorageBytes)} archived` : '',
         ratio: storageCap ? storageUsed / storageCap : null,
-        onClick: () => switchTab('account'),
+        onClick: () => {
+          if (archivedStorageBytes > 0) {
+            const panel = extraPagesSlot.querySelector('.home-archived-disclosure');
+            if (panel) {
+              panel.dataset.open = 'true';
+              const body = panel.querySelector('.home-archived-body');
+              const btn = panel.querySelector('.home-archived-toggle');
+              if (body) body.hidden = false;
+              if (btn) btn.setAttribute('aria-expanded', 'true');
+              panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              return;
+            }
+          }
+          switchTab('account');
+        },
       }),
       statTile({
         value: String(agentsUsed),
@@ -1668,8 +1685,33 @@ function renderAccountTab() {
   // 1. Usage & Quotas card
   const activeUsed = usage.active_pages ?? accountOverview.pagesTotal ?? accountOverview.pages?.length ?? 0;
   const storageUsed = usage.storageBytes ?? usage.storage_bytes ?? 0;
+  const archivedStorageBytes = usage.archivedStorageBytes ?? (accountOverview.archived ?? []).reduce((sum, p) => sum + (p.bytes ?? 0), 0);
+  const activeStorageBytes = usage.activeStorageBytes ?? Math.max(0, storageUsed - archivedStorageBytes);
   const agentsUsed = usage.agents ?? accountOverview.agents?.length ?? 0;
   const ratio = (u, c) => (c == null || c === 0 ? null : u / c);
+  const freeAllArchivedBtnAccount = archivedStorageBytes > 0 ? (() => {
+    const b = el('button.ds-btn.secondary.sm', {
+      type: 'button',
+      dataset: { action: 'free-archived-host-data' },
+      onclick: async () => {
+        if (!(await confirmInPlace(b, {
+          message: `Free ${fmtBytes(archivedStorageBytes)} of archived host copies? Devices keep their local copies and can re-seed if restored.`,
+          confirmLabel: `Free ${fmtBytes(archivedStorageBytes)}`,
+          cancelLabel: 'Keep',
+        }))) return;
+        b.disabled = true;
+        try {
+          const res = await accountPost('./_tendril/account/pages/bulk', { action: 'free_archived_host_data' });
+          toast(`Freed ${fmtBytes(res.freedBytes ?? archivedStorageBytes)} across ${res.freedCount ?? 'archived'} ${res.freedCount === 1 ? 'page' : 'pages'}`);
+          await refreshAccountOverview();
+        } catch (err) {
+          toast(err?.message || 'Could not free archived host copies', { tone: 'danger' });
+          b.disabled = false;
+        }
+      },
+    }, `Free archived host copies (${fmtBytes(archivedStorageBytes)})`);
+    return b;
+  })() : null;
   const metersCard = el('section.ds-card',
     el('div.ds-section-head',
       el('strong', `Usage & Quotas · ${acct.planName}`),
@@ -1677,7 +1719,16 @@ function renderAccountTab() {
     ),
     el('div.home-meter-list',
       meterRow('Active pages', String(activeUsed), limits.activePages == null ? 'Unlimited' : String(limits.activePages), ratio(activeUsed, limits.activePages)),
-      meterRow('Storage', fmtBytes(storageUsed), limits.storageBytes == null ? 'Unlimited' : fmtBytes(limits.storageBytes), ratio(storageUsed, limits.storageBytes)),
+      meterRow(archivedStorageBytes > 0 ? 'Active storage' : 'Storage', fmtBytes(activeStorageBytes), limits.storageBytes == null ? 'Unlimited' : fmtBytes(limits.storageBytes), ratio(storageUsed, limits.storageBytes)),
+      archivedStorageBytes > 0
+        ? el('div.home-code-row',
+          el('div', { style: 'flex:1 1 12rem' },
+            el('strong', `Archived host copies · ${fmtBytes(archivedStorageBytes)}`),
+            el('div.ds-muted', { style: 'font-size:.82rem' }, 'Held in R2 until freed; devices always keep their local copies.'),
+          ),
+          freeAllArchivedBtnAccount,
+        )
+        : null,
       meterRow('Connected agents', String(agentsUsed), limits.agents == null ? 'Unlimited' : String(limits.agents), ratio(agentsUsed, limits.agents)),
       meterRow('Named subdomains', String(acct.subdomainUsed ?? 0), acct.subdomainLimit == null ? 'Unlimited' : acct.subdomainLimit === 0 ? 'Pro & Team' : String(acct.subdomainLimit), acct.subdomainLimit ? ratio(acct.subdomainUsed ?? 0, acct.subdomainLimit) : null),
       meterRow('Hosted MCP calls (this month)', String(usage.mcpCalls ?? 0), limits.mcpCallsPerMonth == null ? 'Unlimited' : String(limits.mcpCallsPerMonth), ratio(usage.mcpCalls ?? 0, limits.mcpCallsPerMonth)),
@@ -2299,8 +2350,11 @@ function renderExtraPageSections() {
 
   const archived = accountOverview.archived ?? [];
   if (archived.length) {
+    const archivedStorageBytes = accountOverview.account?.usage?.archivedStorageBytes
+      ?? archived.reduce((sum, p) => sum + (p.bytes ?? 0), 0);
     const archRows = archived.map(p => {
       const hostDeleted = p.lifecycle === 'host_data_deleted' || p.state === 'host_data_deleted';
+      const pageBytes = p.bytes ?? 0;
       const restoreBtn = el('button.ds-btn.secondary.sm', {
         type: 'button',
         onclick: async () => {
@@ -2309,15 +2363,15 @@ function renderExtraPageSections() {
           await refreshAccountOverview();
         },
       }, 'Restore');
-      const freeBtn = !hostDeleted ? el('button.ds-btn.ghost.sm', {
+      const freeBtn = !hostDeleted && pageBytes > 0 ? el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
-          if (!(await confirmInPlace(freeBtn, { message: `Free the host copy of “${p.name || p.id}”? Devices keep their local copy.`, confirmLabel: 'Free host copy', cancelLabel: 'Keep' }))) return;
+          if (!(await confirmInPlace(freeBtn, { message: `Free ${fmtBytes(pageBytes)} host copy of “${p.name || p.id}”? Devices keep their local copy.`, confirmLabel: 'Free host copy', cancelLabel: 'Keep' }))) return;
           await accountPost('./_tendril/account/pages/bulk', { action: 'delete_host_data', ids: [p.id] });
           toast(`Freed host copy for “${p.name || p.id}”`);
           await refreshAccountOverview();
         },
-      }, 'Free host copy') : null;
+      }, `Free (${fmtBytes(pageBytes)})`) : null;
       const delBtn = el('button.ds-btn.ghost.sm', {
         type: 'button',
         onclick: async () => {
@@ -2330,7 +2384,9 @@ function renderExtraPageSections() {
       return el('div.home-code-row',
         el('div', { style: 'flex:1 1 12rem' },
           el('strong', p.name || p.id),
-          hostDeleted ? el('div', badge('Host copy deleted · devices keep data', 'neutral')) : null,
+          hostDeleted
+            ? el('div', badge('Host copy deleted · devices keep data', 'neutral'))
+            : (pageBytes > 0 ? el('small.ds-muted', { style: 'display:block' }, `${fmtBytes(pageBytes)} on host`) : null),
         ),
         restoreBtn,
         freeBtn,
@@ -2353,16 +2409,50 @@ function renderExtraPageSections() {
       },
     }, 'Load more archived') : null;
     const archivedCount = accountOverview.archivedTotal ?? archived.length;
-    nodes.push(el('details.home-archived-disclosure',
-      el('summary',
-        el('span.home-archived-summary-left',
-          el('span.home-archived-chevron', { 'aria-hidden': 'true' }, icon('chevron')),
-          el('span', 'Archived pages'),
-        ),
-        badge(`${archivedCount}`, 'neutral'),
+    const archBody = el('div.home-archived-body', { hidden: true }, ...archRows, moreArchBtn);
+    const archToggle = el('button.home-archived-toggle', {
+      type: 'button',
+      'aria-expanded': 'false',
+      onclick: () => {
+        const nextOpen = archBody.hidden;
+        archBody.hidden = !nextOpen;
+        archToggle.setAttribute('aria-expanded', String(nextOpen));
+        archPanel.dataset.open = String(nextOpen);
+      },
+    },
+      el('span.home-archived-chevron', { 'aria-hidden': 'true' }, icon('chevron')),
+      el('span', 'Archived pages'),
+      badge(`${archivedCount}`, 'neutral'),
+      archivedStorageBytes > 0 ? el('span.home-archived-size', fmtBytes(archivedStorageBytes)) : null,
+    );
+    const freeAllBtn = archivedStorageBytes > 0 ? el('button.ds-btn.ghost.sm', {
+      type: 'button',
+      dataset: { action: 'free-archived-host-data' },
+      onclick: async () => {
+        if (!(await confirmInPlace(freeAllBtn, {
+          message: `Free ${fmtBytes(archivedStorageBytes)} of archived host copies? Devices keep their local copies.`,
+          confirmLabel: `Free ${fmtBytes(archivedStorageBytes)}`,
+          cancelLabel: 'Keep',
+        }))) return;
+        freeAllBtn.disabled = true;
+        try {
+          const res = await accountPost('./_tendril/account/pages/bulk', { action: 'free_archived_host_data' });
+          toast(`Freed ${fmtBytes(res.freedBytes ?? archivedStorageBytes)} from archived pages — devices keep their copies`);
+          await refreshAccountOverview();
+        } catch (err) {
+          toast(err?.message || 'Could not free archived host copies', { tone: 'danger' });
+          freeAllBtn.disabled = false;
+        }
+      },
+    }, `Free archived host copies (${fmtBytes(archivedStorageBytes)})`) : null;
+    const archPanel = el('section.home-archived-disclosure', { dataset: { open: 'false' } },
+      el('div.home-archived-head',
+        archToggle,
+        freeAllBtn ? el('div.home-archived-head-actions', freeAllBtn) : null,
       ),
-      el('div.home-archived-body', ...archRows, moreArchBtn),
-    ));
+      archBody,
+    );
+    nodes.push(archPanel);
   }
   extraPagesSlot.replaceChildren(...nodes);
 }

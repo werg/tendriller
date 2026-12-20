@@ -33,7 +33,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { mcpListExternalConnections, revokeOutboundConnection } from './oauth-outbound/routes';
 import { allocateFork, forkLifetime } from './owner-pages';
 import {
-  bulkLifecycle, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
+  bulkLifecycle, freeArchivedHostData, lifecycleUsage, listAccountPages, listSharedPages, PAGE_LIST_MAX, runQuotaCheck,
 } from './page-lifecycle';
 import { accountLimits, requireWritesOpen } from './service-state';
 import { provisionHomeWithSteward } from './steward';
@@ -266,7 +266,10 @@ export async function handleHomeAccountRequest(
           mcpPages: billing?.usage.mcpPages ?? 0,
           mcpCalls: billing?.usage.mcpCalls ?? 0,
           mediaBytes: billing?.usage.mediaBytes ?? 0,
-          storageBytes: billing?.usage.storageBytes ?? 0,
+          storageBytes: billing?.usage.storageBytes ?? usage.storage.used ?? 0,
+          activeStorageBytes: billing?.usage.activeStorageBytes ?? usage.storage.active ?? 0,
+          archivedStorageBytes: billing?.usage.archivedStorageBytes ?? usage.storage.archived ?? 0,
+          archivedHostDataPages: billing?.usage.archivedHostDataPages ?? usage.storage.archivedHostDataPages ?? 0,
           resetsAt: billing?.usage.resetsAt ?? null,
         },
       },
@@ -422,6 +425,11 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/pages/bulk' && m === 'POST') {
     const body = await readJson(req, 16 * 1024);
     const action = typeof body.action === 'string' ? body.action : '';
+    if (action === 'free_archived_host_data') {
+      requireOwnerOrTrusted('Freeing archived host copies requires your browser session or a trusted agent.');
+      const freed = await freeArchivedHostData(t.env, accountId, actor);
+      return json({ action, ...freed, usage: await lifecycleUsage(t.env, accountId) }, 200, HEADERS);
+    }
     if (['archive', 'delete', 'delete_host_data'].includes(action) && Array.isArray(body.ids) && body.ids.includes(t.tid)) {
       requireOwnerOrTrusted('Archiving or deleting your Personal Home Tendril requires your browser session or a trusted agent.');
     }

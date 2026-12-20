@@ -749,10 +749,13 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
   const [ent, pageStats, agentStats, mcpPageStats, subdomainStats, storageStats] = await Promise.all([
     getAccountEntitlements(env, accountId),
     db.prepare(`SELECT
-      COUNT(*) AS pages,
-      SUM(CASE WHEN lifetime = 'resident' THEN 1 ELSE 0 END) AS residents
-      FROM tendrils WHERE owner_account = ? AND state = 'active'`).bind(accountId)
-      .first<{ pages: number; residents: number | null }>(),
+      COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0) AS pages,
+      COALESCE(SUM(CASE WHEN state = 'active' AND lifetime = 'resident' THEN 1 ELSE 0 END), 0) AS residents,
+      COALESCE(SUM(CASE WHEN state = 'active' THEN reserved ELSE 0 END), 0) AS active_bytes,
+      COALESCE(SUM(CASE WHEN state = 'archived' THEN reserved ELSE 0 END), 0) AS archived_bytes,
+      COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NULL AND reserved > 0 THEN 1 ELSE 0 END), 0) AS archived_host_pages
+      FROM tendrils WHERE owner_account = ?`).bind(accountId)
+      .first<{ pages: number; residents: number | null; active_bytes: number; archived_bytes: number; archived_host_pages: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM agents WHERE account_id = ? AND revoked_at IS NULL")
       .bind(accountId).first<{ n: number }>(),
     db.prepare("SELECT COUNT(DISTINCT page_id) AS n FROM mcp_connections WHERE account_id = ?")
@@ -800,6 +803,9 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
       mcpPages: mcpPageStats?.n ?? 0,
       subdomains: subdomainStats?.n ?? 0,
       storageBytes: storageStats?.reserved ?? 0,
+      activeStorageBytes: pageStats?.active_bytes ?? 0,
+      archivedStorageBytes: pageStats?.archived_bytes ?? 0,
+      archivedHostDataPages: pageStats?.archived_host_pages ?? 0,
       mcpCalls: effectiveMcpCalls,
       mediaBytes: effectiveMediaBytes,
     },

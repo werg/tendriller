@@ -6,7 +6,7 @@
 // release the host serves until the log names one (a browser-first page's first deploy).
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { DEFAULT_BRANCH } from './branch-delivery';
-import { createVersion, storeContent, takeHeldContent, type VersionFile } from './files';
+import { createVersion, enforceVersionRetention, storeContent, takeHeldContent, type VersionFile } from './files';
 import { markPublicFiles, type FilePrincipal } from './shared-files';
 import { HttpError, json, readJson } from './http';
 import { sha256Hex } from './ids';
@@ -174,6 +174,7 @@ export async function servePageLogReleases(
     if (openBranch(branch) && (t.db.one<{ risk_score: number }>('SELECT risk_score FROM versions WHERE version = ?', version)?.risk_score ?? 0) < 5)
       await markPublicFiles(t.env, Object.values(release.files).map(file => file.hash));
   }
+  let removedBranch = false;
   for (const row of t.db.all<{ k: string }>("SELECT k FROM meta WHERE k LIKE 'log_release:%'")) {
     const branch = row.k.slice('log_release:'.length);
     if (releases.has(branch)) continue;
@@ -187,7 +188,11 @@ export async function servePageLogReleases(
       t.db.run('DELETE FROM branch_versions WHERE branch = ?', branch);
       if (branch === defaultBranch) t.db.set('current', 0);
     }
+    removedBranch = true;
     served += 1;
+  }
+  if (removedBranch) {
+    await enforceVersionRetention(t).catch(() => {});
   }
   // A `default` route that moved selects its branch's served release
   const selected = t.db.one<{ version: number }>('SELECT version FROM branch_versions WHERE branch = ?', defaultBranch)?.version ?? 0;

@@ -31,7 +31,7 @@ import { endSfuSession, loadSfuSessions, nextSfuDeadline, sweepSfuSessions } fro
 import { admitPageTraffic, admitReads, admitWrites, writeBudgetOf, assetLaneOf, principalDigest, readBudgetOf } from './traffic-budget';
 import { requestTiming, withServerTiming } from './server-timing';
 import { Transactions, type CommitEffect } from './transactions';
-import { copyContent, createVersion, deleteUnreferencedContent, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, takeHeldContent, versionFiles, type VersionFile } from './files';
+import { copyContent, createVersion, deleteUnreferencedContent, enforceVersionRetention, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, takeHeldContent, versionFiles, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
 import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
@@ -1616,7 +1616,7 @@ export class Tendril extends DurableObject<Env> {
 
   storageUsed(): number {
     return this.db.cached('files:stored-size', () =>
-      this.db.one<{ n: number }>("SELECT COALESCE(SUM(size), 0) AS n FROM stored_files")?.n ?? 0, ['stored_files']);
+      this.db.one<{ n: number }>("SELECT COALESCE(SUM(size), 0) AS n FROM stored_files WHERE quota_exempt = 0")?.n ?? 0, ['stored_files']);
   }
 
   checkLocalStorage(additional: number, pageLimit: number = RESOURCE_LIMITS.page_bytes): void {
@@ -1625,15 +1625,16 @@ export class Tendril extends DurableObject<Env> {
     if (used + additional > limit) throw new HttpError(413, "quota", "Tendril storage limit reached", { limit, used });
   }
 
-  reserveStoredFile(hash: string, size: number, riskScore: number, pageLimit?: number): boolean {
+  reserveStoredFile(hash: string, size: number, riskScore: number, pageLimit?: number, options?: { quotaExempt?: boolean }): boolean {
     const stored = this.db.one<{ size: number }>("SELECT size FROM stored_files WHERE hash=?", hash);
     if (stored) {
       if (stored.size !== size) throw new HttpError(422, "digest_size_mismatch", "Stored content has a different size");
       return false;
     }
-    this.checkLocalStorage(size, pageLimit);
-    this.db.run("INSERT INTO stored_files (hash, size, created_at, risk_score, status) VALUES (?, ?, ?, ?, 'writing')",
-      hash, size, this.now(), riskScore);
+    const quotaExempt = Boolean(options?.quotaExempt);
+    if (!quotaExempt) this.checkLocalStorage(size, pageLimit);
+    this.db.run("INSERT INTO stored_files (hash, size, created_at, risk_score, status, quota_exempt) VALUES (?, ?, ?, ?, 'writing', ?)",
+      hash, size, this.now(), riskScore, quotaExempt ? 1 : 0);
     return true;
   }
 
@@ -1681,6 +1682,20 @@ export class Tendril extends DurableObject<Env> {
   }
 
   async reconcileStorage(): Promise<void> {
+    // Reclassify any existing host-shipped `service:*` blobs as quota-exempt so older Homes
+    // automatically shed billed runtime/bundle bytes on cleanup without re-publishing.
+    if (this.env.ACCOUNTS && this.tid) {
+      const exemptRows = await this.env.ACCOUNTS.prepare(
+        "SELECT hash FROM shared_file_refs WHERE page_id = ? AND principal LIKE 'service:%'",
+      ).bind(this.tid).all<{ hash: string }>().catch(() => ({ results: [] }));
+      if (exemptRows.results.length > 0) {
+        this.transaction(() => {
+          for (const row of exemptRows.results) {
+            this.db.run("UPDATE stored_files SET quota_exempt = 1 WHERE hash = ? AND quota_exempt = 0", row.hash);
+          }
+        });
+      }
+    }
     const actual = this.storageUsed();
     await this.env.ACCOUNTS.prepare("UPDATE tendrils SET reserved = ? WHERE id = ? AND reserved != ?")
       .bind(actual, this.tid, actual).run();
@@ -1910,6 +1925,7 @@ export class Tendril extends DurableObject<Env> {
     await sweepNotaryGarbage(this.env,this.tid);
     // Signed publication metadata and code are retained together. Their bounded
     // protocol history is never pruned by application recovery or page health.
+    await enforceVersionRetention(this).catch(() => {});
     await this.pruneOrphanFiles(now);
     await this.reconcileStorage();
     this.db.run('DELETE FROM links WHERE expires_at IS NOT NULL AND expires_at < ?', now);

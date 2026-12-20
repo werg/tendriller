@@ -23,7 +23,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
-import { adoptableSharedFiles, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFile, type FilePrincipal, type SharedFile } from "./shared-files";
+import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFile, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -89,8 +89,8 @@ export function assertStoredContent(t: Tendril, files: Iterable<Pick<VersionFile
 export async function deleteUnreferencedContent(t: Tendril, hash: string, olderThan?: number): Promise<number> {
   return contentOperation(t, hash, async () => {
     const file = t.transaction(() => {
-      const stored = t.db.one<{ size: number; created_at: number; status: string }>(
-        'SELECT size,created_at,status FROM stored_files WHERE hash=?',
+      const stored = t.db.one<{ size: number; created_at: number; status: string; quota_exempt: number }>(
+        'SELECT size,created_at,status,quota_exempt FROM stored_files WHERE hash=?',
         hash,
       );
       if (!stored || stored.status !== 'ready' || (olderThan !== undefined && stored.created_at >= olderThan)) return null;
@@ -106,7 +106,7 @@ export async function deleteUnreferencedContent(t: Tendril, hash: string, olderT
     await releaseSharedFile(t.env, t.tid, hash);
     await t.env.FILES.delete(pageFileKey(t.tid, hash));
     t.db.run("DELETE FROM stored_files WHERE hash=? AND status='deleting'", hash);
-    await t.releaseGlobalBytes(file.size);
+    if (!file.quota_exempt) await t.releaseGlobalBytes(file.size);
     return file.size;
   });
 }
@@ -127,6 +127,46 @@ export function activeBranchVersions(t: Tendril): Set<number> {
     if (row.version > 0) active.add(row.version);
   }
   return active;
+}
+
+/**
+ * Evict non-current host publication versions beyond `retentionCap` (keeping every active branch
+ * head and optional `keepVersion`), and immediately garbage-collect unreferenced blobs.
+ */
+export async function enforceVersionRetention(
+  t: Tendril,
+  retentionCap?: number | null,
+): Promise<{ prunedVersions: number[]; freedBytes: number }> {
+  let cap = retentionCap;
+  if (cap === undefined) {
+    const owner = t.db.get<string | null>("owner_account", null);
+    const ent = owner ? await cachedAccountEntitlements(t.env, owner).catch(() => null) : null;
+    cap = ent?.quotas.versionRetention ?? DEFAULT_VERSION_RETENTION;
+  }
+  if (cap === null || cap < 1) return { prunedVersions: [], freedBytes: 0 };
+  const prunedHashes = new Set<string>();
+  const prunedVersions: number[] = [];
+  t.transaction(() => {
+    const protectedVersions = activeBranchVersions(t);
+    const stale = t.db.all<{ version: number }>("SELECT version FROM versions ORDER BY version DESC")
+      .filter(row => !protectedVersions.has(row.version))
+      .slice(Math.max(0, cap - protectedVersions.size));
+    for (const old of stale) {
+      prunedVersions.push(old.version);
+      for (const row of t.db.all<{ hash: string }>("SELECT DISTINCT hash FROM version_files WHERE version = ?", old.version)) {
+        prunedHashes.add(row.hash);
+      }
+      t.db.run("DELETE FROM version_files WHERE version = ?", old.version);
+      t.db.run("DELETE FROM versions WHERE version = ?", old.version);
+      t.db.run("DELETE FROM trusted_versions WHERE version = ?", old.version);
+      cleanupPrunedVersionMeta(t, old.version);
+    }
+  });
+  let freedBytes = 0;
+  for (const hash of prunedHashes) {
+    freedBytes += await deleteUnreferencedContent(t, hash).catch(() => 0);
+  }
+  return { prunedVersions, freedBytes };
 }
 
 /**
@@ -226,12 +266,18 @@ async function takeHeldFiles(t: Tendril, files: readonly SharedFile[], options: 
   for (;;) {
     try {
       return await contentOperations(t, hashes, async () => {
-        const reserved: SharedFile[] = [];
+        const reserved: Array<SharedFile & { quotaExempt: boolean }> = [];
         let globalBytes = 0;
         let referenced: string[] = [];
+        const principalExempt = isServicePrincipal(options.principal);
         try {
-          for (const file of files) if (t.reserveStoredFile(file.hash, file.size, file.riskScore, pageLimit)) reserved.push(file);
-          const bytes = reserved.reduce((sum, file) => sum + file.size, 0);
+          for (const file of files) {
+            const quotaExempt = principalExempt || Boolean(file.serviceManaged);
+            if (t.reserveStoredFile(file.hash, file.size, file.riskScore, pageLimit, { quotaExempt })) {
+              reserved.push({ ...file, quotaExempt });
+            }
+          }
+          const bytes = reserved.reduce((sum, file) => sum + (file.quotaExempt ? 0 : file.size), 0);
           if (bytes > 0) {
             await t.reserveGlobalBytes(bytes);
             globalBytes = bytes;
@@ -258,7 +304,7 @@ async function takeHeldFiles(t: Tendril, files: readonly SharedFile[], options: 
           // What was not taken is undone alone: its row and its bytes
           const undone = reserved.filter(file => !taken.has(file.hash));
           for (const file of undone) t.db.run("DELETE FROM stored_files WHERE hash = ?", file.hash);
-          const freed = undone.reduce((sum, file) => sum + file.size, 0);
+          const freed = undone.reduce((sum, file) => sum + (file.quotaExempt ? 0 : file.size), 0);
           if (freed > 0) await t.releaseGlobalBytes(freed);
           return taken;
         } catch (err) {
@@ -315,11 +361,12 @@ async function storeObject(
     try {
       await contentOperation(t, hash, async () => {
         const riskScore = file.riskScore();
-        const reserved = t.reserveStoredFile(hash, size, riskScore, resolvedPageLimit);
+        const quotaExempt = isServicePrincipal(options?.principal ?? null);
+        const reserved = t.reserveStoredFile(hash, size, riskScore, resolvedPageLimit, { quotaExempt });
         let globalReserved = false;
         let referenced = false;
         try {
-          if (reserved) {
+          if (reserved && !quotaExempt) {
             await t.reserveGlobalBytes(size);
             globalReserved = true;
           }
