@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { admissionExtensions } from '../../session/log-admission.mjs';
+import { privateReleaseExtensions, resolveEncryptedBranch } from '../../session/private-publication.mjs';
 import { inviteLinkHint } from '../../docs/tutorial/shared/helpers/access-feedback.mjs';
 import { BASE, imports, openLogPage, pageHost, topics } from './helpers/log-page-host.mjs';
 
@@ -84,4 +85,78 @@ test('background invite cleanup and explicit withdrawal share a single key rotat
   };
   await Promise.all([retireInviteKeyrings(app), retireRevokedInvite(app, inviteId)]);
   assert.equal(rotations, 1);
+});
+
+test('encrypted private invite branch routing: invitee auto-lands on prepared UI branch with zero host leak and offline owner', { timeout: 180_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const open = (account, store = new MemoryBytesStore()) => openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
+  const text = value => new TextEncoder().encode(value);
+  const ownerStore = new MemoryBytesStore();
+  let owner = await open('acct:owner', ownerStore);
+  const ownerExt = privateReleaseExtensions(owner.app).methods;
+
+  await ownerExt['privatePub.publish']({
+    files: [{ path: 'app.html', bytes: text('<main>MAIN_DASHBOARD_UI</main>') }, { path: 'app.mjs', bytes: text('export const ui = "main";') }],
+    entry: 'app.mjs',
+    branch: 'main',
+  });
+  await ownerExt['privatePub.publish']({
+    files: [{ path: 'app.html', bytes: text('<main>SUPERVISOR_BRIEFING_UI</main>') }, { path: 'app.mjs', bytes: text('export const ui = "supervisor";') }],
+    entry: 'app.mjs',
+    branch: 'supervisor',
+  });
+
+  const invite = await admissionExtensions(owner.app).methods['admission.invite']({ role: 'writer', binding: { kind: 'open' } });
+  assert.equal(invite.carriesKeys, true);
+  const routed = await ownerExt['privatePub.route']({ target: `invite:${invite.inviteId}`, branch: 'supervisor' });
+  assert.equal(routed.target, `invite:${invite.inviteId}`);
+  assert.equal(routed.branch, 'supervisor');
+  assert.equal(routed.group, 'default');
+
+  // Public authority routes stay completely empty and the host never sees the branch name or UI bytes.
+  assert.deepEqual(owner.app.routes(), {});
+  for (const secret of ['supervisor', 'SUPERVISOR_BRIEFING_UI', 'MAIN_DASHBOARD_UI']) {
+    assert.equal(await host.serviceStore.holds(secret), false, `host must stay blind to ${secret}`);
+  }
+  // Owner themselves still lands on `main`.
+  assert.equal(resolveEncryptedBranch(ownerExt['privatePub.list']())?.branch, 'main');
+  await owner.app.close();
+
+  // Invitee opens with only the invite link (no `#~supervisor` fragment, owner offline).
+  const invitee = await open(null);
+  const joined = await admissionExtensions(invitee.app, { onJoined: invitee.bindTopics }).methods['admission.redeem'](invite.fragment);
+  assert.equal(joined.phase, 'admitted');
+  assert.equal(joined.waitingForKeys, false);
+  await invitee.app.sync();
+
+  const inviteeExt = privateReleaseExtensions(invitee.app).methods;
+  const inviteeListed = inviteeExt['privatePub.list']();
+  assert.equal(inviteeListed.selfInviteId, invite.inviteId);
+  assert.ok(inviteeListed.selfInviteIds.includes(invite.inviteId));
+
+  const resolved = resolveEncryptedBranch(inviteeListed);
+  assert.equal(resolved?.branch, 'supervisor');
+  const opened = await inviteeExt['privatePub.open']({ release: resolved.record });
+  const html = new TextDecoder().decode(opened.files.find(f => f.path === 'app.html').bytes);
+  assert.equal(html, '<main>SUPERVISOR_BRIEFING_UI</main>');
+
+  // A non-admin writer cannot mutate encrypted routes or default branch.
+  await assert.rejects(inviteeExt['privatePub.route']({ target: `invite:${invite.inviteId}`, branch: 'main' }), { code: 'private_release_bind_required' });
+  await assert.rejects(inviteeExt['privatePub.defaultBranch']({ branch: 'supervisor' }), { code: 'private_release_bind_required' });
+
+  // Owner clears the invite route -> invitee falls back to `main`, then switches encrypted defaultBranch -> `supervisor`.
+  owner = await open('acct:owner', ownerStore);
+  const ownerExt2 = privateReleaseExtensions(owner.app).methods;
+  await ownerExt2['privatePub.route']({ target: `invite:${invite.inviteId}`, branch: null });
+  await invitee.app.sync();
+  assert.equal(resolveEncryptedBranch(inviteeExt['privatePub.list']())?.branch, 'main');
+
+  await ownerExt2['privatePub.defaultBranch']({ branch: 'supervisor' });
+  assert.deepEqual(owner.app.routes(), {});
+  assert.equal(await host.serviceStore.holds('supervisor'), false);
+  await invitee.app.sync();
+  assert.equal(resolveEncryptedBranch(inviteeExt['privatePub.list']())?.branch, 'supervisor');
+
+  for (const s of [invitee, owner]) await s.app.close();
 });

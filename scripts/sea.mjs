@@ -84,8 +84,8 @@ async function npmTarball(lock, name, { cacheDirectory, fetcher = globalThis.fet
   return { entry, bytes };
 }
 
-/** The runtime tree the executable embeds: verified release archives, then the third-party dependencies they declare, verified against the lock. */
-export async function stageSeaRuntime({ dist, components, lock, directory, cacheDirectory, fetcher }) {
+/** The runtime tree the executable embeds: verified release archives, then the third-party dependencies they declare, verified against the lock. Oxc Wasm (`tendril-build.wasm`) replaces `esbuild-wasm` in the standalone SEA binary by default. */
+export async function stageSeaRuntime({ dist, components, lock, directory, cacheDirectory, fetcher, includeEsbuild = false }) {
   const nodeModules = join(directory, 'node_modules');
   mkdirSync(nodeModules, { recursive: true });
   writeFileSync(join(directory, 'package.json'), JSON.stringify({ name: 'tendriller-sea-runtime', private: true, type: 'module' }, null, 2) + '\n');
@@ -98,6 +98,7 @@ export async function stageSeaRuntime({ dist, components, lock, directory, cache
   const wanted = new Map(), pending = [];
   const want = (name, range, from) => {
     if (name.startsWith('@tendriller/') || name.startsWith('@chronolog/')) return;
+    if (!includeEsbuild && name === 'esbuild-wasm') return;
     const entry = lock.packages?.[`node_modules/${name}`];
     if (!entry) throw fail('sea_lock_missing', `${from} depends on ${name}, which package-lock.json does not record.`);
     if (/^\d+\.\d+\.\d+/u.test(range) && entry.version !== range) throw fail('sea_lock_mismatch', `${from} pins ${name}@${range} but package-lock.json records ${entry.version}.`);

@@ -14,26 +14,107 @@ export function branchUrl(branchId, { runtime = typeof window !== 'undefined' ? 
   return new URL(`~${encodeURIComponent(branchId)}/`, base).href;
 }
 
+/** Derive a stable personal branch slug (`u-<id>`) for a participant's accountId or public key. */
+export function personalBranchName(identity) {
+  const raw = String(identity ?? '').trim().toLowerCase();
+  if (!raw) return 'u-personal';
+  if (/^[0-9a-f]{32,}$/u.test(raw)) return `u-${raw.slice(0, 10)}`;
+  const clean = raw.replace(/^acc[_-]/u, '').replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32);
+  return `u-${clean || 'personal'}`;
+}
+
+/**
+ * Provision (or return) a participant's personal UI branch (`u-<account>`) forked from `baseBranch`
+ * over the EXACT same live Chronolog database, and register their per-account/per-key route so
+ * their custom UI syncs across all their devices without affecting teammates.
+ */
+export async function ensurePersonalBranch(session, {
+  baseBranch = 'main',
+  accountId = null,
+  publicKey = null,
+  group = 'default',
+  runtime = typeof window !== 'undefined' ? window.tendril : null,
+} = {}) {
+  const selfKey = publicKey ?? session?.identity?.publicKey ?? null;
+  const selfAccount = accountId ?? runtime?.identity?.accountId ?? null;
+  const branch = personalBranchName(selfAccount || selfKey);
+  const routeKey = selfAccount ? `account:${selfAccount}` : (selfKey ? `pk:${selfKey}` : null);
+  let created = false;
+  let routed = false;
+
+  if (typeof session?.extensions?.call === 'function') {
+    const listed = await session.extensions.call('privatePub.list', []).catch(() => null);
+    const branches = listed?.publicationsByGroup?.[group]?.branches ?? null;
+    if (branches) {
+      if (!branches[branch]?.current && branches[baseBranch]?.current) {
+        const baseRec = branches[baseBranch].current;
+        const opened = await session.extensions.call('privatePub.open', [{ release: baseRec }]);
+        const files = (opened.files ?? []).map(f => ({
+          path: f.path,
+          bytes: f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes),
+          type: f.type,
+        }));
+        await session.extensions.call('privatePub.publish', [{
+          files,
+          entry: opened.entry ?? baseRec.entry,
+          css: opened.css ?? baseRec.css ?? [],
+          params: opened.params ?? baseRec.params ?? {},
+          ...(baseRec.buildAttestation ? { buildAttestation: baseRec.buildAttestation } : {}),
+          group,
+          branch,
+        }]);
+        created = true;
+      }
+      if (routeKey) {
+        await session.extensions.call('privatePub.route', [{ target: routeKey, branch, group }]).then(() => { routed = true; }).catch(() => {});
+      }
+      return {
+        branch,
+        created,
+        routed,
+        routeKey,
+        encrypted: true,
+        url: `#~${encodeURIComponent(branch)}`,
+      };
+    }
+    if (routeKey) {
+      await session.extensions.call('branches.route', [routeKey, branch]).then(() => { routed = true; }).catch(() => {});
+    }
+  }
+  return {
+    branch,
+    created,
+    routed,
+    routeKey,
+    encrypted: Boolean(runtime?.privateApp),
+    url: runtime?.privateApp ? `#~${encodeURIComponent(branch)}` : branchUrl(branch, { runtime, explicit: true }),
+  };
+}
+
 /**
  * Mounts an accessible branch switcher inside `container`.
- * Hidden by default when only one branch is readable (`onlyIfMultiple: true`).
+ * Hidden by default when only one branch is readable (`onlyIfMultiple: true`), unless
+ * `allowPersonalFork: true` is enabled.
  */
 export function mountBranchSwitcher(container, {
   runtime = typeof window !== 'undefined' ? window.tendril : null,
+  session = null,
   label = 'View',
   onlyIfMultiple = true,
+  allowPersonalFork = false,
+  onCompare = null,
   className = 'tendril-branch-switcher',
 } = {}) {
   const info = sessionBranch(runtime);
   const priv = runtime?.privateApp ?? null;
   const privBranches = Array.isArray(priv?.available) ? priv.available : [];
-  if (!container || (!info && privBranches.length === 0)) return { unmount() {} };
+  if (!container || (!info && privBranches.length === 0 && !allowPersonalFork)) return { unmount() {} };
   const pubReadable = info ? (Array.isArray(info.readable) ? info.readable : [info.id]) : [];
   const entries = [
     ...pubReadable.map(name => ({ kind: 'public', name })),
     ...privBranches.filter(b => !pubReadable.includes(b.branch)).map(b => ({ kind: 'private', name: b.branch })),
   ];
-  if (onlyIfMultiple && entries.length <= 1) return { unmount() {} };
+  if (onlyIfMultiple && !allowPersonalFork && entries.length <= 1) return { unmount() {} };
 
   const nav = document.createElement('nav');
   nav.className = className;
@@ -76,6 +157,38 @@ export function mountBranchSwitcher(container, {
   });
 
   nav.append(lbl, select);
+  if (allowPersonalFork && session) {
+    const forkBtn = document.createElement('button');
+    forkBtn.type = 'button';
+    forkBtn.textContent = 'My view';
+    forkBtn.title = 'Create or switch to your personal UI branch over this shared database';
+    forkBtn.style.cssText = 'font:inherit;min-height:2rem;padding:.25rem .7rem;border-radius:999px;border:1px solid var(--ds-line-strong);background:var(--ds-surface);color:var(--ds-ink);cursor:pointer';
+    forkBtn.addEventListener('click', async () => {
+      forkBtn.disabled = true;
+      try {
+        const res = await ensurePersonalBranch(session, { runtime });
+        if (res.encrypted) {
+          location.hash = `~${encodeURIComponent(res.branch)}`;
+          location.reload();
+        } else {
+          location.assign(res.url);
+        }
+      } finally {
+        forkBtn.disabled = false;
+      }
+    });
+    nav.appendChild(forkBtn);
+  }
+  const activeBranch = activePrivate ?? info?.id ?? 'main';
+  if (typeof onCompare === 'function' && activeBranch !== 'main') {
+    const diffBtn = document.createElement('button');
+    diffBtn.type = 'button';
+    diffBtn.textContent = 'Diff';
+    diffBtn.title = `Compare ${activeBranch} against main`;
+    diffBtn.style.cssText = 'font:inherit;min-height:2rem;padding:.25rem .7rem;border-radius:999px;border:1px solid var(--ds-line-strong);background:var(--ds-surface);color:var(--ds-ink);cursor:pointer';
+    diffBtn.addEventListener('click', () => onCompare(activeBranch));
+    nav.appendChild(diffBtn);
+  }
   container.appendChild(nav);
   return { unmount() { nav.remove(); } };
 }

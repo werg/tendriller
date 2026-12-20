@@ -163,11 +163,11 @@ For Home bundles configure `OFFICIAL_RELEASE_CHANNEL_LOG_ID` and
 `prepareTendrillerSdkPackage(cas, { releaseChannel: { logId, logUrl } })`
 to fetch the pinned `pkg/tendriller-sdk` package.
 
-### Portable builds
+### Portable in-log builds
 
-For a declarative page with a conventional `page.mjs`, `page.ts`, `page.tsx` or `page.jsx` entry, a `worker.mjs` or `domain.mjs`, and no custom build or publish script, `tendril page build` defaults to Oxc Wasm on an isolated computer. Public `source publish` and local MCP `page_build` use the same compiler. Both the page and its Worker import the host SDK from `/_tendril/sdk/`. The output pins the import map. The host supplies the referenced modules.
+Every Tendril includes its own lazy Chronolog OS (`os/dev` + `/pkg/tendril-build` + `/pkg/tendriller-sdk`) on its unified `app` domain. For declarative `tendril.json` pages (including all shipped templates, both **public and encrypted private**), `tendril page publish`, `tendril source publish`, and MCP `page_build` build directly inside the page's own Chronolog via Oxc Wasm (`/pkg/tendril-build`) on an ephemeral `preview: true` branch — committing zero extra facts and requiring zero local `esbuild` or `node_modules`. Both the page and its declarative Worker import the host SDK from `/_tendril/sdk/`. On private pages, `packageEncryptedSandboxBuild` wraps the compiled output into a static (~6 KB) zero-esbuild public boot shell plus a group-encrypted release in `tendriller.releases`.
 
-Use `--sandbox=false` for a compatibility build, or MCP `engine: "sdk"` for bundled dependencies. Templates, custom hooks and encrypted releases keep their existing builders. Configure both `TENDRIL_SDK_DIR` and `TENDRIL_SDK_TREE` to build against a pinned local mirror with MCP. Oxc refuses missing modules instead of retrying a failed build with host tooling.
+Use `--sandbox=false` for a compatibility `esbuild` build, or MCP `engine: "sdk"` for pages that bundle custom third-party npm dependencies not served under `/_tendril/sdk/`. Configure both `TENDRIL_SDK_DIR` and `TENDRIL_SDK_TREE` to build against a pinned local mirror with MCP. Oxc refuses missing modules instead of retrying a failed build with host tooling.
 
 ### Release provenance and drift
 
@@ -180,18 +180,7 @@ Use `--sandbox=false` for a compatibility build, or MCP `engine: "sdk"` for bund
 that build's derivation and this agent's signed `publication` claim (a release's
 `{ treeRoot, derivation, claim }`, see Chronolog `docs/DERIVATIONS.md`):
 
-- **Pinned, re-derivable builds** (`verifiable: true`, `profile: 'wasi-cas-v1'`). A declarative
-  `tendril.json` page, a template whose `build.mjs` exports `pageBuild = defineStandardBuild(...)` (the kit's
-  standard build), or a page with no build step (a committed `index.html`: the release is a copy
-  of the committed files). The build (`tools/cli/lib/page-derivation.mjs`, protocol
-  `tendriller-page-build/v5`) runs the pinned esbuild-wasm from `@chronolog/pack` over a virtual
-  file system holding only its inputs: `source` (the commit's tree), `deps` (every other file the
-  bundler read: template, kit, `node_modules/…`), `lock` (each import's resolution) and `params`
-  (entries and the page's public `configuration.json`). The same commit builds to the same
-  `treeRoot` and `drvRef` on any machine, and anyone re-derives it from CAS alone
-  (`tendril --page <slug> derive <drvRef>` registers the runner). A page file the build reads
-  must be committed as it is on disk (`page_build_uncommitted`). The compatibility builder uses the corresponding workspace esbuild when available. Standalone hot-swappable modules and copied files are declared
-  (`defineStandardBuild({ modules: ['facets', 'slots'], copy: ['facets.json'] })`), not coded.
+- **Pinned, re-derivable builds** (`verifiable: true`). A declarative `tendril.json` page (all shipped templates use declarative `tendril.json` — no boilerplate `build.mjs`/`worker.mjs`/`publish.mjs`) or a static page with a committed `index.html`. In-log Oxc Wasm builds (`tendriller-page-build/v3-wasm`) run inside the page's own Chronolog OS (`os/dev`) over `/src` or staged source files; compatibility pinned builds (`tendriller-page-build/v5`) run `@chronolog/pack`'s `esbuild-wasm` over a virtual file system holding only committed inputs. Standalone hot-swappable modules and copied files are declared in `tendril.json` (`"modules": ["facets", "slots"], "copy": ["facets.json"]`), not coded.
 - **External builds** (`verifiable: false`, `tendriller/page-build@1`). A custom `build.mjs`
   exporting `buildPage` (no shipped template has one) is trusted on its claim only. `source publish` reports
   `build.reason: 'custom_build'`, and `source status` shows `publication.published.build` with
@@ -284,25 +273,26 @@ On private pages (`privateLog: true`), application data and the `source` topic a
 Source publishes of standard bundled builds default to encrypted on private logs. To create a host-routed `P~<branch>/` view, set `publication: 'public'` in the build declaration or use `tendril source publish --publication public`. The Git push option uses the commit's publication declaration.
 
 - **Public layer (the log's public `release`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
-- **Private release (encrypted `tendriller.releases[.<domain>]` topic):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS and private template `params`, each stored as the key group's private content on the page log (sealed under the group's epoch key, `content.put(..., { visibility: 'private', group })`, published as ciphertext CAS nodes). The release record (entry, CSS, params, tree root and each file's content reference) lives in the group's encrypted releases topic (program `tendriller/releases`, administrators only); the log keeps the ciphertext as long as the log keeps it. Members list and open releases through the `privatePub.list|open|readFile` owner extensions and decrypt inside the browser Worker (epoch keys never touch the main thread). Files over 512 KiB load lazily.
+- **Private release (encrypted `tendriller.releases[.<domain>]` topic):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS and private template `params`, each stored as the key group's private content on the page log (sealed under the group's epoch key, `content.put(..., { visibility: 'private', group })`, published as ciphertext CAS nodes). The release record (entry, CSS, params, tree root and each file's content reference) and encrypted branch routes/default branch live in the group's encrypted releases topic (program `tendriller/releases`, administrators only); the log keeps the ciphertext as long as the log keeps it. Members list and open releases through the `privatePub.list|open|readFile` owner extensions and decrypt inside the browser Worker (epoch keys never touch the main thread). Files over 512 KiB load lazily.
+- **Zero-leak encrypted invite & participant routing (`privatePub.route` / `privatePub.defaultBranch`):** On private pages, `tendril page invite <slug> --branch <name>`, `tendril source route`, `tendril source default-branch`, MCP `source_route`, and `ensurePersonalBranch()` write `account:<id>`, `pk:<hex>`, `invite:<id>`, and `link:<id>` routes inside `tendriller.releases` instead of public authority registers. Branch names never reach the host; invitees automatically land on their prepared encrypted UI branch on sign-in with no `#~<branch>` fragment required.
 - **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into the log's public releases:
 
-```js
-// build.mjs
-import { defineStandardBuild } from '@tendriller/kit/page-build';
-
-export const pageBuild = defineStandardBuild({
-  label: 'Private App',
-  copy: ['ui/app.css'],
-  publication: {
-    mode: 'encrypted',
-    publicBranding: false, // or { title: 'My App', icon: './icon.svg', themeColor: '#123456' }
-    publicAssets: ['icon.svg'],
-    encryptedAssets: ['briefing.md'],
-    encryptedBlobs: { handbook: 'assets/handbook.pdf' },
-    branchGroups: { main: 'default', ops: '<owner-group-id>' },
-  },
-});
+```json
+// tendril.json
+{
+  "format": "tendriller-page/v1",
+  "name": "private-app",
+  "title": "Private App",
+  "copy": ["ui/app.css"],
+  "publication": {
+    "mode": "encrypted",
+    "publicBranding": false,
+    "publicAssets": ["icon.svg"],
+    "encryptedAssets": ["briefing.md"],
+    "encryptedBlobs": { "handbook": "assets/handbook.pdf" },
+    "branchGroups": { "main": "default", "ops": "<owner-group-id>" }
+  }
+}
 ```
 
 ```sh

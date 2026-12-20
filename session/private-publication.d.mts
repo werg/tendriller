@@ -53,11 +53,30 @@ export interface OpenedPrivateRelease {
 export declare function releasesTopic(domain: string): string;
 export declare function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<string>;
 export declare function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[]): Promise<string>;
+export declare function selfAdmissionContext(app: LogApplicationSession): {
+  readonly selfPublicKey?: string;
+  readonly selfAccountId?: string;
+  readonly selfInviteId?: string;
+  readonly selfInviteIds?: readonly string[];
+};
 export declare function resolveEncryptedBranch(input: {
   readonly publicationsByGroup: Readonly<Record<string, PrivateReleasesState>> | null | undefined;
   readonly selfPublicKey?: string | null;
+  readonly selfAccountId?: string | null;
+  readonly selfInviteId?: string | null;
+  readonly selfInviteIds?: readonly string[] | null;
+  readonly selfLinkId?: string | null;
   readonly fragmentBranch?: string | null;
 }): (Record<string, unknown> & { readonly group: string; readonly branch: string; readonly record: PrivateRelease; readonly available: readonly { readonly group: string; readonly branch: string }[] }) | null;
+export declare function setPrivateReleaseRoute(app: LogApplicationSession, options: {
+  readonly target: string;
+  readonly branch?: string | null;
+  readonly group?: string;
+}): Promise<{ readonly target: string; readonly branch: string | null; readonly group: string; readonly opId?: string | null }>;
+export declare function setPrivateDefaultBranch(app: LogApplicationSession, options: {
+  readonly branch: string;
+  readonly group?: string;
+}): Promise<{ readonly defaultBranch: string; readonly group: string; readonly opId?: string | null }>;
 export declare function publishPrivateRelease(app: LogApplicationSession, options: PublishPrivateReleaseOptions): Promise<{
   readonly branch: string; readonly group: string; readonly treeRoot: string; readonly revision: number; readonly unchanged?: true; readonly opId?: string | null;
 }>;

@@ -18,7 +18,9 @@ export { mountVisibilityLabel, visibilityLabel, visibilityTarget } from './helpe
 export { createSignalRequests } from './helpers/signal-request.mjs';
 export { createDraftGuard, holdWhilePendingOperations } from './helpers/live-updates.mjs';
 export { mountPublicStarterBar } from './ui/public-starter-bar.mjs';
-export { branchUrl, mountBranchSwitcher, sessionBranch } from './helpers/branch-view.mjs';
+export { branchUrl, ensurePersonalBranch, mountBranchSwitcher, personalBranchName, sessionBranch } from './helpers/branch-view.mjs';
+export { CUSTOMIZE_REQUEST_KIND, discardProposalBranch, listProposalBranches, mountCustomizePanel, promoteProposalBranch, proposalBranchId } from './helpers/customize-panel.mjs';
+export { diffPageBranches, diffSqlSchemas, mountBranchDiff } from './helpers/branch-diff.mjs';
 export { bootPrivateApp, readDecryptedPublications } from './helpers/private-app-loader.mjs';
 export { createToolSessionBridge, loadToolModule, mountAssetTree, publishAssetTree } from './helpers/hub-tools.mjs';
 export { createTunnelClient, mountTunnelPreview, previewOriginForTunnel, watchTunnels } from './helpers/tunnel.mjs';

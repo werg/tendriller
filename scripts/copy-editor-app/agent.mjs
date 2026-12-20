@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createLiveView } from '@chronolog/peer-session';
-import { openNativePage } from '../../shared/native-page.mjs';
+import { openNativePage } from '@tendriller/kit/local';
 import { definition, deriveCopyState, imports, topics } from './domain.mjs';
 
 export { definition };

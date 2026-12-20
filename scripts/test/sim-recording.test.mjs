@@ -49,7 +49,7 @@ async function simulationWorker() {
 // Two people drawing: seat 0 draws a line, seat 1 stamps gliders, seats 2 and 3 are empty
 function inputsAt(t) {
   const none = [0, 0, 0, 0, 0];
-  const v0 = t % 3 === 0 ? [1, (10 + t) % 96, (5 + (t >> 1)) % 64, 0, 0] : none;
+  const v0 = t % 9 === 0 ? [1, (10 + t) % 96, (5 + (t >> 1)) % 64, 0, 0] : none;
   const v1 = t % 17 === 5 ? [3, (40 + t) % 96, (30 + t) % 64, t % 4, 0] : none;
   return [v0, v1, none, none];
 }

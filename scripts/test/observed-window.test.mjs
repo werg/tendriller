@@ -68,7 +68,7 @@ test('an observed window loads its app on Open or once the visitor is part of it
     view.update({ ...win, points: [...win.points, { id: 'p2', author: 'ada', label: 'e5', action: { summary: 'Moved e5' } }] });
     assert.equal(mounts, 0, 'new steps from the peer render as text; the app does not load');
     assert.equal(view.live, false);
-    body.children[0].children.find(c => c.dataset?.action === 'open-observed').onclick();
+    body.children[0].children[0].children.find(c => c.dataset?.action === 'open-observed').onclick();
     assert.equal(mounts, 1, 'Open loads the app');
     assert.deepEqual(calls, [['visibility', false]], 'in the stage state it has now');
     view.update(win);
@@ -132,7 +132,7 @@ test('a peer window\'s summary reads its signed picture only while on screen, on
     for (const fn of listeners) fn();
     await settle();
     assert.deepEqual(reads, ['p1'], 'shown: one read');
-    const [, figure] = body.children[0].children;
+    const [, figure] = body.children[0].children[0].children;
     assert.equal(figure.hidden, false);
     assert.match(figure.children[1].textContent, /^Picture signed by ada with this step/u);
     view.update(win1);

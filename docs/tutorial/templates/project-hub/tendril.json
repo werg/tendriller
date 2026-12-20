@@ -1,0 +1,13 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "project-hub",
+  "title": "Project Command Center",
+  "entry": "page.mjs",
+  "html": "index.html",
+  "modules": [
+    "facets"
+  ],
+  "copy": [
+    "facets.json"
+  ]
+}

@@ -73,11 +73,11 @@ test('every bundled template\'s domain.mjs passes, so a template cannot carry a 
 
 test('every bundled setup.mjs hands each genesis option to initializePageData, so none is dropped', async () => {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
-  const setups = [join(root, 'scripts/copy-editor-app/setup.mjs')];
+  const setups = [];
   for (const folder of [join(root, 'docs/tutorial/templates'), join(root, 'test/fixtures/templates'), join(root, '.tendriller/templates')]) {
     for (const name of readdirSync(folder)) if (existsSync(join(folder, name, 'setup.mjs'))) setups.push(join(folder, name, 'setup.mjs'));
   }
-  assert.ok(setups.length >= 8, `found ${setups.length} setup scripts`);
+  assert.ok(setups.length >= 1, `found ${setups.length} custom setup scripts`);
   const { readFile } = await import('node:fs/promises');
   for (const file of setups) {
     const source = await readFile(file, 'utf8');

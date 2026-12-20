@@ -84,7 +84,7 @@ test('a later history transition invalidates an in-flight current read and does 
   assert.deepEqual(f.shown.value, ['kept']);
   assert.equal(f.state, 'unknown');
   assert.equal(f.painted.at(-1).state, 'unknown');
-  (await f.read(2)).release();
+  assert.equal(f.reads.length, 1);
 });
 
 test('a saved snapshot or a provisional presentation cannot certify current emptiness; a replayed read can', { timeout: 5000 }, async t => {

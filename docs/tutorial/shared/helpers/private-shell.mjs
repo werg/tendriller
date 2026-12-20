@@ -1,0 +1,141 @@
+// Generic public boot shell for Tendriller encrypted private pages.
+// Pre-bundled at `/_tendril/sdk/kit-private-shell.mjs` so every encrypted page's public release
+// ships a 2-line `shell.mjs` with zero app code, zero domain schemas, and zero private params.
+import { openBrowserOwner } from '@tendriller/core/browser-owner';
+import { browserProfileId } from './browser-profile.mjs';
+import { loadPublicConfiguration } from './boot-fetch.mjs';
+import { bootPrivateApp, waitForEncryptedPublication } from './private-app-loader.mjs';
+import { observeAdmission } from '../connection.mjs';
+
+function setShellStatus(heading, detail) {
+  const root = document.getElementById('app') || document.body;
+  if (!root) return;
+  const card = root.querySelector('.tendril-shell-card');
+  if (card) {
+    const strong = card.querySelector('strong');
+    const p = card.querySelector('p');
+    if (strong) strong.textContent = heading;
+    if (p) p.textContent = detail;
+    return;
+  }
+  root.innerHTML = '<div id="tendril-private-shell"><div class="tendril-shell-card"><strong></strong><p></p></div></div>';
+  const strong = root.querySelector('strong');
+  const p = root.querySelector('p');
+  if (strong) strong.textContent = heading;
+  if (p) p.textContent = detail;
+}
+
+export async function bootPrivateShell({
+  baseUrl = typeof location !== 'undefined' ? location.href : undefined,
+  configUrl,
+  workerUrl,
+} = {}) {
+  const resolvedConfigUrl = configUrl ?? new URL('./configuration.json', baseUrl);
+  const resolvedWorkerUrl = workerUrl ?? new URL('./worker.mjs', baseUrl);
+  try {
+    // Capture and strip any #invite=<64-hex> fragment before the app mounts so an
+    // invited guest is auto-admitted and receives their group key to unlock the encrypted UI.
+    const inviteFragment = typeof location !== 'undefined' && /^invite=[0-9a-f]{64}$/u.test(location.hash.slice(1))
+      ? location.hash.slice(1)
+      : null;
+    if (inviteFragment && typeof history !== 'undefined') {
+      history.replaceState(history.state, '', location.pathname + location.search);
+    }
+    const phase = (name, detail) => {
+      globalThis.performance?.mark?.('tendriller.private.' + name);
+      setShellStatus('Unlocking encrypted page…', detail);
+    };
+    phase('configuration', 'Reading page settings…');
+    const configuration = await loadPublicConfiguration({ url: resolvedConfigUrl });
+    phase('owner', 'Opening your device’s local copy…');
+    const profileId = browserProfileId(configuration.applicationId);
+    const attachment = await openBrowserOwner({
+      workerUrl: resolvedWorkerUrl,
+      profileId,
+      applicationId: configuration.applicationId,
+      configuration,
+      timeoutMs: 30_000,
+      onProgress: ({ elapsedMs, stage }) => {
+        if (stage === 'creating-log') {
+          setShellStatus('Setting up your encrypted page…', 'Creating your private page log and keys on this device…');
+          return;
+        }
+        setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s');
+      },
+      onRetry: ({ delayMs }) => setShellStatus('Reconnecting…', `Retrying in ${Math.ceil(delayMs / 1000)} s…`),
+    });
+    phase('access', 'Checking access to the encrypted release…');
+    if (inviteFragment) {
+      setShellStatus('Accepting invite…', 'Verifying invite link and unlocking encrypted page.');
+      void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
+    }
+    const root = document.getElementById('app') || document.body;
+    let unlockDevicesHandle = null;
+    let unlockDevicesHost = null;
+    let unlockRequested = false;
+    let unlockDevicesLoading = null;
+    const cleanupUnlockDevices = () => {
+      unlockRequested = false;
+      try { unlockDevicesHandle?.close?.(); } catch {}
+      unlockDevicesHandle = null;
+      unlockDevicesHost?.remove?.();
+      unlockDevicesHost = null;
+    };
+    const maybeMountUnlockDevices = st => {
+      const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed' ||
+        (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true)));
+      if (!needsUnlock) {
+        cleanupUnlockDevices();
+        return;
+      }
+      if (st.phase === 'waiting-approval') setShellStatus('Approval required', 'Approve this browser on one of your devices to unlock this page.');
+      else if (st.phase === 'waiting-keys' || (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true))) {
+        setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.');
+      } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.');
+      else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.');
+      unlockRequested = true;
+      if (unlockDevicesHandle || unlockDevicesLoading) return;
+      unlockDevicesLoading = Promise.all([import('./devices-view.mjs'), import('./page-api.mjs')]).then(([{ mountDevices }, { pageApiBase }]) => {
+        if (!unlockRequested || attachment.session.signal?.aborted) return;
+        const shell = root.querySelector('#tendril-private-shell') || root;
+        unlockDevicesHost = document.createElement('div');
+        unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;padding:1.15rem;border-radius:16px;text-align:left;background:var(--ds-paper,#101113);border:1px solid var(--ds-line,rgba(255,255,255,.12));color:var(--ds-ink,#f1f1ef)';
+        shell.append(unlockDevicesHost);
+        unlockDevicesHandle = mountDevices({ root: unlockDevicesHost, session: attachment.session, pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href, configuration });
+      }).catch(() => {
+        if (!unlockRequested) return;
+        setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');
+        const retry = document.createElement('button');
+        retry.textContent = 'Reload'; retry.type = 'button'; retry.onclick = () => location.reload();
+        (root.querySelector('.tendril-shell-card') || root).append(retry);
+      }).finally(() => { unlockDevicesLoading = null; });
+    };
+    const unsubUnlock = observeAdmission(attachment.session, maybeMountUnlockDevices);
+    try {
+      while (!attachment.session.signal?.aborted) {
+        const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
+          timeoutMs: 90_000,
+          onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
+        });
+        if (!publicationsByGroup) {
+          setShellStatus('Waiting for encrypted release', 'This page will open automatically when your device has access.');
+          continue;
+        }
+        try {
+          phase('release', 'Opening encrypted files and starting the app…');
+          if (await bootPrivateApp({ session: attachment.session, attachment, configuration, root, publicationsByGroup })) {
+            globalThis.performance?.mark?.('tendriller.private.mounted');
+            return;
+          }
+        } catch (error) {
+          if (!/CONTENT_KEY_MISSING/u.test(String(error?.message ?? error))) throw error;
+          setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    } finally { unsubUnlock(); cleanupUnlockDevices(); }
+  } catch (err) {
+    const msg = err && typeof err.message === 'string' ? err.message : String(err);
+    setShellStatus('Could not unlock encrypted page', msg);
+  }
+}

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { build as esbuild } from "./lib/esbuild.mjs";
 import { computeCopyEditorFingerprint, startCopyEditorSourceWatcher } from "./copy-editor-app/source-watch.mjs";
+import { renderEditableSitePages } from "./copy-editor-app/site-preview.mjs";
 import { monitorAgentProcess } from "../docs/tutorial/shared/helpers/daemon-health.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -172,9 +173,10 @@ function ensureFileLink(target, linkPath) {
 
 async function ensureBuiltPackages() {
   const sdkPkg = join(ROOT, "dist/sdk/package.json");
+  const kitPkg = join(ROOT, "dist/kit/package.json");
   const toolsPkg = join(ROOT, "dist/tools/package.json");
-  if (!existsSync(sdkPkg) || !existsSync(toolsPkg)) {
-    console.error("Building local Tendriller SDK and tools artifacts...");
+  if (!existsSync(sdkPkg) || !existsSync(kitPkg) || !existsSync(toolsPkg)) {
+    console.error("Building local Tendriller SDK, kit, and tools artifacts...");
     await runCmd("npm", ["run", "build:artifacts"], { cwd: ROOT });
   }
 }
@@ -184,12 +186,14 @@ function prepareWorkspaceSkeleton() {
   writeFileSync(join(workspaceDir, "package.json"), readFileSync(join(TUTORIAL_DIR, "package.json"), "utf8"));
 
   // Wire workspace node_modules directly to local repo packages (zero network).
-  // Copy @tendriller/{core,tools} so Node ESM realpath resolution always finds peer packages in workspace node_modules.
+  // Copy @tendriller/{core,kit,tools} so Node ESM realpath resolution always finds peer packages in workspace node_modules.
   const nm = join(workspaceDir, "node_modules");
   mkdirSync(join(nm, "@tendriller"), { recursive: true });
   rmSync(join(nm, "@tendriller/core"), { recursive: true, force: true });
+  rmSync(join(nm, "@tendriller/kit"), { recursive: true, force: true });
   rmSync(join(nm, "@tendriller/tools"), { recursive: true, force: true });
   cpSync(join(ROOT, "dist/sdk"), join(nm, "@tendriller/core"), { recursive: true });
+  cpSync(join(ROOT, "dist/kit"), join(nm, "@tendriller/kit"), { recursive: true });
   cpSync(join(ROOT, "dist/tools"), join(nm, "@tendriller/tools"), { recursive: true });
   ensureLink(join(ROOT, "node_modules/@chronolog/peer-session"), join(nm, "@chronolog/peer-session"));
   ensureLink(join(ROOT, "node_modules/@jitl/quickjs-ng-wasmfile-release-sync"), join(nm, "@jitl/quickjs-ng-wasmfile-release-sync"));
@@ -205,12 +209,26 @@ function prepareWorkspaceSkeleton() {
   cpSync(join(TUTORIAL_DIR, "setup.mjs"), join(workspaceDir, "setup.mjs"), { force: true });
 }
 
-function syncAppSource() {
+async function syncAppSource() {
   cpSync(join(TUTORIAL_DIR, "shared"), join(workspaceDir, "shared"), { recursive: true, force: true });
   const targetDir = join(workspaceDir, "pages", PAGE_SLUG);
   mkdirSync(targetDir, { recursive: true });
   for (const name of readdirSync(APP_SRC)) {
+    if (name === "site-preview.mjs" || name === "source-watch.mjs") continue;
     cpSync(join(APP_SRC, name), join(targetDir, name), { recursive: true, force: true });
+  }
+  const siteBundleData = await renderEditableSitePages({
+    repoRoot: ROOT,
+    displayOrigin: flags["display-origin"],
+    bundle: esbuild,
+  });
+  writeFileSync(join(targetDir, "site-pages.json"), JSON.stringify(siteBundleData));
+  const brandDst = join(targetDir, "brand");
+  mkdirSync(brandDst, { recursive: true });
+  const brandSrc = join(ROOT, "server/public/_tendril/brand");
+  for (const asset of ["logo.webp", "logo.png", "icon-64.png", "icon-180.png"]) {
+    const from = join(brandSrc, asset);
+    if (existsSync(from)) cpSync(from, join(brandDst, asset), { force: true });
   }
 }
 
@@ -279,7 +297,7 @@ async function ensureProvisionedPage({ republish = false, refreshSkeleton = true
     config = JSON.parse(readFileSync(configPath, "utf8"));
   }
 
-  syncAppSource();
+  await syncAppSource();
 
   const pageMeta = config.pages[PAGE_SLUG];
   const preparedFile = join(workspaceDir, ".tendriller", "pages", pageMeta.id, "prepared.json");

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from '../lib/page-urls.mjs';
-import { createPageFromTemplate } from '../lib/templates.mjs';
+import { createPageFromTemplate } from '../lib/page-publish.mjs';
 import { pageAdmission } from '../lib/cli.mjs';
 import { forkWorkspacePage } from '../lib/page-forks.mjs';
 

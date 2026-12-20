@@ -128,12 +128,28 @@ export function validatePageManifest(value) {
   const worker = value.worker ?? null;
   if (typeof entry !== 'string' || !entry.length) throw new Error('tendril.json "entry" must be a relative file path.');
   if (typeof html !== 'string' || !html.length) throw new Error('tendril.json "html" must be a relative file path.');
-  if (worker !== null && (typeof worker !== 'string' || !worker.length)) throw new Error('tendril.json "worker" must be a relative file path or null.');
+  const workerIsConfig = worker !== null && typeof worker === 'object' && !Array.isArray(worker);
+  if (worker !== null && !workerIsConfig && (typeof worker !== 'string' || !worker.length)) {
+    throw new Error('tendril.json "worker" must be a relative file path, a worker options object, or null.');
+  }
   const reducers = value.reducers ?? {};
   if (typeof reducers !== 'object' || Array.isArray(reducers)) throw new Error('tendril.json "reducers" must be an object mapping topic -> module path or spec.');
   const modules = value.modules ?? [];
   if (!Array.isArray(modules) || modules.some(m => typeof m !== 'string' || !m.length)) {
     throw new Error('tendril.json "modules" must be an array of relative file or directory paths.');
+  }
+  const copy = value.copy ?? [];
+  if (!Array.isArray(copy) || copy.some(c => typeof c !== 'string' || !c.length)) {
+    throw new Error('tendril.json "copy" must be an array of relative file paths.');
+  }
+  if (value.compactPage !== undefined && typeof value.compactPage !== 'boolean') {
+    throw new TypeError('tendril.json "compactPage" must be a boolean.');
+  }
+  if (value.sharedRuntime !== undefined && typeof value.sharedRuntime !== 'boolean') {
+    throw new TypeError('tendril.json "sharedRuntime" must be a boolean.');
+  }
+  if (value.sharedRuntime === true && value.compactPage === true) {
+    throw new TypeError('tendril.json "sharedRuntime" requires splitting; remove "compactPage".');
   }
   return Object.freeze({
     format: PAGE_MANIFEST_FORMAT,
@@ -142,9 +158,16 @@ export function validatePageManifest(value) {
     description: typeof value.description === 'string' ? value.description.trim() : '',
     entry: normalizeSourcePath(entry),
     html: normalizeSourcePath(html),
-    worker: worker ? normalizeSourcePath(worker) : null,
+    worker: workerIsConfig ? Object.freeze({ ...worker }) : worker ? normalizeSourcePath(worker) : null,
     reducers: Object.freeze({ ...reducers }),
     ...(modules.length ? { modules: Object.freeze(modules.map(m => normalizeSourcePath(m))) } : {}),
+    ...(copy.length ? { copy: Object.freeze(copy.map(c => normalizeSourcePath(c))) } : {}),
+    ...(value.publication !== undefined ? { publication: value.publication } : {}),
+    ...(value.sharedRuntime === true ? { sharedRuntime: true } : {}),
+    ...(value.compactPage === true ? { compactPage: true } : {}),
+    ...(value.groups && typeof value.groups === 'object' && !Array.isArray(value.groups) ? { groups: value.groups } : {}),
+    ...(value.sandbox === false || (value.sandbox && typeof value.sandbox === 'object' && !Array.isArray(value.sandbox)) ? { sandbox: value.sandbox } : {}),
+    ...(value.configuration && typeof value.configuration === 'object' && !Array.isArray(value.configuration) ? { configuration: Object.freeze({ ...value.configuration }) } : {}),
     ...(value.icon ? { icon: String(value.icon) } : {}),
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),
@@ -647,16 +670,24 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
   async function logBranches() {
     const listed = await ownerCall('branches.list');
     const privateReleases = new Map();
+    const privateRoutes = {};
+    let privateDefaultBranch = null;
     if (await isPrivateLog()) {
       const byGroup = (await ownerCall('privatePub.list').catch(() => null))?.publicationsByGroup ?? {};
       for (const [group, state] of Object.entries(byGroup)) {
+        if (group === 'default' && typeof state?.defaultBranch === 'string') privateDefaultBranch = state.defaultBranch;
+        if (state?.routes && typeof state.routes === 'object') {
+          for (const [k, v] of Object.entries(state.routes)) {
+            if (typeof v === 'string' && (!(k in privateRoutes) || group !== 'default')) privateRoutes[k] = v;
+          }
+        }
         for (const [name, entry] of Object.entries(state?.branches ?? {})) {
           const existing = privateReleases.get(name);
           if (entry?.current && (!existing || (existing.group === 'default' && group !== 'default'))) privateReleases.set(name, { group, entry });
         }
       }
     }
-    return { listed, privateReleases };
+    return { listed, privateReleases, privateRoutes, privateDefaultBranch };
   }
   const logPublished = (name, release, privateRelease) => privateRelease
     ? { branch: name, revision: privateRelease.entry.revision ?? 0, treeRoot: privateRelease.entry.current.treeRoot ?? null, derivation: null, visibility: 'private', group: privateRelease.group }
@@ -724,7 +755,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     publication,
     /** Published branches and their policies (the log's releases, routes and read rules) beside the source branch heads. */
     async branches() {
-      const { listed, privateReleases } = await logBranches();
+      const { listed, privateReleases, privateRoutes, privateDefaultBranch } = await logBranches();
       const heads = new Map();
       let next;
       do {
@@ -735,8 +766,8 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       const released = new Map(listed.branches.map(b => [b.name, b]));
       const names = [...new Set([...released.keys(), ...privateReleases.keys(), ...heads.keys()])].sort();
       return {
-        defaultBranch: listed.defaultBranch ?? 'main',
-        routes: listed.routes ?? {},
+        defaultBranch: privateDefaultBranch ?? listed.defaultBranch ?? 'main',
+        routes: { ...(listed.routes ?? {}), ...privateRoutes },
         branches: names.map(name => ({
           name,
           sourceSha: heads.get(name) ?? null,
@@ -998,7 +1029,14 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
       return { ...(await ownerCall('branches.setPolicy', [branch, policy])), accepted: true };
     },
     /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address, or clear it (`branch: null`). */
-    async route(target, branch) {
+    async route(target, branch, { group = 'default' } = {}) {
+      if (await isPrivateLog()) {
+        if (target === 'default') {
+          if (!branch) throw failure('private_release_branch_invalid', 'Default branch cannot be cleared.');
+          return { ...(await ownerCall('privatePub.defaultBranch', [{ branch, group }])), encrypted: true, accepted: true };
+        }
+        return { ...(await ownerCall('privatePub.route', [{ target, branch, group }])), encrypted: true, accepted: true };
+      }
       return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
     },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */

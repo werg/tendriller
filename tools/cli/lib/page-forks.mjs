@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { pageSource, buildAndPublishWorkspacePage, importSharedKitModule, initializeWorkspacePage, INSTANCE_FORMAT } from './templates.mjs';
+import { pageSource, buildAndPublishWorkspacePage, importSharedKitModule, initializeWorkspacePage, INSTANCE_FORMAT } from './page-publish.mjs';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from './page-urls.mjs';
 import { savePrivateJson } from './workspace.mjs';
 import { withSession } from './session.mjs';

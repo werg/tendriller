@@ -19,11 +19,44 @@ const OWNER_GRANT_ROLES = { admin: 'owner', administrator: 'owner', owner: 'owne
 // `open`: more of `openNativePage`'s options for the page's session (`definition`, `derive`), and
 // `withOwner(owner)`: work a template does in the same session once the page's data is set up,
 // before it closes (one open and close instead of two).
+// `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, domain, drive, topics, ... }`).
+// When given, reserves its domain slot at genesis and provisions it lazily inside the same owner session.
 // `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
-export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, withOwner = null, withInitializedOwner = null } = {}) {
+export async function initializePageData(context, { imports, topics, browserFirst = false, privateLog, paranoid = false, ownerGrant, groups: givenGroups, access = null, open = {}, sandbox = null, withOwner = null, withInitializedOwner = null } = {}) {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
   const groups = givenGroups?.declarations ?? givenGroups ?? null;
   const declaredLabels = Object.keys(groups ?? {});
+  const sandboxSpec = sandbox && typeof sandbox === 'object' && !Array.isArray(sandbox) ? sandbox : null;
+  let effectiveTopics = topics;
+  let provisionSandbox = null;
+  if (sandboxSpec) {
+    let wasmOsSetup = null;
+    try {
+      wasmOsSetup = await import('./wasm-os-setup.mjs');
+      wasmOsSetup.resolveWasmOsDir({ callerDir: sandboxSpec.callerDir ?? null });
+    } catch (error) {
+      if (!sandboxSpec.optional) throw error;
+      wasmOsSetup = null;
+    }
+    if (wasmOsSetup) {
+      const osDomain = typeof sandboxSpec.domain === 'string' && sandboxSpec.domain.trim() ? sandboxSpec.domain.trim() : 'app';
+      const osName = typeof sandboxSpec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(sandboxSpec.name) ? sandboxSpec.name : 'dev';
+      const drive = typeof sandboxSpec.drive === 'string' && sandboxSpec.drive.trim() ? sandboxSpec.drive.trim() : 'vfs';
+      const extraTopics = Array.isArray(sandboxSpec.topics) ? sandboxSpec.topics : ['vfs', 'procs'];
+      const reserved = {};
+      for (const t of new Set([drive, `os/${osName}`, ...extraTopics])) {
+        if (!Object.hasOwn(topics ?? {}, t)) {
+          reserved[t] = osDomain === 'app' ? { module: null } : { domain: osDomain, module: null };
+        }
+      }
+      if (Object.keys(reserved).length > 0) effectiveTopics = { ...(topics ?? {}), ...reserved };
+      provisionSandbox = owner => wasmOsSetup.provisionDeclarativeSandbox(owner.app, sandboxSpec, {
+        callerDir: sandboxSpec.callerDir ?? null,
+        host: context.host ?? null,
+        sync: false,
+      });
+    }
+  }
   // `--access`: who reads and writes without an invite (private, read, write = signed-in accounts
   // write, write-anonymous), the same setting `tendril page access` changes later. A page log's
   // administrators are its owners and admins
@@ -59,8 +92,8 @@ export async function initializePageData(context, { imports, topics, browserFirs
     // instead of racing with background `giveAwayAgentCreation`. When none of those need creator
     // governance, let `openLogPage` hand over ownership immediately in genesis so `agents: false`
     // groups start unkeyed (epoch 0) with zero key material ever created on the agent.
-    const deferHandover = Boolean(paranoid || grantRole || access !== null || withOwner);
-    const owner = await openNativePage(context, { ...open, ...(deferHandover ? { deferHandover: true } : {}), imports, topics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
+    const deferHandover = Boolean(paranoid || grantRole || access !== null || withOwner || provisionSandbox);
+    const owner = await openNativePage(context, { ...open, ...(deferHandover ? { deferHandover: true } : {}), imports, topics: effectiveTopics, ...(groups ? { groups } : {}), ...(privateLog === undefined ? {} : { privateLog }) });
     try {
       created = owner.created;
       // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it
@@ -76,6 +109,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
         if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access, { newlyCreated: created });
       });
       dataInitialized = true;
+      if (provisionSandbox) await traceSpan('init:sandbox', () => provisionSandbox(owner));
       await withOwner?.(owner);
       if (withInitializedOwner) {
         await saveInitialization();

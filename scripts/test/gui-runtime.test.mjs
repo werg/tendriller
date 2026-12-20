@@ -433,6 +433,7 @@ test('explicit app links share one checked download with the window and can retr
   let good = false;
   const calls = [];
   t.mock.method(globalThis,'fetch',async url=>{
+    if (String(url).includes('/_tendril/assets/')) return new Response('', { status: 404 });
     const name=url.pathname.split('/').pop().replace('.json','');
     calls.push(name);
     if (name==='freedoom') return Response.json({parts:5,digest:good?digest:'broken'});

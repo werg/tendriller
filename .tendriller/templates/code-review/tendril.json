@@ -1,0 +1,7 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "code-review",
+  "title": "Code review board",
+  "entry": "page.mjs",
+  "html": "index.html"
+}

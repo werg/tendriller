@@ -1,6 +1,6 @@
 // Canonical Personal & Org Home Tendril CLI commands + Tendril-backed template library adapter.
 import { attachPage } from './agent.mjs';
-import { detectRepoRoot } from './templates.mjs';
+import { detectRepoRoot } from './template-registry.mjs';
 import {
   describeTemplateSources,
   downloadHttpTemplate,

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { buildAndPublishWorkspacePage, buildWorkspacePage, inspectPageBuildPlan } from '../lib/templates.mjs';
+import { buildAndPublishWorkspacePage, buildWorkspacePage, inspectPageBuildPlan } from '../lib/page-publish.mjs';
 
 const require = createRequire(import.meta.url);
 const esbuildPkgDir = dirname(require.resolve('esbuild/package.json'));
@@ -119,8 +119,10 @@ test('build modes matrix: declarative tendril.json encrypted build outputs zero-
   assert.deepEqual([...hints.modules, ...hints.workerModules].filter(path => optional.test(path)), []);
   assert.doesNotMatch(readFileSync(join(pageDir, 'dist/worker.mjs'), 'utf8'), /import"[^"]*(?:page-replay-wasm|attest-quorum-wasm)/u);
   const shellJs = readFileSync(join(pageDir, 'dist/shell.mjs'), 'utf8');
-  assert.match(shellJs, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
-  assert.doesNotMatch(shellJs, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');
+  assert.match(shellJs, /@tendriller\/kit\/helpers\/private-shell/u, 'private shell delegates to shared kit-private-shell');
+  const kitShell = readFileSync(join(repoRoot, 'docs/tutorial/shared/helpers/private-shell.mjs'), 'utf8');
+  assert.match(kitShell, /invite=\[0-9a-f\]\{64\}/u, 'private shell must match page-log 64-hex invite fragments');
+  assert.doesNotMatch(kitShell, /invite=\[0-9a-f\]\{32\}/u, 'private shell must not use retired 32.64 invite fragments');
 
   // An explicit public bootstrap override (for browser-first pages whose owner creates the log
   // before encrypted branches exist) builds the standard single-layer app bundle, not the empty shell.

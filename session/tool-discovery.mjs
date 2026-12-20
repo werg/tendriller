@@ -5,6 +5,7 @@
  */
 export {
   CHRONOLOG_TOOL_FORMAT,
+  SOURCE_CHECK_FORMAT,
   desktopDrawExcalidraw,
   desktopNotebookRun,
   desktopOpenApp,
@@ -13,11 +14,19 @@ export {
   editVfsFile,
   execOsSandbox,
   extractCodeSymbols,
+  findOsTopic,
   forkAndTestSandbox,
   invokeLogTool,
   notebookSandboxOp,
   pageEnvApply,
   pageFsOp,
   pagePackageInstall,
+  runSourceCheck,
   searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';
+export {
+  SANDBOX_MCP_TOOL_NAMES,
+  dispatchSandboxMcpTool,
+  isSandboxMcpTool,
+  sandboxMcpToolAccess,
+} from '../contract/sandbox-mcp.mjs';

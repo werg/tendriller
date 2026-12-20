@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 export const starter = fileURLToPath(new URL('../../../../docs/tutorial/', import.meta.url));
 const templates = join(starter, 'templates');
 const desktop = join(templates, 'desktop');
-const contentPack = source => source.startsWith(desktop) && source.endsWith('.json') && !source.endsWith('template.json');
+const contentPack = source => source.startsWith(desktop) && source.endsWith('.json') && !source.endsWith('template.json') && !source.endsWith('tendril.json');
 
 /** Copies the starter's templates/ to `destination` (content packs left out). */
 export function copyStarterTemplates(destination) {

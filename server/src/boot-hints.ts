@@ -1,6 +1,6 @@
 // A publication's first-visit boot hints: what its entry document certainly fetches first.
 //
-// The starter build (docs/tutorial/shared/page-build.mjs) writes them to BOOT_HINTS_PATH from the
+// Declarative page builds (`tools/cli/lib/page-config.mjs` / `/pkg/tendril-build`) write them to BOOT_HINTS_PATH from the
 // module graphs it already computed, so the host never parses modules. The host reads the file
 // once when the version is created, keeps only paths of the version's own files with fitting
 // types, and then:

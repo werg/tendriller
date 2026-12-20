@@ -1,0 +1,297 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { importWasmOsModule, resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+import { buildPortablePage } from '../../tools/cli/lib/sandbox-build.mjs';
+import { diffSqlSchemas, diffPageBranches } from '../../docs/tutorial/shared/helpers/branch-diff.mjs';
+import { ensurePersonalBranch, personalBranchName } from '../../docs/tutorial/shared/helpers/branch-view.mjs';
+import {
+  discardProposalBranch,
+  listProposalBranches,
+  promoteProposalBranch,
+  proposalBranchId,
+} from '../../docs/tutorial/shared/helpers/customize-panel.mjs';
+import { resolveEncryptedBranch } from '../../contract/private-publication.mjs';
+import { dispatchSandboxMcpTool, isSandboxMcpTool, sandboxMcpToolAccess } from '../../contract/sandbox-mcp.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and shared sandbox-mcp source_check', () => {
+  const diff = diffSqlSchemas(
+    {
+      tables: [
+        { name: 'notes', sql: 'CREATE TABLE notes(id TEXT)', columns: [{ name: 'id', type: 'TEXT', notnull: true }] },
+        { name: 'legacy', sql: 'CREATE TABLE legacy(x INT)', columns: [{ name: 'x', type: 'INT' }] },
+      ],
+    },
+    {
+      tables: [
+        { name: 'notes', sql: 'CREATE TABLE notes(id TEXT, tag TEXT)', columns: [{ name: 'id', type: 'TEXT', notnull: true }, { name: 'tag', type: 'TEXT' }] },
+        { name: 'kanban', sql: 'CREATE TABLE kanban(id TEXT)', columns: [{ name: 'id', type: 'TEXT' }] },
+      ],
+    },
+  );
+  assert.equal(diff.hasChanges, true);
+  assert.deepEqual(diff.addedTables.map(t => t.name), ['kanban']);
+  assert.deepEqual(diff.removedTables.map(t => t.name), ['legacy']);
+  assert.deepEqual(diff.changedTables.map(t => t.name), ['notes']);
+  assert.deepEqual(diff.changedTables[0].addedColumns, ['tag:TEXT']);
+
+  assert.equal(personalBranchName('acc_Alice-42'), 'u-alice-42');
+  assert.equal(personalBranchName('a'.repeat(64)), 'u-aaaaaaaaaa');
+  assert.match(proposalBranchId('Add a Kanban Board Tab!'), /^proposal-add-a-kanban-board-tab-[a-z0-9]+$/u);
+
+  assert.equal(isSandboxMcpTool('source_check'), true);
+  assert.equal(sandboxMcpToolAccess('source_check', {}), 'read');
+
+  // resolveEncryptedBranch precedence: #~fragment > account > pk > invite > link > subgroup > defaultBranch
+  const mkRec = (name, ts = 100) => ({ current: { entry: `${name}.mjs`, files: [{ path: `${name}.mjs` }], timestampMs: ts }, revision: 1 });
+  const pubs = {
+    default: {
+      defaultBranch: 'custom-def',
+      branches: {
+        main: mkRec('main', 100),
+        'custom-def': mkRec('custom-def', 101),
+        byAccount: mkRec('byAccount', 102),
+        byPk: mkRec('byPk', 103),
+        byInvite: mkRec('byInvite', 104),
+        byLink: mkRec('byLink', 105),
+      },
+      routes: {
+        'account:acc_1': 'byAccount',
+        [`pk:${'a'.repeat(64)}`]: 'byPk',
+        [`invite:${'b'.repeat(64)}`]: 'byInvite',
+        'link:lnk_1': 'byLink',
+      },
+    },
+  };
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs }).branch, 'custom-def');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfLinkId: 'lnk_1' }).branch, 'byLink');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfLinkId: 'lnk_1', selfInviteId: 'b'.repeat(64) }).branch, 'byInvite');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfInviteIds: ['c'.repeat(64), 'b'.repeat(64)] }).branch, 'byInvite');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) }).branch, 'byPk');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' }).branch, 'byAccount');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: pubs, selfAccountId: 'acc_1', fragmentBranch: 'main' }).branch, 'main');
+});
+
+test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with zero ATOMIC_FACT_ROLLED_BACK', { timeout: 60_000 }, async () => {
+  const bigModule = `export const BIG = ${JSON.stringify('x'.repeat(140_000))};\nexport function len() { return BIG.length; }\n`;
+  const bigAsset = encoder.encode('A'.repeat(180_000));
+  const manifest = {
+    format: 'tendriller-page/v1',
+    name: 'large-oxc-demo',
+    title: 'Large Oxc Demo',
+    entry: 'page.mjs',
+    html: 'index.html',
+    copy: ['data.bin'],
+  };
+  const commitFiles = new Map([
+    ['tendril.json', encoder.encode(JSON.stringify(manifest))],
+    ['index.html', encoder.encode('<!doctype html><html><head><title>{{title}}</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>')],
+    ['big.mjs', encoder.encode(bigModule)],
+    ['page.mjs', encoder.encode("import { len } from './big.mjs';\nexport const n = len();\n")],
+    ['domain.mjs', encoder.encode('export const definition = { id: "large-oxc-demo", version: "1", commands: {}, queries: {} };\n')],
+    ['data.bin', bigAsset],
+  ]);
+  const appId = 'a'.repeat(64);
+  const built = await buildPortablePage({
+    workspaceRoot: ROOT,
+    plan: {
+      mode: 'bundle',
+      pageDir: ROOT,
+      source: { kind: 'declarative', directory: ROOT, manifest, output: join(ROOT, '.tmp-unused') },
+      params: { configuration: { applicationId: appId, page_url: 'https://large.example/' }, html: { params: { title: 'Large' }, pageName: 'Large' } },
+    },
+    context: { page: { id: 'p1', name: 'Large', applicationId: appId, pageUrl: 'https://large.example/' }, signer: { publicKey: 'b'.repeat(3904) }, service: 'https://s.example' },
+    commitFiles,
+    writeOutput: false,
+  });
+  assert.equal(built.engine, 'tendril-build.wasm');
+  assert.ok(built.built.has('big.mjs'));
+  assert.ok(built.built.get('big.mjs').byteLength > 130_000);
+});
+
+test('end-to-end stretch goals on encrypted page: buildAttestation verification, source_check CI gate, proposeUiBranch/promote/discard, branch diff, and personal branch', { timeout: 180_000 }, async () => {
+  const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
+  const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
+  const [
+    { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService },
+    { MemoryBytesStore, seedStandardModules },
+    { createOs },
+    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, proposeUiBranch, publishSandboxBuild, verifyReleaseBuild },
+    { openPrivateRelease, privateReleaseExtensions, readPrivateReleases },
+    { createSourceRepo },
+  ] = await Promise.all([
+    import('@chronolog/peer-session'),
+    import('@chronolog/peer-session/kernel'),
+    importWasmOsModule('os.mjs'),
+    import('../../session/sandbox-build.mjs'),
+    import('../../contract/private-publication.mjs'),
+    import('../../contract/source.mjs'),
+  ]);
+
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity({ accountId: 'owner-stretch' });
+  const groupId = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  const epochKey = generateEpochKey();
+  const genesis = await createLog(host, {
+    creator: owner,
+    domains: [{
+      domain: 'app',
+      privacy: { content: { group: groupId } },
+      isDefaultDomain: true,
+      topics: ['source', 'vfs', 'os/dev', 'tendriller.releases'],
+    }],
+    initialGroups: [groupEpoch(groupId, epochKey)],
+  });
+  const app = await LogApplicationSession.open({
+    genesis,
+    identity: owner,
+    host,
+    store: new MemoryBytesStore(),
+    syncIntervalMs: 0,
+    derive: { policy: { mode: 'execute' }, attest: false },
+    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
+  });
+
+  try {
+    app.session.setGroupKey(groupId, 1, epochKey);
+    await app.sync();
+    const std = await seedStandardModules(app.cas);
+    await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std });
+    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
+
+    const routes = new Map();
+    const privExt = privateReleaseExtensions(app);
+    app.extensions = {
+      async call(name, args = []) {
+        if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+        if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
+        if (Object.hasOwn(privExt.methods, name)) return privExt.methods[name](...(args ?? []));
+        throw new Error(`Unexpected extension call: ${name}`);
+      },
+    };
+
+    const repo = createSourceRepo(app);
+    const seedCommit = await repo.commit({
+      ref: 'refs/heads/main',
+      message: 'Seed v1',
+      operationId: 'seed-stretch-1',
+      files: {
+        'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'stretch-demo', entry: 'page.tsx', html: 'index.html' })),
+        'index.html': encoder.encode('<!doctype html><html><head><title>Stretch</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'),
+        'page.tsx': encoder.encode("export const version: string = 'hello-v1';\nexport function mount() { return version; }\n"),
+        'domain.mjs': encoder.encode('export const definition = { id: "stretch-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
+      },
+    });
+
+    // 1. Verifiable in-log build + encrypted release with buildAttestation
+    const built = await buildPageOnSandbox(app, { topic: 'os/dev', domain: 'app', pageDir: '/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
+    assert.equal(built.ok, true);
+    const pub = await publishSandboxBuild({
+      request: async () => ({ ok: true }),
+      session: app,
+      built,
+      branch: 'main',
+      configuration: { applicationId: 'app-stretch-1' },
+    });
+    assert.equal(pub.encrypted, true);
+    assert.equal(pub.buildAttestation?.format, 'tendriller-build-attestation/v1');
+    assert.equal(pub.buildAttestation?.sourceCommit, seedCommit.commitSha);
+
+    const verified = await verifyReleaseBuild(app, { branch: 'main' });
+    assert.equal(verified.ok, true, JSON.stringify(verified));
+    assert.equal(verified.verified, true);
+    assert.ok(verified.filesChecked >= 2);
+    assert.deepEqual(verified.mismatches, []);
+
+    // 2. In-log CI / pre-merge gate (`source_check` via shared contract/sandbox-mcp.mjs)
+    const countBeforeCheck = (await app.history('app')).length;
+    const checkOk = await dispatchSandboxMcpTool(app, 'source_check', {
+      ref: 'refs/heads/main',
+      cmd: 'echo check-passed',
+    });
+    assert.equal(checkOk.format, 'tendriller-source-check/v1');
+    assert.equal(checkOk.ok, true, JSON.stringify(checkOk));
+    assert.equal(checkOk.commitSha, seedCommit.commitSha);
+    assert.equal(checkOk.tests?.stdout?.trim(), 'check-passed');
+    assert.equal((await app.history('app')).length, countBeforeCheck, 'source_check must commit zero facts');
+
+    const checkFail = await dispatchSandboxMcpTool(app, 'source_check', {
+      ref: 'refs/heads/main',
+      cmd: 'exit 7',
+      build: false,
+      lint: false,
+    });
+    assert.equal(checkFail.ok, false);
+    assert.equal(checkFail.tests?.exitCode, 7);
+
+    // 3. Autonomous self-evolving proposal branch (`proposeUiBranch` -> list -> diff -> promote -> discard)
+    const proposed = await proposeUiBranch(app, {
+      branch: 'proposal-kanban',
+      edits: [{ path: 'page.tsx', oldText: 'hello-v1', newText: 'kanban-v2' }],
+      commitSource: true,
+      request: async () => ({ ok: true }),
+      configuration: { applicationId: 'app-stretch-1' },
+      pageUrl: 'https://stretch.example/',
+    });
+    assert.equal(proposed.ok, true, JSON.stringify(proposed));
+    assert.equal(proposed.encrypted, true);
+    assert.equal(proposed.previewUrl, 'https://stretch.example/#~proposal-kanban');
+    assert.equal(proposed.buildAttestation?.format, 'tendriller-build-attestation/v1');
+
+    const proposals = await listProposalBranches({ session: app });
+    assert.equal(proposals.length, 1);
+    assert.equal(proposals[0].branch, 'proposal-kanban');
+
+    // 4. Branch diffing across `/src` (`main` vs `proposal-kanban`)
+    const diff = await diffPageBranches(app, { base: 'main', head: 'proposal-kanban', createSourceRepo });
+    assert.equal(diff.source.available, true);
+    assert.ok(diff.source.changes.some(c => c.path === 'page.tsx' && c.status === 'modified'));
+
+    // Promote `proposal-kanban` to `main` and verify decrypted `main` now serves `kanban-v2`
+    const promoted = await promoteProposalBranch(app, { branch: 'proposal-kanban', targetBranch: 'main' });
+    assert.equal(promoted.promoted, true);
+    const mainOpened = await openPrivateRelease(app, readPrivateReleases(app).default.branches.main.current);
+    const mainPageCode = decoder.decode(mainOpened.files.find(f => f.path === 'page.mjs').bytes);
+    assert.ok(mainPageCode.includes('kanban-v2'));
+    assert.equal((await listProposalBranches({ session: app })).length, 0);
+
+    // Discard path check
+    const proposed2 = await proposeUiBranch(app, {
+      branch: 'proposal-discard',
+      edits: [{ path: 'page.tsx', oldText: 'hello-v1', newText: 'temp-v3' }],
+      request: async () => ({ ok: true }),
+    });
+    assert.equal(proposed2.ok, true);
+    await discardProposalBranch(app, { branch: 'proposal-discard' });
+    assert.equal((await listProposalBranches({ session: app })).length, 0);
+
+    // 5. Personal per-user UI branch (`ensurePersonalBranch`) + idempotency (encrypted route, zero public leak)
+    const personal1 = await ensurePersonalBranch(app, { accountId: 'acc_alice', baseBranch: 'main' });
+    assert.equal(personal1.branch, 'u-alice');
+    assert.equal(personal1.created, true);
+    assert.equal(personal1.routed, true);
+    assert.equal(routes.size, 0, 'private personal route must never leak to public branches.route');
+    assert.equal(readPrivateReleases(app).default.routes?.['account:acc_alice'], 'u-alice');
+    assert.ok(readPrivateReleases(app).default.branches['u-alice']?.current);
+    const resolvedForAlice = resolveEncryptedBranch({
+      publicationsByGroup: readPrivateReleases(app),
+      selfAccountId: 'acc_alice',
+    });
+    assert.equal(resolvedForAlice?.branch, 'u-alice');
+
+    const personal2 = await ensurePersonalBranch(app, { accountId: 'acc_alice', baseBranch: 'main' });
+    assert.equal(personal2.branch, 'u-alice');
+    assert.equal(personal2.created, false);
+  } finally {
+    await app.close();
+  }
+});

@@ -1,6 +1,6 @@
 // The pinned page build preloads only what the document's main module graph needs first.
 import test from 'node:test';
-import { defineStandardBuild } from '../../docs/tutorial/shared/page-build.mjs';
+import { validatePageManifest } from '../../contract/source.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -66,8 +66,8 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
     const bundled = JSON.parse(await readFile(join(compact,'tendriller-boot.json'),'utf8'));
     assert.deepEqual(bundled.workerModules,['worker.mjs']);
     assert.equal(bundled.modules.length,2);
-    assert.throws(()=>defineStandardBuild({compactPage:'false'}),/boolean/);
-    const {compactPage}=defineStandardBuild({compactPage:true});
+    assert.throws(() => validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', compactPage: 'false' }), /boolean/);
+    const { compactPage } = validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', compactPage: true });
     const flat = join(dir,'flat');
     await mkdir(flat);
     await buildPageDirectory({workspaceRoot:dir,pageDir:src,output:flat,
@@ -134,7 +134,7 @@ test('shared runtime builds ship one copy of the deferred runtime and wait for S
       'worker.mjs': 'import {start} from "./engine.mjs";import sql from "./sqlite-cas.wasm";start();self.getSQL=()=>sql',
       'sqlite-cas.wasm': new Uint8Array([0,97,115,109,1,0,0,0]),
     })) await writeFile(join(src,file),body);
-    const {sharedRuntime} = defineStandardBuild({sharedRuntime:true});
+    const { sharedRuntime } = validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', sharedRuntime: true });
     await buildPageDirectory({workspaceRoot:dir,pageDir:src,output,
       params:{entry:'page.mjs',workerEntry:'worker.mjs',configuration:{},sharedRuntime}});
     const boot = JSON.parse(await readFile(join(output,'tendriller-boot.json'),'utf8'));
@@ -145,7 +145,7 @@ test('shared runtime builds ship one copy of the deferred runtime and wait for S
     assert.match(await readFile(join(output,runtime),'utf8'),/one-engine/);
     const lazy = /import\("\.\/(.*?)"\)/.exec(await readFile(join(output,'page.mjs'),'utf8'))[1];
     assert.ok((await readFile(join(output,lazy),'utf8')).includes(runtime.split('/').pop()));
-    assert.throws(()=>defineStandardBuild({sharedRuntime:true,compactPage:true}),/compactPage/);
+    assert.throws(() => validatePageManifest({ format: 'tendriller-page/v1', name: 'demo', sharedRuntime: true, compactPage: true }), /compactPage/);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 

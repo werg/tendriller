@@ -99,6 +99,7 @@ export async function runLine(session,options,stream,tracking) {
   const scope = session.scopeOperationId?.bind(session);
   const receipt = scope?.(operationId) ?? operationId;
   const adapter = {
+    ...(scope ? { scopeOperationId: scope } : {}),
     sync:()=>session.sync(), caughtUp:async()=>{
       // A persistent native agent owns the submitted fact after materialization.
       // Guests must finish their sync before tearing down the in-memory replica.

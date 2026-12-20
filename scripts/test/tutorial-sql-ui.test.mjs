@@ -3,7 +3,6 @@ import test from 'node:test';
 import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { transferIntent, retryIntent, checkIntentSession } from '../../test/fixtures/templates/inventory/ui-state.mjs';
-import { pageBuild } from '../../test/fixtures/templates/inventory/build.mjs';
 import { buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-derivation.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
 
@@ -29,9 +28,10 @@ test('uncertain pre-storage retry retains original inputs/ID, while stored retry
   const wrong = session(); wrong.identity.publicKey = 'other'; assert.throws(() => checkIntentSession(wrong, pending), /another application or signer/); assert.deepEqual(wrong.calls, []);
 });
 
-test('Chronolog SQL page build is the standard pinned build, requires preparation, publishes only public configuration, and cleans up on failure', async t => {
-  assert.equal(pageBuild.format, 'tendriller-standard-build/v1');
-  assert.equal(pageBuild.label, 'SQL page');
+test('Chronolog SQL page build is declarative via tendril.json, requires preparation, publishes only public configuration, and cleans up on failure', async t => {
+  const manifest = JSON.parse(await readFile(new URL('../../test/fixtures/templates/inventory/tendril.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.format, 'tendriller-page/v1');
+  assert.equal(manifest.title, 'SQL page');
   const directory = await mkdtemp(tmpdir() + '/sql-ui-build-');
   t.after(() => rm(directory, { recursive: true, force: true }));
   const page = directory + '/page', output = directory + '/dist';
@@ -44,7 +44,7 @@ test('Chronolog SQL page build is the standard pinned build, requires preparatio
     'prepared.json': { applicationId: 'app', publisherKey: 'independent-publisher' },
   };
   const context = readPrivate => ({ readPrivate, signer: { publicKey: 'independent-publisher' }, page: { applicationId: 'app', pageUrl: 'https://page.example/', slug: 'stock' } });
-  const build = async readPrivate => buildPageDirectory({ workspaceRoot: directory, pageDir: page, output, label: pageBuild.label,
+  const build = async readPrivate => buildPageDirectory({ workspaceRoot: directory, pageDir: page, output, label: 'sql-page',
     params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: await pageConfiguration(context(readPrivate)) } });
   const retainedRecords = structuredClone(records);
   await build(async name => records[name]);

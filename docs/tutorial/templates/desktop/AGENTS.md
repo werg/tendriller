@@ -80,7 +80,7 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
   - Once installed, `/pkg/<tool>` is immediately executable by every human, browser tab, and agent in the VM!
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
-The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, `worker: "worker.mjs"`, `modules: ["sim"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
+The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarative `worker: { ... }`, `modules: ["sim", "worker-extensions.mjs"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
 - **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using standard Unix tools (`rg`, `sed`, `nano`, `python3`) or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit!
 - **Build directly from `/src` inside the VM (incremental!):**
   ```sh

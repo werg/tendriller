@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
 import { assertPageDomain } from './page-domain.mjs';
-import { PAGE_MANIFEST_FILE, pageSource } from './templates.mjs';
+import { PAGE_MANIFEST_FILE, pageSource } from './template-registry.mjs';
 
 const failure = (code, message, exit = 64) => Object.assign(Error(message), { code, exit });
 

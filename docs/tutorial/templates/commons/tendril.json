@@ -1,0 +1,22 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "commons",
+  "title": "Commons",
+  "entry": "page.mjs",
+  "html": "index.html",
+  "worker": {
+    "derive": "submitters",
+    "prefetch": false
+  },
+  "sandbox": {
+    "name": "commons",
+    "domain": "os",
+    "drive": "vfs",
+    "claimedAccounts": true,
+    "topics": ["source/commons", "procs"],
+    "writes": ["procs", "source/commons"],
+    "installBuilder": true,
+    "installSdk": true,
+    "dirs": ["/shared"]
+  }
+}

@@ -76,7 +76,7 @@ await bundle('tools/cli/lib/pack.mjs', 'lib/pack.mjs');
 await bundle('tools/cli/lib/runtime-bundle.mjs', 'lib/runtime-bundle.mjs');
 await bundle('tools/cli/lib/session.mjs', 'lib/session.mjs');
 await bundle('tools/cli/lib/workspace.mjs', 'lib/workspace.mjs');
-await bundle('tools/cli/lib/templates.mjs', 'lib/templates.mjs');
+await bundle('tools/cli/lib/page-publish.mjs', 'lib/templates.mjs');
 await bundle('tools/cli/lib/source-git.mjs', 'lib/source-git.mjs');
 await bundle('tools/cli/lib/node-version.mjs', 'lib/node-version.mjs');
 // The workspace upgrader runs before the optional OS and session peers are installed.

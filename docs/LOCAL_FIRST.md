@@ -110,7 +110,7 @@ The document starts QuickJS. The worker loads SQLite-CAS and the Linux machine w
 
 ### Desktop startup
 
-Use `defineStandardBuild({sharedRuntime:true})` to share a single dependency graph between the worker and the page. Put session-only imports behind one dynamic import. Both realms still execute their own instances. The build gives shared chunks stable hashed names beside the entries so that `import.meta.url` resolves copied documents correctly. A public edge cache can reuse verified bytes across publications and pages after checking the current request's access. Private objects keep their page-scoped cache keys.
+Set `"sharedRuntime": true` in `tendril.json` to share a single dependency graph between the worker and the page. Put session-only imports behind one dynamic import. Both realms still execute their own instances. The build gives shared chunks stable hashed names beside the entries so that `import.meta.url` resolves copied documents correctly. A public edge cache can reuse verified bytes across publications and pages after checking the current request's access. Private objects keep their page-scoped cache keys.
 
 The host-injected application ID scopes a small index of the last 24 shared windows. It stores identifiers and built-in app types. A click records a focus preference. The worker restores its IndexedDB replica and checks the signed checkpoint and later facts in the background. The first non-provisional room view replaces that index. The index grants no rights, contains no file data and cannot launch a command. Private apps can already edit and save on this device. A queued launch runs once after handoff or is cleared on permanent failure.
 

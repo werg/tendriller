@@ -302,8 +302,9 @@ test('the official Desktop is an open page published from the checkout\'s whole 
   const dir = mkdtempSync(join(tmpdir(), 'official-desktop-'));
   try {
     assert.equal(syncWorkspaceTemplate(dir, desktop), true);
-    // The game payloads the kit's built-in copy leaves out
-    assert.ok(existsSync(join(dir, 'templates/desktop/doom-source.json')));
+    // The checkout's whole Desktop template (with its external asset manifest and template metadata)
+    assert.ok(existsSync(join(dir, 'templates/desktop/desktop-assets.mjs')));
+    assert.ok(existsSync(join(dir, 'templates/desktop/fifteen.json')));
     assert.ok(existsSync(join(dir, 'templates/desktop/template.json')));
     assert.equal(syncWorkspaceTemplate(dir, listOfficialTemplates().find(t => t.id === 'home')), false);
     assert.equal(existsSync(join(dir, 'templates/home')), false);

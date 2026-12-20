@@ -4,7 +4,7 @@ import { openWorkspace, findWorkspace } from './workspace.mjs';
 import { attachPage } from './agent.mjs';
 import { withSession } from './session.mjs';
 import { runGitRemoteHelper, stageGitRelease } from './source-git.mjs';
-import { publishFromCommit } from './templates.mjs';
+import { publishFromCommit } from './page-publish.mjs';
 
 const remoteName = process.argv[2] || 'origin';
 const remoteUrl = process.argv[3] || remoteName;

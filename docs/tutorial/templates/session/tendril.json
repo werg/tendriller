@@ -1,0 +1,7 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "session",
+  "title": "Session page",
+  "entry": "page.mjs",
+  "html": "index.html"
+}

@@ -29,6 +29,24 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { reportProgress } from './progress.mjs';
 import { isCompilerImport, NO_COMPILER_SOURCE, noContinuationCompiler } from './no-compiler.mjs';
+import {
+  BOOT_HINTS_FILE,
+  assertNoOwnerLinks,
+  guessAssetType,
+  pageBootHints,
+  pageConfiguration,
+  pageStartupReport,
+  writePageOutput,
+} from './page-config.mjs';
+export {
+  BOOT_HINTS_FILE,
+  assertNoOwnerLinks,
+  guessAssetType,
+  pageBootHints,
+  pageConfiguration,
+  pageStartupReport,
+  writePageOutput,
+};
 
 // Chronolog loads lazily, like every CLI library: the tools archive runs without it installed.
 let chronolog;
@@ -48,16 +66,6 @@ const sortedJson = value => Array.isArray(value) ? `[${value.map(sortedJson).joi
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${sortedJson(value[k])}`).join(',')}}`
     : JSON.stringify(value);
 
-// The host and the browser consume the same publication-relative boot graph.
-// Keep key order stable for pinned builds. Lazy imports stay out of both lists.
-export function pageBootHints(modules, { wasm = [], builtins = {}, modules: workerModules = ['worker.mjs'] } = {}) {
-  return {
-    format: 'tendriller-boot/v1', document: 'index.html', configuration: 'configuration.json', modules,
-    worker: 'worker.mjs', wasm, builtins, workerModules,
-  };
-}
-
-export const BOOT_HINTS_FILE = 'tendriller-boot.json';
 /** The bundler options of every page build (part of the protocol, never read from the host). */
 const BUNDLER = Object.freeze({
   bundle: true, minify: true, format: 'esm', platform: 'browser', target: 'es2022',
@@ -71,9 +79,11 @@ const loaderOf = path => {
   return loader;
 };
 const GENERATED_WORKER = 'tendriller-generated-worker.mjs';
-// A declarative page's Worker: its domain's definition and, when it exports them, its verified
-// observations (exports and outbox), as a page with its own worker.mjs passes them
-const generatedWorkerSource = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nservePageWorker({ definition: domain.definition, observations: domain.observations ?? null });\n`;
+// A declarative page's Worker: forwards its domain's definition, imports, topics, groups, and
+// verified observations (plus optional `worker-extensions.mjs` and any `configuration.worker` options).
+const generatedWorkerSource = (hasExtensions = false) => hasExtensions
+  ? `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nimport registerExtensions from './worker-extensions.mjs';\nservePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n  extensions: registerExtensions,\n});\n`
+  : `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\nimport * as domain from './domain.mjs';\nservePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n});\n`;
 
 let builder;
 /** `{ esbuild, descriptor, ref }`: @chronolog/pack's pinned esbuild-wasm (each file hash-checked) under this protocol. */
@@ -354,7 +364,7 @@ export async function runRuntimePageBuild({ files, params, esbuild, plugin, impo
 async function bundlePage(files, params, esbuild, plugin, imports, htmlEntry = 'index.html') {
   const out = new Map();
   const vfs = new Map(files);
-  if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource));
+  if (!params.workerEntry) vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource(vfs.has(`${params.root}/worker-extensions.mjs`))));
   // The pinned session SDK itself ships dozens of tiny ESM import()
   // boundaries. Lower only its bundled, synchronous module graph to lazy
   // initializers for the Worker (or combined sharedRuntime) build — never
@@ -617,7 +627,7 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
         return { path: target, namespace: 'vfs' };
       });
       build.onLoad({ filter: /.*/, namespace: 'vfs' }, async args => {
-        const bytes = args.path === generated ? encoder.encode(generatedWorkerSource) : new Uint8Array(await readFile(hostOf.get(args.path)));
+        const bytes = args.path === generated ? encoder.encode(generatedWorkerSource(existsSync(join(resolve(rootDir), 'worker-extensions.mjs')))) : new Uint8Array(await readFile(hostOf.get(args.path)));
         if (args.path !== generated) files.set(args.path, bytes);
         reportProgress({ step: 'build:collect', modules: files.size, resolved: resolved.size });
         return { contents: bytes, loader: loaderOf(args.path) };
@@ -634,61 +644,6 @@ export async function collectPageBuild({ esbuild, workspaceRoot, pageDir, rootDi
   for (const file of ['index.html', ...copy]) files.set(posix.join(vroot, file), new Uint8Array(await readFile(join(resolve(rootDir), file))));
   const sorted = Object.fromEntries(Object.entries(resolutions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   return { files, root: vroot, pageSource: source === resolve(pageDir), lock: { format: PAGE_LOCK_FORMAT, resolutions: sorted } };
-}
-
-/** A keyed page link's `/s/<key>/` segment: the link is the owner's or a guest's, never public. */
-const KEYED_PAGE_LINK = /\/s\/[A-Za-z0-9_-]{8,}(?:\/|$)/u;
-
-/**
- * Refuse a public artifact that names a keyed page link (`/s/<key>/`) or the page's own link key:
- * the published release is readable by anyone the page serves, so only the page's bare address
- * may appear. `secrets` are further strings (the page key) that may never appear anywhere.
- */
-export function assertNoOwnerLinks(value, { secrets = [], where = 'configuration.json' } = {}) {
-  const keys = secrets.filter(secret => typeof secret === 'string' && secret.length >= 8);
-  const visit = (item, path) => {
-    if (typeof item === 'string') {
-      if (KEYED_PAGE_LINK.test(item) || keys.some(key => item.includes(key))) {
-        throw failure('public_owner_link', `${where} ${path || 'value'} names a keyed page link; a public artifact may name only the page's bare address.`);
-      }
-    } else if (Array.isArray(item)) item.forEach((entry, index) => visit(entry, `${path}[${index}]`));
-    else if (item && typeof item === 'object') for (const [name, entry] of Object.entries(item)) { visit(name, path); visit(entry, path ? `${path}.${name}` : name); }
-  };
-  visit(value, '');
-  return value;
-}
-
-/** The page's public address: its origin, without the `/s/<key>/` link the agent holds. */
-function barePageAddress(pageUrl) {
-  return typeof pageUrl === 'string' && pageUrl ? `${new URL(pageUrl).origin}/` : pageUrl;
-}
-
-/** The page link key in `pageUrl`, if it is a keyed link. */
-function pageLinkKey(pageUrl) {
-  try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(pageUrl).pathname)?.[1] ?? null; } catch { return null; }
-}
-
-/**
- * The page's public `configuration.json`: its identity (the bare address, never the agent's keyed
- * link), passkey offer, template and params (after `prepared.json` proves this agent prepared this
- * exact page). Refuses a configuration that names a keyed page link.
- */
-export async function pageConfiguration(context, { configuration = {}, template, params = {} } = {}) {
-  const prepared = await context.readPrivate('prepared.json');
-  if (prepared.applicationId !== context.page.applicationId || prepared.publisherKey !== context.signer.publicKey) {
-    throw failure('page_not_prepared', 'Resume preparation for this exact workspace page first.');
-  }
-  const passkey = (await context.readPrivate('passkey.json', true).catch(() => null))?.scope;
-  return assertNoOwnerLinks({
-    applicationId: context.page.applicationId,
-    page_url: barePageAddress(context.page.pageUrl),
-    serviceOrigin: context.service,
-    pageId: context.page.id,
-    ...(['page', 'off'].includes(passkey) ? { passkey } : {}),
-    ...configuration,
-    ...(template ? { template: { name: template.name, version: template.version } } : {}),
-    ...(Object.keys(params).length ? { params } : {}),
-  }, { secrets: [pageLinkKey(context.page.pageUrl)] });
 }
 
 let natives;
@@ -786,538 +741,6 @@ export async function pinnedPageBuild({ cas, commitFiles, mode, collect, params 
   return { fn, params: prepared.params, inputs, files: built, treeRoot: await putOutputTree(cas, built) };
 }
 
-// Diagnostic only. Do not write measurements into a reproducible publication.
-// Count each local path once, even if the document and Worker both import it.
-export function pageStartupReport(files) {
-  const hints = files.get(BOOT_HINTS_FILE);
-  if (!hints) return files.has('worker.mjs') ? { warnings:['No boot hints. Check worker startup in a cold browser.'] } : undefined;
-  let boot;
-  try { boot = JSON.parse(decoder.decode(hints)); } catch {}
-  if (boot?.format !== 'tendriller-boot/v1') return { warnings:['Invalid boot hints. The runtime cannot start the worker early.'] };
-  const list = value => Array.isArray(value) ? value : [];
-  const portable = boot.protocol === 'tendriller-page-build/v3-wasm';
-  const configuration = boot.configuration ?? (portable ? 'configuration.json' : undefined);
-  const paths = new Set([boot.document ?? 'index.html', configuration, portable ? boot.entry : undefined,
-    ...list(boot.modules), boot.worker, ...list(boot.workerModules), ...list(boot.wasm)].filter(path => typeof path === 'string'));
-  const missing = [...paths].filter(path => !files.has(path));
-  const assets = [...paths].filter(path => files.has(path)).map(path => ({ path, bytes:files.get(path).byteLength }));
-  assets.sort((a,b) => b.bytes - a.bytes);
-  const warnings = [];
-  if (missing.length) warnings.push('Missing startup files: ' + missing.join(', '));
-  if (!boot.worker && files.has('worker.mjs')) warnings.push('The worker can only start after the page opens it.');
-  if (!configuration && files.has('configuration.json')) warnings.push('The host cannot preload configuration from these hints.');
-  if (list(boot.modules).length > 16) warnings.push('Only the first 16 page modules receive host preload hints.');
-  return {
-    hintedFiles:assets.length, hintedBytes:assets.reduce((sum, item) => sum + item.bytes, 0),
-    largest:assets.slice(0, 3), ...(warnings.length ? {warnings} : {}),
-  };
-}
-
-/** Write built files to `output` (replacing it). */
-export async function writePageOutput(output, files) {
-  const { mkdir, rm, writeFile } = await import('node:fs/promises');
-  await rm(output, { recursive: true, force: true });
-  for (const [path, bytes] of files) {
-    await mkdir(dirname(join(output, path)), { recursive: true });
-    await writeFile(join(output, path), bytes);
-  }
-}
-
-function guessAssetType(path) {
-  const ext = posix.extname(path).toLowerCase();
-  return ({
-    '.mjs': 'text/javascript; charset=utf-8',
-    '.js': 'text/javascript; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
-    '.html': 'text/html; charset=utf-8',
-    '.json': 'application/json; charset=utf-8',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.webp': 'image/webp',
-    '.md': 'text/markdown; charset=utf-8',
-    '.txt': 'text/plain; charset=utf-8',
-    '.wasm': 'application/wasm',
-  })[ext] ?? 'application/octet-stream';
-}
-
-/**
- * Generate the generic preloaded public boot shell HTML for a two-layer private Tendril.
- * Contains zero bespoke app logic, copy, or private template params; optional opt-in
- * `publicBranding` (`{ title, icon, themeColor }`) is omitted when false or in Paranoid Mode.
- */
-export function generatePrivateShellHtml({
-  publicBranding = false,
-  importMap = {},
-  preloads = [],
-} = {}) {
-  const branding = publicBranding && typeof publicBranding === 'object' ? publicBranding : null;
-  const title = typeof branding?.title === 'string' && branding.title.trim() ? escapeHtml(branding.title.trim()) : 'Tendril';
-  const themeTag = typeof branding?.themeColor === 'string' && branding.themeColor.trim()
-    ? `<meta name="theme-color" content="${attr(branding.themeColor.trim())}">`
-    : '';
-  const iconTag = typeof branding?.icon === 'string' && branding.icon.trim()
-    ? `<link rel="icon" href="${attr(branding.icon.trim())}">`
-    : '';
-  const appleIconTag = typeof branding?.appleTouchIcon === 'string' && branding.appleTouchIcon.trim()
-    ? `<link rel="apple-touch-icon" href="${attr(branding.appleTouchIcon.trim())}">`
-    : '';
-  const preloadTags = [
-    '<link rel="preload" href="./configuration.json" as="fetch" crossorigin>',
-    ...preloads.map(p => `<link rel="modulepreload" href="./${attr(p)}">`),
-  ].join('');
-  const mapTag = Object.keys(importMap).length > 0
-    ? `<script type="importmap">${JSON.stringify({ imports: importMap })}</script>`
-    : '';
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title>
-${themeTag}${iconTag}${appleIconTag}${mapTag}${preloadTags}
-<style id="tendril-shell-style">
-  html,body{margin:0;padding:0;min-height:100%;font-family:system-ui,-apple-system,sans-serif;background:#0f1117;color:#e6e8ef}
-  #tendril-private-shell{display:grid;place-items:center;min-height:100vh;padding:24px;text-align:center}
-  .tendril-shell-card{max-width:380px;padding:24px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09)}
-  .tendril-shell-card p{margin:8px 0 0;font-size:14px;opacity:.75}
-</style>
-</head>
-<body>
-<div id="app"><div id="tendril-private-shell"><div class="tendril-shell-card"><strong>Unlocking encrypted page…</strong><p>Loading the secure page reader…</p></div></div></div>
-<script type="module" src="./shell.mjs"></script>
-</body>
-</html>
-`;
-}
-
-const PRIVATE_GENERIC_WORKER_SOURCE = `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';
-servePageWorker();
-`;
-
-const PRIVATE_SHELL_SOURCE = `import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
-import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
-import { bootPrivateApp, waitForEncryptedPublication } from '@tendriller/kit/helpers/private-app-loader';
-import { observeAdmission } from '@tendriller/kit/connection';
-
-function setShellStatus(heading, detail) {
-  const root = document.getElementById('app') || document.body;
-  if (!root) return;
-  const card = root.querySelector('.tendril-shell-card');
-  if (card) {
-    const strong = card.querySelector('strong');
-    const p = card.querySelector('p');
-    if (strong) strong.textContent = heading;
-    if (p) p.textContent = detail;
-    return;
-  }
-  root.innerHTML = '<div id="tendril-private-shell"><div class="tendril-shell-card"><strong></strong><p></p></div></div>';
-  const strong = root.querySelector('strong');
-  const p = root.querySelector('p');
-  if (strong) strong.textContent = heading;
-  if (p) p.textContent = detail;
-}
-
-async function start() {
-  // Capture and strip any #invite=<64-hex> fragment before the app mounts so an
-  // invited guest is auto-admitted and receives their group key to unlock the encrypted UI.
-  const inviteFragment = typeof location !== 'undefined' && /^invite=[0-9a-f]{64}$/u.test(location.hash.slice(1))
-    ? location.hash.slice(1)
-    : null;
-  if (inviteFragment && typeof history !== 'undefined') {
-    history.replaceState(history.state, '', location.pathname + location.search);
-  }
-  const phase = (name, detail) => {
-    globalThis.performance?.mark?.('tendriller.private.' + name);
-    setShellStatus('Unlocking encrypted page…', detail);
-  };
-  phase('configuration', 'Reading page settings…');
-  const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) });
-  phase('owner', 'Opening your device’s local copy…');
-  const profileId = browserProfileId(configuration.applicationId);
-  const attachment = await openBrowserOwner({
-    workerUrl: new URL('./worker.mjs', import.meta.url),
-    profileId,
-    applicationId: configuration.applicationId,
-    configuration,
-    timeoutMs: 30_000,
-    onProgress: ({ elapsedMs, stage }) => {
-      if (stage === 'creating-log') {
-        setShellStatus('Setting up your encrypted page…', 'Creating your private page log and keys on this device…');
-        return;
-      }
-      setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s');
-    },
-    onRetry: ({ delayMs }) => setShellStatus('Reconnecting…', \`Retrying in \${Math.ceil(delayMs / 1000)} s…\`),
-  });
-  phase('access', 'Checking access to the encrypted release…');
-  if (inviteFragment) {
-    setShellStatus('Accepting invite…', 'Verifying invite link and unlocking encrypted page.');
-    void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
-  }
-  const root = document.getElementById('app') || document.body;
-  let unlockDevicesHandle = null;
-  let unlockDevicesHost = null;
-  let unlockRequested = false, unlockDevicesLoading = null;
-  const cleanupUnlockDevices = () => {
-    unlockRequested = false;
-    try { unlockDevicesHandle?.close?.(); } catch {}
-    unlockDevicesHandle = null;
-    unlockDevicesHost?.remove?.();
-    unlockDevicesHost = null;
-  };
-  const maybeMountUnlockDevices = st => {
-    // An admitted device still without the page keys (the Home-unlock case) needs the access view too:
-    // the sealed app cannot load to say so
-    const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'waiting-keys' || st.phase === 'removed' ||
-      (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true)));
-    if (!needsUnlock) {
-      cleanupUnlockDevices();
-      return;
-    }
-    if (st.phase === 'waiting-approval') setShellStatus('Approval required', 'Approve this browser on one of your devices to unlock this page.');
-    else if (st.phase === 'waiting-keys' || (st.phase === 'admitted' && (st.waitingForKeys === true || st.homeUnlock === true))) {
-      setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.');
-    } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.');
-    else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.');
-    unlockRequested = true;
-    if (unlockDevicesHandle || unlockDevicesLoading) return;
-    unlockDevicesLoading = Promise.all([import('@tendriller/kit/helpers/devices-view'), import('@tendriller/kit/helpers/page-api')]).then(([{mountDevices}, {pageApiBase}]) => {
-      if (!unlockRequested || attachment.session.signal?.aborted) return;
-      const shell = root.querySelector('#tendril-private-shell') || root;
-      unlockDevicesHost = document.createElement('div');
-      // Give the access view its own themed surface so cards, banners and links stay legible in both light and dark modes.
-      unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;padding:1.15rem;border-radius:16px;text-align:left;background:var(--ds-paper,#101113);border:1px solid var(--ds-line,rgba(255,255,255,.12));color:var(--ds-ink,#f1f1ef)';
-      shell.append(unlockDevicesHost);
-      unlockDevicesHandle = mountDevices({root:unlockDevicesHost, session:attachment.session, pageUrl:configuration?.page_url ? pageApiBase(configuration) : location.href, configuration});
-    }).catch(() => {
-      if (!unlockRequested) return;
-      setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');
-      const retry = document.createElement('button');
-      retry.textContent = 'Reload'; retry.type = 'button'; retry.onclick = () => location.reload();
-      (root.querySelector('.tendril-shell-card') || root).append(retry);
-    }).finally(() => { unlockDevicesLoading = null; });
-  };
-  const unsubUnlock = observeAdmission(attachment.session, maybeMountUnlockDevices);
-  try {
-    while (!attachment.session.signal?.aborted) {
-      const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
-        timeoutMs: 90_000,
-        onStatus: detail => setShellStatus('Unlocking encrypted page…', detail),
-      });
-      if (!publicationsByGroup) {
-        setShellStatus('Waiting for encrypted release', 'This page will open automatically when your device has access.');
-        continue;
-      }
-      try {
-        phase('release', 'Opening encrypted files and starting the app…');
-        if (await bootPrivateApp({session:attachment.session, attachment, configuration, root, publicationsByGroup})) {
-          globalThis.performance?.mark?.('tendriller.private.mounted');
-          return;
-        }
-      } catch (error) {
-        if (!/CONTENT_KEY_MISSING/u.test(String(error?.message ?? error))) throw error;
-        setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
-      }
-      await new Promise(resolve => setTimeout(resolve, 1000));
-    }
-  } finally { unsubUnlock(); cleanupUnlockDevices(); }
-}
-
-start().catch(err => {
-  const msg = err && typeof err.message === 'string' ? err.message : String(err);
-  setShellStatus('Could not unlock encrypted page', msg);
-});
-`;
-
-/**
- * Build a two-layer private page from committed files:
- * - `publicFiles`: generic shell (`index.html`, `shell.mjs`, generic `worker.mjs` with zero
- *   app `domain.mjs`/schemas, WASM, preloaded `@tendriller/kit` + `@chronolog/peer-session/browser`
- *   + `@tendriller/core/browser-owner` + optional `sharedDependencies`, `tendriller-boot.json`,
- *   minimal non-sensitive `configuration.json`, plus only explicitly allowlisted `publicAssets`).
- * - `encryptedFiles`: decrypted `app.html` (with private params interpolated), bespoke `app.mjs`
- *   (externalizing core shared modules onto the shell's import map and auto-registering
- *   `domain.definition`), custom CSS, standalone `modules`, copied files not in `publicAssets`,
- *   and `encryptedAssets`.
- * - `externalBlobs`: explicitly declared `encryptedBlobs` fetched on-demand by hash.
- * - `encryptedParams`: private template params (stripped out of public `configuration.json`).
- */
-export const BUNDLE_RECEIPT_PATH = 'tendriller-build.json';
-
-// The encrypted release authenticates this publisher statement with the files.
-// A native engine is explicitly identified. No claim of Wasm fuel equivalence.
-export async function bundleReceipt(files, {engine, version, source = null}) {
-  const {createHash}=await import('node:crypto');
-  const seen=new Set([BUNDLE_RECEIPT_PATH]);
-  const outputs=files.map(({path,bytes})=>{
-    if(seen.has(path)) throw Error('Duplicate or reserved bundle path '+path);
-    seen.add(path);
-    return {path,size:bytes.byteLength,sha256:createHash('sha256').update(bytes).digest('hex')};
-  }).sort((a,b)=>a.path<b.path?-1:1);
-  return {format:'tendriller/bundle-receipt/v1',authority:'release-publisher',engine,version,
-    source:typeof source==='string'?source:null,outputs};
-}
-
-export async function buildTwoLayerPrivatePage({
-  workspaceRoot,
-  pageDir,
-  rootDir = pageDir,
-  entry = 'page.mjs',
-  modules = [],
-  copy = [],
-  pageName = '',
-  sharedDir,
-  configuration = {},
-  params = {},
-  publication = {},
-  paranoid = false,
-  sourceDerivation = null,
-} = {}) {
-  const esbuild = paranoid ? (await loadPageBuilder()).esbuild : await localEsbuild(resolve(workspaceRoot));
-  const engine = nativeBuilders.has(esbuild) ? 'native-esbuild' : 'esbuild-wasm';
-  const resolvedSharedDir = sharedDir ? resolve(sharedDir) : null;
-  const publicBranding = paranoid ? false : (publication.publicBranding ?? false);
-  const publicDeps = paranoid ? false : (publication.publicDependencies !== false);
-  const publicAssets = Array.isArray(publication.publicAssets) ? publication.publicAssets : [];
-  const publicAssetSet = new Set(publicAssets);
-  const encryptedAssets = Array.isArray(publication.encryptedAssets) ? publication.encryptedAssets : [];
-  const encryptedBlobsMap = publication.encryptedBlobs && typeof publication.encryptedBlobs === 'object' ? publication.encryptedBlobs : {};
-  const extraSharedDeps = publicDeps && Array.isArray(publication.sharedDependencies)
-    ? publication.sharedDependencies.filter(s => typeof s === 'string' && s.trim())
-    : [];
-
-  const publicFiles = new Map();
-  const encryptedFiles = [];
-  const encryptedFilePaths = new Set();
-  const addEncryptedFile = (path, bytes, type = guessAssetType(path)) => {
-    if (encryptedFilePaths.has(path)) return;
-    encryptedFilePaths.add(path);
-    encryptedFiles.push({ path, bytes, type });
-  };
-  const externalBlobs = [];
-  const cssPaths = [];
-
-  const kitResolvePlugin = {
-    name: 'tendriller-kit-resolve',
-    setup(build) {
-      build.onResolve({ filter: /^@tendriller\/kit(?:\/|$)/ }, args => {
-        if (!resolvedSharedDir) return undefined;
-        const sub = args.path === '@tendriller/kit' ? 'index.mjs' : args.path.slice('@tendriller/kit/'.length);
-        const candidates = [
-          join(resolvedSharedDir, sub),
-          join(resolvedSharedDir, `${sub}.mjs`),
-          join(resolvedSharedDir, sub, 'index.mjs'),
-          ...(sub === 'starter-bar' ? [join(resolvedSharedDir, 'ui/public-starter-bar.mjs')] : []),
-        ];
-        const hit = candidates.find(c => existsSync(c));
-        return hit ? { path: hit } : { errors: [{ text: `Cannot resolve ${args.path} in ${resolvedSharedDir}` }] };
-      });
-    },
-  };
-
-  // 1. Build public layer: generic shell + generic Worker (ZERO domain.mjs) + preloaded shared deps + WASM.
-  const seaNodeModules = process.env.TENDRIL_SEA_RUNTIME_DIR ? [join(process.env.TENDRIL_SEA_RUNTIME_DIR, 'node_modules')] : [];
-  const nodePaths = [join(resolve(workspaceRoot), 'node_modules'), ...seaNodeModules];
-  const publicEntryPoints = {
-    shell: 'virtual:tendril-shell',
-    kit: '@tendriller/kit',
-    'chronolog-browser': '@chronolog/peer-session/browser',
-    'browser-owner': '@tendriller/core/browser-owner',
-  };
-  const importMap = {
-    '@tendriller/kit': './kit.mjs',
-    '@chronolog/peer-session/browser': './chronolog-browser.mjs',
-    '@tendriller/core/browser-owner': './browser-owner.mjs',
-  };
-  const sharedExternalSpecs = [
-    '@tendriller/kit',
-    '@chronolog/peer-session/browser',
-    '@tendriller/core/browser-owner',
-  ];
-  for (let i = 0; i < extraSharedDeps.length; i++) {
-    const spec = extraSharedDeps[i];
-    const safeName = `dep-${i}-${spec.replace(/[^a-zA-Z0-9_-]+/gu, '_')}`;
-    publicEntryPoints[safeName] = spec;
-    importMap[spec] = `./${safeName}.mjs`;
-    sharedExternalSpecs.push(spec);
-  }
-
-  const publicPlugins = [
-    kitResolvePlugin,
-    noContinuationCompiler,
-    {
-      name: 'tendriller-virtual-shell',
-      setup(build) {
-        build.onResolve({ filter: /^virtual:tendril-(?:shell|generic-worker)$/ }, args => ({ path: args.path, namespace: 'virt' }));
-        build.onLoad({ filter: /^virtual:tendril-shell$/, namespace: 'virt' }, () => ({ contents: PRIVATE_SHELL_SOURCE, loader: 'js', resolveDir: resolve(rootDir) }));
-        build.onLoad({ filter: /^virtual:tendril-generic-worker$/, namespace: 'virt' }, () => ({ contents: PRIVATE_GENERIC_WORKER_SOURCE, loader: 'js', resolveDir: resolve(rootDir) }));
-      },
-    },
-  ];
-  // Build shell+shared chunks and worker separately (matching `runPageBuild`) so `page-worker.mjs`
-  // stays inside `worker.mjs` and its `./assets/*.wasm` imports resolve relative to `worker.mjs`.
-  const pubOutDir = join(resolve(rootDir), 'dist');
-  const [publicBuild, workerBuild] = await Promise.all([
-    esbuild.build({
-      ...BUNDLER,
-      loader: { '.wasm': 'file' },
-      splitting: true,
-      outdir: pubOutDir,
-      absWorkingDir: resolve(rootDir),
-      nodePaths,
-      plugins: publicPlugins,
-      entryPoints: publicEntryPoints,
-    }),
-    esbuild.build({
-      ...BUNDLER,
-      loader: { '.wasm': 'file' },
-      splitting: true,
-      outdir: pubOutDir,
-      absWorkingDir: resolve(rootDir),
-      nodePaths,
-      plugins: publicPlugins,
-      entryPoints: { worker: 'virtual:tendril-generic-worker' },
-    }),
-  ]);
-  for (const file of [...publicBuild.outputFiles, ...workerBuild.outputFiles]) {
-    const rel = relative(pubOutDir, file.path).split(sep).join('/');
-    publicFiles.set(rel, file.contents);
-  }
-  rewriteChunkRootAssetUrls(publicFiles);
-  const pubOutputs = outputsOf(publicBuild.metafile);
-  const workerOutputs = outputsOf(workerBuild.metafile);
-  // Keep optional verification and guest execution import() boundaries intact.
-  // Their bytes still ship and are verified when the corresponding operation runs.
-  const workerLazyInputs = await collectLazyInputPaths(workerBuild.metafile, async inp => {
-    if (inp.includes(':')) return '';
-    return readFile(resolve(rootDir, inp), 'utf8').catch(() => '');
-  });
-  const eager = sessionChunks(workerOutputs, 'worker.mjs', workerLazyInputs);
-  if (eager.length) {
-    publicFiles.set('worker.mjs', encoder.encode(eager.map(p => `import"./${p}";`).join('') + decoder.decode(publicFiles.get('worker.mjs'))));
-  }
-  const shellModules = firstLevelImports(pubOutputs, 'shell.mjs');
-  // The broad kit remains importable by app code, but loading every optional
-  // helper before the owner can open competes with the actual boot graph.
-  const preloadedShared = Object.entries(importMap).filter(([spec]) => spec !== '@tendriller/kit').map(([,path]) => path.replace(/^\.\//u, ''));
-  const allPreloads = [...new Set([...shellModules, ...preloadedShared])];
-  const graph = staticGraph(workerOutputs, 'worker.mjs', eager);
-  publicFiles.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify(pageBootHints(allPreloads, graph)) + '\n'));
-
-  // Minimal public configuration (NEVER includes private template `params`!).
-  const publicConfig = { ...configuration, privateApp: true };
-  delete publicConfig.params;
-  publicFiles.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(publicConfig), null, 2) + '\n'));
-
-  publicFiles.set('index.html', encoder.encode(generatePrivateShellHtml({
-    publicBranding,
-    importMap,
-    preloads: allPreloads,
-  })));
-
-  for (const assetPath of publicAssets) {
-    const abs = existsSync(join(resolve(pageDir), assetPath)) ? join(resolve(pageDir), assetPath) : join(resolve(rootDir), assetPath);
-    if (existsSync(abs)) publicFiles.set(assetPath, new Uint8Array(await readFile(abs)));
-  }
-
-  // 2. Build encrypted app layer:
-  //    - app.html (from index.html with private params interpolated)
-  //    - app.mjs (auto-registers domain.definition if domain.mjs exists, externalizing core shared chunks)
-  //    - standalone modules, non-public copy files, encryptedAssets, and external encryptedBlobs.
-  const indexHtmlPath = join(resolve(rootDir), 'index.html');
-  if (existsSync(indexHtmlPath)) {
-    const rawHtml = await readFile(indexHtmlPath, 'utf8');
-    const filledHtml = fillHtml(rawHtml, params ?? {}, pageName || '');
-    addEncryptedFile('app.html', encoder.encode(filledHtml), 'text/html; charset=utf-8');
-  }
-
-  const hasDomain = existsSync(join(resolve(rootDir), 'domain.mjs'));
-  const entrySpec = `./${entry.replace(/^\.\//u, '')}`;
-  const appPlugins = [kitResolvePlugin, noContinuationCompiler];
-  let appEntryPoint = join(resolve(rootDir), entry);
-  if (hasDomain) {
-    appEntryPoint = 'virtual:tendril-private-entry';
-    appPlugins.push({
-      name: 'tendriller-private-entry',
-      setup(build) {
-        build.onResolve({ filter: /^virtual:tendril-(?:private-entry|register-def)$/ }, args => ({ path: args.path, namespace: 'virt' }));
-        build.onLoad({ filter: /^virtual:tendril-register-def$/, namespace: 'virt' }, () => ({
-          contents: `import * as __domain from './domain.mjs';\nif (__domain.definition && globalThis.__TENDRIL_PRIVATE__?.registerDefinition) {\n  globalThis.__TENDRIL_PRIVATE__.registerDefinition(__domain.definition);\n}\n`,
-          loader: 'js',
-          resolveDir: resolve(rootDir),
-        }));
-        build.onLoad({ filter: /^virtual:tendril-private-entry$/, namespace: 'virt' }, () => ({
-          contents: `import 'virtual:tendril-register-def';\nimport * as __app from ${JSON.stringify(entrySpec)};\nexport const mount = __app.mount;\nexport default __app.default;\n`,
-          loader: 'js',
-          resolveDir: resolve(rootDir),
-        }));
-      },
-    });
-  }
-
-  const appBuild = await esbuild.build({
-    ...BUNDLER,
-    loader: { '.wasm': 'file' },
-    splitting: false,
-    outdir: '/enc',
-    absWorkingDir: resolve(rootDir),
-    nodePaths,
-    external: sharedExternalSpecs,
-    plugins: appPlugins,
-    entryPoints: { app: appEntryPoint },
-  });
-  for (const file of appBuild.outputFiles) {
-    const rel = posix.relative('enc', posix.normalize(file.path.replace(/^\/+/u, '')));
-    if (rel.endsWith('.css')) cssPaths.push(rel);
-    addEncryptedFile(rel, file.contents, guessAssetType(rel));
-  }
-  for (const modPath of modules ?? []) {
-    const modBuild = await esbuild.build({
-      ...BUNDLER,
-      loader: { '.wasm': 'file' },
-      splitting: false,
-      outdir: '/enc',
-      absWorkingDir: resolve(rootDir),
-      nodePaths,
-      external: sharedExternalSpecs,
-      plugins: [kitResolvePlugin, noContinuationCompiler],
-      entryPoints: { [modPath.replace(/\.(?:m?js)$/u, '')]: join(resolve(rootDir), modPath) },
-    });
-    for (const file of modBuild.outputFiles) {
-      const rel = posix.relative('enc', posix.normalize(file.path.replace(/^\/+/u, '')));
-      addEncryptedFile(rel, file.contents, guessAssetType(rel));
-    }
-  }
-  // Any copied file NOT explicitly listed in `publicAssets` is encrypted automatically!
-  for (const relPath of [...(copy ?? []), ...encryptedAssets]) {
-    if (publicAssetSet.has(relPath)) continue;
-    const abs = existsSync(join(resolve(pageDir), relPath)) ? join(resolve(pageDir), relPath) : join(resolve(rootDir), relPath);
-    if (existsSync(abs)) {
-      addEncryptedFile(relPath, new Uint8Array(await readFile(abs)), guessAssetType(relPath));
-    }
-  }
-  for (const [blobKey, relPath] of Object.entries(encryptedBlobsMap)) {
-    const abs = existsSync(join(resolve(pageDir), relPath)) ? join(resolve(pageDir), relPath) : join(resolve(rootDir), relPath);
-    if (existsSync(abs)) {
-      externalBlobs.push({ path: blobKey, bytes: new Uint8Array(await readFile(abs)), type: guessAssetType(relPath) });
-    }
-  }
-
-  const receipt=await bundleReceipt(encryptedFiles,{engine,version:esbuild.version,source:sourceDerivation});
-  addEncryptedFile(BUNDLE_RECEIPT_PATH,encoder.encode(JSON.stringify(receipt)+'\n'),'application/json');
-  return {
-    receipt,
-    publicFiles: new Map([...publicFiles].sort(([a], [b]) => (a < b ? -1 : 1))),
-    encryptedFiles,
-    externalBlobs,
-    entry: 'app.mjs',
-    css: cssPaths,
-    encryptedParams: sortKeys(params ?? {}),
-  };
-}
 
 /**
  * Build a page folder into `output` (`tendril page build`). `pageFiles` defaults to the folder's

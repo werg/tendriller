@@ -114,11 +114,8 @@ test(`the ${platform} single-file executable runs: version, workspace init, a pa
   assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /\.\/label\.mjs/);
   assert.match(readFileSync(join(source, 'dist', 'label.mjs'), 'utf8'), /built inside the executable/);
 
-  const compatBuild = JSON.parse((await tendril(['page', 'build', 'notes', '--sandbox=false'])).stdout);
-  assert.equal(compatBuild.slug, 'notes');
-  for (const file of ['index.html', 'page.mjs', 'worker.mjs', 'configuration.json'])
-    assert.ok(readFileSync(join(source, 'dist', file)).length > 0, file);
-  assert.match(readFileSync(join(source, 'dist', 'page.mjs'), 'utf8'), /built inside the executable/);
+  // Standalone SEA compiles exclusively with Oxc Wasm (`tendril-build.wasm`) — zero esbuild-wasm embedded.
+  assert.equal(existsSync(join(work, 'out', 'node_modules/esbuild-wasm')), false);
 
   // Real executable, quorum-signed platform entries and a local archive mirror.
   const { releaseChannelFixture } = await import('../../../tools/cli/test/fixtures/release-channel.mjs');

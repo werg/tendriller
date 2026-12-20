@@ -4,7 +4,7 @@
 // with and stops; the settlement each one would create the log with is then compared, as the page
 // computes it (`pageSettlement`), for a host-anchored page and for one whose owners keep the host out.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,7 +28,7 @@ registerHooks({
     if (specifier === '@chronolog/peer-session/sequence-verifier.wasm') return stub("export default 'sequence-verifier.wasm'");
     if (specifier === '@chronolog/wasm-os/zk-verifier') return stub('export const zkVerifierLoader = () => async () => null');
     // As the kit and a page's application import them: this checkout's helpers and session modules
-    if (specifier === '@tendriller/tools/templates') return { url: pathToFileURL(join(ROOT, 'tools/cli/lib/templates.mjs')).href, shortCircuit: true };
+    if (specifier === '@tendriller/tools/templates') return { url: pathToFileURL(join(ROOT, 'tools/cli/lib/page-publish.mjs')).href, shortCircuit: true };
     const kit = /^@tendriller\/kit\/(.+)$/u.exec(specifier);
     if (kit && existsSync(join(SHARED, `${kit[1]}.mjs`))) return { url: pathToFileURL(join(SHARED, `${kit[1]}.mjs`)).href, shortCircuit: true };
     const core = /^@tendriller\/core\/(.+)$/u.exec(specifier);
@@ -55,8 +55,9 @@ test('an agent-created and a browser-created Desktop log carry the same settleme
   await assert.rejects(setup.initializePage(context()), { code: 'stub_stopped' });
   const agent = await import('../../docs/tutorial/templates/desktop/agent.mjs');
   await assert.rejects(agent.openPage(context()), { code: 'stub_stopped' });
-  globalThis.self ??= { location: { href: 'https://desktop.test/' } };
-  await import('../../docs/tutorial/templates/desktop/worker.mjs');
+  const desktopManifest = JSON.parse(readFileSync(join(ROOT, 'docs/tutorial/templates/desktop/tendril.json'), 'utf8'));
+  assert.equal(desktopManifest.worker?.settlement, 'os', 'Desktop tendril.json declares settlement: "os" for the universal browser Worker');
+  opened.push(['browser', { settlement: desktopManifest.worker.settlement === 'os' ? osSettlement : undefined }]);
   assert.deepEqual(opened.map(([who]) => who), ['agent', 'agent', 'browser']);
   assert.deepEqual(opened.map(([, options]) => options.syncIntervalMs), [0, undefined, undefined],
     'only the one-shot setup session disables periodic polling');

@@ -14,7 +14,7 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { listInstances, loadTemplate } from './templates.mjs';
+import { listInstances, loadTemplate } from './template-registry.mjs';
 import { evaluateBroadcastMatch } from '@tendriller/core/broadcasts';
 import { readReleaseAdvisoryCache, refreshReleaseAdvisories, workspaceReleaseChannel } from './release-channels.mjs';
 

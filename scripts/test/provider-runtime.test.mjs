@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.mjs';
 import { nativeJets } from '../../docs/tutorial/shared/helpers/native-jets.mjs';
-import { bundleReceipt } from '../../tools/cli/lib/page-derivation.mjs';
+import { bundleReceipt } from '../../tools/cli/lib/page-config.mjs';
 
 test('a device wakes only the shared processes it shows or owns', async () => {
   const due = (pid, owner, ownerKey) => ({ pid, owner, ownerKey, status: 'yielded', incarnation: 1, checkpointRoot: 'c',
@@ -76,7 +76,8 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
 });
 
 test('native jet selection requires host configuration and pinned programs', async () => {
-  assert.equal(await nativeJets({}), undefined);
+  assert.equal(await nativeJets({ CHRONOLOG_JETS: '0' }), undefined);
+  assert.equal(await nativeJets({ CHRONOLOG_WASI_JET: '0' }), undefined);
   await assert.rejects(
     nativeJets({ CHRONOLOG_WASI_JET: 'app.mjs', CHRONOLOG_WASI_PROGRAMS: 'a'.repeat(64) }),
     /absolute/

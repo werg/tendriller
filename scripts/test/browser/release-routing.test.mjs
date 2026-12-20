@@ -246,3 +246,46 @@ test('an encrypted page publishes its private release before the public shell th
     assert.ok(order.slice(1).some(step => step.startsWith('host:')), order.join(' '));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('an invitee routed via encrypted tendriller.releases lands on their prepared branch without a #~ hash', async t => {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const scripts = { ...await loaderScripts() };
+  const inviteId = 'd'.repeat(64);
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    <main id="app"></main><script type="module">
+    import { waitForEncryptedPublication, bootPrivateApp } from './loader.mjs';
+    const release = { entry: 'app.mjs', files: [], treeRoot: 'tree:sha256-' + '2'.repeat(64) };
+    const branch = { current: release };
+    const publicationsByGroup = {
+      default: {
+        branches: { main: branch, supervisor: branch },
+        routes: { 'invite:${inviteId}': 'supervisor' },
+      },
+    };
+    const code = 'export function mount(root, { privateApp }) { root.textContent = privateApp.branch; }';
+    const session = {
+      identity: { publicKey: 'bob' },
+      extensions: {
+        async call(method) {
+          if (method === 'privatePub.list') {
+            return { publicationsByGroup, selfPublicKey: 'bob', selfInviteId: '${inviteId}', selfInviteIds: ['${inviteId}'] };
+          }
+          if (method === 'privatePub.open') {
+            return { ...release, files: [{ path: 'app.mjs', bytes: new TextEncoder().encode(code), type: 'text/javascript' }], params: {}, css: [], lazy: [] };
+          }
+          throw Error('unexpected ' + method);
+        },
+      },
+    };
+    const pubs = await waitForEncryptedPublication(session, { timeoutMs: 2000 });
+    await bootPrivateApp({ session, publicationsByGroup: pubs });
+    </script>`;
+  await page.route('https://private-invite.test/**', route => {
+    const script = scripts[new URL(route.request().url()).pathname];
+    return route.fulfill({ contentType: script ? 'text/javascript' : 'text/html', body: script ?? html });
+  });
+  await page.goto('https://private-invite.test/');
+  await page.waitForFunction(() => document.querySelector('#app').textContent === 'supervisor');
+  assert.equal(new URL(page.url()).hash, '');
+});

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { attachOrOpenPageSession, buildAndPublishWorkspacePage, checkpointWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/templates.mjs';
+import { attachOrOpenPageSession, buildAndPublishWorkspacePage, checkpointWorkspacePage, copyTemplateToPage, createPageFromTemplate, describeTemplate, ejectInstance, findSessionInstance, hasPageModule, initializeWorkspacePage, listTemplates, loadTemplate, pageSource, publishFromCommit, publishFromSource, rawParams, resolveParams, scaffoldTemplate, sessionIdentity, syncTemplateInstances } from '../lib/page-publish.mjs';
 import { parseArgs } from '../lib/args.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { copyStarterTemplates } from './support/starter-templates.mjs';
@@ -83,9 +83,8 @@ test('workspace publication honors branch groups and rejects attempts to publish
   const pageDir = join(root, 'pages', 'demo');
   await mkdir(pageDir, { recursive: true });
   await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({
-    format: 'tendriller-page/v1', name: 'Demo', publication: { branchGroups: { review: 'reviewers' } },
+    format: 'tendriller-page/v1', name: 'Demo', publication: { mode: 'auto', genericWorker: true, branchGroups: { review: 'reviewers' } },
   }));
-  await writeFile(join(pageDir, 'build.mjs'), 'export const pageBuild = { format: "tendriller-standard-build/v1", publication: { mode: "auto", genericWorker: true } };');
   const workspace = {
     root, pageContext: async () => ({
       page: { applicationId: 'app', slug: 'demo' },
@@ -118,7 +117,7 @@ test('workspace publication honors branch groups and rejects attempts to publish
     detach: async () => {},
   });
   await assert.rejects(() => buildAndPublishWorkspacePage(workspace, 'demo', { attach: privateOwner, sandbox: true }),
-    { code: 'encrypted_sandbox_unsupported' });
+    { code: 'sandbox_session_required' });
   assert.equal(existsSync(join(pageDir, 'dist')), false);
 });
 
@@ -190,7 +189,10 @@ test('page new --template creates, initializes, builds and publishes a thin inst
   assert.match(created[0].name, /^app · \d{4}-\d{2}-\d{2} \(7\)$/);
   assert.equal(created[0].icon, '🧪');
   assert.deepEqual(globalThis.calls.map(call => call[0]), ['init', 'build', 'publish']);
-  assert.deepEqual(globalThis.calls[0][2], { ownerGrant: 'writer' });
+  assert.equal(globalThis.calls[0][2].ownerGrant, 'writer');
+  assert.equal(globalThis.calls[0][2].sandbox?.name, 'dev');
+  assert.equal(globalThis.calls[0][2].sandbox?.domain, 'app');
+  assert.equal(globalThis.calls[0][2].sandbox?.exceptions, 'wasm-eh-v1');
   assert.equal(globalThis.calls[1][2].size, 7);
   assert.match(globalThis.calls[1][2].title, /^app · /);
   assert.ok(globalThis.calls[1][4].endsWith(`/pages/${first.slug}/dist/`), 'builds into the page folder');
@@ -365,10 +367,10 @@ test('template new scaffolds a manifest-only variant or a source copy', async t 
   assert.equal(existsSync(join(root, 'templates', 'mynotes', 'page.mjs')), true);
   await assert.rejects(scaffoldTemplate(root, 'mynotes', { from: 'notes' }), { code: 'template_exists' });
   await assert.rejects(scaffoldTemplate(root, 'x1', {}), { code: 'template_base_required' });
-  // A source page copied from a template (npm run page:new) records its origin.
+  // A source page copied from a declarative template (npm run page:new) records its origin.
   await copyTemplateToPage(root, 'diary', 'notes', { params: { title: 'Diary' } });
   assert.equal(JSON.parse(await readFile(join(root, 'pages', 'diary', 'origin.json'), 'utf8')).params.title, 'Diary');
-  assert.equal((await pageSource(root, 'diary')).kind, 'source');
+  assert.equal((await pageSource(root, 'diary')).kind, 'declarative');
 });
 
 test('manifests are validated', async t => {
@@ -697,4 +699,53 @@ test('publish-only Home can read a release without a participant and closes the 
   assert.equal((await opened.session.releases()).main.treeRoot, 'verified-root');
   await opened.detach();
   assert.equal(closed, 1);
+});
+
+test('unified private shell SDK, public worker-extensions auto-wiring, HTML interpolation, and STANDARD_SANDBOX_SPEC', async t => {
+  const { generateEncryptedPublicShell, interpolateHtml, STANDARD_SANDBOX_SPEC } = await import('@tendriller/core/sandbox-build');
+  const { inspectPageBuildPlan, seedInitialSourceRepo } = await import('../lib/page-publish.mjs');
+  const wasmOsSetupSrc = await readFile(new URL('../../../docs/tutorial/shared/helpers/wasm-os-setup.mjs', import.meta.url), 'utf8');
+
+  // 1. Single shared STANDARD_SANDBOX_SPEC including `source` topic, re-exported by wasm-os-setup
+  assert.match(wasmOsSetupSrc, /export\s*\{\s*STANDARD_SANDBOX_SPEC,\s*STANDARD_SANDBOX_TOOLS\s*\}/u);
+  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('source'));
+  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('vfs'));
+  assert.ok(STANDARD_SANDBOX_SPEC.topics.includes('procs'));
+
+  // 2. Unified 2-line static private boot shell referencing @tendriller/kit/helpers/private-shell
+  const publicFiles = generateEncryptedPublicShell({ configuration: { applicationId: 'app-test' } });
+  const shellText = Buffer.from(publicFiles.get('shell.mjs')).toString('utf8');
+  assert.match(shellText, /bootPrivateShell/);
+  assert.match(shellText, /@tendriller\/kit\/helpers\/private-shell/);
+  assert.ok(shellText.split('\n').length <= 4, 'shell.mjs should be a 2-line thin entry');
+
+  // 3. Public in-log HTML interpolation escapes params and falls back to pageName for {{title}}
+  assert.equal(
+    interpolateHtml('<title>{{title}}</title><p>{{greeting}}</p>', { greeting: 'Hi <team>' }, 'Demo'),
+    '<title>Demo</title><p>Hi &lt;team&gt;</p>',
+  );
+
+  // 4. Declarative page with worker-extensions.mjs auto-wires configuration.worker.extensions
+  const root = await workspaceFolder(t);
+  const pageDir = join(root, 'pages', 'ext-demo');
+  await mkdir(pageDir, { recursive: true });
+  await writeFile(join(pageDir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'ext-demo' }));
+  await writeFile(join(pageDir, 'index.html'), '<!doctype html><title>{{title}}</title>');
+  await writeFile(join(pageDir, 'page.mjs'), 'export default {};\n');
+  await writeFile(join(pageDir, 'domain.mjs'), 'export const definition = { id: "ext-demo", commands: {}, queries: {} }; export const imports = {}; export const topics = {};\n');
+  await writeFile(join(pageDir, 'worker-extensions.mjs'), 'export default () => ({ methods: {}, access: {} });\n');
+  const plan = await inspectPageBuildPlan({ root }, 'ext-demo', {
+    context: {
+      page: { id: 'p-ext', applicationId: 'app-ext', name: 'Ext Demo', pageUrl: 'https://ext.example/' },
+      host: { baseUrl: 'https://host.example' },
+      service: 'https://host.example',
+      signer: { publicKey: 'a'.repeat(64) },
+      readPrivate: async name => (name === 'prepared.json' ? { applicationId: 'app-ext', publisherKey: 'a'.repeat(64) } : null),
+    },
+  });
+  assert.equal(plan.params.configuration.worker?.extensions, './worker-extensions.mjs');
+
+  // 5. seedInitialSourceRepo is a clean no-op when source is unbound
+  const res = await seedInitialSourceRepo({ extensions: { call: async () => ({ initialized: false }) } }, pageDir);
+  assert.equal(res.seeded, false);
 });

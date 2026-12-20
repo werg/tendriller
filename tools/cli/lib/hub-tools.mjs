@@ -86,20 +86,35 @@ export async function discoverRepoTools(repoRoot) {
   return out;
 }
 
-/** Bundle a tool's browser `view.mjs` into one self-contained ESM bundle ready for CAS upload. */
+/**
+ * Bundle a tool's browser `view.mjs` into one self-contained ESM bundle ready for CAS upload.
+ * Uses `esbuild` when available in the workspace, and automatically falls back to zero-esbuild
+ * bare-import rewriting against Tendriller's shared `/_tendril/sdk/*` importmap in SEA / Oxc-only environments.
+ */
 export async function bundleToolView(viewPath) {
-  const { build } = await import('esbuild');
-  const result = await build({
-    entryPoints: [viewPath],
-    bundle: true,
-    write: false,
-    format: 'esm',
-    platform: 'browser',
-    target: 'es2022',
-    logLevel: 'silent',
-    plugins: [noContinuationCompiler],
-  });
-  const bytes = new Uint8Array(result.outputFiles[0].contents);
+  let esbuildMod = null;
+  try { esbuildMod = await import('esbuild'); } catch { /* fall back to zero-esbuild ESM rewrite */ }
+  if (esbuildMod && typeof esbuildMod.build === 'function') {
+    const result = await esbuildMod.build({
+      entryPoints: [viewPath],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'browser',
+      target: 'es2022',
+      logLevel: 'silent',
+      plugins: [noContinuationCompiler],
+    });
+    const bytes = new Uint8Array(result.outputFiles[0].contents);
+    return { bytes, sha256: sha256(bytes) };
+  }
+  const { defaultRuntimeImportmap } = await import('@tendriller/core/sandbox-build');
+  const imports = defaultRuntimeImportmap().imports;
+  const raw = readFileSync(viewPath, 'utf8');
+  const rewritten = raw
+    .replace(/(\b(?:from|import)\s*['"])([^'"]+)(['"])/gu, (m, pre, spec, post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m))
+    .replace(/(\bimport\s*\(\s*['"])([^'"]+)(['"]\s*\))/gu, (m, pre, spec, post) => (Object.hasOwn(imports, spec) ? `${pre}${imports[spec]}${post}` : m));
+  const bytes = new TextEncoder().encode(rewritten);
   return { bytes, sha256: sha256(bytes) };
 }
 

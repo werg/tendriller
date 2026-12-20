@@ -153,7 +153,7 @@ export async function recordConversationReport(root, slug, { pageId, observedAt,
 }
 
 const loadWorkspacePresence = async root => {
-  const { importSharedKitModule } = await import('./templates.mjs');
+  const { importSharedKitModule } = await import('./template-registry.mjs');
   return importSharedKitModule(root, 'helpers/agent-requests.mjs');
 };
 

@@ -10,7 +10,8 @@ export type BrowserPageSession = RemoteLogApplication & {
 import type { RtcPeerConnection, PagePeerHandle } from '@chronolog/peer-session/webrtc';
 
 export interface BrowserOwnerOptions {
-  workerUrl: string | URL;
+  /** Dedicated Worker URL; defaults to `./worker.mjs` relative to the current page when omitted. */
+  workerUrl?: string | URL;
   profileId: string;
   applicationId: string;
   context?: { viewId?: string; documentPath?: string; publicationId?: string; runId?: string };

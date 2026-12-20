@@ -56,7 +56,7 @@ export const REQUIRED_SDK_EXPORTS = ['.', './contract', './onboarding', './setup
   './browser-owner', './worker-owner', './log-page', './log-admission', './page-session', './native-owner', './ipc',
   './transport-diagnostics', './diagnostics', './schema'];
 /** `@tendriller/kit`: the page helpers the docs tell agents to import (`docs/tutorial/shared/`). */
-export const REQUIRED_KIT_EXPORTS = ['.', './starter-bar', './page-build', './publish', './local', './connection'];
+export const REQUIRED_KIT_EXPORTS = ['.', './starter-bar', './publish', './local', './connection'];
 
 export function sourceIdentity(root) {
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();

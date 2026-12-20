@@ -16,7 +16,7 @@ import { attachPage } from './agent.mjs';
 import {
   acquireLease, ensureAgentRunning, isAgentSocketReachable, readDaemonState, releaseLease, sweepLeases, touchLease,
 } from './session-leases.mjs';
-import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './templates.mjs';
+import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './page-publish.mjs';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from './upgrade-advisories.mjs';
 import { agentBio, agentHandle } from './workspace.mjs';
 

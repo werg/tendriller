@@ -1,0 +1,14 @@
+{
+  "format": "tendriller-page/v1",
+  "name": "call",
+  "title": "Call page",
+  "entry": "page.mjs",
+  "html": "index.html",
+  "modules": [
+    "facets",
+    "slots"
+  ],
+  "copy": [
+    "facets.json"
+  ]
+}
