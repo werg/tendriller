@@ -30,6 +30,10 @@ const EXTRA_CODES = Object.freeze({
   AUTHORITY_UNAUTHORIZED: { title: 'You do not have permission to make this change here.', next: 'Open a private terminal to work on your own copy, or ask the owner or an admin of this page.', kind: 'denied' },
   GUEST_RATE_LIMITED: { title: 'Too many shared writes in a short time.', next: 'Wait a moment and try again, or use a private terminal.', kind: 'unavailable' },
   CONTENT_RATE_LIMITED: { title: 'Sync paused briefly (upload rate limit).', next: 'Your app keeps running locally and will catch up automatically in a few seconds.', kind: 'unavailable' },
+  // The page is starting new access keys (a reader's access ended, or one was removed): the write
+  // waits and goes out under the new keys by itself. A pending state, never a failure
+  EPOCH_EXPIRED: { title: 'Updating access keys…', next: 'Your changes are saved and go out in a moment.', kind: 'pending' },
+  EPOCH_ROTATION_REQUIRED: { title: 'Updating access keys…', next: 'Your changes are saved and go out in a moment.', kind: 'pending' },
   INGRESS_RATE_LIMITED: { title: 'Sync paused briefly (write rate limit).', next: 'Your app keeps running locally and will catch up automatically in a few seconds.', kind: 'unavailable' },
   LOG_OWNER_UNREACHABLE: { title: 'The workspace worker did not answer in time.', next: 'Reload the page and try again.', kind: 'network' },
   LOG_OWNER_CLOSED: { title: 'The workspace connection closed.', next: 'Reload the page to reconnect.', kind: 'unavailable' },
@@ -46,6 +50,14 @@ const PAGE_CODES = [
 
 const strip = text => String(text ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/gu, '');
 const MISSING_RE = /(?:^|\n)sh: ([^\n:]+): command not found/u;
+
+/**
+ * Whether a session's `syncError` is a transient pending state, not a failure: the page is updating
+ * its access keys and the queued write goes out once it has (Chronolog keeps it and retries).
+ */
+export function pendingSync(syncError) {
+  return typeof syncError === 'string' && /^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(syncError);
+}
 
 /** Plain words for a thrown error, a refusal or a rejection code; null when there is nothing to add. */
 export function friendlyError(error) {

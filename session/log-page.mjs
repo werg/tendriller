@@ -57,6 +57,8 @@ const unreachable = error => error?.name === 'TypeError' || error?.name === 'Net
 
 /** The host answered that it does not hold the log (its copy deleted, or its store lost). */
 const hostLost = error => /^LOG_NOT_FOUND/u.test(String(error?.message ?? ''));
+/** A sync error that is a write waiting for the page's new access keys: Chronolog keeps it and sends it once they exist. */
+const KEYS_UPDATING = /^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u;
 
 /** Whether a session can link peers: a link factory was given, or the realm has WebRTC. */
 const meshes = peers => peers !== false && Boolean(peers?.endpoint || peers?.createPeerConnection || typeof globalThis.RTCPeerConnection === 'function');
@@ -994,7 +996,8 @@ export async function openLogPage({
       step('definition', stateIt),
       (async () => {
         // (Chronolog's sync never throws: it keeps what failed as `status.syncError` and retries)
-        if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError) throw Error(app.status.syncError); });
+        // A write waiting for new access keys (`EPOCH_EXPIRED`, `EPOCH_ROTATION_REQUIRED`) is pending, not a failure
+        if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
         // The host only offers central access once the page log exists (`centralAccessOffer` returns

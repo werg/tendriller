@@ -55,7 +55,8 @@ const flags = ['online','canAuthor','awaitingKeys','diverged','hostMissing','can
 const stateOf = value => ({ ...pick(value,['phase','database']), ...pick(value?.extensions,['history']),
   ...Object.fromEntries(flags.flatMap(key => typeof value?.[key] === 'boolean' ? [[key,value[key]]] : [])),
   ...(Number.isSafeInteger(value?.pendingOperations) && value.pendingOperations >= 0 ? {pendingOperations:value.pendingOperations} : {}),
-  ...(typeof value?.syncError === 'string' && value.syncError ? {syncFailed:true} : {}),
+  // A write waiting for new access keys is pending (`keysUpdating`), not a failed sync
+  ...(typeof value?.syncError === 'string' && value.syncError ? (/^(?:EPOCH_EXPIRED|EPOCH_ROTATION_REQUIRED)\b/u.test(value.syncError) ? {keysUpdating:true} : {syncFailed:true}) : {}),
   // Chronolog's `authorityCheckpointWarnings` hold its reasons; only their presence is reported
   ...(Array.isArray(value?.authorityCheckpointWarnings) && value.authorityCheckpointWarnings.length > 0 ? {checkpointReplaced:true} : {}) });
 const endpointOf = value => value ? { ...pick(value,['ownerInstanceId','endpointId','endpointIncarnation','state','evidence','contextEvidence']),
