@@ -443,12 +443,16 @@ export function createShellWindowMounter(ctx) {
               term.appendBlock({ command: cmd, text: 'Usage: cargo add <crate[@version]> [crate2 ...]', error: true, meta: 'cargo', promptLabel: beforePrompt });
               return;
             }
-            const { installCargoCrate } = await loadPkgRegistry();
+            const [{ installCargoCrate }, { createSharedPkgStore }] = await Promise.all([
+              loadPkgRegistry(),
+              import('@tendriller/core/pkg-store'),
+            ]);
+            const pkgStore = createSharedPkgStore({ session: typeof getSession === 'function' ? getSession() : null, os });
             const lines = [];
             let failed = false;
             for (const spec of specs) {
               try {
-                const info = await installCargoCrate(os, spec);
+                const info = await installCargoCrate(os, spec, { pkgStore, onProgress: msg => report(msg) });
                 const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
                 lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (SHA-256 ${info.sha256.slice(0, 12)} verified -> ${info.vendorDir})`);
                 lines.push('  Updated /mnt/shared/Cargo.toml, Cargo.lock & .cargo/config.toml (offline Nix/Cargo ready)');

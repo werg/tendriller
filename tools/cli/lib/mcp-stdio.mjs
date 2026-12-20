@@ -7,7 +7,7 @@ import { computerTools, isComputerTool, runComputerTool } from './computer-tools
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.mjs';
 import { findR0vm, handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.mjs';
-import { discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool } from '@tendriller/core/tool-discovery';
+import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import { stashLocalFeedback } from './feedback.mjs';
 import { publicServiceOrigin } from './guide.mjs';
@@ -159,6 +159,16 @@ const TOOL_SPECS = [
       additionalProperties: false,
     },
   },
+  ...DEVBOX_MCP_TOOL_SPECS.map(spec => ({
+    name: spec.name,
+    description: spec.description,
+    inputSchema: {
+      type: 'object',
+      properties: { page: PAGE, ...spec.properties },
+      required: ['page', ...spec.required],
+      additionalProperties: false,
+    },
+  })),
   {
     name: 'page_notebook',
     description: 'Inspect, run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
@@ -717,7 +727,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
   // Proving takes as long as the caller allows (page_observation_prove's own timeoutMinutes, at most 48 h); the others are short
   const proveMinutes = Number.isInteger(message.params?.arguments?.timeoutMinutes) ? Math.min(Math.max(message.params.arguments.timeoutMinutes, 1), 2880) : 720;
   const timeout = message.params?.name === 'page_observation_prove' ? proveMinutes * 60_000
-    : (isMcpBuildTool(message.params?.name) || message.params?.name === 'source_check') ? 300_000 : 30_000;
+    : (isMcpBuildTool(message.params?.name) || ['source_check', 'page_test', 'page_machine_fork'].includes(message.params?.name)) ? 300_000 : 30_000;
   const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 

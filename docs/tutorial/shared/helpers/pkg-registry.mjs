@@ -308,6 +308,7 @@ export async function installNpmPackage(os, spec, {
       let pkgBytes = 0;
       let pkgFiles = 0;
 
+      const pkgWrites = [];
       if (cachedHit) {
         pkgBytes = cachedHit.totalBytes ?? 0;
         pkgFiles = cachedHit.fileCount ?? 0;
@@ -322,14 +323,26 @@ export async function installNpmPackage(os, spec, {
           pkgBytes += item.bytes.byteLength;
           pkgFiles++;
           filePaths.add(rel);
-          writes.push({
+          const entryObj = {
             path: `${baseDir}/${rel}`,
             text: TEXT_DECODER.decode(item.bytes),
             mediaType: rel.endsWith('.json') ? 'application/json' : 'text/javascript',
-          });
+          };
+          writes.push(entryObj);
+          pkgWrites.push(entryObj);
         }
         if (pkgFiles === 0 && next.direct) {
           throw new Error(`No usable JS/ESM files found inside ${next.name}@${resolvedVersion}`);
+        }
+        if (pkgStore && typeof pkgStore.recordFromFiles === 'function' && pkgWrites.length > 0) {
+          await pkgStore.recordFromFiles({
+            ecosystem: 'npm',
+            name: next.name,
+            version: resolvedVersion,
+            integrity: meta.dist?.integrity ?? '',
+            totalBytes: pkgBytes,
+            main: resolveNpmEntry(meta, filePaths),
+          }, pkgWrites).catch(() => {});
         }
       }
 
@@ -548,6 +561,7 @@ export async function installCargoCrate(os, spec, {
   maxPackages = 12,
   onProgress = () => {},
   fetchImpl = globalThis.fetch,
+  pkgStore = null,
 } = {}) {
   const rootTarget = targetDir.replace(/\/+$/u, '');
   const rootParsed = parseCargoSpec(spec);
@@ -579,47 +593,82 @@ export async function installCargoCrate(os, spec, {
     const lockKey = `${resolved.name}@${resolved.version}`;
     if (!next.direct && lockMap.has(lockKey)) continue;
 
-    const dlUrl = `https://static.crates.io/crates/${encodeURIComponent(resolved.name)}/${encodeURIComponent(resolved.name)}-${encodeURIComponent(resolved.version)}.crate`;
-    onProgress(`Downloading & SHA-256 verifying ${resolved.name}-${resolved.version}.crate…`);
-    const dlRes = await fetchImpl(dlUrl);
-    if (!dlRes.ok) {
-      if (next.direct) throw new Error(`Failed downloading ${resolved.name}@${resolved.version} (${dlRes.status})`);
-      continue;
-    }
-    const gzBytes = new Uint8Array(await dlRes.arrayBuffer());
-    const actualSha = await sha256Hex(gzBytes);
-    if (resolved.cksum && actualSha !== resolved.cksum.toLowerCase()) {
-      throw new Error(`Crate SHA-256 mismatch for ${resolved.name}@${resolved.version}: expected ${resolved.cksum.slice(0, 12)}, got ${actualSha.slice(0, 12)}`);
-    }
-
-    const tarBytes = await decompressStream(gzBytes, 'gzip');
-    const rawEntries = parseTar(tarBytes);
     const crateDir = `${rootTarget}/vendor/${resolved.name}-${resolved.version}`;
+    const crateIntegrity = resolved.cksum ? `sha256-${resolved.cksum.toLowerCase()}` : '';
     let crateFiles = 0;
+    let actualSha = resolved.cksum ? resolved.cksum.toLowerCase() : '';
+    let linkedFromStore = false;
 
-    for (const item of rawEntries) {
-      const rel = item.name.replace(/^[^/]+\//u, '');
-      if (!rel || rel.includes('..') || rel.startsWith('/')) continue;
-      if (/\.(?:png|jpg|gif|pdf|zip|wasm|bin|o|a)$/iu.test(rel)) continue;
-      if (/^(?:benches|tests|examples)\//iu.test(rel)) continue;
-      if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
-      if (totalBytes + item.bytes.byteLength > MAX_TOTAL_PACKAGE_BYTES) break;
-      totalBytes += item.bytes.byteLength;
-      crateFiles++;
-      writes.push({
-        path: `${crateDir}/${rel}`,
-        text: TEXT_DECODER.decode(item.bytes),
-        mediaType: rel.endsWith('.rs') ? 'text/plain' : 'text/plain',
-      });
+    if (pkgStore && typeof pkgStore.lookup === 'function') {
+      const cached = await pkgStore.lookup('cargo', resolved.name, resolved.version, crateIntegrity).catch(() => null);
+      if (cached) {
+        const linked = await pkgStore.linkToTarget?.(cached, crateDir).catch(() => null);
+        if (linked?.linked) {
+          onProgress(`Linked crate ${resolved.name}@${resolved.version} from CAS store (${cached.fileCount} files, 0 B fetched)`);
+          crateFiles = cached.fileCount ?? 0;
+          totalBytes += cached.totalBytes ?? 0;
+          linkedFromStore = true;
+        }
+      }
     }
-    if (crateFiles === 0 && next.direct) {
-      throw new Error(`No source files extracted from ${resolved.name}@${resolved.version}`);
+
+    if (!linkedFromStore) {
+      const dlUrl = `https://static.crates.io/crates/${encodeURIComponent(resolved.name)}/${encodeURIComponent(resolved.name)}-${encodeURIComponent(resolved.version)}.crate`;
+      onProgress(`Downloading & SHA-256 verifying ${resolved.name}-${resolved.version}.crate…`);
+      const dlRes = await fetchImpl(dlUrl);
+      if (!dlRes.ok) {
+        if (next.direct) throw new Error(`Failed downloading ${resolved.name}@${resolved.version} (${dlRes.status})`);
+        continue;
+      }
+      const gzBytes = new Uint8Array(await dlRes.arrayBuffer());
+      actualSha = await sha256Hex(gzBytes);
+      if (resolved.cksum && actualSha !== resolved.cksum.toLowerCase()) {
+        throw new Error(`Crate SHA-256 mismatch for ${resolved.name}@${resolved.version}: expected ${resolved.cksum.slice(0, 12)}, got ${actualSha.slice(0, 12)}`);
+      }
+
+      const tarBytes = await decompressStream(gzBytes, 'gzip');
+      const rawEntries = parseTar(tarBytes);
+      const crateWrites = [];
+      let crateBytes = 0;
+
+      for (const item of rawEntries) {
+        const rel = item.name.replace(/^[^/]+\//u, '');
+        if (!rel || rel.includes('..') || rel.startsWith('/')) continue;
+        if (/\.(?:png|jpg|gif|pdf|zip|wasm|bin|o|a)$/iu.test(rel)) continue;
+        if (/^(?:benches|tests|examples)\//iu.test(rel)) continue;
+        if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
+        if (totalBytes + item.bytes.byteLength > MAX_TOTAL_PACKAGE_BYTES) break;
+        totalBytes += item.bytes.byteLength;
+        crateBytes += item.bytes.byteLength;
+        crateFiles++;
+        const entryObj = {
+          path: `${crateDir}/${rel}`,
+          text: TEXT_DECODER.decode(item.bytes),
+          mediaType: 'text/plain',
+        };
+        writes.push(entryObj);
+        crateWrites.push(entryObj);
+      }
+      if (crateFiles === 0 && next.direct) {
+        throw new Error(`No source files extracted from ${resolved.name}@${resolved.version}`);
+      }
+      const checksumEntry = {
+        path: `${crateDir}/.cargo-checksum.json`,
+        text: `${JSON.stringify({ files: {}, package: actualSha })}\n`,
+        mediaType: 'application/json',
+      };
+      writes.push(checksumEntry);
+      crateWrites.push(checksumEntry);
+      if (pkgStore && typeof pkgStore.recordFromFiles === 'function' && crateWrites.length > 0) {
+        await pkgStore.recordFromFiles({
+          ecosystem: 'cargo',
+          name: resolved.name,
+          version: resolved.version,
+          integrity: `sha256-${actualSha}`,
+          totalBytes: crateBytes,
+        }, crateWrites).catch(() => {});
+      }
     }
-    writes.push({
-      path: `${crateDir}/.cargo-checksum.json`,
-      text: `${JSON.stringify({ files: {}, package: actualSha })}\n`,
-      mediaType: 'application/json',
-    });
 
     const normalDeps = (resolved.deps ?? [])
       .filter(d => (!d.kind || d.kind === 'normal') && !d.optional && !d.target)

@@ -1,4 +1,5 @@
 import { channelNotices } from "./channel-notices";
+import { DEVBOX_MCP_TOOL_SPECS } from "../../contract/sandbox-mcp.mjs";
 /**
  * Hosted `/mcp` JSON-RPC gateway, `/v1/apps/:appId/*` HTTPS polling gateway, and `/connections` UI.
  *
@@ -553,6 +554,14 @@ const tools = [
       sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
     },
     ['applicationId']),
+  ...DEVBOX_MCP_TOOL_SPECS.map(spec => tool(
+    spec.name,
+    spec.description,
+    spec.scope as 'applications:read' | 'applications:write',
+    { ...app, ...spec.properties },
+    ['applicationId', ...spec.required],
+    spec.readOnly,
+  )),
   tool('audit_verifications', 'Recompute and audit active topic verification derivations on this page, reporting any output mismatches or skipped derivations.',
     'applications:read', app, ['applicationId']),
 ];

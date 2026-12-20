@@ -25,6 +25,7 @@ export {
   searchSandboxCode,
 } from '../contract/sandbox-tools.mjs';
 export {
+  DEVBOX_MCP_TOOL_SPECS,
   SANDBOX_MCP_TOOL_NAMES,
   dispatchSandboxMcpTool,
   isSandboxMcpTool,

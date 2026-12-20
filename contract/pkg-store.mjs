@@ -11,6 +11,8 @@
  * CAS-linked `vfs` `writeTree` fact (~20–30 ms, 0 network bytes, 0 duplicate blobs).
  */
 
+import { buildVfsCasWriteFacts, resolveVfsBlobUploader } from './vfs-write-tree.mjs';
+
 export const PKG_STORE_FORMAT = 'chronolog-pkg-store/v1';
 export const PKG_STORE_INDEX_PATH = '/pkg/store/index.json';
 export const PKG_STORE_STORAGE_KEY = 'tendriller:pkg-store:v1';
@@ -187,6 +189,36 @@ export function createSharedPkgStore({
         } catch {}
       }
       return entry;
+    },
+
+    /**
+     * Build a canonical CAS `writeTree` root from freshly extracted package files and record it
+     * into the shared package store (so subsequent installs across pages/forks link in 1 fact!).
+     */
+    async recordFromFiles(meta, fileEntries, { persistVfs = false, signal = null } = {}) {
+      if (!session || !Array.isArray(fileEntries) || fileEntries.length === 0) return null;
+      const targetDomain = domain ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
+      const putBlob = await resolveVfsBlobUploader(session, { domain: targetDomain });
+      if (!putBlob) return null;
+      const { facts } = await buildVfsCasWriteFacts(fileEntries, {
+        putBlob,
+        vfsTopic,
+        checkDirExists: async () => false,
+        signal,
+      });
+      // Only cache packages represented by a single clean `writeTree` root (`<= 80` files or native splice).
+      if (facts.length !== 1 || facts[0].updates.length !== 1 || facts[0].updates[0].command !== 'writeTree') {
+        return null;
+      }
+      const treeRef = facts[0].updates[0].input.arguments.tree;
+      const treeHash = treeRef.slice('cas:sha256-'.length);
+      const hashes = facts[0].hashes.filter(h => h !== treeHash);
+      return this.record({
+        ...meta,
+        treeRef,
+        hashes,
+        fileCount: fileEntries.length,
+      }, { persistVfs });
     },
 
     /**

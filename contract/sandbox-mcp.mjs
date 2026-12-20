@@ -41,6 +41,122 @@ export const SANDBOX_MCP_TOOL_NAMES = new Set([
 
 export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
 
+/**
+ * Shared JSON schema specifications for the unified Dev Box MCP tools, consumed by BOTH
+ * Hosted Cloud MCP (`server/src/mcp-gateway.ts`) and local stdio MCP (`tools/cli/lib/mcp-stdio.mjs`)
+ * so tool discovery and validation stay 100% in sync.
+ */
+export const DEVBOX_MCP_TOOL_SPECS = Object.freeze([
+  {
+    name: 'page_test',
+    description: 'Run deterministic in-log tests & typechecks (JS node:test/assert in QuickJS, Oxc --lint, Python unittest, or C wcc+wasm-tools) inside an isolated branch and return a canonical tendriller/test-receipt/v1.',
+    scope: 'applications:read',
+    readOnly: true,
+    properties: {
+      topic: { type: 'string', minLength: 1, maxLength: 128 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      drive: { type: 'string', minLength: 1, maxLength: 64 },
+      pageDir: { type: 'string', maxLength: 256 },
+      kind: { type: 'string', enum: ['auto', 'js', 'typecheck', 'python', 'c'] },
+      testFiles: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', maxLength: 512 },
+            text: { type: 'string' },
+          },
+          required: ['path'],
+          additionalProperties: false,
+        },
+      },
+      preview: { type: 'boolean' },
+    },
+    required: [],
+  },
+  {
+    name: 'page_machine_fork',
+    description: 'O(1) CoW-fork the entire Dev Box across N competing speculative candidates in parallel, apply edits, run builds/tests on isolated branches, and return a ranked side-by-side comparison with the winning candidate.',
+    scope: 'applications:read',
+    readOnly: true,
+    properties: {
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      topic: { type: 'string', minLength: 1, maxLength: 128 },
+      drive: { type: 'string', minLength: 1, maxLength: 64 },
+      candidates: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            label: { type: 'string', maxLength: 128 },
+            edits: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string', maxLength: 512 },
+                  text: { type: 'string' },
+                },
+                required: ['path', 'text'],
+                additionalProperties: false,
+              },
+            },
+            cmd: { type: 'string' },
+            testKind: { type: 'string', enum: ['auto', 'js', 'typecheck', 'python', 'c'] },
+            testFiles: { type: 'array' },
+            buildPageDir: { type: 'string', maxLength: 256 },
+            pageDir: { type: 'string', maxLength: 256 },
+            lint: { type: 'boolean' },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['candidates'],
+  },
+  {
+    name: 'page_proc_debug',
+    description: 'Inspect deterministic per-quantum execution timelines (stdout/stderr/VFS deltas, checkpointRoot) for a Chronolog OS process or CoW-fork & replay forward from a chosen step with file/stdin patches.',
+    scope: 'applications:read',
+    readOnly: true,
+    properties: {
+      op: { type: 'string', enum: ['inspect', 'replay'] },
+      pid: { type: 'string', minLength: 1, maxLength: 64 },
+      procsTopic: { type: 'string', minLength: 1, maxLength: 64 },
+      vfsTopic: { type: 'string', minLength: 1, maxLength: 64 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+      fromFrame: { type: 'object' },
+      patchFiles: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', maxLength: 512 },
+            text: { type: 'string' },
+          },
+          required: ['path', 'text'],
+          additionalProperties: false,
+        },
+      },
+      stdin: { type: 'string' },
+      maxSteps: { type: 'integer', minimum: 1, maximum: 64 },
+    },
+    required: ['pid'],
+  },
+  {
+    name: 'page_burst_classify',
+    description: 'Classify whether a shell workload should execute instantaneously inside the browser Wasm Dev Box or burst to an attached native tendril daemon/cloud runner.',
+    scope: 'applications:read',
+    readOnly: true,
+    properties: {
+      cmd: { type: 'string', minLength: 1, maxLength: 4096 },
+      mode: { type: 'string', enum: ['auto', 'wasm-only', 'burst-only'] },
+      extraBurstPrefixes: { type: 'array', items: { type: 'string', maxLength: 128 } },
+    },
+    required: ['cmd'],
+  },
+]);
+
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
