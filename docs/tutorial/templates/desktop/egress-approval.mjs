@@ -150,7 +150,7 @@ export function storageJournal(storage, { keep = 128, now = () => Date.now() } =
  * and starts a new one when the owner changes; `stop()` ends it. `createEgressGateway` is
  * passed in so this module loads without the OS package.
  */
-export function mountEgress({ session, simulate, storage, createEgressGateway, ask, procTopic = 'procs', onError, onReceipt, gatewayOptions = {} }) {
+export function mountEgress({ session, simulate, storage, createEgressGateway, ask, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {} }) {
   const memory = approvalMemory(storage);
   const approve = createApprover({ memory, ask });
   const app = egressApp(session, { simulate });
@@ -161,23 +161,42 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
     for (const gateway of gateways.values()) gateway.stop();
     gateways.clear();
   };
+  const matchesOwner = proc => Boolean(
+    proc && proc.httpRequest && proc.status === 'waiting' && (
+      (owner && proc.owner === owner)
+      || (deviceKey && (proc.owner === deviceKey || proc.ownerKey === deviceKey))
+    ),
+  );
   function reconcile() {
-    if (!owner) return;
+    if (!owner && !deviceKey) return;
     // The drive gateway already owns file requests. Process deliveries
     // are scoped to a tree and only need a listener during an HTTP wait.
     const family = procTopic === 'proc-tree';
-    const needed = family ? Object.keys(trees).filter(topic => Object.values(trees[topic]).some(
-      proc => proc.owner === owner && proc.httpRequest && proc.status === 'waiting')) : [procTopic];
-    for (const [topic, gateway] of gateways) {
-      if (needed.includes(topic)) continue;
-      gateway.stop();
-      gateways.delete(topic);
+    const wanted = new Map();
+    if (family) {
+      for (const [topic, procs] of Object.entries(trees ?? {})) {
+        for (const proc of Object.values(procs ?? {})) {
+          if (!matchesOwner(proc)) continue;
+          const effectiveOwner = proc.owner || owner || deviceKey;
+          wanted.set(`${topic}\0${effectiveOwner}`, { topic, effectiveOwner });
+        }
+      }
+    } else if (owner || deviceKey) {
+      const effectiveOwner = owner || deviceKey;
+      wanted.set(`${procTopic}\0${effectiveOwner}`, { topic: procTopic, effectiveOwner });
     }
-    for (const topic of needed) {
-      if (gateways.has(topic)) continue;
-      const gateway = createEgressGateway(app, { owner, approve, procTopic:topic, driveTopic:'vfs', domain:resolveDesktopDomain(app), journal,
-        watchFiles: !family, submitOptions:{ attest:true }, programOf:programLabel, onError, onReceipt, ...gatewayOptions });
-      gateways.set(topic, gateway);
+    for (const [key, gateway] of gateways) {
+      if (wanted.has(key)) continue;
+      gateway.stop();
+      gateways.delete(key);
+    }
+    for (const [key, { topic, effectiveOwner }] of wanted) {
+      if (gateways.has(key)) continue;
+      const gateway = createEgressGateway(app, {
+        owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain: resolveDesktopDomain(app), journal,
+        watchFiles: !family, submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
+      });
+      gateways.set(key, gateway);
       gateway.start();
     }
   }
@@ -185,11 +204,17 @@ export function mountEgress({ session, simulate, storage, createEgressGateway, a
     memory,
     setOwner(next) {
       if (typeof next !== 'string' || !next || next === owner) return;
-      reset();
       owner = next;
       reconcile();
     },
-    setTrees(next) { trees = next; reconcile(); },
+    setTrees(next) { trees = next ?? {}; reconcile(); },
+    nudge() {
+      reconcile();
+      for (const gateway of gateways.values()) {
+        try { gateway.scan?.(); } catch { /* scan is optional */ }
+      }
+      return { ready: Boolean(owner || deviceKey), activeCount: gateways.size };
+    },
     stop() { reset(); owner = null; },
   };
 }
@@ -285,10 +310,12 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
   const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/http'), import('./desktop-design.mjs')]).then(([http, design]) => {
     let egress;
     const manage = () => showApprovals({ memory: egress.memory, openDialog: design.openDialog });
-    egress = mountEgress({ session, simulate, storage, procTopic, createEgressGateway: http.createEgressGateway,
+    egress = mountEgress({ session, simulate, storage, procTopic, deviceKey: session?.publicKeyHex ?? null,
+      createEgressGateway: http.createEgressGateway,
       ask: askWithDialog({ openDialog: design.openDialog, onManage: manage }),
       onError: error => onError?.(error) });
     egress.setTrees(trees);
+    if (owner) egress.setOwner(owner);
     mounted = { egress, manage };
     return mounted;
   }));
@@ -299,6 +326,11 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
       void load().then(m => { if (!stopped) m.egress.setOwner(owner); }).catch(error => onError?.(error));
     },
     setTrees(next) { trees = next; mounted?.egress.setTrees(next); },
+    nudge() {
+      if (mounted) return mounted.egress.nudge();
+      if (owner) void load().then(m => { if (!stopped) { m.egress.setTrees(trees); m.egress.setOwner(owner); m.egress.nudge(); } }).catch(error => onError?.(error));
+      return { ready: false, activeCount: 0 };
+    },
     showApprovals: () => load().then(m => m.manage()),
     stop() { stopped = true; mounted?.egress.stop(); },
   };

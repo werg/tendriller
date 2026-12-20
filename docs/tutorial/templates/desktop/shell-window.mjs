@@ -2,6 +2,7 @@
 // Shell terminal & live process table window mounters extracted from Chronolog Desktop's page.mjs.
 
 import { describeOsProgram } from '@chronolog/wasm-os/jobs';
+import { processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
 import { findWarmProcessTemplate, templateForkUpdates as buildProcTemplateForkUpdates } from '@chronolog/wasm-os/proc-templates';
 import { shouldFocusJob } from './startup.mjs';
 import { launchSharedTerminalJob } from './terminal-launcher.mjs';
@@ -10,6 +11,70 @@ import { displayTitle } from './desktop-icons.mjs';
 import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mjs';
 import { registerTerminal } from './key-bar.mjs';
 import { SHELL_BUILTINS, friendlyTerminal, jobFailure } from './friendly-failures.mjs';
+import { keyName } from './trust-ui.mjs';
+
+/**
+ * Human-readable status line for a foreground job running in a terminal window.
+ * Surfaces HTTP egress waits (with origin and whether another peer owns the prompt)
+ * and cooperative multi-quantum compute progress across all effectful WASI tools.
+ */
+export function describeRunningJob(proc, { pid = '', me = [], who = keyName } = {}) {
+  const rawProg = Array.isArray(proc?.argv) && proc.argv[0]
+    ? String(proc.argv[0]).split('/').pop()
+    : String(pid || 'program').split('-')[0] || 'program';
+  const prog = rawProg.slice(0, 32);
+  const live = processLiveStatus(proc);
+  if (live.state === 'waiting-http') {
+    let host = 'the network';
+    try {
+      if (live.httpRequest?.url) host = new URL(live.httpRequest.url).host || host;
+    } catch { /* keep generic host */ }
+    const mine = new Set(me.filter(Boolean));
+    const ownedByOther = Boolean(live.owner && mine.size > 0 && !mine.has(live.owner) && (!proc?.ownerKey || !mine.has(proc.ownerKey)));
+    return ownedByOther
+      ? `${prog} · waiting for ${who(live.owner)} to allow network access (${host})…`
+      : `${prog} · waiting for network access (${host})…`;
+  }
+  if (live.state === 'yielded') {
+    return `${prog} is running (step ${live.step ?? 1})…`;
+  }
+  if (live.state === 'waiting-pipe') {
+    return `${prog} is waiting on input…`;
+  }
+  return `${prog} is running in this terminal.`;
+}
+
+const NON_INTERACTIVE_JOB_PROGS = new Set(['npm', 'pip', 'pip3', 'curl', 'wget', 'git-https', 'pytest', 'cargo']);
+
+/**
+ * Diagnose a foreground job that has made no observable progress for `elapsedMs`.
+ * Returns `null` for healthy or interactive-stdin processes, or an actionable plain-English
+ * notice `{ message, action }` so stalled network/compute jobs never leave a blank silent terminal.
+ */
+export function diagnoseStalledJob(proc, { pid = '', elapsedMs = 0, me = [], who = keyName } = {}) {
+  const live = processLiveStatus(proc);
+  const rawProg = Array.isArray(proc?.argv) && proc.argv[0]
+    ? String(proc.argv[0]).split('/').pop()
+    : String(pid || 'program').split('-')[0] || 'program';
+  const prog = rawProg.slice(0, 32);
+  const sec = Math.max(1, Math.round(elapsedMs / 1000));
+  if (live.state === 'waiting-http' && elapsedMs >= 15_000) {
+    let host = 'the network';
+    try { if (live.httpRequest?.url) host = new URL(live.httpRequest.url).host || host; } catch { /* generic */ }
+    const mine = new Set(me.filter(Boolean));
+    const ownedByOther = Boolean(live.owner && mine.size > 0 && !mine.has(live.owner) && (!proc?.ownerKey || !mine.has(proc.ownerKey)));
+    return ownedByOther
+      ? { message: `Still waiting for ${who(live.owner)} to allow network access (${host}) · ${sec}s. Click Back to shell to keep working.`, action: 'stop' }
+      : { message: `Still waiting for network access (${host}) · ${sec}s. Check for a permission dialog, click Retry network, or Stop.`, action: 'retry-network' };
+  }
+  if (live.state === 'yielded' && elapsedMs >= 20_000) {
+    return { message: `${prog} hasn't advanced for ${sec}s (step ${live.step ?? 1}). It may be waiting on sync or a large extraction. Click Stop or Back to shell.`, action: 'stop' };
+  }
+  if (NON_INTERACTIVE_JOB_PROGS.has(prog) && live.state !== 'waiting-input' && live.state !== 'exited' && live.state !== 'killed' && elapsedMs >= 15_000 && !(proc?.stdout?.length)) {
+    return { message: `${prog} is taking longer than expected (${sec}s) with no output yet. Click Stop to cancel or Back to shell.`, action: 'stop' };
+  }
+  return null;
+}
 
 /**
  * Create the Desktop shell terminal window body mounter (`mountShellBody`).
@@ -47,6 +112,7 @@ export function createShellWindowMounter(ctx) {
       localWindows,
       mountTuiBody,
       normalizeMountPath,
+      nudgeEgress,
       openFileInWorkspace,
       procOf,
       processTreeTopic,
@@ -223,6 +289,15 @@ export function createShellWindowMounter(ctx) {
           if (effect.mode === 'job' && effect.argv) {
             const program = effect.program || effect.argv[0].split('/').pop();
             const needsHttp = effect.effects?.includes('http');
+            if (win.isLocal && needsHttp) {
+              term.appendBlock({
+                command: raw,
+                text: `Network commands (${program}) run in a Shared terminal so approvals and responses are recorded in the workspace log.\nOpen a Shared terminal to run: ${cmd}`,
+                meta: 'network',
+                promptLabel: beforePrompt,
+              });
+              return;
+            }
             report(needsHttp
               ? `Starting ${program} (network approval if needed)…`
               : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
@@ -428,6 +503,7 @@ export function createShellWindowMounter(ctx) {
 
     function closeJobView() {
       if (!job) return;
+      if (job.stallTimer) clearInterval(job.stallTimer);
       const returnFocus = jobHost.contains(document.activeElement);
       job.view.destroy();
       onSyncStatus(null);
@@ -448,7 +524,52 @@ export function createShellWindowMounter(ctx) {
       const bar = document.createElement('div');
       bar.className = 'shell-quickbar';
       const label = document.createElement('span');
-      label.textContent = `${pid} is running in this terminal.`;
+      label.title = pid;
+      const stallBanner = document.createElement('div');
+      stallBanner.className = 'shell-quickbar';
+      stallBanner.hidden = true;
+      const stallText = document.createElement('span');
+      const retryNetBtn = document.createElement('button');
+      retryNetBtn.type = 'button';
+      retryNetBtn.textContent = 'Retry network';
+      retryNetBtn.hidden = true;
+      retryNetBtn.onclick = () => {
+        const res = nudgeEgress?.();
+        toast(res?.activeCount ? 'Checking pending network request…' : 'Refreshing workspace network gateway…');
+        void getLive?.()?.refresh?.();
+      };
+      stallBanner.append(stallText, retryNetBtn);
+      let lastProgressSig = '';
+      let lastProgressAt = Date.now();
+      const myIds = () => {
+        const activeSession = getSession?.();
+        return [activeSession?.publicKeyHex, activeSession?.identity?.publicKey].filter(Boolean);
+      };
+      const progressSigOf = proc => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${proc?.stdout?.length ?? 0}:${proc?.httpRequest?.id ?? ''}`;
+      const checkJobHealth = proc => {
+        const sig = progressSigOf(proc);
+        if (sig !== lastProgressSig) {
+          lastProgressSig = sig;
+          lastProgressAt = Date.now();
+          stallBanner.hidden = true;
+          retryNetBtn.hidden = true;
+          return;
+        }
+        const diag = diagnoseStalledJob(proc, { pid, elapsedMs: Date.now() - lastProgressAt, me: myIds() });
+        if (!diag) {
+          stallBanner.hidden = true;
+          retryNetBtn.hidden = true;
+          return;
+        }
+        stallText.textContent = diag.message;
+        retryNetBtn.hidden = diag.action !== 'retry-network';
+        stallBanner.hidden = false;
+      };
+      const updateJobLabel = proc => {
+        label.textContent = describeRunningJob(proc, { pid, me: myIds() });
+        checkJobHealth(proc);
+      };
+      updateJobLabel(jobProc(pid));
       const detach = document.createElement('button');
       detach.type = 'button';
       detach.textContent = 'Back to shell';
@@ -465,7 +586,8 @@ export function createShellWindowMounter(ctx) {
       stop.textContent = 'Stop';
       stop.onclick = async () => {
         try {
-          await job?.view.flush({ requireSaved: true });
+          job?.view.cancelCommit?.();
+          job?.view.discardDraft?.();
           if (job?.pid !== pid) return;
           if (win.isLocal) await localJob.kill(pid, procTopic);
           else {
@@ -484,7 +606,7 @@ export function createShellWindowMounter(ctx) {
       bar.append(label, detach, stop);
       const inner = document.createElement('div');
       inner.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
-      jobHost.replaceChildren(bar, inner);
+      jobHost.replaceChildren(bar, stallBanner, inner);
       const transfer = shouldFocusJob(focusJobPid, pid, termHost.contains(document.activeElement));
       if (focusJobPid === pid) focusJobPid = null;
       quickBar.hidden = termHost.hidden = true;
@@ -494,7 +616,11 @@ export function createShellWindowMounter(ctx) {
         id: win.id, isLocal: win.isLocal, pid, procTopic, kind: 'tui', job: true,
         appName: proc?.argv?.[0] ?? null, title: win.title,
       }, inner, { onSyncStatus });
-      job = { pid, view };
+      const stallTimer = setInterval(() => {
+        if (job?.pid !== pid) return;
+        checkJobHealth(jobProc(pid));
+      }, 5000);
+      job = { pid, view, updateJobLabel, stallTimer };
       view.fit?.();
       if (transfer) view.focusFromShell();
     }
@@ -503,6 +629,7 @@ export function createShellWindowMounter(ctx) {
       const pid = jobPid();
       if (pid && jobRunning(pid) && !detached.has(pid)) {
         if (job?.pid !== pid) openJobView(pid);
+        job.updateJobLabel?.(jobProc(pid));
         job.view.update();
         return;
       }

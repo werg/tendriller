@@ -1,6 +1,7 @@
 import { createProcessCoprocessor, processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
+import { friendlyError } from './friendly-failures.mjs';
 import { nanoExit, editorExit } from './nano-exit.mjs';
 import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, canvasInputPolicy, viewInputPolicy, draftPaths } from './interaction-policy.mjs';
 import { processManifestOf } from './app-manifest.mjs';
@@ -622,14 +623,45 @@ export function desktopProcessViews({
     });
 
     let coprocessor = null;
+    const coprocNotice = document.createElement('div');
+    coprocNotice.className = 'pane-row process-draft';
+    coprocNotice.hidden = true;
+    const coprocText = document.createElement('span');
+    const coprocContinue = document.createElement('button');
+    coprocContinue.type = 'button';
+    coprocContinue.textContent = 'Continue';
+    coprocContinue.hidden = true;
+    const coprocDismiss = document.createElement('button');
+    coprocDismiss.type = 'button';
+    coprocDismiss.textContent = 'Dismiss';
+    coprocDismiss.onclick = () => { coprocNotice.hidden = true; };
+    coprocNotice.append(coprocText, coprocContinue, coprocDismiss);
+    body.append(coprocNotice);
+    const showCoprocNotice = (text, { canContinue = false } = {}) => {
+      if (destroyed) return;
+      coprocText.textContent = text;
+      coprocContinue.hidden = !canContinue;
+      coprocNotice.hidden = false;
+    };
+    coprocContinue.onclick = () => {
+      coprocNotice.hidden = true;
+      coprocessor?.stop();
+      coprocessor = null;
+      const cur = procOf(win);
+      if (cur) ensureCoprocessor(cur);
+    };
     const ensureCoprocessor = proc => {
       if (destroyed || win.isLocal || scrubber?.historical || !canWrite()) return;
-      if (!processLiveStatus(proc).cooperative) return;
+      if (!processLiveStatus(proc).cooperative) {
+        if (!coprocNotice.hidden && proc?.status !== 'yielded') coprocNotice.hidden = true;
+        return;
+      }
       if (!coprocessor) {
         coprocessor = createProcessCoprocessor({
           pid: win.pid,
           peerId: tabId,
           by: shortWho(),
+          maxQuanta: 128,
           signals: group?.signals ?? null,
           getProc: async () => procOf(win),
           async stepProc(pid, curProc, signal) {
@@ -661,7 +693,18 @@ export function desktopProcessViews({
             const next = procOf(win);
             return { stepped: true, yielded: next?.status === 'yielded', proc: next };
           },
-          onError: () => {},
+          onStatus: st => {
+            if (st?.state === 'exhausted' || (st?.state === 'idle' && procOf(win)?.status === 'yielded' && st?.steps >= 128)) {
+              const plain = friendlyError('COPROCESSOR_EXHAUSTED');
+              showCoprocNotice(plain ? `${plain.title} ${plain.next}` : 'Paused after step budget. Click Continue or Stop.', { canContinue: true });
+            }
+          },
+          onError: (err, op) => {
+            console.warn('[process coprocessor]', win.pid, op, err);
+            const plain = friendlyError(err);
+            const msg = plain ? `${plain.title} ${plain.next}` : `Background step failed: ${err?.message ?? err}`;
+            showCoprocNotice(msg, { canContinue: procOf(win)?.status === 'yielded' });
+          },
         });
         coprocessor.start();
       } else {
@@ -686,6 +729,7 @@ export function desktopProcessViews({
         finally {flushing=false}
       },
       cancelCommit: () => provisional.cancelCommit(),
+      discardDraft: () => provisional.discardDraft(),
       dismissRefusal: () => provisional.dismissRefusal(),
       update() {
         const proc = procOf(win);

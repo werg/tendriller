@@ -53,8 +53,14 @@ export function rememberedOpens({ storage, viewer, limit = 64 }) {
   };
 }
 
+function formatBundleSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `~${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+  return `~${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
 /** What the window shows before its app loads: plain text from the window record alone. */
-export function observedSummary(win, { who = shortId } = {}) {
+export function observedSummary(win, { who = shortId, sizeBytes = null } = {}) {
   const point = win?.points?.at?.(-1) ?? null;
   const seats = Array.isArray(win?.seats) ? win.seats : null;
   const lines = [];
@@ -64,6 +70,8 @@ export function observedSummary(win, { who = shortId } = {}) {
     lines.push(`Signed by ${who(point.author)}${Number.isFinite(point.time) ? ' · ' + new Date(point.time).toLocaleTimeString() : ''} · not replayed here`);
   } else if (!seats) lines.push('No saved steps yet');
   lines.push(`Opened by ${who(win?.owner)}`);
+  const sizeLabel = formatBundleSize(sizeBytes);
+  if (sizeLabel) lines.push(`${sizeLabel} app bundle · downloads only when you open it`);
   return lines;
 }
 
@@ -76,7 +84,7 @@ export function observedSummary(win, { who = shortId } = {}) {
  * of the latest point, labelled as theirs. It is read (one node, at most 16 KiB) only while the
  * summary is on screen in a shown tab; a hidden summary reads nothing.
  */
-export function mountObservedWindow(body, win, { open, live, isPart, who = shortId, previews = null, topic = 'wm' }) {
+export function mountObservedWindow(body, win, { open, live, isPart, who = shortId, sizeBytes = null, previews = null, topic = 'wm' }) {
   let current = win, app = null, shown = true;
   const pad = document.createElement('div');
   pad.className = 'pane-pad observed-window';
@@ -91,7 +99,9 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   button.dataset.action = 'open-observed';
   button.textContent = win?.sim ? '▶ Join Game' : 'Open App';
   button.title = 'Load this app in your browser.';
-  button.onclick = () => open();
+  button.onclick = e => { e?.stopPropagation?.(); open?.(); };
+  card.onclick = () => open?.();
+  if (card.style) card.style.cursor = 'pointer';
   const figure = document.createElement('figure');
   figure.className = 'observed-preview';
   figure.hidden = true;
@@ -125,7 +135,7 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
   const render = () => {
     title.textContent = current.title || current.appName || 'Shared app';
-    facts.replaceChildren(...observedSummary(current, { who }).map(text => Object.assign(document.createElement('div'), { textContent: text })));
+    facts.replaceChildren(...observedSummary(current, { who, sizeBytes }).map(text => Object.assign(document.createElement('div'), { textContent: text })));
     findPicture();
   };
   render();
