@@ -592,24 +592,47 @@ async function tryInLogSandboxBuild({ session, plan, commitFiles = null, require
     return null;
   }
   const rootDir = plan.collect?.rootDir ?? plan.pageDir;
+  const copySet = new Set(plan.params?.copy ?? []);
+  const BINARY_ASSET_RE = /\.(?:png|webp|jpe?g|gif|ico|wasm|woff2?|ttf|otf|mp3|ogg|mp4|bin|wad)$/iu;
+  const shouldStageFile = (relPath, bytes) => {
+    if (!copySet.has(relPath)) return true;
+    // Pure static `copy` assets (images/binaries or large standalone files copied verbatim into
+    // the output, e.g. 600 KiB doom-engine.mjs or 348 KiB notebook.json) do not need Oxc bundling
+    // and can exceed a page's VFS `maxFileBytes` policy if staged unnecessarily.
+    if (BINARY_ASSET_RE.test(relPath)) return false;
+    if (bytes instanceof Uint8Array && bytes.byteLength > 200 * 1024) return false;
+    return true;
+  };
   let sourceFiles;
   if (commitFiles instanceof Map) {
-    sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, v instanceof Uint8Array ? v : v.bytes]));
+    sourceFiles = Object.fromEntries(
+      [...commitFiles.entries()]
+        .map(([p, v]) => [p, v instanceof Uint8Array ? v : v.bytes])
+        .filter(([p, b]) => shouldStageFile(p, b)),
+    );
   } else {
     const { collectDirectorySourceFiles } = await import('./source-git.mjs');
     const { files, fileModes } = await collectDirectorySourceFiles(rootDir);
-    sourceFiles = Object.fromEntries(Object.entries(files).filter(([p]) => fileModes[p] !== '120000'));
+    sourceFiles = Object.fromEntries(
+      Object.entries(files).filter(([p, b]) => fileModes[p] !== '120000' && shouldStageFile(p, b)),
+    );
   }
   const { buildPageOnSandbox } = await import('@tendriller/core/sandbox-build');
-  const built = await buildPageOnSandbox(session, {
-    topic: osTopic,
-    pageDir: '/mnt/src',
-    outDir: '/mnt/dist',
-    preview: true,
-    minify: true,
-    lint: true,
-    sourceFiles,
-  });
+  let built;
+  try {
+    built = await buildPageOnSandbox(session, {
+      topic: osTopic,
+      pageDir: '/mnt/src',
+      outDir: '/mnt/dist',
+      preview: true,
+      minify: true,
+      lint: true,
+      sourceFiles,
+    });
+  } catch (err) {
+    if (err?.code === 'sandbox_stage_failed' && !requireSandbox) return null;
+    throw err;
+  }
   if (!built?.ok) {
     const detail = built?.stage === 'lint'
       ? JSON.stringify(built.lint?.diagnostics ?? built.lint)
@@ -799,7 +822,7 @@ async function publishBuildPlan(workspace, slug, page, plan, {
     } else if (session && sandbox !== false && plan.mode === 'bundle') {
       const sandboxed = await timed(timings, 'build:in-log', () => tryInLogSandboxBuild({ session, plan, requireSandbox: sandbox === true }));
       if (sandboxed) {
-        const { writePageOutput } = await import('./page-config.mjs');
+        const { BOOT_HINTS_FILE, pageBootHints, writePageOutput } = await import('./page-config.mjs');
         const { interpolateHtml } = await import('@tendriller/core/sandbox-build');
         const outMap = new Map(sandboxed.built.entries.map(e => [e.path, e.bytes]));
         if (outMap.has('index.html') && plan.params?.html) {
@@ -807,13 +830,30 @@ async function publishBuildPlan(workspace, slug, page, plan, {
           const filled = interpolateHtml(rawHtml, plan.params.html.params ?? {}, plan.params.html.pageName ?? '');
           outMap.set('index.html', Buffer.from(filled, 'utf8'));
         }
+        for (const relPath of plan.params?.copy ?? []) {
+          if (outMap.has(relPath)) continue;
+          const abs = existsSync(join(plan.pageDir, relPath)) ? join(plan.pageDir, relPath) : join(plan.source.directory, relPath);
+          if (existsSync(abs)) outMap.set(relPath, await readFile(abs));
+        }
         const extSrc = join(plan.source.directory, 'worker-extensions.mjs');
         if (existsSync(extSrc) && !outMap.has('worker-extensions.mjs')) {
           outMap.set('worker-extensions.mjs', await readFile(extSrc));
         }
+        if (!outMap.has('worker.mjs') && !plan.params?.workerEntry) {
+          const hasExt = outMap.has('worker-extensions.mjs');
+          const hasDomain = outMap.has('domain.mjs');
+          const workerSrc = hasDomain
+            ? `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nimport * as domain from './domain.mjs';\n${hasExt ? "import registerExtensions from './worker-extensions.mjs';\n" : ''}servePageWorker({\n  definition: domain.definition,\n  imports: domain.imports,\n  topics: domain.topics,\n  groups: domain.groups,\n  observations: domain.observations ?? null,\n${hasExt ? '  extensions: registerExtensions,\n' : ''}});\n`
+            : `import { servePageWorker } from '/_tendril/sdk/kit-page-worker.mjs';\nservePageWorker();\n`;
+          outMap.set('worker.mjs', Buffer.from(workerSrc, 'utf8'));
+        }
         if (!outMap.has('configuration.json') && plan.params?.configuration) {
           const sorted = Object.fromEntries(Object.entries(plan.params.configuration).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
           outMap.set('configuration.json', Buffer.from(JSON.stringify(sorted, null, 2) + '\n'));
+        }
+        if (!outMap.has(BOOT_HINTS_FILE)) {
+          const entryFile = (plan.params?.entry ?? 'page.mjs').replace(/\.(?:tsx?|jsx)$/u, '.mjs');
+          outMap.set(BOOT_HINTS_FILE, Buffer.from(JSON.stringify(pageBootHints([entryFile]), null, 2) + '\n'));
         }
         await writePageOutput(plan.source.output, outMap);
       } else {
