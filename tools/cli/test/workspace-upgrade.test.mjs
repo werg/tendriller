@@ -121,17 +121,19 @@ test('upgradeWorkspace catches stale same-version lockfiles, cleanly regenerates
   assert.equal(await readFile(join(work, '.tendriller/agent/credential.json'), 'utf8'), '{"secret":"keep"}');
   assert.equal(await readFile(join(work, 'pages/notes/domain.mjs'), 'utf8'), 'export const keep = true;\n');
 
-  // Pin-drift guard: a manual package.json dependency pointing at a different archive triggers package_json_pin_mismatch.
+  // Pin-drift guard: a manual package.json dependency pointing at a different archive triggers package_json_pin_mismatch,
+  // and upgradeWorkspace heals that stale pin automatically instead of blocking pre-check.
   const pkgPath = join(work, 'package.json');
   const pkgJson = JSON.parse(await readFile(pkgPath, 'utf8'));
-  const origSdkPin = pkgJson.dependencies['@tendriller/core'];
   pkgJson.dependencies['@tendriller/core'] = 'file:packages/tendriller-sdk-stale.tgz';
   await writeFile(pkgPath, JSON.stringify(pkgJson, null, 2));
   const pinDrift = await verifyWorkspaceComposition(work, { requireInstalled: true });
   assert.equal(pinDrift.ok, false, 'verifyWorkspaceComposition must catch package.json tarball pin drift');
   assert.ok(pinDrift.issues.some(i => i.kind === 'package_json_pin_mismatch' && i.package === '@tendriller/core'));
-  pkgJson.dependencies['@tendriller/core'] = origSdkPin;
-  await writeFile(pkgPath, JSON.stringify(pkgJson, null, 2));
+  const healed = await upgradeWorkspace(work, { kit: kitNewDir });
+  assert.equal(healed.upgraded, true);
+  const afterHeal = await verifyWorkspaceComposition(work, { requireInstalled: true });
+  assert.equal(afterHeal.ok, true, `expected healed workspace after upgrade, got: ${JSON.stringify(afterHeal.issues)}`);
 });
 
 test('describeWorkspace compares immutable compositionId even when semver core_release is identical (0.3.0-rc.17)', async t => {
