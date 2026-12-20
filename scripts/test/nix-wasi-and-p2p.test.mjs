@@ -7,7 +7,6 @@ import { addNixOrWasiPackage, scaffoldNixWasiPackage, validateWasmBinary, saniti
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
 import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
 import { buildPreviewDocument } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
-import { buildDirectP2pInviteUrl, extractDirectP2pToken, parseDirectP2pHash } from '../../docs/tutorial/shared/helpers/direct-p2p.mjs';
 import { releaseUrl } from '../../session/release-url.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
 
@@ -254,15 +253,7 @@ test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-
   }
 });
 
-test('Direct P2P token/invite-URL helpers and releaseUrl work across root and split chunks', () => {
-  const tok = 'clrtc1.abcDEF_0123-xyz';
-  const url = buildDirectP2pInviteUrl(tok, 'https://chronolog-os.tendriller.site/room');
-  assert.equal(url, `https://chronolog-os.tendriller.site/room#clrtc1=${tok}`);
-  assert.equal(extractDirectP2pToken(url), tok);
-  assert.equal(extractDirectP2pToken(`paste ${tok} here`), tok);
-  assert.equal(parseDirectP2pHash(`#clrtc1=${tok}`), tok);
-  assert.equal(parseDirectP2pHash('#other=1'), '');
-
+test('releaseUrl works across root and split chunks', () => {
   assert.equal(releaseUrl('icon.png', 'https://example.test/page.mjs').href, 'https://example.test/icon.png');
   assert.equal(releaseUrl('./icon.png', 'https://example.test/chunks/chunk-ABC123.mjs').href, 'https://example.test/icon.png');
   assert.equal(releaseUrl('assets/app.wasm', 'https://example.test/sub/chunks/chunk-ABC123.mjs').href, 'https://example.test/sub/assets/app.wasm');

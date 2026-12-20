@@ -21,6 +21,20 @@ export function onDirectP2pReady(listener: () => void): () => void {
   return () => { readyListeners.delete(listener); };
 }
 
+const openListeners = new Set<(token: string) => void>();
+
+/** `api.openDirectP2p(token?)`: ask the page's Sync & connections dialog to show the Direct P2P card. */
+export function requestDirectP2pOpen(token = ""): void {
+  for (const listener of openListeners) {
+    try { listener(String(token ?? "")); } catch { /* Listener errors cannot break the request. */ }
+  }
+}
+
+export function onDirectP2pOpenRequest(listener: (token: string) => void): () => void {
+  openListeners.add(listener);
+  return () => { openListeners.delete(listener); };
+}
+
 export function getAttachedDirectP2pExtensions(): DirectP2pExtensionsCaller | null {
   return typeof attachedExtensions?.call === "function" ? attachedExtensions : null;
 }

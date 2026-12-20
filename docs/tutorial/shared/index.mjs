@@ -88,9 +88,3 @@ export {
   currentSourceHeadSha,
   buildSelfHostedSource,
 } from './helpers/source-preview.mjs';
-export {
-  extractDirectP2pToken,
-  parseDirectP2pHash,
-  buildDirectP2pInviteUrl,
-  createDirectP2pPanel,
-} from './helpers/direct-p2p.mjs';

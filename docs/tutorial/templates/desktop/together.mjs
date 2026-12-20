@@ -18,7 +18,6 @@ import { mountWindowPresence, renderWindowAvatars } from './presence-ui.mjs';
 import { startTour, waitForState } from './tour.mjs';
 import { canPauseNetwork, createSyncTally, networkSummary, pauseNetwork } from '@tendriller/kit/helpers/network-status';
 import { createOfflineGrace } from './offline-grace.mjs';
-import { createDirectP2pPanel } from './p2p-panel.mjs';
 
 const STYLE = `
 .live-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
@@ -177,8 +176,14 @@ export function mountTogether({ session, tabId, shortWho, people, tray, before =
   // Only a session that can take itself off the network offers it (session.network.pause)
   pauseBtn.hidden = pauseNote.hidden = !canPauseNetwork(session);
 
-  // Serverless direct WebRTC handshake (works with zero signaling server via signed clrtc1.* tokens)
-  const manualDetails = createDirectP2pPanel({ session, onChanged: renderNetwork });
+  // Serverless direct WebRTC pairing (signed clrtc1.* tokens, no signaling server): the page's one
+  // Direct P2P card is the runtime's, in Sync & connections, which also opens on a #clrtc1= invite link
+  const manualDetails = button('Pair a browser directly…', { size: 'sm', title: 'Invite or join a peer over direct WebRTC with no signaling server', onClick: () => {
+    pop.hidePopover?.();
+    globalThis.tendril.openDirectP2p();
+  } });
+  manualDetails.dataset.net = 'manual-p2p';
+  manualDetails.hidden = typeof session.extensions?.call !== 'function' || typeof globalThis.tendril?.openDirectP2p !== 'function';
 
   pop.append(popTitle, popDetail, popWire, popLinks, pauseBtn, pauseNote, manualDetails, ...networkExtras);
   if (tray) tray.insertBefore(pill, before && before.parentNode === tray ? before : tray.firstChild);

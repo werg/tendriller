@@ -6,7 +6,8 @@ import type { IconName } from "./utility/icons";
 import { UTILITY_CSS } from "./utility/styles";
 import { observePageTheme } from "./utility/theme";
 import { createChatModal, type TalkDockState } from "./utility/chat-modal";
-import { getDirectP2pExtensions, onDirectP2pReady, parseDirectP2pHash } from "./utility/direct-p2p";
+import { extractDirectP2pToken, getDirectP2pExtensions, onDirectP2pReady, parseDirectP2pHash } from "./utility/direct-p2p";
+import { onDirectP2pOpenRequest } from "./direct-p2p-bridge";
 import { chatView } from "./chat";
 import {
   createAgentsModal,
@@ -1067,6 +1068,8 @@ export function mountUtility(api: RuntimeApi): () => void {
   window.addEventListener("hashchange", openDirectP2pHash);
   const offP2pReady = api.on?.("application_ready", openDirectP2pHash) ?? (() => {});
   const offDirectP2pReady = onDirectP2pReady(openDirectP2pHash);
+  // A page's own control (the desktop's Network popover) opens the same card: `api.openDirectP2p`
+  const offDirectP2pOpen = onDirectP2pOpenRequest(token => openModal("sync", optionsBtn, extractDirectP2pToken(token) || undefined));
   queueMicrotask(openDirectP2pHash);
 
   root.append(style, themeStyle, announcer, broadcastCard, signInCard, storageCard, updateCard, voiceErrorCard, suggestion, panel, nav, modalBackdrop);
@@ -1156,6 +1159,7 @@ export function mountUtility(api: RuntimeApi): () => void {
     offStorageNotice();
     offP2pReady();
     offDirectP2pReady();
+    offDirectP2pOpen();
     offTheme();
     cancelSuggestion();
     observer.disconnect();
