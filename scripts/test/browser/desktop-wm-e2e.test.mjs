@@ -240,7 +240,7 @@ async function world(directory) {
         };
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
         window.fixtureProcRoots = () => sharedProcesses().map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
-        window.fixtureLocalProcs = () => Object.values(localProcs).map(p => ({pid:p.pid,status:p.status}));
+        window.fixtureLocalProcs = () => localProcesses().map(p => ({pid:p.pid,status:p.status}));
       `);
       if (dungeon) {
         // Match existing public rooms whose WM predates the OS domain.
@@ -620,9 +620,10 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       await inspector.waitFor({ state: 'visible' });
       const checkpoint = /Checkpoint: cas:sha256-([a-f0-9]{64})/u.exec(await inspector.textContent())?.[1];
       assert.ok(checkpoint, 'the scratchpad produces a real checkpoint');
-      const found = await anon.evaluate(async hash => {
+      const matchingKeys = await anon.evaluate(async hash => {
         const databases = (await indexedDB.databases()).filter(db => db.name?.startsWith('chronolog-data:'));
         if (!databases.length) throw new Error('Expected the page owner to use IndexedDB.');
+        const hits = [];
         for (const { name } of databases) {
           const keys = await new Promise((resolve, reject) => {
             const open = indexedDB.open(name);
@@ -634,11 +635,21 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
               list.onsuccess = () => { db.close(); resolve(list.result); };
             };
           });
-          if (keys.some(key => String(key).includes(hash))) return true;
+          for (const key of keys) {
+            const s = String(key);
+            if (s.includes(hash)) hits.push(s);
+          }
         }
-        return false;
+        return hits;
       }, checkpoint);
-      assert.equal(found, false, 'no scratchpad checkpoint reached IndexedDB');
+      // Private VM mode persists local checkpoints in IndexedDB strictly inside the isolated `lp/`
+      // private-branch overlay and never leaks them into the shared log's `cas/` namespace.
+      assert.ok(matchingKeys.length > 0, 'private persisted checkpoint should be saved in local IndexedDB overlay');
+      assert.deepEqual(
+        matchingKeys.filter(k => !k.startsWith('lp/')),
+        [],
+        `private checkpoint must stay isolated under lp/, leaked into: ${matchingKeys.join(', ')}`,
+      );
       await anon.setViewportSize({ width: 390, height: 844 });
       await anon.locator('#dock-toggle').click();
       assert.equal(await anon.locator('#dock-toggle').getAttribute('aria-expanded'), 'true');
