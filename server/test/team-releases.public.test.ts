@@ -234,11 +234,10 @@ it('public release reads for a name no team has answer 404 without waking an obj
   const log = await req('/team/releases/zzzzzzzzzzzy/_tendril/log/genesisOf', { anonymous: true, method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   expect(log.status).toBe(404);
   await log.body?.cancel();
-  // The answer is remembered a minute per isolate; a team created since is seen after it
+  // A team created since is served at once (an unknown id is never remembered)
   const now = Date.now();
   expect(await teamExists(env as never, 'zzzzzzzzzzzx', now)).toBe(false);
   await env.ACCOUNTS.prepare('INSERT INTO teams (id,slug,name,created_by_account,created_at,updated_at) VALUES (?,?,?,?,?,?)')
     .bind('zzzzzzzzzzzx', 'exists-probe', 'Exists probe', null, now, now).run();
-  expect(await teamExists(env as never, 'zzzzzzzzzzzx', now + 1)).toBe(false);
-  expect(await teamExists(env as never, 'zzzzzzzzzzzx', now + 60_001)).toBe(true);
+  expect(await teamExists(env as never, 'zzzzzzzzzzzx', now + 1)).toBe(true);
 });

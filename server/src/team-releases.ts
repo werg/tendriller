@@ -50,16 +50,17 @@ function withPublicCors(response: Response): Response {
   next.set('Access-Control-Allow-Origin', '*');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers: next });
 }
-/** Per isolate: whether a team id names a team, for a minute (public reads are polled). */
+/** Per isolate: a team id seen to name a team, for a minute (public reads are polled). An unknown
+ * id is read again each time, so a team is served the moment it exists. */
 const TEAM_EXISTS_TTL_MS = 60_000;
-const teamsSeen = new Map<string, { exists: boolean; until: number }>();
+const teamsSeen = new Map<string, number>();
 export async function teamExists(env: Env, team: string, now = Date.now()): Promise<boolean> {
-  const held = teamsSeen.get(team);
-  if (held && held.until > now) return held.exists;
+  if ((teamsSeen.get(team) ?? 0) > now) return true;
   const exists = !!(await env.ACCOUNTS.prepare('SELECT 1 AS x FROM teams WHERE id=?').bind(team).first());
+  if (!exists) return false;
   if (teamsSeen.size >= 1024) teamsSeen.clear();
-  teamsSeen.set(team, { exists, until: now + TEAM_EXISTS_TTL_MS });
-  return exists;
+  teamsSeen.set(team, now + TEAM_EXISTS_TTL_MS);
+  return true;
 }
 export async function releaseRoute(env: Env, req: Request, url: URL) {
   const match = /^\/team\/releases\/([a-z2-7]{12})(\/.*)$/.exec(url.pathname);
