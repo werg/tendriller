@@ -66,11 +66,43 @@ export const openPage = async context => {
           if (kernel?.skipped || kernel?.ready === false) context.report?.({ state: 'notebook_kernel_warm_skipped', message: kernel.skipped ?? 'Kernel did not reach its prompt.' });
           else if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
         } catch (error) { reportFailure(context, 'notebook_kernel_warm_failed', error); }
-        const warmed = await ensureWarmProgramTemplates(owner.app, {
-          jobs: ['python3'],
-          permissions: tplPerms,
-          onError: (name, error) => reportFailure(context, `${name}_warm_failed`, error),
+        // Guard background template prewarm writes with `assumes` on `vfs` so a concurrent
+        // `/shared` write cleanly refuses the stale prewarm (`ASSUMPTION_FAILED`) before any
+        // passive visitor would have to re-execute CPython locally, then retry once on fresh `vfs`.
+        const desktopDomain = resolveDesktopDomain(owner.app.session);
+        const vfsGuardedApp = new Proxy(owner.app, {
+          get(target, prop, receiver) {
+            if (prop !== 'submit') return Reflect.get(target, prop, receiver);
+            return async (request, ...rest) => {
+              if (request && !request.assumes && request.domain === desktopDomain && typeof target.readView === 'function') {
+                const view = await target.readView().catch(() => null);
+                try {
+                  if (view && typeof view.topicLastOpId === 'function' && view.topics?.includes?.('vfs')) {
+                    return target.submit({ ...request, assumes: [{ topic: 'vfs', lastOpId: view.topicLastOpId('vfs') ?? null }] }, ...rest);
+                  }
+                } finally { view?.release?.(); }
+              }
+              return target.submit(request, ...rest);
+            };
+          },
         });
+        let warmed = {};
+        for (let attempt = 0; attempt < 2; attempt++) {
+          let assumptionFailed = false;
+          warmed = await ensureWarmProgramTemplates(vfsGuardedApp, {
+            jobs: ['python3'],
+            permissions: tplPerms,
+            onError: (name, error) => {
+              if (String(error?.message ?? error).includes('ASSUMPTION_FAILED') && attempt === 0) {
+                assumptionFailed = true;
+                return;
+              }
+              reportFailure(context, `${name}_warm_failed`, error);
+            },
+          });
+          if (!assumptionFailed) break;
+          await owner.app.sync?.();
+        }
         for (const [name, res] of Object.entries(warmed)) {
           if (res?.error) continue;
           if (res?.skipped || res?.ready === false) context.report?.({ state: `${name}_warm_skipped`, message: res.skipped ?? `${name} did not reach its prompt.` });
@@ -78,7 +110,6 @@ export const openPage = async context => {
         }
         // Publish a primary-domain checkpoint once the setup/warm-template entries reach a final cut so
         // cold visitors boot straight from a verified checkpoint bundle (zero historical replay).
-        const desktopDomain = resolveDesktopDomain(owner.app.session);
         const ensureOsCheckpoint = async (attempt = 0) => {
           try {
             if (owner.app.status?.phase === 'closed') return;
