@@ -39,6 +39,17 @@ export async function manageReleases(env: Env, team: string, account: string, re
   const input = req.method === 'POST' ? await readJson(req, 2048) : { action: 'status' };
   return stub(env, team).fetch('https://release.internal/manage', { method: 'POST', body: JSON.stringify(input) });
 }
+const PUBLIC_READ_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept',
+  'Access-Control-Max-Age': '86400',
+};
+function withPublicCors(response: Response): Response {
+  const next = new Headers(response.headers);
+  next.set('Access-Control-Allow-Origin', '*');
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: next });
+}
 export async function releaseRoute(env: Env, req: Request, url: URL) {
   const match = /^\/team\/releases\/([a-z2-7]{12})(\/.*)$/.exec(url.pathname);
   if (!match) return reply({}, 404);
@@ -46,6 +57,8 @@ export async function releaseRoute(env: Env, req: Request, url: URL) {
   const method = path.split('/')[3];
   const read = path === '/_tendril/log/' + method && readMethods.some((m) => m === method);
   if (!read && path !== '/submit' && path !== '/status') return reply({}, 404);
+  const publicRead = read || path === '/status';
+  if (publicRead && req.method === 'OPTIONS') return new Response(null, { status: 204, headers: PUBLIC_READ_CORS });
   if (path === '/submit') {
     if (req.method !== 'POST' || !req.headers.get('authorization')?.startsWith('Bearer ')) return reply({}, 403);
     await requireWritesOpen(env);
@@ -54,11 +67,12 @@ export async function releaseRoute(env: Env, req: Request, url: URL) {
   const forwarded = new Headers();
   for (const k of ['accept', 'authorization', 'content-type'])
     if (req.headers.has(k)) forwarded.set(k, req.headers.get(k)!);
-  return stub(env, team).fetch('https://release.internal' + path + url.search, {
+  const res = await stub(env, team).fetch('https://release.internal' + path + url.search, {
     method: req.method,
     headers: forwarded,
     body: req.body,
   });
+  return publicRead ? withPublicCors(res) : res;
 }
 
 type Decision = ReturnType<typeof advance>;

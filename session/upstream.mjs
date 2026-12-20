@@ -156,7 +156,12 @@ export async function fetchUpstreamDescriptor(upstream, { fetcher = globalThis.f
   if (!res.ok) throw fail('UPSTREAM_FETCH_FAILED', `Upstream manifest request failed (${res.status}).`, { status: res.status });
   const manifestBytes = await boundedResponseBytes(res, MAX_MANIFEST_BYTES);
   if (await publicationFileHash(manifestBytes) !== pinnedManifestHash) {
-    throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.');
+    let hostManifest = null;
+    try { hostManifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes)); } catch { /* malformed */ }
+    throw fail('UPSTREAM_MANIFEST_HASH_MISMATCH', 'The release manifest does not match the independently pinned artifact hash.', {
+      ...(release ? { release } : {}),
+      ...(hostManifest && typeof hostManifest === 'object' ? { hostManifest } : {}),
+    });
   }
   const manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestBytes));
   if (manifest?.format !== 'tendriller-home-bundle/v1' || !Array.isArray(manifest.files) || manifest.files.length === 0) {
@@ -301,7 +306,53 @@ export async function inspectUpstream(session, { upstream = null, configuration 
     return { status: 'blocked', fastForwardEligible: false, blockedReason: 'artifact_pin_required',
       upstream: resolved, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
-  const remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal, store });
+  const localTreeRoot = (await currentRelease(session, { branch: resolved.branch }))?.treeRoot ?? null;
+  let remote;
+  try {
+    remote = await fetchUpstreamDescriptor(resolved, { fetcher, signal, store });
+  } catch (err) {
+    if (err?.code === 'UPSTREAM_MANIFEST_HASH_MISMATCH' && resolved.releaseChannel && err.release) {
+      const rel = err.release;
+      const hm = err.hostManifest;
+      const alreadyOnSigned = Boolean(
+        (resolved.baseTreeRoot && rel.treeRoot && resolved.baseTreeRoot === rel.treeRoot)
+        || (localTreeRoot && rel.treeRoot && localTreeRoot === rel.treeRoot)
+        || (resolved.sourceCommit && rel.commitSha && resolved.sourceCommit === rel.commitSha)
+        || (resolved.baseCommitSha && rel.commitSha && resolved.baseCommitSha === rel.commitSha),
+      );
+      const alreadyOnHost = Boolean(
+        hm && typeof hm === 'object' && (
+          (resolved.bundleHash && hm.bundleHash && resolved.bundleHash === hm.bundleHash)
+          || (resolved.sourceCommit && hm.sourceCommit && resolved.sourceCommit === hm.sourceCommit)
+          || (resolved.baseCommitSha && hm.sourceCommit && resolved.baseCommitSha === hm.sourceCommit)
+          || (localTreeRoot && hm.treeRoot && localTreeRoot === hm.treeRoot)
+        ),
+      );
+      if (alreadyOnSigned || alreadyOnHost) {
+        return {
+          status: 'up-to-date',
+          fastForwardEligible: false,
+          blockedReason: null,
+          upstream: resolved,
+          remote: {
+            kind: 'home-bundle',
+            branch: resolved.branch,
+            revision: rel.seq ?? null,
+            version: rel.version ?? null,
+            sourceCommit: rel.commitSha ?? null,
+            treeRoot: rel.treeRoot ?? null,
+            verified: true,
+          },
+          ahead: 0,
+          behind: 0,
+          changelog: [],
+          derivation: null,
+          verified: true,
+        };
+      }
+    }
+    throw err;
+  }
 
   // Enforce monotonic revision against pinned baseline (no silent downgrades).
   if (resolved.baseReleaseRev !== null && remote.revision !== null && remote.revision < resolved.baseReleaseRev) {
@@ -315,8 +366,6 @@ export async function inspectUpstream(session, { upstream = null, configuration 
   const sameCommit = Boolean(resolved.sourceCommit && remote.sourceCommit && resolved.sourceCommit === remote.sourceCommit)
     || Boolean(resolved.baseCommitSha && remote.sourceCommit && resolved.baseCommitSha === remote.sourceCommit);
   const sameRev = resolved.baseReleaseRev !== null && remote.revision !== null && resolved.baseReleaseRev === remote.revision;
-
-  const localTreeRoot = (await currentRelease(session, { branch: resolved.branch }))?.treeRoot ?? null;
 
   const treeMatchesLive = Boolean(localTreeRoot && remote.treeRoot && localTreeRoot === remote.treeRoot);
   const revMatches = sameRev

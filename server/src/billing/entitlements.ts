@@ -57,6 +57,8 @@ export interface AccountEntitlements {
   premiumGrant: Pick<PremiumGrant, "id" | "plan" | "expiresAt"> | null;
   /** True when global service_state caps are NULL (localhost / self-hosted unlimited mode) or account plan is unlimited. */
   unlimitedHost: boolean;
+  /** True only when global service_state caps are NULL (host-wide unlimited / self-hosted mode). */
+  serviceUnlimited: boolean;
   billingConfigured: boolean;
   quotas: PlanQuotas;
   paygEnabled: boolean;
@@ -278,6 +280,7 @@ export async function getAccountEntitlements(env: Env, accountId: string, now = 
     billingPlan,
     premiumGrant: premium ? { id: premium.id, plan: premium.plan, expiresAt: premium.expiresAt } : null,
     unlimitedHost,
+    serviceUnlimited,
     billingConfigured: configured,
     quotas,
     paygEnabled,
