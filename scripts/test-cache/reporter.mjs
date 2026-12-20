@@ -6,7 +6,7 @@ export default async function* testCacheReporter(source) {
     if (!['test:pass', 'test:fail', 'test:complete'].includes(event.type)) continue;
     const { file, nesting, name, skip, todo, details } = event.data;
     if (!file) continue;
-    yield JSON.stringify({ type: event.type, file, nesting, name, skip: Boolean(skip), todo: Boolean(todo), ms: details?.duration_ms ?? 0 }) + '\n';
+    yield JSON.stringify({ type: event.type, file, nesting, name, skip: Boolean(skip), todo: Boolean(todo), suite: details?.type === 'suite', ms: details?.duration_ms ?? 0 }) + '\n';
   }
 }
 
@@ -27,7 +27,8 @@ export function fileOutcomes(text) {
     const synthetic = event.nesting === 0 && (event.name === event.file || event.file.endsWith('/' + event.name));
     if (event.type === 'test:complete') { if (synthetic) outcome.ms = event.ms; continue; }
     if (event.type === 'test:fail') { if (!event.todo) outcome.failed += 1; continue; }
-    if (synthetic) continue;
+    // A describe() block reports a pass of its own even when every test inside it was skipped; only tests are evidence.
+    if (synthetic || event.suite) continue;
     if (event.skip || event.todo) outcome.skipped += 1; else outcome.passed += 1;
   }
   for (const outcome of files.values()) {
