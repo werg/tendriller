@@ -41,7 +41,7 @@ Durable local storage, materialization, and finalized outcomes are separate oper
 | Content (CAS) | `@chronolog/peer-session/log-service` (`putContent`, `getContent`, `hasCasNode`) | Public content stored as is and private content as ciphertext, over the log service. Derivations (`@chronolog/derivations`) unify checkpoints, authority indexes, builds, rewraps, and fork bootstraps into one claim/challenge/sanction record. The `/_tendril/{cas,derivations,audits,trees}/*` mirror is gone. |
 | Live notices | log service signals (`_tendril/log/signals`) + `server/src/push.ts` | The service relays signed live signals and pushes a `$log` notice after each commit that appended statements; `push.ts` is Web Push. Chronolog's notice subscriptions (`registerSubscription`, `deliverNotices`) are service methods that pages do not use yet. |
 | Reactive views & draft store | `@chronolog/peer-session` (`createLiveView`, `createViewStore`) | Coherent snapshot reads + separate local drafts and retained operation references. |
-| Scoped tool pipe & local owner | `@chronolog/peer-session` (`createApplicationTools`, `createApplicationOwner`) | Capability-scoped, revision-aware tool surface and multi-tab / multi-CLI attachment. |
+| Scoped tool pipe & local owner | `@chronolog/peer-session` (`createScopedApplicationTools`, `connectTabWorkerOwner`) | Capability-scoped, revision-aware tool surface and multi-tab attachment. |
 
 ## Ownership and reasoned exceptions
 
