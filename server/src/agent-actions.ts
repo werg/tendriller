@@ -1016,7 +1016,9 @@ export async function submitAgentAction(
   const spec = ACTIONS[parsed.action]!;
   const required = await missingIdentity(env, principal.accountId, parsed.action);
 
-  if (options.check) {
+  // A request that asks for a dry run (`check: true`) is one, on every route: parseActionIntent
+  // accepts and drops the key, so only honouring it here keeps it from running the action
+  if (options.check || (isPlainObject(input) && input.check === true)) {
     if (required) {
       return {
         status: 200,
