@@ -196,11 +196,20 @@ export function handleForkStatusUpdate(t: Tendril, body: Record<string, unknown>
   const id = typeof body.id === 'string' ? body.id : '';
   if (!/^[a-z2-7]{12}$/u.test(id)) throw new HttpError(400, 'fork_announce_invalid');
   const key = `${ANNOUNCED}${id}`;
-  if (body.deleted === true || body.visibility === 'closed') {
+  if (body.deleted === true) {
     t.db.del(key);
     return { ok: true };
   }
   const existing = t.db.get<AnnouncedFork | null>(key, null);
+  // A status update refreshes an announcement; it creates one only for an open transitory room
+  // (one reopened after closing). Any other copy is announced only when its creator asked
+  // (`announce`), so a private copy's name never reaches its parent's public list.
+  if (!existing && !(body.transitory === true && body.visibility === 'open')) return { ok: true };
+  if (body.visibility === 'closed') {
+    // A room that closes leaves the list; a private copy its creator announced stays listed as it was
+    if (existing && (existing.transitory === true || existing.visibility === 'open')) t.db.del(key);
+    return { ok: true };
+  }
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 100) : existing?.name;
   if (!name) return { ok: true };
   const description = body.description !== undefined

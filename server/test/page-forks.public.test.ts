@@ -277,3 +277,33 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   expect(bound.ok).toBe(true);
   await childSession.close();
 });
+
+it('a private copy joining its signal room never announces itself on the parent; open transitory rooms do', async () => {
+  const { handleForkStatusUpdate } = await import('../src/page-forks');
+  const { syncForkStatusToParent } = await import('../src/log-service');
+  const parent = await create(), child = await create();
+  // An ordinary private copy (no room visibility, not publicly readable) whose creator did not announce it
+  await inDO(child.id, async t => {
+    t.db.set('parent_id', parent.id);
+    t.db.set('name', 'Secret plans');
+    t.db.set('open_readers', false);
+    await syncForkStatusToParent(t, { participants: 1 });
+  });
+  const listed = await inDO(parent.id, t => announcedForks(t));
+  expect(listed.map(f => f.id)).not.toContain(child.id);
+  expect(JSON.stringify(listed)).not.toContain('Secret plans');
+  await inDO(parent.id, t => {
+    // A public copy not announced by its creator stays unlisted too
+    handleForkStatusUpdate(t, { id: 'aaaaaaaaaaaa', name: 'Unannounced', visibility: 'open', publicRead: true, transitory: false });
+    // An open transitory room (re)announces itself, and leaves the list when it closes
+    handleForkStatusUpdate(t, { id: 'bbbbbbbbbbbb', name: 'Open room', visibility: 'open', publicRead: true, transitory: true, participants: 2 });
+    // A private copy its creator announced keeps its listing (and stays not public) when a member joins
+    announceFork(t, { id: 'cccccccccccc', name: 'Announced private' });
+    handleForkStatusUpdate(t, { id: 'cccccccccccc', name: 'Announced private', visibility: 'closed', publicRead: false, transitory: false, participants: 1 });
+  });
+  expect(await inDO(parent.id, t => announcedForks(t).map(f => [f.id, f.publicRead === true]))).toEqual([
+    ['bbbbbbbbbbbb', true], ['cccccccccccc', false],
+  ]);
+  await inDO(parent.id, t => { handleForkStatusUpdate(t, { id: 'bbbbbbbbbbbb', name: 'Open room', visibility: 'closed', transitory: true }); });
+  expect(await inDO(parent.id, t => announcedForks(t).map(f => f.id))).toEqual(['cccccccccccc']);
+});

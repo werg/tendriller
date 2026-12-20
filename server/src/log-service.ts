@@ -438,8 +438,10 @@ export async function syncForkStatusToParent(
 ): Promise<void> {
   const parentId = tendril.db.get<string | null>('parent_id', null);
   if (!parentId || !tendril.tid) return;
+  // As the room's own metadata reports it (page.ts `handleRoomMeta`): a page nobody may read
+  // anonymously is closed, whether or not it ever set a room visibility (an ordinary private copy)
   const visibility: RoomVisibility = overrides.visibility
-    ?? (tendril.db.get<string | null>('room_visibility', null) === 'closed' ? 'closed' : 'open');
+    ?? (tendril.db.get<string | null>('room_visibility', null) === 'closed' || !tendril.db.get<boolean>('open_readers', false) ? 'closed' : 'open');
   const { participants, participantCap } = roomParticipantInfo(tendril);
   const name = overrides.name ?? tendril.db.get<string>('name', 'Shared Room');
   const description = overrides.description !== undefined
