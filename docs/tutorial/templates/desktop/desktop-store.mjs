@@ -25,7 +25,8 @@ function safeTopicKey(view, topic) {
   if (typeof view?.topicLastOpId !== 'function') return null;
   try {
     const lastOp = view.topicLastOpId(topic);
-    return `${view.bindingsRoot ?? ''}|${view.authorityRoot ?? ''}|${lastOp ?? 'null'}`;
+    const stateRoot = typeof view.topicStateRoot === 'function' ? view.topicStateRoot(topic) : view.stateRoot;
+    return `${view.bindingsRoot ?? ''}|${view.authorityRoot ?? ''}|${lastOp ?? 'null'}|${stateRoot ?? 'null'}`;
   } catch (error) {
     if (error?.message !== 'UNKNOWN_TOPIC:' + topic) throw error;
     return null;

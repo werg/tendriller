@@ -200,18 +200,19 @@ export function deriveNotes(view, options) {
   return latestNotes(view, options?.limit ?? NOTES_PAGE);
 }
 
-/** Keyset pages depend on the notes head and local limit. Retain one completed list per attachment. */
+/** Keyset pages depend on the notes topic state root (which changes on late earlier ops too) and local limit. */
 export function createNotesReader() {
   let previous, generation = 0;
   return async (view, limit = NOTES_PAGE) => {
     const current = ++generation;
     if (!view.stateRoot || typeof view.topicLastOpId !== 'function') return latestNotes(view, limit);
     const head = view.topicLastOpId('notes');
+    const topicRoot = typeof view.topicStateRoot === 'function' ? view.topicStateRoot('notes') : view.stateRoot;
     const { authorityRoot, bindingsRoot } = view;
-    if (previous && previous.limit === limit && previous.head === head &&
+    if (previous && previous.limit === limit && previous.head === head && previous.topicRoot === topicRoot &&
         previous.authorityRoot === authorityRoot && previous.bindingsRoot === bindingsRoot) return previous.notes;
     const notes = await latestNotes(view, limit);
-    if (current === generation) previous = { head, limit, authorityRoot, bindingsRoot, notes };
+    if (current === generation) previous = { head, topicRoot, limit, authorityRoot, bindingsRoot, notes };
     return notes;
   };
 }

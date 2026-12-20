@@ -45,7 +45,9 @@ function listJsFiles(dir, prefix = '') {
 test('every official and contrib template browser import is covered by contract/sdk-importmap.mjs', () => {
   const importMap = defaultRuntimeImportmap().imports;
   const templates = walkTemplateDirs();
-  assert.ok(templates.length >= 10, `Expected >= 10 declarative templates, found ${templates.length}`);
+  const hasContrib = existsSync(CONTRIB_TEMPLATES);
+  const minDeclarative = hasContrib ? 10 : 9;
+  assert.ok(templates.length >= minDeclarative, `Expected >= ${minDeclarative} declarative templates, found ${templates.length}`);
   const missing = [];
   for (const tpl of templates) {
     for (const file of listJsFiles(tpl.dir)) {
@@ -69,7 +71,9 @@ test('every standard declarative template builds cleanly with Oxc Wasm (buildPor
     if (manifest.name === 'home' || manifest.name === 'desktop' || manifest.name === 'chronolog-desktop' || manifest.name === 'copy-editor') return false;
     return existsSync(join(tpl.dir, manifest.entry ?? 'page.mjs'));
   });
-  assert.ok(templates.length >= 8, `Expected >= 8 portable templates, found ${templates.length}`);
+  const hasContrib = existsSync(CONTRIB_TEMPLATES);
+  const minPortable = hasContrib ? 8 : 6;
+  assert.ok(templates.length >= minPortable, `Expected >= ${minPortable} portable templates, found ${templates.length}`);
 
   const appId = 'a'.repeat(64);
   const pubKey = 'b'.repeat(3904);
