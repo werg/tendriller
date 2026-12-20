@@ -455,11 +455,16 @@ export async function publishSandboxBuild({
     throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
   }
   const sourceMeta = sourceCommit ? { sourceCommit, sourceTreeHash } : await resolveSourceCommitMeta(session, branch === 'main' ? null : branch);
+  const builderKeyHex = typeof session?.publicKeyHex === 'string'
+    ? session.publicKeyHex
+    : (typeof session?.identity?.publicKeyHex === 'string'
+      ? session.identity.publicKeyHex
+      : (typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : null));
   const baseAttestation = createBuildAttestation(built, {
     branch,
     sourceCommit: sourceMeta.sourceCommit,
     sourceTreeHash: sourceMeta.sourceTreeHash,
-    builderKey: session?.identity?.publicKey ?? session?.publicKeyHex ?? null,
+    builderKey: builderKeyHex,
   });
   const slsaProvenance = await createSlsaBuildProvenance({
     sourceCommit: sourceMeta.sourceCommit,
@@ -468,7 +473,7 @@ export async function publishSandboxBuild({
     sdkImportmap: defaultRuntimeImportmap(),
     testReceipt,
     buildResult: built,
-    builderKeyHex: session?.identity?.publicKey ?? session?.publicKeyHex ?? null,
+    builderKeyHex,
   }).catch(() => null);
   const buildAttestation = slsaProvenance ? { ...baseAttestation, slsaProvenance } : baseAttestation;
   const meta = encrypted !== false && typeof session?.extensions?.call === 'function'
