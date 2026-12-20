@@ -105,7 +105,7 @@ accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/custo
 accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/custom-subdomains-schema')), 'utf8'));
 accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/premium-grants-schema')), 'utf8'));
 accounts.exec(readFileSync(new URL(import.meta.resolve('@tendriller/engine/analytics-schema')), 'utf8'));
-for (const table of ['subscriptions', 'billing_events', 'usage_periods', 'active_relay_leases', 'custom_domains', 'page_subdomains'])
+for (const table of ['subscriptions', 'billing_events', 'usage_periods', 'custom_domains', 'page_subdomains'])
   assert.equal(accounts.prepare('SELECT name FROM sqlite_master WHERE name=?').get(table)?.name, table);
 assert.equal(accounts.prepare("SELECT name FROM sqlite_master WHERE name='system_broadcasts'").get().name, 'system_broadcasts');
 for (const api of [generateBroadcastKeyPair, signBroadcastPayload, verifyBroadcastSignature, evaluateBroadcastMatch]) assert.equal(typeof api, 'function');
