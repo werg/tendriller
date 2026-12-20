@@ -128,9 +128,9 @@ Trusted contacts are a further Home recovery method: other Tendriller accounts t
 
 None of these is on the page log yet.
 
-- **Seals.** There are no path seals (frozen or append-only JSON subtrees) and no seal on a page's own reducers. The one seal Tendriller makes is a protected repository's program binding ([protected merges](PROTECTED_MERGES.md)), after which nobody replaces its reducer. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash and any sealed action. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
+- **Seals.** There are no path seals (frozen or append-only JSON subtrees) and no seal on a page's own reducers. Two bindings are sealed: a protected repository's program ([protected merges](PROTECTED_MERGES.md)) and an effects program bound with `bindLogEffects`. After that nobody replaces that reducer. `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash and any sealed action. A binding names its module by content address, and only holders of `bind` (owners and admins) change it; dry-run a risky write first with `tendril simulate`.
 - **History admission schedules.** There are none: a page log's writes become final through its settlement signers' anchor statements, so there is no separate signed frontier to close.
-- **Settlement consensus.** There is none on the page log. Sealed external effects and replayable query witnesses are not on the page log either.
+- **Settlement consensus.** There is none on the page log. Replayable query witnesses are not on the page log either; sealed external effects are (see [state models](STATE_MODELS.md)).
 
 ### Hosted MCP
 

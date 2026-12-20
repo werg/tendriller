@@ -1,6 +1,6 @@
 // The page owner's `log.*` methods over a log application session: what the log binds each topic
 // to (its pinned program), which actions are sealed (a protected repository's program binding, see
-// docs/PROTECTED_MERGES.md, is the one seal Tendriller makes), and binding topics to new modules. An
+// docs/PROTECTED_MERGES.md, and an effects program), and binding topics to new modules. An
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
 import { domainLabel } from '@chronolog/peer-session';
