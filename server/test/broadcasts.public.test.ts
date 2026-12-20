@@ -374,3 +374,38 @@ it('a pinned host serves cached quorum advisories separately and refuses older c
   await refreshChannelNotices(host, fixture.fetch);
   expect((await channelNotices(host, ['mcp']))?.active).toEqual([]);
 });
+
+describe("broadcast cursors and notices being signed", () => {
+  it("a reader's cursor stops before a notice still being signed, and reads it once it is signed", async () => {
+    const e = env as unknown as Env;
+    // Read to the end
+    let cursor = 0;
+    for (let pages = 0; ; pages++) {
+      expect(pages).toBeLessThan(100);
+      const page = await listActiveBroadcasts(e, { audience: "agents", since: cursor, limit: 50 });
+      if (!page.broadcasts.length) { cursor = page.latest_seq; break; }
+      cursor = page.latest_seq;
+    }
+    const source = (await env.ACCOUNTS.prepare(`SELECT id FROM system_broadcasts WHERE signature_b64 != '' AND revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at > ?) AND audiences LIKE '%agents%' ORDER BY seq DESC LIMIT 1`).bind(Date.now()).first<{ id: string }>())!;
+    const copy = (id: string, signed: boolean) => env.ACCOUNTS.prepare(`INSERT INTO system_broadcasts (
+        id, kind, severity, audiences, title, summary, body, docs_url, action_json, match_json, dismissible, issuer, payload_json,
+        signature_alg, signature_kid, signature_b64, created_by, created_at, expires_at, superseded_by)
+      SELECT ?, kind, severity, audiences, title, summary, body, docs_url, action_json, match_json, dismissible, issuer, payload_json,
+        signature_alg, signature_kid, CASE WHEN ? THEN signature_b64 ELSE '' END, created_by, ?, expires_at, NULL
+      FROM system_broadcasts WHERE id = ? RETURNING seq`).bind(id, signed ? 1 : 0, Date.now(), source.id).first<{ seq: number }>();
+    // One notice inserted but not yet signed, then a signed one after it
+    const pending = (await copy("bc_cursor_pending", false))!.seq;
+    const after = (await copy("bc_cursor_after", true))!.seq;
+    expect(after).toBeGreaterThan(pending);
+    const held = await listActiveBroadcasts(e, { audience: "agents", since: cursor, limit: 50 });
+    expect(held.broadcasts).toEqual([]);
+    expect(held.latest_seq).toBe(pending - 1);
+    // Signed: both are read, in order, and the cursor moves past them
+    await env.ACCOUNTS.prepare(`UPDATE system_broadcasts SET signature_b64 = (SELECT signature_b64 FROM system_broadcasts WHERE id = ?) WHERE id = ?`)
+      .bind(source.id, "bc_cursor_pending").run();
+    const read = await listActiveBroadcasts(e, { audience: "agents", since: held.latest_seq, limit: 50 });
+    expect(read.broadcasts).toHaveLength(2);
+    expect(read.latest_seq).toBeGreaterThanOrEqual(after);
+  });
+});

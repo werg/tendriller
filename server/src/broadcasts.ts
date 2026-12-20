@@ -306,7 +306,8 @@ export async function syncReleaseBroadcasts(env: Env, options: { now?: number; f
     return { synced: 0 };
   }
   const placeholders = candidates.map(() => '?').join(',');
-  const existingRows = await env.ACCOUNTS.prepare(`SELECT id FROM system_broadcasts WHERE id IN (${placeholders})`)
+  // A row inserted but never signed (its signing failed) is not published: sign it again below
+  const existingRows = await env.ACCOUNTS.prepare(`SELECT id FROM system_broadcasts WHERE signature_b64 != '' AND id IN (${placeholders})`)
     .bind(...candidates.map(c => c.broadcast!.id)).all<{ id: string }>();
   const existingIds = new Set(existingRows.results.map(r => r.id));
   const missing = candidates.filter(c => !existingIds.has(c.broadcast!.id));
@@ -329,7 +330,8 @@ export async function syncReleaseBroadcasts(env: Env, options: { now?: number; f
         spec.id, spec.kind, spec.severity, JSON.stringify(spec.audiences), spec.title, spec.summary, spec.body,
         docsUrl, spec.action ? JSON.stringify(spec.action) : null, spec.match ? JSON.stringify(spec.match) : null,
         spec.dismissible ? 1 : 0, issuer, signingKey.kid, now, spec.expires_at,
-      ).first<{ seq: number }>();
+      ).first<{ seq: number }>()
+      ?? await env.ACCOUNTS.prepare(`SELECT seq FROM system_broadcasts WHERE id = ? AND signature_b64 = ''`).bind(spec.id).first<{ seq: number }>();
     if (!inserted) continue;
     const payload: BroadcastPayload = {
       schema_version: BROADCAST_SCHEMA_VERSION,
@@ -430,6 +432,9 @@ export function getChangelog(env: Env, options: {
   };
 }
 
+/** How long an inserted, unsigned notice holds readers' cursors before it counts as failed (re-signed by sync). */
+const UNSIGNED_GRACE_MS = 5 * 60_000;
+
 /**
  * Query active signed broadcasts, optionally filtered by audience(s), oldest to newest.
  *
@@ -463,13 +468,18 @@ export async function listActiveBroadcasts(env: Env, options: {
     ? new Set(BUNDLED_ENTRIES.map(entry => entry.broadcast?.id)) : null;
   const wanted = (item: SignedBroadcast) => !bundled?.has(item.payload.id) &&
     (!wantedAudiences || wantedAudiences.some(a => item.payload.audiences.includes(a)));
-  const activeAfter = (after: number, order: 'ASC' | 'DESC') => env.ACCOUNTS!.prepare(`SELECT * FROM system_broadcasts
-      WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND seq > ? AND signature_b64 != ''
-      ORDER BY seq ${order} LIMIT ?`).bind(now, after, limit * 2).all<BroadcastRow>();
-  const latest = await env.ACCOUNTS.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM system_broadcasts').first<{ max_seq: number }>();
+  // A notice is inserted, then signed: a reader's cursor stops before the first one still being
+  // signed (recently inserted, unsigned), so it is read once signed, never skipped
+  const latest = await env.ACCOUNTS.prepare(`SELECT COALESCE(MAX(seq), 0) AS max_seq,
+      (SELECT MIN(seq) FROM system_broadcasts WHERE signature_b64 = '' AND revoked_at IS NULL AND created_at > ?) AS pending_seq
+    FROM system_broadcasts`).bind(now - UNSIGNED_GRACE_MS).first<{ max_seq: number; pending_seq: number | null }>();
   const maxSeq = latest?.max_seq ?? 0;
+  const bound = latest?.pending_seq ?? Number.MAX_SAFE_INTEGER;
+  const activeAfter = (after: number, order: 'ASC' | 'DESC') => env.ACCOUNTS!.prepare(`SELECT * FROM system_broadcasts
+      WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND seq > ? AND seq < ? AND signature_b64 != ''
+      ORDER BY seq ${order} LIMIT ?`).bind(now, after, bound, limit * 2).all<BroadcastRow>();
   const signed: SignedBroadcast[] = [];
-  let latestSeq = maxSeq;
+  let latestSeq = Math.max(since, Math.min(maxSeq, bound - 1));
   if (cursor) {
     let after = since;
     scan: for (;;) {
