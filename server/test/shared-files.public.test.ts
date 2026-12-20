@@ -12,7 +12,7 @@ import {
 import { createAuthorityFact } from '@chronolog/peer-session';
 import { preparePublication } from '../../session/publication.mjs';
 import { deleteUnreferencedContent, servedVersion, storeContent } from '../src/files';
-import { releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFile } from '../src/shared-files';
+import { accountPrincipal, adoptableSharedFiles, releasePageFiles, sharedFileKey, storedFileImmutable, storedFileObject, sweepSharedFiles, takeHeldSharedFiles, takeSharedFile } from '../src/shared-files';
 import { api, create, createPage, inDO, req, type Handle } from './helpers';
 
 type Prepared = Awaited<ReturnType<typeof preparePublication>>;
@@ -141,6 +141,8 @@ describe('shared publication files', () => {
     const stored = await Promise.all(['a', 'b', 'c', 'gone'].map(label => inDO(first.id, t => storeContent(t, bytesOf(unique(`held ${label}`)), 'text/plain'))));
     const hashes = stored.map(file => file.hash);
     await env.ACCOUNTS.prepare(`UPDATE shared_files SET public = 1 WHERE hash IN (?, ?, ?, ?)`).bind(...hashes).run();
+    // Public while a publicly readable page holds them
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = 1 WHERE id = ?').bind(first.id).run();
     // The last is being deleted: between the probe's lookup and its reference, or before both
     await env.ACCOUNTS.prepare('DELETE FROM shared_file_refs WHERE hash = ?').bind(hashes[3]).run();
     await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'deleting' WHERE hash = ?`).bind(hashes[3]).run();
@@ -238,6 +240,27 @@ describe('shared publication files', () => {
     expect((await assets(other, { have: [mediaHash, unreleasedHash] })).missing).toEqual([unreleasedHash]);
     expect(await refs(mediaHash)).toEqual([open.id, other.id].sort());
   }, 120_000);
+
+  it('a public file stops lending its bytes once no public page holds it, its page is taken down, or screening flags it', async () => {
+    const [source, taker] = [await create(), await create()];
+    const stored = await Promise.all(['private', 'held', 'flagged', 'kept'].map(label => inDO(source.id, t => storeContent(t, bytesOf(unique(`public ${label}`)), 'text/plain', { principal: accountPrincipal(source.account!) }))));
+    const [madePrivate, takenDown, flagged, kept] = stored.map(file => file.hash) as [string, string, string, string];
+    await env.ACCOUNTS.prepare(`UPDATE shared_files SET public = 1 WHERE hash IN (?, ?, ?, ?)`).bind(madePrivate, takenDown, flagged, kept).run();
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = 1 WHERE id = ?').bind(source.id).run();
+    // While the page is public, every one is taken unsent
+    expect((await adoptableSharedFiles(env, [madePrivate, takenDown, flagged, kept], null)).size).toBe(4);
+    // Screening flags one: only its own holders take it
+    await env.ACCOUNTS.prepare('UPDATE shared_files SET risk_score = 7 WHERE hash = ?').bind(flagged).run();
+    expect([...(await adoptableSharedFiles(env, [flagged, kept], null)).keys()]).toEqual([kept]);
+    // The page is taken down (held), then made private: nothing it holds is lent any more
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET held = 1 WHERE id = ?').bind(source.id).run();
+    expect((await adoptableSharedFiles(env, [takenDown, kept], null)).size).toBe(0);
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET held = 0, open_readers = 0 WHERE id = ?').bind(source.id).run();
+    expect((await assets(taker, { have: [madePrivate, kept] })).missing!.sort()).toEqual([madePrivate, kept].sort());
+    // The account's own references still take it (its other pages)
+    const own = await adoptableSharedFiles(env, [kept], accountPrincipal(source.account!));
+    expect([...own.keys()]).toEqual([kept]);
+  });
 
   it('a page\'s read of a shared file is cached for that page alone', async () => {
     const first = await create(), second = await create();
