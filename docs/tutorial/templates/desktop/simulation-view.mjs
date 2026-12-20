@@ -876,13 +876,6 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const commit = k => {
       const vectors = Array.from({ length: S }, (_, i) => own.get(k * S + i) ?? profile.neutral);
       for (let i = 0; i < S; i++) own.delete(k * S + i);
-      const hasRealInput = vectors.some(v => !isNeutralInput(v));
-      if (hasRealInput) lastActiveSegment = Math.max(lastActiveSegment, k);
-      // Skip committing empty all-neutral segments once prior active segments are sealed (and no
-      // remote peer has an unsealed open segment waiting to freeze). Omitted seats automatically
-      // contribute neutral inputs under the freeze rule, so idle play writes 0 durable log facts.
-      const peerHasOpen = current.sim.open.some(([seg]) => seg >= current.sim.sealed);
-      if (!hasRealInput && !peerHasOpen && k > lastActiveSegment + profile.lag) return;
       const mark = [...finals].filter(([t]) => t > lastMark).at(-1);
       if (mark) lastMark = mark[0];
       const args = { id: current.id, seat, k, runs: encodeRuns(vectors), ...(mark && { mark }) };
@@ -980,11 +973,15 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           const sampledNow = [];
           for (let t = sampled + 1; t <= target; t++) {
             const vector = controls.sample();
-            if (!isNeutralInput(vector)) hadInputSinceSnap = true;
-            own.set(t + profile.delay, vector);
-            link.push(t + profile.delay, vector);
-            queue.push([seat, t + profile.delay, vector]);
-            sampledNow.push([seat, t + profile.delay, vector]);
+            const atTick = t + profile.delay;
+            if (!isNeutralInput(vector)) {
+              hadInputSinceSnap = true;
+              lastActiveSegment = Math.max(lastActiveSegment, Math.floor(atTick / S));
+              own.set(atTick, vector);
+            }
+            link.push(atTick, vector);
+            queue.push([seat, atTick, vector]);
+            sampledNow.push([seat, atTick, vector]);
           }
           if (activity?.add(sampledNow)) renderFeed();
         }
@@ -1023,9 +1020,18 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
           // while still honoring the relay rate cap so background ticks never flood the Worker.
           void group.signals.send('sim', link.packet(step.tick, step.sealed), { bypassAloneGate: true }).catch(() => {});
         }
+        const canUploadNow = performance.now() >= uploadCooldownUntil;
         if (seat >= 0 && canUploadNow) {
           committed = Math.max(committed, current.sim.sealed);
-          while (inFlightCommits < 2 && (committed + 1) * S <= step.tick && committed <= current.sim.sealed + profile.lag) commit(committed++);
+          // Skip idle all-neutral segments once prior active segments have sealed (0 durable log
+          // writes while watching), without letting `committed` drift past `sealed + lag` so a
+          // later real input always catches up and seals cleanly.
+          const peerHasOpen = current.sim.open.some(([seg]) => seg >= current.sim.sealed);
+          const readySeg = Math.floor(step.tick / S) - 1;
+          const targetCommitSeg = peerHasOpen ? readySeg : Math.min(readySeg, lastActiveSegment + profile.lag);
+          while (inFlightCommits < 2 && committed <= targetCommitSeg && committed <= current.sim.sealed + profile.lag) {
+            commit(committed++);
+          }
         }
         const sim = current.sim, interval = (app.snapshotSeconds ?? 240) * profile.hz;
         const latest = [...finals.keys()].at(-1) ?? 0;
