@@ -108,6 +108,41 @@ export async function queryTurnEgress(env: Env, start: number, end: number, egre
   return egress;
 }
 
+/** Revoke an account's unexpired TURN credentials at Cloudflare. Returns how many were revoked. */
+export async function revokeTurnCredentials(env: Env, accountId: string, now = Date.now()): Promise<number> {
+  if (!env.ACCOUNTS || !turnConfigured(env)) return 0;
+  const rows = await env.ACCOUNTS.prepare("SELECT ident, usernames FROM turn_credentials WHERE account_id = ? AND expires_at > ? AND revoked_at IS NULL")
+    .bind(accountId, now).all<{ ident: string; usernames: string }>();
+  let revoked = 0;
+  for (const row of rows.results) {
+    let names: unknown;
+    try { names = JSON.parse(row.usernames); } catch { names = []; }
+    let ok = true;
+    for (const name of Array.isArray(names) ? names : []) {
+      if (typeof name !== "string") continue;
+      const res = await fetch(`${realtimeBase(env)}/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID!)}/credentials/${encodeURIComponent(name)}/revoke`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.CF_TURN_API_TOKEN}` },
+      }).catch(() => null);
+      if (!res || (!res.ok && res.status !== 404)) ok = false;
+    }
+    // A failed revocation stays outstanding and is retried by the next run.
+    if (!ok) continue;
+    await env.ACCOUNTS.prepare("UPDATE turn_credentials SET revoked_at = ? WHERE ident = ?").bind(now, row.ident).run();
+    revoked++;
+  }
+  return revoked;
+}
+
+export interface TurnReconciliation {
+  windowStart: number;
+  windowEnd: number;
+  chargedBytes: number;
+  unattributedBytes: number;
+  accounts: number;
+  revoked: number;
+}
+
 /** Charge one closed window of Cloudflare TURN analytics to the accounts that own each credential. */
 export async function reconcileTurnUsage(env: Env, now = Date.now()): Promise<TurnReconciliation | null> {
   if (!env.ACCOUNTS || !turnConfigured(env) || !turnMeteringConfigured(env)) return null;

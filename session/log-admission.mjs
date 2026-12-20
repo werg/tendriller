@@ -726,8 +726,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
  * owner opened the session over, where connections keep their source page's address.
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups = null } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, groups, ...(names ? { joinName: names.joinName } : {}) });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, groups: declaredGroups, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
