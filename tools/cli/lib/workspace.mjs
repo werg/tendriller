@@ -1711,7 +1711,12 @@ export async function upgradeWorkspace(root, {
     if (!preCheck.present) {
       throw failure('composition_missing', `No composition.json found in ${dir}. Pass --kit <archive-or-dir> or unpack the verified release kit first.`, 64);
     }
-    const preArchiveIssues = preCheck.issues.filter(i => i.kind !== 'lockfile_archive_mismatch' && i.kind !== 'lockfile_resolved_mismatch' && i.kind !== 'lockfile_entry_missing' && i.kind !== 'lockfile_missing');
+    const preArchiveIssues = preCheck.issues.filter(i =>
+      i.kind !== 'lockfile_archive_mismatch'
+      && i.kind !== 'lockfile_resolved_mismatch'
+      && i.kind !== 'lockfile_entry_missing'
+      && i.kind !== 'lockfile_missing'
+      && i.kind !== 'package_json_pin_mismatch');
     if (preArchiveIssues.length > 0) {
       throw Object.assign(
         failure('upgrade_kit_invalid', preArchiveIssues.map(i => i.message).join(' '), 1),
