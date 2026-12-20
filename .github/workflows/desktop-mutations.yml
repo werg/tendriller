@@ -1,0 +1,40 @@
+name: Desktop guard mutations
+
+# Each mutation changes one guard of the Desktop in a private copy and requires the named test to
+# fail on the named assertion (scripts/desktop-mutations.mjs). A guard whose test no longer
+# detects it, or a mutation whose source line moved, fails the run. It takes most of an hour, so it
+# runs nightly, on demand, and when the mutation list itself changes.
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/desktop-mutations.mjs
+      - .github/workflows/desktop-mutations.yml
+
+concurrency:
+  group: desktop-mutations-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mutations:
+    name: Every Desktop mutation is detected by its test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/external-artifacts
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:desktop-mutations
