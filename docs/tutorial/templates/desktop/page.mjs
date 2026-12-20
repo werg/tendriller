@@ -556,13 +556,25 @@ const boot = async () => {
   const previewProvisional = params => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params }]);
   const resolveConflict = params => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params }]);
 
-  // A port cannot carry an AbortSignal through an extension call, so an abortable shared preview by
-  // a member goes to the session's own simulate (its run stops at once on the Worker's run lane).
+  // A port cannot carry an AbortSignal through an extension call: abortable member shared runs go
+  // to session.simulate directly, while guest/extension runs use an explicit abortToken + sandbox.abort.
+  const abortableSandboxSimulate = (args, signal) => {
+    if (!signal) return session.extensions.call('sandbox.simulate', [args]);
+    if (signal.aborted) return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    const abortToken = crypto.randomUUID();
+    const onAbort = () => {
+      void Promise.resolve().then(() => session.extensions.call('sandbox.abort', [{ abortToken }])).catch(() => {});
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    return session.extensions.call('sandbox.simulate', [{ ...args, abortToken }]).finally(() => {
+      signal.removeEventListener('abort', onAbort);
+    });
+  };
   const simulateSubmission = (mode, { signal, ...submission }) => mode === 'shared' && signal && member
     ? session.simulate({ domain: resolveDesktopDomain(session), ...submission, signal })
     : mode === 'private' && submission.selectProcess
-      ? ensureLocalSandboxBranch().simulate(submission)
-      : session.extensions.call('sandbox.simulate', [{ domain: resolveDesktopDomain(session), mode, ...submission }]);
+      ? ensureLocalSandboxBranch().simulate({ ...submission, ...(signal ? { signal } : {}) })
+      : abortableSandboxSimulate({ domain: resolveDesktopDomain(session), mode, ...submission }, signal);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
   let notebookKernel = null;
   let egress = null;

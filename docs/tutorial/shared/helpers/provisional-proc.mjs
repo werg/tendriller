@@ -221,6 +221,9 @@ export function createProvisionalProcController({
   signalThrottleMs = 40,
   remoteTtlMs = 8_000,
   noticeTtlMs = 2_800,
+  prepareTimeoutMs = 45_000,
+  prepareMaxTimeoutMs = null,
+  sendTimeoutMs = 30_000,
   now = () => Date.now(),
   makeId = defaultMakeId,
 } = {}) {
@@ -285,7 +288,21 @@ export function createProvisionalProcController({
   const echoOnly = batch => Boolean(batch?.ops.length && !batch.forceImmediate &&
     batch.ops.every(op => op.opKind === 'stdin' && op.deferPreview === true));
   let suspendedBatch = null;
+  let suspendedReason = null;
+  let suspendedTimedOut = false;
   let retrySuspended = false;
+  let commitStage = null;
+  let commitDetail = '';
+  let commitProgress = null;
+  let commitAbortController = null;
+  let commitSigned = false;
+  const resolvedPrepareTimeoutMs = Number.isFinite(prepareTimeoutMs) && prepareTimeoutMs > 0 ? prepareTimeoutMs : 0;
+  const resolvedPrepareMaxTimeoutMs = resolvedPrepareTimeoutMs > 0
+    ? (Number.isFinite(prepareMaxTimeoutMs) && prepareMaxTimeoutMs > 0
+      ? Math.max(resolvedPrepareTimeoutMs, prepareMaxTimeoutMs)
+      : Math.max(resolvedPrepareTimeoutMs * 4, resolvedPrepareTimeoutMs))
+    : 0;
+  const resolvedSendTimeoutMs = Number.isFinite(sendTimeoutMs) && sendTimeoutMs > 0 ? sendTimeoutMs : 0;
   // Keep the original operation until its receipt settles.
   const signedBatches = [];
   // Input the session refused against its own order waits for settlement.
@@ -317,7 +334,7 @@ export function createProvisionalProcController({
       text = refusedInput.text;
     } else if (suspendedBatch) {
       phase = 'conflict';
-      text = 'Input unsent · retry send';
+      text = suspendedReason || 'Input unsent · retry send';
     } else if (staleDraft) {
       phase = 'conflict';
       text = staged ? 'Shared state changed · draft paused' : 'Prompt changed · discard the pending input';
@@ -326,8 +343,9 @@ export function createProvisionalProcController({
       text = 'Waiting for the previous edit to sync…';
     } else if (isCommitting) {
       phase = 'committing';
-      text = pendingExit ? (pendingExit.flushVfs ? 'Saving and closing…' : 'Closing…') :
+      const defaultText = pendingExit ? (pendingExit.flushVfs ? 'Saving and closing…' : 'Closing…') :
         mode === 'private' ? 'Applying input…' : `Committing ${summarizeBatchOps(committingBatch.ops)}…`;
+      text = commitDetail || defaultText;
     } else if (hasLocal) {
       phase = hasConflict ? 'conflict' : 'provisional';
       const preview = staged || mode === 'private' ? 'Local preview' : 'Preview';
@@ -345,6 +363,7 @@ export function createProvisionalProcController({
       text = `⚡ ${who} editing…`;
     }
 
+    const canCancelCommit = Boolean(isCommitting && commitAbortController && !commitSigned);
     onStatus({
       pendingExit: Boolean(pendingExit),
       phase,
@@ -354,6 +373,11 @@ export function createProvisionalProcController({
       awaitingConfirmation: Boolean(delivery?.pending || delivery?.watching),
       staleDraft,
       text,
+      commitStage: isCommitting ? commitStage : null,
+      commitDetail: isCommitting ? commitDetail : '',
+      commitProgress: isCommitting && commitProgress ? { ...commitProgress } : null,
+      canCancelCommit,
+      timedOut: Boolean(suspendedBatch && suspendedTimedOut),
       localRev: localDraft?.rev ?? committingBatch?.rev ?? 0,
       localOpCount: localOps.length,
       deferredCount,
@@ -653,12 +677,72 @@ export function createProvisionalProcController({
     for (const resolve of waiters) resolve();
   };
 
+  const setCommitProgress = (stage, detail = '', transfer = null) => {
+    commitStage = stage ?? null;
+    commitDetail = typeof detail === 'string' ? detail : '';
+    commitProgress = transfer ? { ...transfer } : null;
+    emitStatus();
+  };
+
+  const clearCommitProgress = () => {
+    commitStage = null;
+    commitDetail = '';
+    commitProgress = null;
+    commitAbortController = null;
+    commitSigned = false;
+  };
+
+  const makePrepareTimeoutNotice = stage => {
+    if (stage === 'downloading') return 'Timed out downloading checkpoint data · retry or discard';
+    if (stage === 'waiting-content') return 'Timed out waiting for peer checkpoint data · retry or discard';
+    if (stage === 'executing') return 'Timed out running process step · retry or discard';
+    return 'Timed out preparing input · retry or discard';
+  };
+
+  const abortableDelay = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? Object.assign(new Error('Commit cancelled.'), { name: 'AbortError', code: 'PROC_COMMIT_CANCELLED', cancelled: true, userNotice: 'Commit cancelled · retry or discard' }));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? Object.assign(new Error('Commit cancelled.'), { name: 'AbortError', code: 'PROC_COMMIT_CANCELLED', cancelled: true, userNotice: 'Commit cancelled · retry or discard' }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const raceSendTimeout = (promise, timeoutMs) => {
+    if (!(timeoutMs > 0)) return promise;
+    let timer = null;
+    return new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error(`Sending process input timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s.`), {
+          name: 'TimeoutError',
+          code: 'PROC_SEND_TIMEOUT',
+          timedOut: true,
+        }));
+      }, timeoutMs);
+      promise.then(
+        value => { clearTimeout(timer); resolve(value); },
+        error => { clearTimeout(timer); reject(error); },
+      );
+    });
+  };
+
   function interruptAttempt(batch, err, operationId) {
     if (err?.unsent) {
       suspendedBatch = batch;
+      const cause = err.cause ?? err;
+      suspendedReason = typeof cause?.userNotice === 'string' && cause.userNotice
+        ? cause.userNotice : 'Input unsent · retry send';
+      suspendedTimedOut = Boolean(cause?.timedOut);
       retrySuspended = false;
-      setNotice('conflict', 'Input unsent · retry send');
-      onError?.(err, { operationId });
+      setNotice('conflict', suspendedReason);
+      if (!cause?.cancelled) onError?.(err, { operationId });
       return true;
     }
     // A transport exception can arrive after the operation is durable.
@@ -695,16 +779,118 @@ export function createProvisionalProcController({
     if (prepareOperation) {
       const basis = expected;
       const ordered = orderedInput && ops.some(op => op.opKind === 'stdin' || op.opKind === 'signal');
+      const ac = new AbortController();
+      commitAbortController = ac;
+      commitSigned = false;
+      setCommitProgress('preparing', '');
       let prepared;
       for (let contentRetry = 0; ; contentRetry++) {
+        let stallTimer = null;
+        let maxTimer = null;
+        let lastReceived = 0;
+        const armStallTimer = () => {
+          if (!(resolvedPrepareTimeoutMs > 0)) return;
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            if (ac.signal.aborted) return;
+            const stage = commitStage || 'preparing';
+            const notice = makePrepareTimeoutNotice(stage);
+            ac.abort(Object.assign(new Error(notice), {
+              name: 'TimeoutError',
+              code: 'PROC_PREPARE_TIMEOUT',
+              timedOut: true,
+              stage,
+              userNotice: notice,
+            }));
+          }, resolvedPrepareTimeoutMs);
+        };
+        if (resolvedPrepareMaxTimeoutMs > 0) {
+          maxTimer = setTimeout(() => {
+            if (ac.signal.aborted) return;
+            const stage = commitStage || 'preparing';
+            const notice = makePrepareTimeoutNotice(stage);
+            ac.abort(Object.assign(new Error(notice), {
+              name: 'TimeoutError',
+              code: 'PROC_PREPARE_TIMEOUT',
+              timedOut: true,
+              stage,
+              userNotice: notice,
+            }));
+          }, resolvedPrepareMaxTimeoutMs);
+        }
+        armStallTimer();
+        const onProgress = update => {
+          if (destroyed || ac.signal.aborted || commitSigned || committingBatch !== batch) return;
+          const nextStage = typeof update === 'object' && update?.stage ? String(update.stage) : (commitStage || 'preparing');
+          const nextDetail = typeof update === 'string'
+            ? update
+            : (typeof update?.detail === 'string' ? update.detail : commitDetail);
+          let transfer = null;
+          if (update && typeof update === 'object') {
+            const received = Number(update.received);
+            const total = Number(update.total);
+            const fraction = Number(update.fraction);
+            const hasTransfer = (Number.isFinite(received) && received > 0)
+              || (Number.isFinite(total) && total > 0)
+              || (Number.isFinite(fraction) && fraction >= 0);
+            if (hasTransfer) {
+              transfer = {
+                received: Number.isFinite(received) && received > 0 ? received : 0,
+                total: Number.isFinite(total) && total > 0 ? total : null,
+                fraction: Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : null,
+              };
+              if (transfer.received > lastReceived) {
+                lastReceived = transfer.received;
+                armStallTimer();
+              }
+            }
+          }
+          setCommitProgress(nextStage, nextDetail, transfer);
+        };
         try {
-          const result = await prepareOperation({ operationId, updates, expected: basis,
-            includePreview: true,
-            ...(staged ? { conditional:true, expectedReads:batch.expectedReads } : {}),
-            effectFree:suffix==='.r1' && orderedInput && !batch.lineModeRebase,
-            ordered,
-            authorTimeMs: batch.authorTimeMs,
-            dependsOn: operationJournal?.dependencies() ?? [] });
+          const result = await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (fn, value) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(stallTimer);
+              clearTimeout(maxTimer);
+              ac.signal.removeEventListener('abort', onAbort);
+              fn(value);
+            };
+            const onAbort = () => {
+              const reason = ac.signal.reason;
+              finish(reject, reason instanceof Error ? reason : Object.assign(new Error('Commit cancelled.'), {
+                name: 'AbortError',
+                code: 'PROC_COMMIT_CANCELLED',
+                cancelled: true,
+                userNotice: 'Commit cancelled · retry or discard',
+              }));
+            };
+            if (ac.signal.aborted) { onAbort(); return; }
+            ac.signal.addEventListener('abort', onAbort, { once: true });
+            const attemptPayload = {
+              operationId,
+              updates,
+              expected: basis,
+              includePreview: true,
+              ...(staged ? { conditional: true, expectedReads: batch.expectedReads } : {}),
+              effectFree: suffix === '.r1' && orderedInput && !batch.lineModeRebase,
+              ordered,
+              authorTimeMs: batch.authorTimeMs,
+              dependsOn: operationJournal?.dependencies() ?? [],
+            };
+            let prepPromise;
+            try {
+              prepPromise = Promise.resolve(prepareOperation(attemptPayload, { signal: ac.signal, onProgress }));
+            } catch (syncError) {
+              prepPromise = Promise.reject(syncError);
+            }
+            prepPromise.then(
+              value => finish(resolve, value),
+              error => finish(reject, ac.signal.aborted && ac.signal.reason instanceof Error ? ac.signal.reason : error),
+            );
+          });
           prepared = result.task ?? result;
           if (!suffix && result.preview && committingBatch === batch) {
             plannedPreview = { proc: result.preview, basis: prepared.basis };
@@ -712,30 +898,53 @@ export function createProvisionalProcController({
           }
           break;
         } catch (error) {
+          clearTimeout(stallTimer);
+          clearTimeout(maxTimer);
           if (error?.outcome === 'rejected') throw error;
           // Transient missing content from a peer's in-flight background upload: wait briefly and retry
           // before locking the terminal in `suspendedBatch`.
-          if (!destroyed && contentRetry < 2 && isTransientContentError(error)) {
-            await new Promise(resolve => setTimeout(resolve, contentRetry === 0 ? 400 : 1000));
-            if (!destroyed) {
+          if (!destroyed && !ac.signal.aborted && contentRetry < 2 && isTransientContentError(error)) {
+            setCommitProgress('waiting-content', `Waiting for peer checkpoint data (retry ${contentRetry + 1}/2)…`);
+            try {
+              await abortableDelay(contentRetry === 0 ? 400 : 1000, ac.signal);
+            } catch (abortErr) {
+              throw processNotSent(abortErr);
+            }
+            if (!destroyed && !ac.signal.aborted) {
               await refreshCommitted?.().catch(() => null);
               continue;
             }
           }
-          throw processNotSent(error);
+          throw processNotSent(ac.signal.aborted && ac.signal.reason instanceof Error ? ac.signal.reason : error);
         }
       }
-      if (suffix.startsWith('.r') && orderedInput && !batch.lineModeRebase && ops.some(op=>op.opKind==='stdin') && !allowOrdered())
+      commitAbortController = null;
+      commitSigned = true;
+      if (suffix.startsWith('.r') && orderedInput && !batch.lineModeRebase && ops.some(op => op.opKind === 'stdin') && !allowOrdered())
         throw Error('Input policy changed.');
+      setCommitProgress(
+        'sending',
+        mode === 'private' ? 'Applying input…' : `Committing ${summarizeBatchOps(batch.ops)} · sending…`,
+      );
       if (!operationJournal) {
-        await commitUpdates(prepared.intent.submission);
+        await raceSendTimeout(Promise.resolve().then(() => commitUpdates(prepared.intent.submission)), resolvedSendTimeoutMs);
         return prepared.intent.projection;
       }
-      const entry = { operationId, batch, expected:basis, projection:prepared.intent.projection,
-        held:false, sending:true, early:null };
+      const entry = { operationId, batch, expected: basis, projection: prepared.intent.projection,
+        held: false, sending: true, early: null };
       signedBatches.push(entry);
       try {
-        const materialized = await operationJournal.send(prepared);
+        const sendPromise = Promise.resolve().then(() => (
+          resolvedSendTimeoutMs > 0
+            ? operationJournal.send(prepared, { timeoutMs: resolvedSendTimeoutMs })
+            : operationJournal.send(prepared)
+        ));
+        // Give createProcOutbox first shot at timing out so it runs observe() and clears entry.sending cleanly;
+        // fallback guard still protects against custom/mock journals that ignore { timeoutMs }.
+        const materialized = await raceSendTimeout(
+          sendPromise,
+          resolvedSendTimeoutMs > 0 ? resolvedSendTimeoutMs + 50 : 0,
+        );
         entry.held = Boolean(materialized?.outcome && materialized.outcome !== 'accepted');
       } catch (error) {
         const index = signedBatches.indexOf(entry);
@@ -747,7 +956,13 @@ export function createProvisionalProcController({
       if (entry.early) queueMicrotask(() => operationSettled(entry.early));
       return prepared.intent.projection;
     }
-    return commitUpdates({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) });
+    commitAbortController = null;
+    commitSigned = true;
+    setCommitProgress('sending', '');
+    return raceSendTimeout(
+      Promise.resolve().then(() => commitUpdates({ updates, operationId, authorTimeMs: batch.authorTimeMs, flushVfs: ops.some(op => op.flushVfs) })),
+      resolvedSendTimeoutMs,
+    );
   };
 
   // A resize changes no input semantics. Input typed while one commits applies to whatever the
@@ -941,7 +1156,8 @@ export function createProvisionalProcController({
         }
         return;
       } catch (rebaseErr) {
-        if (rebaseErr?.unsent && isTransientContentError(rebaseErr) && attempt < maxRebaseAttempts && !destroyed) {
+        if (rebaseErr?.unsent && !rebaseErr?.cause?.cancelled && !rebaseErr?.cause?.timedOut && isTransientContentError(rebaseErr) && attempt < maxRebaseAttempts && !destroyed) {
+          setCommitProgress('waiting-content', `Waiting for peer checkpoint data (retry ${attempt}/${maxRebaseAttempts})…`);
           await new Promise(resolve => setTimeout(resolve, 600));
           batch.lastError = String(rebaseErr?.message ?? rebaseErr);
           continue;
@@ -1119,7 +1335,11 @@ export function createProvisionalProcController({
         if (suspendedBatch) {
           committingBatch = suspendedBatch;
           suspendedBatch = null;
+          suspendedReason = null;
+          suspendedTimedOut = false;
           retrySuspended = false;
+          clearTimeout(noticeTimer);
+          transientNotice = null;
         } else {
           // A staged draft can be minutes old. Order its fact at submission,
           // so an intervening edit is checked against the original heads.
@@ -1132,6 +1352,7 @@ export function createProvisionalProcController({
         try {
           await commitBatchWithFallback(committingBatch);
         } finally {
+          clearCommitProgress();
           committingBatch = null;
           plannedPreview = null;
         }
@@ -1426,7 +1647,24 @@ export function createProvisionalProcController({
       }
     },
 
-    /** Discard only the unsigned draft. An in-flight fact cannot be cancelled here. */
+    /**
+     * Cancel an in-flight pre-sign commit (`prepareOperation`).
+     * Never cancels an already-signed submission in custody; moves the draft to `suspendedBatch`
+     * so the user can retry or discard without risk of double-signing.
+     */
+    cancelCommit() {
+      if (!committingBatch || !commitAbortController || commitSigned) return false;
+      const cancelErr = Object.assign(new Error('Commit cancelled.'), {
+        name: 'AbortError',
+        code: 'PROC_COMMIT_CANCELLED',
+        cancelled: true,
+        userNotice: 'Commit cancelled · retry or discard',
+      });
+      commitAbortController.abort(cancelErr);
+      return true;
+    },
+
+    /** Discard only the unsigned draft. An in-flight signed fact cannot be cancelled here. */
     discardDraft() {
       if (!localDraft && !suspendedBatch) return false;
       for (const draft of [localDraft, suspendedBatch]) {
@@ -1434,8 +1672,12 @@ export function createProvisionalProcController({
       }
       localDraft = null;
       suspendedBatch = null;
+      suspendedReason = null;
+      suspendedTimedOut = false;
       retrySuspended = false;
       staleDraft = false;
+      clearTimeout(noticeTimer);
+      transientNotice = null;
       clearDebounceTimers();
       lastPreviewSig = '';
       schedulePreview();
@@ -1506,6 +1748,10 @@ export function createProvisionalProcController({
       return {
         localDraft: localDraft ? { ...localDraft, ops: [...localDraft.ops] } : null,
         committingBatch: committingBatch ? { ...committingBatch, ops: [...committingBatch.ops] } : null,
+        suspendedBatch: suspendedBatch ? { ...suspendedBatch, ops: [...suspendedBatch.ops] } : null,
+        commitStage: committingBatch ? commitStage : null,
+        commitDetail: committingBatch ? commitDetail : '',
+        canCancelCommit: Boolean(committingBatch && commitAbortController && !commitSigned),
         deferredCount: deferredOps.length,
         pendingReceipts: operationJournal?.status().pending ?? 0,
         // Signed input the session refused against its own order, waiting to be planned again
@@ -1519,6 +1765,8 @@ export function createProvisionalProcController({
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      commitAbortController?.abort(Object.assign(new Error('Controller destroyed.'), { name: 'AbortError', code: 'PROC_DESTROYED', cancelled: true }));
+      clearCommitProgress();
       releasePeerWait?.();
       clearDebounceTimers();
       clearPreviewTimers();

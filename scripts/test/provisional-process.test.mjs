@@ -1448,3 +1448,250 @@ test('transient FOLD_INTERRUPTED during prepareOperation or pre-custody submit r
   assert.equal(storedBox.status().unknown, false);
   assert.equal(storedBox.status().pending, 1);
 });
+
+test('prepareOperation reports granular download/execution progress and flips canCancelCommit off before signing', async t => {
+  const base = {
+    pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op0',
+  };
+  const statuses = [];
+  let releaseSend;
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-progress', orderedInput: true,
+    getCommittedProc: () => base,
+    refreshCommitted: async () => base,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async (input, { onProgress, signal } = {}) => {
+      assert.equal(signal instanceof AbortSignal, true);
+      assert.equal(typeof onProgress, 'function');
+      onProgress({ stage: 'downloading', detail: 'Downloading checkpoint (2.4 MB / 12 MB · 20%)…', received: 2_400_000, total: 12_000_000, fraction: 0.2 });
+      onProgress({ stage: 'executing', detail: 'Running Python…' });
+      return { intent: { submission: input, projection: { ...base, step: 2 } } };
+    },
+    commitUpdates: async () => new Promise(resolve => { releaseSend = resolve; }),
+    onStatus: st => statuses.push(st),
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+
+  ctrl.enqueue({ opKind: 'stdin', data: "'3'\r", barrier: true });
+  const flushed = ctrl.flush();
+  await until(() => typeof releaseSend === 'function');
+
+  const downloadStatus = statuses.find(st => st.commitStage === 'downloading');
+  assert.ok(downloadStatus, 'emits downloading stage');
+  assert.equal(downloadStatus.text, 'Downloading checkpoint (2.4 MB / 12 MB · 20%)…');
+  assert.equal(downloadStatus.commitProgress?.received, 2_400_000);
+  assert.equal(downloadStatus.commitProgress?.total, 12_000_000);
+  assert.equal(downloadStatus.commitProgress?.fraction, 0.2);
+  assert.equal(downloadStatus.canCancelCommit, true);
+
+  const execStatus = statuses.find(st => st.commitStage === 'executing');
+  assert.ok(execStatus, 'emits executing stage');
+  assert.equal(execStatus.text, 'Running Python…');
+  assert.equal(execStatus.canCancelCommit, true);
+
+  const sendingStatus = statuses.at(-1);
+  assert.equal(sendingStatus.phase, 'committing');
+  assert.equal(sendingStatus.commitStage, 'sending');
+  assert.match(sendingStatus.text, /Committing .*sending/u);
+  assert.equal(sendingStatus.canCancelCommit, false, 'cannot cancel once post-sign sending begins');
+  assert.equal(ctrl.cancelCommit(), false, 'cancelCommit refuses to cancel an in-flight signed send');
+
+  releaseSend();
+  await flushed;
+  assert.equal(statuses.at(-1).phase, 'idle');
+});
+
+test('prepareTimeoutMs aborts a stalled prepareOperation, moves draft to suspendedBatch, and retries cleanly', async t => {
+  const base = {
+    pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op0',
+  };
+  const statuses = [];
+  const errors = [];
+  const sends = [];
+  let attempt = 0;
+  let firstSignalAborted = false;
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-timeout', orderedInput: true,
+    prepareTimeoutMs: 40,
+    getCommittedProc: () => base,
+    refreshCommitted: async () => base,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async (input, { onProgress, signal } = {}) => {
+      attempt += 1;
+      if (attempt === 1) {
+        onProgress({ stage: 'downloading', detail: 'Downloading checkpoint (128 KB)…', received: 128_000 });
+        signal.addEventListener('abort', () => { firstSignalAborted = true; }, { once: true });
+        return new Promise(() => {}); // Stalls forever and ignores signal on purpose
+      }
+      return { intent: { submission: input, projection: { ...base, step: 2 } } };
+    },
+    commitUpdates: async submission => { sends.push(submission); },
+    onStatus: st => statuses.push(st),
+    onError: err => errors.push(err),
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+
+  ctrl.enqueue({ opKind: 'stdin', data: "'3'\r", barrier: true });
+  await ctrl.flush();
+
+  assert.equal(firstSignalAborted, true, 'timeout aborts AbortSignal passed to prepareOperation');
+  assert.equal(sends.length, 0, 'stalled prepareOperation never signs or sends');
+  assert.equal(errors.length, 1);
+  const suspendedStatus = statuses.at(-1);
+  assert.equal(suspendedStatus.phase, 'conflict');
+  assert.equal(suspendedStatus.text, 'Timed out downloading checkpoint data · retry or discard');
+  assert.equal(suspendedStatus.timedOut, true);
+  assert.equal(suspendedStatus.hasDraft, true);
+  assert.equal(suspendedStatus.canFlushNow, true);
+  assert.equal(suspendedStatus.canCancelCommit, false);
+  assert.equal(ctrl.getState().suspendedBatch?.ops[0]?.data, "'3'\r");
+
+  // Retry succeeds cleanly with the preserved draft
+  await ctrl.flush({ requireSaved: true });
+  assert.equal(attempt, 2);
+  assert.equal(sends.length, 1);
+  assert.equal(ctrl.getState().suspendedBatch, null);
+  assert.equal(statuses.at(-1).phase, 'idle');
+});
+
+test('active download byte progress extends prepareTimeoutMs until prepareMaxTimeoutMs', async t => {
+  const base = {
+    pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op0',
+  };
+  const sends = [];
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-progress-extend', orderedInput: true,
+    prepareTimeoutMs: 45,
+    prepareMaxTimeoutMs: 300,
+    getCommittedProc: () => base,
+    refreshCommitted: async () => base,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async (input, { onProgress } = {}) => {
+      for (let i = 1; i <= 4; i++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        onProgress({ stage: 'downloading', detail: `Downloading (${i * 25}%)…`, received: i * 100_000, total: 400_000, fraction: i * 0.25 });
+      }
+      return { intent: { submission: input, projection: { ...base, step: 2 } } };
+    },
+    commitUpdates: async submission => { sends.push(submission); },
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+
+  ctrl.enqueue({ opKind: 'stdin', data: 'ok\r', barrier: true });
+  await ctrl.flush({ requireSaved: true });
+  assert.equal(sends.length, 1, 'healthy active download past stall timeout finishes without timing out');
+});
+
+test('cancelCommit aborts pre-sign prepareOperation cleanly without onError and leaves draft retryable or discardable', async t => {
+  const base = {
+    pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op0',
+  };
+  const statuses = [];
+  const errors = [];
+  let signalAborted = false;
+  let prepareStarted;
+  const started = new Promise(resolve => { prepareStarted = resolve; });
+  const ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-cancel', orderedInput: true,
+    prepareTimeoutMs: 60_000,
+    getCommittedProc: () => base,
+    refreshCommitted: async () => base,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async (_input, { signal } = {}) => {
+      prepareStarted();
+      signal.addEventListener('abort', () => { signalAborted = true; }, { once: true });
+      return new Promise(() => {});
+    },
+    commitUpdates: async () => { throw new Error('must not send cancelled commit'); },
+    onStatus: st => statuses.push(st),
+    onError: err => errors.push(err),
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+
+  ctrl.enqueue({ opKind: 'stdin', data: "'3'\r", barrier: true });
+  const flushed = ctrl.flush();
+  await started;
+  assert.equal(ctrl.getState().canCancelCommit, true);
+  assert.equal(ctrl.cancelCommit(), true);
+  await flushed;
+
+  assert.equal(signalAborted, true);
+  assert.equal(errors.length, 0, 'user-initiated cancelCommit does not spam onError');
+  assert.equal(statuses.at(-1).phase, 'conflict');
+  assert.equal(statuses.at(-1).text, 'Commit cancelled · retry or discard');
+  assert.equal(statuses.at(-1).hasDraft, true);
+  assert.equal(statuses.at(-1).canFlushNow, true);
+  assert.equal(ctrl.discardDraft(), true);
+  assert.equal(ctrl.getState().suspendedBatch, null);
+});
+
+test('sendTimeoutMs during post-sign operationJournal.send transitions to Receipt unknown and recovers with same operationId', async t => {
+  const base = {
+    pid, incarnation: 1, step: 1, checkpointRoot: 'cp1', stateRoot: 'sr1',
+    status: 'waiting', waitReason: 'stdin', tty: { cols: 80, rows: 24, echo: true, raw: false },
+    lastInput: 'op0',
+  };
+  const storage = webStorage();
+  const submittedIds = [];
+  let submitCall = 0;
+  let ctrl;
+  const journal = createProcOutbox({
+    scope: 'app', pid, topic: 'procs', author: 'me', storage, key: 'send-timeout',
+    lookup: async () => null,
+    submit: async submission => {
+      submitCall += 1;
+      submittedIds.push(submission.operationId);
+      if (submitCall === 1) return new Promise(() => {}); // Stalled transport after sign/send
+      return { outcome: 'accepted' };
+    },
+    onSettled: event => ctrl?.onOperationSettled(event),
+  });
+  const statuses = [];
+  ctrl = createProvisionalProcController({
+    pid, authorId: 'peer-send-timeout', orderedInput: true,
+    operationJournal: journal,
+    sendTimeoutMs: 40,
+    getCommittedProc: () => base,
+    refreshCommitted: async () => base,
+    previewProvisional: async () => ({ batchResults: [{ accepted: true }] }),
+    prepareOperation: async ({ operationId: id, ...attempt }) => planProcOperation({
+      ...attempt, id, scope: 'app', pid, topic: 'procs',
+      read: async () => ({ proc: base }),
+      simulate: async spec => ({
+        outcomes: spec.updates.map(() => ({ outcome: 'accepted' })),
+        states: { procs: { procs: { [pid]: { ...base, step: 2 } } } },
+      }),
+    }),
+    onStatus: st => statuses.push(st),
+    debounceMs: 60_000, maxWaitMs: 60_000,
+  });
+  t.after(() => ctrl.destroy());
+
+  ctrl.enqueue({ opKind: 'stdin', data: "'3'\r", barrier: true });
+  await ctrl.flush();
+
+  assert.equal(journal.status().unknown, true, 'journal marks operation unknown and clears sending after sendTimeoutMs');
+  assert.equal(statuses.at(-1).phase, 'conflict');
+  assert.equal(statuses.at(-1).text, 'Receipt unknown · retry delivery');
+  assert.equal(statuses.at(-1).receiptUnknown, true);
+  assert.equal(statuses.at(-1).canFlushNow, true);
+  assert.equal(ctrl.getState().suspendedBatch, null, 'post-sign timeout never treats signed intent as unsent');
+
+  // Retrying via flush recovers and resends the exact original operationId without re-planning/double-signing
+  await ctrl.flush();
+  assert.equal(submittedIds.length, 2);
+  assert.equal(submittedIds[0], submittedIds[1], 'retry preserves the exact original operationId');
+  assert.equal(journal.status().unknown, false);
+});

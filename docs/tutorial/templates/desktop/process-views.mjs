@@ -14,6 +14,7 @@ import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect }
 import {
   createProcOutbox, createProvisionalProcController, planProcOperation,
 } from '@tendriller/kit/helpers/provisional-proc';
+import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 
 export function desktopProcessViews({
   allowOrdered,
@@ -67,6 +68,50 @@ export function desktopProcessViews({
       commitActivity?.done();
       commitActivity = null;
     };
+    const watchCommitDownloads = onProgress => {
+      if (typeof session?.onContentProgress !== 'function' || typeof onProgress !== 'function') return () => {};
+      const active = new Map();
+      let stopped = false;
+      let sawDownload = false;
+      const off = session.onContentProgress(event => {
+        if (stopped || !event || typeof event !== 'object') return;
+        const ref = String(event.ref ?? 'cas');
+        if (event.done) {
+          active.delete(ref);
+        } else {
+          const received = Math.max(0, Number(event.received) || 0);
+          const total = Number.isFinite(event.total) && Number(event.total) > 0 ? Number(event.total) : null;
+          active.set(ref, { received, total });
+          sawDownload = true;
+        }
+        if (active.size === 0) {
+          if (sawDownload) onProgress({ stage: 'executing', detail: `Running ${procLabel}…` });
+          return;
+        }
+        let received = 0;
+        let total = 0;
+        let allTotalsKnown = true;
+        for (const entry of active.values()) {
+          received += entry.received;
+          if (entry.total === null || entry.received > entry.total) allTotalsKnown = false;
+          else total += entry.total;
+        }
+        const knownTotal = allTotalsKnown && total > 0 ? total : null;
+        const fraction = knownTotal ? Math.min(1, received / knownTotal) : null;
+        const detail = knownTotal
+          ? `Downloading checkpoint (${formatActivityBytes(received)} / ${formatActivityBytes(knownTotal)} · ${Math.floor(fraction * 100)}%)…`
+          : received > 0
+            ? `Downloading checkpoint (${formatActivityBytes(received)})…`
+            : 'Downloading checkpoint…';
+        onProgress({ stage: 'downloading', detail, received, total: knownTotal, fraction });
+      });
+      return () => {
+        if (stopped) return;
+        stopped = true;
+        try { off?.(); } catch { /* ignore unsubscribe errors */ }
+        active.clear();
+      };
+    };
     const operationJournal = win.isLocal ? null : createProcOutbox({
       topic,
       storage: processStorage.storage,
@@ -97,16 +142,24 @@ export function desktopProcessViews({
       rebaseLineMode,
       allowOrdered,
       holdForBarrier,
-      prepareOperation: async ({ operationId: id, ...attempt }) => {
+      prepareOperation: async ({ operationId: id, ...attempt }, { signal, onProgress } = {}) => {
         const checked = attempt.updates[0]?.command === 'interact';
-        return planProcOperation({
-          ...attempt, id, topic, scope: session.applicationId, pid: win.pid,
-          // The reducer checks this exact process and its launch-time file.
-          // Reading a fresh full desktop snapshot here would add no authority.
-          read: checked ? () => ({proc:procOf(win)}) :
-            attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read,
-          simulate: input => simulateSubmission(mode, input),
-        });
+        const stopDownloads = watchCommitDownloads(onProgress);
+        try {
+          return await planProcOperation({
+            ...attempt, id, topic, scope: session.applicationId, pid: win.pid,
+            // The reducer checks this exact process and its launch-time file.
+            // Reading a fresh full desktop snapshot here would add no authority.
+            read: checked ? () => ({ proc: procOf(win) }) :
+              attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read,
+            simulate: input => {
+              onProgress?.({ stage: 'executing', detail: `Running ${procLabel}…` });
+              return simulateSubmission(mode, { ...input, ...(signal ? { signal } : {}) });
+            },
+          });
+        } finally {
+          stopDownloads();
+        }
       },
       commitUpdates: submit,
       refreshCommitted: async () => {
@@ -118,8 +171,11 @@ export function desktopProcessViews({
         if (activity) {
           if (st.phase === 'committing' || st.phase === 'queued') {
             const detail = st.text || 'Running…';
-            if (!commitActivity) commitActivity = activity.start(procLabel, { detail });
-            else commitActivity.update(detail);
+            const progress = st.commitProgress
+              ? { received: st.commitProgress.received, total: st.commitProgress.total, fraction: st.commitProgress.fraction }
+              : undefined;
+            if (!commitActivity) commitActivity = activity.start(procLabel, { detail, ...progress });
+            else commitActivity.update(detail, progress);
           } else if (commitActivity) {
             clearCommitActivity();
           }
@@ -151,21 +207,25 @@ export function desktopProcessViews({
     bar.hidden = true;
     const label = document.createElement('span');
     const done = document.createElement('button');
+    const cancel = document.createElement('button');
     const discard = document.createElement('button');
     const review = document.createElement('button');
     const input = document.createElement('textarea');
     input.readOnly = true;
     input.hidden = true;
     input.setAttribute('aria-label','Unsent input');
-    done.type = review.type = discard.type = 'button';
+    done.type = cancel.type = review.type = discard.type = 'button';
     done.textContent = 'Done';
+    cancel.textContent = 'Cancel';
+    cancel.hidden = true;
     discard.textContent = 'Discard draft';
     review.textContent = 'Review';
-    bar.append(label,done,review,discard,input);
+    bar.append(label,done,cancel,review,discard,input);
     body.append(bar);
     return {
       bind(controller) {
         done.onclick = () => void controller.flush();
+        cancel.onclick = () => controller.cancelCommit();
         discard.onclick = () => controller.discardDraft();
         review.onclick = () => {
           input.hidden = !input.hidden;
@@ -176,10 +236,12 @@ export function desktopProcessViews({
         };
       },
       update(st) {
-        bar.hidden = !st.hasDraft && !st.receiptUnknown;
-        label.textContent = st.staleDraft ? 'Shared state changed' : st.receiptUnknown ? 'Receipt unknown' : 'Local preview';
+        bar.hidden = !st.hasDraft && !st.receiptUnknown && !st.canCancelCommit;
+        label.textContent = st.staleDraft ? 'Shared state changed' : st.receiptUnknown ? 'Receipt unknown' : st.canCancelCommit ? (st.text || 'Committing…') : 'Local preview';
         done.textContent = st.receiptUnknown ? 'Check receipt' : 'Done';
         done.disabled = !st.canFlushNow;
+        done.hidden = Boolean(st.canCancelCommit);
+        cancel.hidden = !st.canCancelCommit;
         discard.hidden = !st.hasDraft;
         review.hidden = !st.staleDraft;
         if (!st.staleDraft) { input.hidden = true; input.value = ''; }
@@ -362,11 +424,47 @@ export function desktopProcessViews({
     // That resize creates another draft and can prevent a receipt barrier.
     inputControl.className = 'pane-row process-draft';
     inputControl.hidden = true;
+    const cancelInput = document.createElement('button');
+    cancelInput.type = 'button';
+    cancelInput.textContent = 'Cancel';
+    cancelInput.hidden = true;
+    const retryInput = document.createElement('button');
+    retryInput.type = 'button';
+    retryInput.textContent = 'Retry';
+    retryInput.hidden = true;
     const discardInput = document.createElement('button');
     discardInput.type = 'button';
     discardInput.textContent = 'Discard draft';
-    inputControl.append(discardInput);
+    discardInput.hidden = true;
+    inputControl.append(cancelInput, retryInput, discardInput);
     if (!staged) body.append(inputControl);
+    let cancelRevealTimer = null;
+    let cancelVisible = false;
+    const syncInputControl = st => {
+      if (st?.canCancelCommit) {
+        if (!cancelVisible && cancelRevealTimer === null) {
+          cancelRevealTimer = setTimeout(() => {
+            cancelRevealTimer = null;
+            if (destroyed || !provisional.getState().canCancelCommit) return;
+            cancelVisible = true;
+            cancelInput.hidden = false;
+            inputControl.hidden = false;
+          }, 1500);
+        }
+      } else {
+        if (cancelRevealTimer !== null) {
+          clearTimeout(cancelRevealTimer);
+          cancelRevealTimer = null;
+        }
+        cancelVisible = false;
+      }
+      cancelInput.hidden = !(st?.canCancelCommit && cancelVisible);
+      const showRetry = Boolean(st?.canFlushNow && (st.phase === 'conflict' || st.receiptUnknown));
+      retryInput.hidden = !showRetry;
+      retryInput.textContent = st?.receiptUnknown ? 'Check receipt' : 'Retry';
+      discardInput.hidden = !st?.hasDraft;
+      inputControl.hidden = cancelInput.hidden && retryInput.hidden && discardInput.hidden;
+    };
     const provisional = makeProvisional(win, group, {
       staged, controls: staged ? draftControls(body) : null,
       debounceMs: 320,
@@ -391,12 +489,14 @@ export function desktopProcessViews({
       onStatus: st => {
         if (st.staleDraft || st.refused || st.receiptUnknown) exitChoice?.reset();
         pendingExit = Boolean(st.pendingExit);
-        inputControl.hidden = !st.hasDraft;
+        if (!staged) syncInputControl(st);
         onSyncStatus?.(st);
       },
       onError: err => { exitChoice?.reset(); console.error('[tui provisional failed]', win.pid, err, err?.cause ?? ''); },
     });
 
+    cancelInput.onclick = () => { exitChoice?.reset(); provisional.cancelCommit(); };
+    retryInput.onclick = () => { void provisional.flush(); };
     discardInput.onclick = () => { exitChoice?.reset(); provisional.discardDraft(); };
     const heldLine = ({ localDraft, staleDraft } = provisional.getState()) => {
       if (staleDraft || localDraft?.forceImmediate || localDraft?.ops.length !== 1) return null;
@@ -585,6 +685,8 @@ export function desktopProcessViews({
         try {await provisional.flush(options)}
         finally {flushing=false}
       },
+      cancelCommit: () => provisional.cancelCommit(),
+      dismissRefusal: () => provisional.dismissRefusal(),
       update() {
         const proc = procOf(win);
         if (!proc) return;
@@ -602,6 +704,10 @@ export function desktopProcessViews({
       },
       destroy() {
         destroyed = true;
+        if (cancelRevealTimer !== null) {
+          clearTimeout(cancelRevealTimer);
+          cancelRevealTimer = null;
+        }
         coprocessor?.stop();
         coprocessor = null;
         exitChoice?.destroy();
