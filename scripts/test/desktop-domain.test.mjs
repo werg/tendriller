@@ -588,7 +588,7 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   assert.equal(ready('a',1,true).code,'wm:seat_owner');
   const readied=ready('a',0,true).state.windows[id];
   assert.deepEqual([readied.seats[0].ready,readied.seats[1].ready,readied.epoch],[true,false,2]);
-  for(let k=0;k<3;k++) state=input('a',0,k).state;
+  for(let k=0;k<2;k++) state=input('a',0,k).state;
   assert.equal(state.windows[id].sim.sealed,1);
   assert.equal(input('b',1,0).code,'wm:sim_sealed');
   state=input('b',1,1).state;

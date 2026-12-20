@@ -429,7 +429,14 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
         : rawState;
       let seed;
       const root = typeof state === 'object' && !Array.isArray(state) ? /^(?:cas:sha256-)?([0-9a-f]{64})$/u.exec(state.dbRoot ?? '')?.[1] : undefined;
-      if (root) {
+      if (root && canCarryCas) {
+        // Public SQLite-CAS database: carry `dbRoot` directly by public CAS reference (O(1),
+        // zero SQLite WASM load or full-DB download/dump on the forking browser, matching VFS).
+        if (unportedAttachmentRefs(state, { allowPublicCas: true })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
+        casHashes.add(root);
+        collectPublicCasHashes(state, casHashes);
+        seed = { command: 'seed', kind: 'json', state };
+      } else if (root) {
         const { dbRoot, ...rest } = state;
         if (unportedAttachmentRefs(rest, { allowPublicCas: canCarryCas })) throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         if (canCarryCas) collectPublicCasHashes(rest, casHashes);
