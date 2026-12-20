@@ -15,6 +15,10 @@ import {
   pagePackageInstall,
   runSourceCheck,
 } from './sandbox-tools.mjs';
+import { runSandboxTestSuite } from './sandbox-test-runner.mjs';
+import { runSpeculativeMachineForks } from './machine-fork-compare.mjs';
+import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.mjs';
+import { classifyComputeTarget } from './burst-compute.mjs';
 
 export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_tool_run',
@@ -29,6 +33,10 @@ export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_env_apply',
   'page_package_install',
   'source_check',
+  'page_test',
+  'page_machine_fork',
+  'page_proc_debug',
+  'page_burst_classify',
 ]);
 
 export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
@@ -54,7 +62,8 @@ export function sandboxMcpToolAccess(name, params = {}) {
     const op = typeof p.op === 'string' ? p.op : 'status';
     return (op === 'status' || op === 'outputs') ? 'read' : 'write';
   }
-  if (name === 'desktop_snapshot' || name === 'source_check') return 'read';
+  if (name === 'desktop_snapshot' || name === 'source_check' || name === 'page_machine_fork' || name === 'page_proc_debug' || name === 'page_burst_classify') return 'read';
+  if (name === 'page_test') return p.preview !== false ? 'read' : 'write';
   if (name === 'desktop_open_app' || name === 'desktop_draw_excalidraw' || name === 'desktop_notebook_run') return 'write';
   if (name === 'page_env_apply' || name === 'page_package_install') return p.preview !== false ? 'read' : 'write';
   return 'write';
@@ -234,6 +243,56 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
       build: p.build !== false,
       minify: p.minify !== false,
       ...(isPlainObject(p.sourceFiles) ? { sourceFiles: p.sourceFiles } : {}),
+    });
+  }
+
+  if (name === 'page_test') {
+    return runSandboxTestSuite(session, {
+      ...str('topic'),
+      ...str('domain'),
+      ...str('drive'),
+      ...str('pageDir'),
+      kind: typeof p.kind === 'string' ? p.kind : 'auto',
+      ...(Array.isArray(p.testFiles) ? { testFiles: p.testFiles } : {}),
+      preview: p.preview !== false,
+    });
+  }
+
+  if (name === 'page_machine_fork') {
+    return runSpeculativeMachineForks(session, {
+      ...str('domain'),
+      ...str('topic'),
+      ...str('drive'),
+      candidates: Array.isArray(p.candidates) ? p.candidates : [],
+    });
+  }
+
+  if (name === 'page_proc_debug') {
+    const op = typeof p.op === 'string' ? p.op : 'inspect';
+    const procsTopic = typeof p.procsTopic === 'string' ? p.procsTopic : 'procs';
+    const pid = typeof p.pid === 'string' ? p.pid : '';
+    if (!pid) throw Object.assign(new Error('page_proc_debug requires pid.'), { code: 'invalid_arguments' });
+    const proc = await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null);
+    if (op === 'replay') {
+      return replayProcFromFrame(session, {
+        ...str('domain'),
+        procsTopic,
+        ...str('vfsTopic'),
+        pid,
+        fromFrame: isPlainObject(p.fromFrame) ? p.fromFrame : proc,
+        ...(Array.isArray(p.patchFiles) ? { patchFiles: p.patchFiles } : {}),
+        ...(typeof p.stdin === 'string' ? { stdin: p.stdin } : {}),
+        ...(Number.isSafeInteger(p.maxSteps) ? { maxSteps: p.maxSteps } : {}),
+      });
+    }
+    const snapshots = Array.isArray(p.snapshots) ? p.snapshots : (proc ? [proc] : []);
+    return buildProcExecutionTimeline(snapshots);
+  }
+
+  if (name === 'page_burst_classify') {
+    return classifyComputeTarget(typeof p.cmd === 'string' ? p.cmd : '', {
+      ...(typeof p.mode === 'string' ? { mode: p.mode } : {}),
+      ...(Array.isArray(p.extraBurstPrefixes) ? { extraBurstPrefixes: p.extraBurstPrefixes } : {}),
     });
   }
 

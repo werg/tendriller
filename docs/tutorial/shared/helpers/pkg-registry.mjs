@@ -222,6 +222,7 @@ export async function installNpmPackage(os, spec, {
   maxPackages = 12,
   onProgress = () => {},
   fetchImpl = globalThis.fetch,
+  pkgStore = null,
 } = {}) {
   const rootTarget = targetDir.replace(/\/+$/u, '');
   const rootParsed = parseNpmSpec(spec);
@@ -258,9 +259,21 @@ export async function installNpmPackage(os, spec, {
     const meta = await metaRes.json();
     const resolvedVersion = meta.version || lookupVer;
     const tarballUrl = meta.dist?.tarball;
+    const integrity = meta.dist?.integrity ?? '';
     if (!tarballUrl) {
       if (next.direct) throw new Error(`No tarball URL in registry response for ${next.name}@${resolvedVersion}`);
       return null;
+    }
+    if (pkgStore && typeof pkgStore.lookup === 'function') {
+      const cached = await pkgStore.lookup('npm', next.name, resolvedVersion, integrity).catch(() => null);
+      if (cached) {
+        const baseDir = `${rootTarget}/node_modules/${next.name}`;
+        const linked = await pkgStore.linkToTarget?.(cached, baseDir).catch(() => null);
+        if (linked?.linked) {
+          onProgress(`Linked ${next.name}@${resolvedVersion} from CAS store (${cached.fileCount} files, 0 B fetched)`);
+          return { next, meta, resolvedVersion, tarballUrl, rawEntries: null, cachedHit: cached };
+        }
+      }
     }
     onProgress(`Downloading ${next.name}@${resolvedVersion}…`);
     const tgzRes = await fetchNpm(tarballUrl);
@@ -269,10 +282,10 @@ export async function installNpmPackage(os, spec, {
       return null;
     }
     const tgzBytes = new Uint8Array(await tgzRes.arrayBuffer());
-    await verifyNpmIntegrity(tgzBytes, meta.dist?.integrity);
+    await verifyNpmIntegrity(tgzBytes, integrity);
     const tarBytes = await decompressStream(tgzBytes, 'gzip');
     const rawEntries = parseTar(tarBytes);
-    return { next, meta, resolvedVersion, tarballUrl, rawEntries };
+    return { next, meta, resolvedVersion, tarballUrl, rawEntries, cachedHit: null };
   };
 
   while (queue.length > 0 && installed.length < maxPackages) {
@@ -289,32 +302,38 @@ export async function installNpmPackage(os, spec, {
     const fetched = await Promise.all(wave.map(resolveOnePackage));
     for (const itemRes of fetched) {
       if (!itemRes) continue;
-      const { next, meta, resolvedVersion, tarballUrl, rawEntries } = itemRes;
+      const { next, meta, resolvedVersion, tarballUrl, rawEntries, cachedHit } = itemRes;
       const baseDir = `${rootTarget}/node_modules/${next.name}`;
       const filePaths = new Set();
       let pkgBytes = 0;
       let pkgFiles = 0;
 
-      for (const item of rawEntries) {
-        const rel = item.name.replace(/^[^/]+\//u, '');
-        if (!isUsefulNpmFile(rel)) continue;
-        if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
-        if (totalBytes + item.bytes.byteLength > MAX_TOTAL_PACKAGE_BYTES) break;
-        totalBytes += item.bytes.byteLength;
-        pkgBytes += item.bytes.byteLength;
-        pkgFiles++;
-        filePaths.add(rel);
-        writes.push({
-          path: `${baseDir}/${rel}`,
-          text: TEXT_DECODER.decode(item.bytes),
-          mediaType: rel.endsWith('.json') ? 'application/json' : 'text/javascript',
-        });
-      }
-      if (pkgFiles === 0 && next.direct) {
-        throw new Error(`No usable JS/ESM files found inside ${next.name}@${resolvedVersion}`);
+      if (cachedHit) {
+        pkgBytes = cachedHit.totalBytes ?? 0;
+        pkgFiles = cachedHit.fileCount ?? 0;
+        totalBytes += pkgBytes;
+      } else {
+        for (const item of rawEntries) {
+          const rel = item.name.replace(/^[^/]+\//u, '');
+          if (!isUsefulNpmFile(rel)) continue;
+          if (item.bytes.byteLength > MAX_SINGLE_FILE_BYTES) continue;
+          if (totalBytes + item.bytes.byteLength > MAX_TOTAL_PACKAGE_BYTES) break;
+          totalBytes += item.bytes.byteLength;
+          pkgBytes += item.bytes.byteLength;
+          pkgFiles++;
+          filePaths.add(rel);
+          writes.push({
+            path: `${baseDir}/${rel}`,
+            text: TEXT_DECODER.decode(item.bytes),
+            mediaType: rel.endsWith('.json') ? 'application/json' : 'text/javascript',
+          });
+        }
+        if (pkgFiles === 0 && next.direct) {
+          throw new Error(`No usable JS/ESM files found inside ${next.name}@${resolvedVersion}`);
+        }
       }
 
-      const entryRel = resolveNpmEntry(meta, filePaths);
+      const entryRel = cachedHit?.main ?? resolveNpmEntry(meta, filePaths);
       const entryMountPath = entryRel ? `/mnt${baseDir}/${entryRel}` : null;
       if (entryMountPath) existingMap[next.name] = entryMountPath;
       if (next.direct) {

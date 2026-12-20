@@ -14,6 +14,8 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['core-worker-owner', '@tendriller/core/worker-owner', 'core', 'worker-owner'],
   ['core-tool-discovery', '@tendriller/core/tool-discovery', 'core', 'tool-discovery'],
   ['core-sandbox-build', '@tendriller/core/sandbox-build', 'core', 'sandbox-build'],
+  ['core-pkg-store', '@tendriller/core/pkg-store', 'core', 'pkg-store'],
+  ['core-burst-compute', '@tendriller/core/burst-compute', 'core', 'burst-compute'],
   ['core-os-bridge', '@tendriller/core/os-bridge', 'core', 'os-bridge'],
   ['core-view-protocol', '@tendriller/core/view-protocol', 'core', 'view-protocol'],
   ['core-publication', '@tendriller/core/publication', 'core', 'publication'],

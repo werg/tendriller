@@ -413,7 +413,7 @@ async function resolveOsTopic(session, topic) {
   return found;
 }
 
-async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
+export async function execOsCmd(target, { topic, domain, drive, cmd, argv, isBranch, applyDrive = true }) {
   const opId = `build.${globalThis.crypto.randomUUID()}`;
   const commandInput = Array.isArray(argv) ? { argv: argv.map(String) } : { cmd };
   const updates = [
@@ -896,6 +896,141 @@ export async function runSandboxPageBuild(session, {
   } finally {
     if (preview && typeof target.close === 'function') await target.close();
   }
+}
+
+/**
+ * Create a warm incremental HMR build session over `runSandboxPageBuild`.
+ *
+ * Caches output bytes across consecutive edits so incremental rebuilds skip re-reading
+ * unchanged files from VFS/CAS and return exact `{ changedCss, changedModules, removedFiles }`
+ * patches ready for `postHmrPatch()` (sub-100ms edit-to-paint in Live Preview!).
+ */
+export function createIncrementalHmrSession(session, {
+  topic = undefined,
+  domain = null,
+  drive = 'vfs',
+  pageDir = '/mnt/shared/app',
+  outDir = '/mnt/shared/dist',
+  importmapPath = DEFAULT_SDK_IMPORTMAP_PATH,
+  minify = false,
+  lint = false,
+} = {}, callbacks = {}) {
+  const cachedEntries = new Map(); // relPath -> { bytes, type, size }
+  let buildSeq = 0;
+
+  return {
+    async rebuild({ sourceFiles = null } = {}) {
+      const started = Date.now();
+      const osTopic = await resolveOsTopic(session, topic);
+      const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
+
+      if (sourceFiles && typeof sourceFiles === 'object' && Object.keys(sourceFiles).length > 0) {
+        await stageSourceFiles(session, { domain: resolvedDomain, drive, pageDir, sourceFiles, isBranch: false, blobHost: session });
+      }
+
+      const cleanPageDir = String(pageDir).replace(/\/+$/u, '');
+      const argv = ['tendril-build', 'page', cleanPageDir, '--out', outDir, '--incremental'];
+      if (minify) argv.push('--minify');
+      if (importmapPath && importmapPath.startsWith('/pkg/')) {
+        const pkgName = importmapPath.slice(5).split('/')[0];
+        const osEnv = await session.query(osTopic, { query: 'environment' }).catch(() => null);
+        if (osEnv?.packages && Object.hasOwn(osEnv.packages, pkgName)) {
+          argv.push('--importmap', importmapPath);
+        }
+      }
+
+      const buildRun = await execOsCmd(session, {
+        topic: osTopic,
+        domain: resolvedDomain,
+        drive,
+        argv,
+        isBranch: false,
+        applyDrive: true,
+      });
+
+      let report = null;
+      try { report = JSON.parse(buildRun.result?.stdout ?? 'null'); } catch {}
+      if (!buildRun.accepted || buildRun.result?.exitCode !== 0 || report?.ok === false) {
+        return {
+          ok: false,
+          seq: ++buildSeq,
+          buildMs: Date.now() - started,
+          stderr: buildRun.result?.stderr ?? '',
+          stdout: buildRun.result?.stdout ?? '',
+        };
+      }
+
+      const vfsOutBase = toVfsPath(outDir);
+      const outPrefix = vfsOutBase === '/' ? '/' : `${vfsOutBase}/`;
+      const relPaths = Object.keys(report.files ?? {}).sort();
+      const relSet = new Set(relPaths);
+      const removedFiles = [];
+      for (const prev of [...cachedEntries.keys()]) {
+        if (!relSet.has(prev)) {
+          cachedEntries.delete(prev);
+          removedFiles.push(prev);
+        }
+      }
+
+      // Only read files that were actually emitted by this incremental build or missing from warm cache!
+      const emittedWrites = new Map();
+      for (const cmd of buildRun.driveCommands ?? []) {
+        if (cmd?.command === 'writeFile' && typeof cmd.arguments?.path === 'string' && cmd.arguments.path.startsWith(outPrefix)) {
+          emittedWrites.set(cmd.arguments.path.slice(outPrefix.length), cmd.arguments);
+        }
+      }
+
+      const readBlob = await resolveVfsBlobReader(session);
+      const contentApi = session.content;
+      const changedFiles = [];
+      const changedCss = [];
+      const changedModules = [];
+
+      for (const relPath of relPaths) {
+        const written = emittedWrites.get(relPath);
+        if (!written && cachedEntries.has(relPath)) continue; // Warm cache hit — 0 VFS/CAS reads!
+
+        let bytes = null;
+        if (written) {
+          const ref = written.casRef ?? written.ref;
+          if (typeof written.base64 === 'string') bytes = decodeBase64Bytes(written.base64);
+          else if (typeof written.text === 'string') bytes = UTF8_ENCODER.encode(written.text);
+          else if (typeof ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(ref) && readBlob) {
+            bytes = await readBlob(ref.slice('cas:sha256-'.length)).catch(() => null);
+          }
+        }
+        if (!bytes) {
+          const vfsPath = vfsOutBase === '/' ? `/${relPath}` : `${vfsOutBase}/${relPath}`;
+          bytes = await readVfsBinary(session, drive, vfsPath, contentApi);
+        }
+        const entry = { path: relPath, bytes, type: publicationMediaType(relPath) };
+        cachedEntries.set(relPath, entry);
+        changedFiles.push(relPath);
+        if (/\.css$/iu.test(relPath)) changedCss.push({ path: relPath, text: UTF8_DECODER.decode(bytes) });
+        else if (/\.(?:mjs|js)$/iu.test(relPath)) changedModules.push({ path: relPath, text: UTF8_DECODER.decode(bytes) });
+      }
+
+      const entries = relPaths.map(p => cachedEntries.get(p));
+      const pub = typeof callbacks.prepareEntries === 'function' ? await callbacks.prepareEntries(entries) : null;
+      return {
+        ok: true,
+        seq: ++buildSeq,
+        buildMs: Date.now() - started,
+        rebuiltCount: changedFiles.length,
+        reusedCount: relPaths.length - changedFiles.length,
+        changedFiles,
+        changedCss,
+        changedModules,
+        removedFiles,
+        entries,
+        ...(pub ? { treeRoot: pub.treeRoot, files: pub.files, assets: pub.assets } : {}),
+        report,
+      };
+    },
+    clearCache() {
+      cachedEntries.clear();
+    },
+  };
 }
 
 const UTF8_DECODER = new TextDecoder();

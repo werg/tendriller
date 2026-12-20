@@ -308,6 +308,54 @@ export function createShellWindowMounter(ctx) {
             }
             return;
           }
+          const serveMatch = /^serve\s+(?:--port\s+(\d+)|-p\s+(\d+))(?:\s+(.+))?$/u.exec(cmd);
+          if (serveMatch) {
+            const port = Number(serveMatch[1] || serveMatch[2]);
+            const targetArg = (serveMatch[3] || '/shared/app').trim();
+            const isHandler = /\.(?:mjs|js|py)$/iu.test(targetArg);
+            const { registerVirtualPort } = await import('@tendriller/kit/helpers/source-preview');
+            const entry = await registerVirtualPort(os, {
+              port,
+              appDir: isHandler ? (targetArg.slice(0, targetArg.lastIndexOf('/')) || '/shared/app') : targetArg,
+              handlerPath: isHandler ? targetArg : '',
+              apiPrefix: isHandler ? '/' : '/api',
+            });
+            term.appendBlock({
+              command: cmd,
+              text: `\x1b[32mServing ${entry.handlerPath || entry.appDir} on virtual http://localhost:${entry.port}\x1b[0m\nOpen Live Preview — fetch('http://localhost:${entry.port}/...') and ws://localhost:${entry.port} route directly here with zero laptop required.`,
+              meta: `localhost:${entry.port}`,
+              promptLabel: beforePrompt,
+            });
+            return;
+          }
+          if (cmd === 'ports') {
+            const { listVirtualPorts } = await import('@tendriller/kit/helpers/source-preview');
+            const ports = await listVirtualPorts(os);
+            const text = ports.length === 0
+              ? 'No virtual loopback ports registered. Start one with: serve --port 3000 /shared/app'
+              : ports.map(p => `localhost:${p.port}  ->  ${p.handlerPath || p.appDir} (${p.apiPrefix})`).join('\n');
+            term.appendBlock({ command: cmd, text, meta: 'virtual ports', promptLabel: beforePrompt });
+            return;
+          }
+          if (/^(?:burst|@burst|offload)\s+/u.test(cmd)) {
+            const { classifyComputeTarget, dispatchBurstCommand } = await import('@tendriller/core/burst-compute');
+            const cls = classifyComputeTarget(cmd);
+            const out = await dispatchBurstCommand({
+              session: typeof getSession === 'function' ? getSession() : null,
+              os,
+              cmd: cls.cleanCmd,
+              cwd: cwd || '/shared',
+              onProgress: msg => report(msg),
+            });
+            term.appendBlock({
+              command: cmd,
+              text: out.ok ? (out.stdout || '(completed)') : (out.stderr || 'Burst runner unavailable.'),
+              error: !out.ok,
+              meta: out.ok ? 'burst compute' : 'burst unavailable',
+              promptLabel: beforePrompt,
+            });
+            return;
+          }
           const npmMatch = /^npm\s+(?:i|install|add)\s+(.+)$/u.exec(cmd);
           if (npmMatch && !/\s(?:--help|-h)\b/u.test(cmd)) {
             if (win.isLocal) {
@@ -319,12 +367,16 @@ export function createShellWindowMounter(ctx) {
               term.appendBlock({ command: cmd, text: 'Usage: npm install <package> [package2 ...]', error: true, meta: 'npm', promptLabel: beforePrompt });
               return;
             }
-            const { installNpmPackage } = await loadPkgRegistry();
+            const [{ installNpmPackage }, { createSharedPkgStore }] = await Promise.all([
+              loadPkgRegistry(),
+              import('@tendriller/core/pkg-store'),
+            ]);
+            const pkgStore = createSharedPkgStore({ session: typeof getSession === 'function' ? getSession() : null, os });
             const lines = [];
             let failed = false;
             for (const spec of specs) {
               try {
-                const info = await installNpmPackage(os, spec, { onProgress: msg => report(msg) });
+                const info = await installNpmPackage(os, spec, { pkgStore, onProgress: msg => report(msg) });
                 const extra = info.transitive?.length ? ` (+${info.transitive.length} deps)` : '';
                 lines.push(`\x1b[32m+ ${info.name}@${info.version}${extra}\x1b[0m (${info.fileCount} files, ${(info.totalBytes / 1024).toFixed(1)} KiB -> /mnt/shared/node_modules/${info.name})`);
                 lines.push(`  Try: node -e "import * as m from '${info.name}'; console.log(Object.keys(m))"`);

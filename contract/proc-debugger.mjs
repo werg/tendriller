@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Deterministic Time-Travel Debugger ("rr for Wasm") over Chronolog `procs` continuations.
+ *
+ * Portable across browsers (Desktop UI scrubber), CLI, and MCP (zero `@chronolog/*` or `node:*` imports).
+ *
+ * Every Chronolog OS `procs` quantum records deterministic `(step, checkpointRoot, ramRoot,
+ * stdout, stderr, fuelUsed, status, exitCode, httpRequest, driveOutput)` snapshots. This module:
+ * - Builds an indexed step-by-step execution timeline with per-step stdout/stderr/VFS diffs,
+ * - Provides `stepBack()`, `stepForward()`, `seek(step)`, and `findFirstFailure()`,
+ * - Supports `patchAndReplay({ step, patchFiles, stdin })`: O(1) CoW-forks the process and VFS
+ *   at step `k` on an isolated branch, applies a file patch or input override, and replays forward
+ *   without touching the main log.
+ */
+
+export const PROC_TIMELINE_FORMAT = 'chronolog-proc-timeline/v1';
+
+function suffixDelta(prev, next) {
+  const a = String(prev ?? '');
+  const b = String(next ?? '');
+  if (b.startsWith(a)) return b.slice(a.length);
+  return b;
+}
+
+/**
+ * Normalize raw process snapshots (ordered by `step` ascending) into a deterministic
+ * step-by-step debugger timeline with per-step stdout/stderr/VFS/HTTP deltas.
+ */
+export function buildProcExecutionTimeline(rawSnapshots = []) {
+  const sorted = [...rawSnapshots]
+    .filter(s => s && typeof s === 'object')
+    .sort((a, b) => Number(a.step ?? 0) - Number(b.step ?? 0));
+
+  const deduped = [];
+  for (const snap of sorted) {
+    const step = Number(snap.step ?? 0);
+    if (deduped.length > 0 && deduped[deduped.length - 1].step === step) {
+      deduped[deduped.length - 1] = snap;
+    } else {
+      deduped.push(snap);
+    }
+  }
+
+  const frames = [];
+  let prevStdout = '';
+  let prevStderr = '';
+  for (let i = 0; i < deduped.length; i++) {
+    const s = deduped[i];
+    const stdout = String(s.stdout ?? '');
+    const stderr = String(s.stderr ?? '');
+    const stdoutDelta = suffixDelta(prevStdout, stdout);
+    const stderrDelta = suffixDelta(prevStderr, stderr);
+    prevStdout = stdout;
+    prevStderr = stderr;
+    const driveCmds = Array.isArray(s.driveOutput?.commands) ? s.driveOutput.commands : [];
+    const writtenPaths = driveCmds
+      .map(c => c?.arguments?.path)
+      .filter(p => typeof p === 'string');
+
+    frames.push({
+      index: i,
+      step: Number(s.step ?? i),
+      factId: s.factId ?? null,
+      pid: s.pid ?? null,
+      argv: Array.isArray(s.argv) ? [...s.argv] : [],
+      status: String(s.status ?? 'unknown'),
+      exitCode: s.exitCode ?? null,
+      waitReason: s.waitReason ?? null,
+      fuelUsed: String(s.fuelUsed ?? '0'),
+      checkpointRoot: s.checkpointRoot ?? s.pendingContinuation?.checkpointRoot ?? null,
+      ramRoot: s.ramRoot ?? null,
+      httpRequest: s.httpRequest ? { id: s.httpRequest.id, method: s.httpRequest.method, url: s.httpRequest.url } : null,
+      stdout,
+      stderr,
+      stdoutDelta,
+      stderrDelta,
+      writtenPaths,
+      failed: (typeof s.exitCode === 'number' && s.exitCode !== 0) || s.status === 'killed' || stderrDelta.length > 0,
+    });
+  }
+
+  return {
+    format: PROC_TIMELINE_FORMAT,
+    pid: frames[0]?.pid ?? null,
+    totalSteps: frames.length,
+    frames,
+  };
+}
+
+/**
+ * Interactive time-travel process debugger controller.
+ * Drives both Desktop's execution scrubber UI and MCP `page_proc_debug` tool calls.
+ */
+export function createProcDebugger({
+  pid,
+  snapshots = [],
+  onChange = () => {},
+  forkAndReplay = null,
+} = {}) {
+  let timeline = buildProcExecutionTimeline(snapshots);
+  let cursor = Math.max(0, timeline.frames.length - 1);
+
+  const emit = () => {
+    try { onChange(state()); } catch {}
+  };
+
+  const state = () => ({
+    pid: pid ?? timeline.pid,
+    cursor,
+    totalSteps: timeline.frames.length,
+    frame: timeline.frames[cursor] ?? null,
+    canStepBack: cursor > 0,
+    canStepForward: cursor < timeline.frames.length - 1,
+    frames: timeline.frames,
+  });
+
+  return {
+    state,
+
+    update(nextSnapshots) {
+      const wasAtEnd = cursor >= Math.max(0, timeline.frames.length - 1);
+      timeline = buildProcExecutionTimeline(nextSnapshots);
+      if (wasAtEnd || cursor >= timeline.frames.length) {
+        cursor = Math.max(0, timeline.frames.length - 1);
+      }
+      emit();
+      return state();
+    },
+
+    seek(indexOrStep, { byStep = false } = {}) {
+      if (timeline.frames.length === 0) return state();
+      let idx = Number(indexOrStep);
+      if (byStep) {
+        const found = timeline.frames.findIndex(f => f.step === idx);
+        if (found >= 0) idx = found;
+      }
+      cursor = Math.max(0, Math.min(timeline.frames.length - 1, Math.floor(idx)));
+      emit();
+      return state();
+    },
+
+    stepBack() {
+      return this.seek(cursor - 1);
+    },
+
+    stepForward() {
+      return this.seek(cursor + 1);
+    },
+
+    findFirstFailure() {
+      const idx = timeline.frames.findIndex(f => f.failed);
+      if (idx < 0) return null;
+      this.seek(idx);
+      return timeline.frames[idx];
+    },
+
+    /**
+     * Rewind to the selected step `k`, CoW-fork the process + VFS on an isolated branch,
+     * apply optional `patchFiles` / `stdin`, and replay forward without mutating the main log.
+     */
+    async patchAndReplay({ index = cursor, patchFiles = [], stdin = null, maxSteps = 16 } = {}) {
+      const frame = timeline.frames[Math.max(0, Math.min(timeline.frames.length - 1, index))] ?? null;
+      if (!frame) throw Object.assign(new Error('No process frame selected to replay from.'), { code: 'proc_debug_no_frame' });
+      if (typeof forkAndReplay !== 'function') {
+        throw Object.assign(new Error('This debugger instance has no branch replay backend attached.'), { code: 'proc_debug_replay_unavailable' });
+      }
+      return forkAndReplay({
+        pid: frame.pid ?? pid,
+        fromFrame: frame,
+        patchFiles,
+        stdin,
+        maxSteps,
+      });
+    },
+  };
+}
+
+/**
+ * Execute a deterministic branch replay from a historical process checkpoint frame:
+ * opens an O(1) `session.branch()`, applies any VFS `patchFiles`, forks the process PID
+ * into a replay PID, optionally delivers `stdin`, and steps up to `maxSteps` quanta.
+ */
+export async function replayProcFromFrame(session, {
+  domain = null,
+  procsTopic = 'procs',
+  vfsTopic = 'vfs',
+  pid,
+  fromFrame,
+  patchFiles = [],
+  stdin = null,
+  maxSteps = 16,
+} = {}) {
+  const targetDomain = domain
+    ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain
+    ?? session?.genesis?.domains?.[0]?.domain;
+  if (typeof session?.branch !== 'function') {
+    throw Object.assign(new Error('Branch replay requires a session supporting session.branch().'), { code: 'proc_debug_branch_unsupported' });
+  }
+  const started = Date.now();
+  const branch = await session.branch({ domain: targetDomain });
+  try {
+    const updates = [];
+    for (const file of patchFiles) {
+      if (!file?.path) continue;
+      updates.push({
+        topic: vfsTopic,
+        command: 'writeFile',
+        input: { command: 'writeFile', arguments: { path: file.path, text: String(file.text ?? '') } },
+      });
+    }
+    const replayPid = `dbg-${String(pid || 'proc').slice(0, 24)}-${Date.now().toString(36)}`;
+    updates.push({
+      topic: procsTopic,
+      command: 'fork',
+      input: {
+        command: 'fork',
+        arguments: {
+          sourcePid: pid,
+          pid: replayPid,
+          ...(fromFrame?.checkpointRoot ? { checkpointRoot: fromFrame.checkpointRoot } : {}),
+        },
+      },
+    });
+    const prep = await branch.submit({ operationId: `dbg.fork.${globalThis.crypto.randomUUID()}`, updates });
+    if (!prep?.accepted) {
+      return { ok: false, replayPid, reason: prep?.rejectionCode ?? 'fork_refused', elapsedMs: Date.now() - started };
+    }
+
+    if (typeof stdin === 'string' && stdin.length > 0) {
+      await branch.submit({
+        operationId: `dbg.stdin.${globalThis.crypto.randomUUID()}`,
+        updates: [{
+          topic: procsTopic,
+          command: 'deliver',
+          input: { command: 'deliver', arguments: { pid: replayPid, kind: 'stdin', data: stdin, step: true } },
+        }],
+      });
+    }
+
+    const replayFrames = [];
+    let proc = await branch.query(procsTopic, { query: 'get', arguments: { pid: replayPid } });
+    if (proc) replayFrames.push(proc);
+    for (let i = 0; i < maxSteps && proc && proc.status === 'yielded'; i++) {
+      const stepped = await branch.submit({
+        operationId: `dbg.step.${i}.${globalThis.crypto.randomUUID()}`,
+        updates: [{ topic: procsTopic, command: 'step', input: { command: 'step', arguments: { pid: replayPid } } }],
+      });
+      if (!stepped?.accepted) break;
+      proc = await branch.query(procsTopic, { query: 'get', arguments: { pid: replayPid } });
+      if (proc) replayFrames.push(proc);
+    }
+
+    return {
+      ok: true,
+      replayPid,
+      fromStep: fromFrame?.step ?? 0,
+      finalStatus: proc?.status ?? 'unknown',
+      exitCode: proc?.exitCode ?? null,
+      stdout: String(proc?.stdout ?? ''),
+      stderr: String(proc?.stderr ?? ''),
+      timeline: buildProcExecutionTimeline(replayFrames),
+      elapsedMs: Date.now() - started,
+    };
+  } finally {
+    await branch.close?.();
+  }
+}

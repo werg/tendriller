@@ -15,11 +15,15 @@ import {
   buildSelfHostedSource,
   currentSourceHeadSha,
   dispatchPreviewRequest,
+  dispatchVirtualPortRequest,
+  listVirtualPorts,
   normalizeVfsPath,
+  postHmrPatch,
   readBuiltVfsFiles,
+  registerVirtualPort,
 } from '@tendriller/kit/helpers/source-preview';
 
-export { buildPreviewDocument, dispatchPreviewRequest };
+export { buildPreviewDocument, dispatchPreviewRequest, dispatchVirtualPortRequest, listVirtualPorts, postHmrPatch, registerVirtualPort };
 
 /**
  * Mount the interactive Full-Stack Live Preview Desktop window.
@@ -428,10 +432,37 @@ export function createLivePreview(container, {
       }
       return;
     }
+    if (data.kind === 'ws-open') {
+      iframe.contentWindow?.postMessage({ channel: BRIDGE_CHANNEL, bridgeId, kind: 'ws-open-ack', id: data.id }, '*');
+      return;
+    }
+    if (data.kind === 'ws-send') {
+      const wsReq = {
+        port: data.port ?? null,
+        method: 'POST',
+        url: data.path || '/api/ws',
+        headers: { 'x-chronolog-ws': '1', 'content-type': 'text/plain' },
+        body: String(data.data ?? ''),
+      };
+      const out = await dispatchVirtualPortRequest(os, wsReq, { appDir, handlerPath, apiPrefix: '/api' });
+      iframe.contentWindow?.postMessage({
+        channel: BRIDGE_CHANNEL,
+        bridgeId,
+        kind: 'ws-message',
+        id: data.id,
+        data: out.body ?? '',
+      }, '*');
+      return;
+    }
+    if (data.kind === 'ws-close') {
+      iframe.contentWindow?.postMessage({ channel: BRIDGE_CHANNEL, bridgeId, kind: 'ws-close', id: data.id, code: data.code || 1000, reason: data.reason || '' }, '*');
+      return;
+    }
     if (data.kind !== 'request') return;
     handlerPath = await detectHandler(appDir);
-    const out = await dispatchPreviewRequest(os, data, { appDir, handlerPath, apiPrefix: '/api' });
-    reqLog.unshift({ method: data.method, url: data.url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 140) });
+    const out = await dispatchVirtualPortRequest(os, data, { appDir, handlerPath, apiPrefix: '/api' });
+    const portTag = data.port ? `localhost:${data.port}` : '';
+    reqLog.unshift({ method: data.method, url: portTag ? `${portTag}${data.url}` : data.url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 140) });
     if (reqLog.length > 50) reqLog.length = 50;
     renderLog();
     iframe.contentWindow?.postMessage({
