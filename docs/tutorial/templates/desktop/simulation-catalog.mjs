@@ -74,7 +74,7 @@ export const simulations = [
     hz: 12,
     delay: 1,
     segment: 240,
-    lag: 2,
+    lag: 1,
     every: 1,
     window: 24,
     predict: 'neutral',

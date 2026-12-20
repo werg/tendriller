@@ -367,7 +367,7 @@ export function foldSegments(sim) {
  * or { ok: false, code }.
  */
 export function simulationLedger(profiles, sha256) {
-  const TAIL_MAX = 32, TAPE_MAX = 192, SNAPS_MAX = 24, MARKS_MAX = 32, IDLE = 15, INLINE_MAX = 48, RUNS_MAX = 2048;
+  const TAIL_MAX = 32, TAPE_MAX = 192, SNAPS_MAX = 24, MARKS_MAX = 32, IDLE = 15, INLINE_MAX = 48, RUNS_MAX = 16384;
   const int = Number.isSafeInteger;
   const FILE_RE = /^[A-Za-z0-9._-]{1,64}$/, HEX_RE = /^[0-9a-f]{1,64}$/, SHA_RE = /^[0-9a-f]{64}$/;
   const tapeText = (from, segments) => JSON.stringify(['chronolog-sim-tape/v1', from, segments]);
