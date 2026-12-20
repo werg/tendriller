@@ -136,6 +136,8 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   const found = await searchSandboxCode(session, { pattern: 'add' });
   assert.equal(found.mode, 'search');
   assert.equal(found.matches[0].line, 1);
+  await assert.rejects(searchSandboxCode(session, { pattern: 'add', path: '/mnt/../etc' }), err => err.code === 'invalid_path');
+  assert.equal((await searchSandboxCode(session, { pattern: 'add', path: '/mnt/work' })).path, '/mnt/work');
 
   // 4. O(1) fork_and_test with proposal save (does not mutate live file)
   const proposed = await forkAndTestSandbox(session, {
