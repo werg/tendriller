@@ -655,10 +655,10 @@ test('process hints use upstream active/explicit/idle priorities on descriptor-a
   calls.length = 0;
   app.prefetchWasiDescriptor = target => calls.push(target);
   prefetchOsProcess(app, request);
-  assert.deepEqual(calls, [{ descriptorRef, priority: 'active' }, [[checkpointRoot], 'active']]);
+  assert.deepEqual(calls, [{ descriptorRef, checkpointRoot, priority: 'active' }]);
   calls.length = 0;
   prefetchOsProcess(app, { ...request, priority: 'idle' });
-  assert.deepEqual(calls, [{ descriptorRef, priority: 'idle' }, [[checkpointRoot], 'idle']]);
+  assert.deepEqual(calls, [{ descriptorRef, checkpointRoot, priority: 'idle' }]);
   assert.equal(prefetchOsProcess(app, { descriptorRef: 'invalid' }).queued, 0);
 });
 

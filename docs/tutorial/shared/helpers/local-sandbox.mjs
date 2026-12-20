@@ -400,9 +400,14 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
           const state = result.states?.[topic];
           const rawProc = state?.procs?.[pid];
           const proc = slimHistory ? slimProcessRecord(rawProc) : rawProc;
-          return { outcomes: result.outcomes, states: { [topic]: {
-            procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
-          } } };
+          return {
+            outcomes: result.outcomes,
+            ...(result.authorTimeMs !== undefined ? { authorTimeMs: result.authorTimeMs } : {}),
+            ...(result.operationId !== undefined ? { operationId: result.operationId } : {}),
+            states: { [topic]: {
+              procs: { [pid]: proc }, driveOutput: state?.driveOutput, staged: state?.staged,
+            } },
+          };
         };
         if (mode === 'private') {
           const branch = await get(domain);

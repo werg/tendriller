@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Shell terminal & live process table window mounters extracted from Chronolog Desktop's page.mjs.
 
+import { describeOsProgram } from '@chronolog/wasm-os/jobs';
+import { findWarmProcessTemplate, templateForkUpdates as buildProcTemplateForkUpdates } from '@chronolog/wasm-os/proc-templates';
 import { shouldFocusJob } from './startup.mjs';
 import { launchSharedTerminalJob } from './terminal-launcher.mjs';
 import { toast } from './desktop-design.mjs';
@@ -66,7 +68,7 @@ export function createShellWindowMounter(ctx) {
     const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
-    if (!win.isLocal) scheduleWarmTemplatePrefetch('high');
+    scheduleWarmTemplatePrefetch('high');
     // Each run already has a signed operation ID and a bounded result in the
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.
@@ -560,13 +562,58 @@ export function createShellWindowMounter(ctx) {
       startedLocally.add(pid);
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       if (win.isLocal) {
-        try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }); }
-        catch (error) {
-          if (error?.outcome === 'rejected') throw jobFailure(error.message);
-          throw error;
+        // Private terminals can also O(1) CoW-fork clean inherited warm templates (e.g. `python3`)
+        // into the isolated local branch overlay, falling back cleanly to a cold spawn if none exists.
+        let forkedTopic = null;
+        const program = argv[0];
+        const profile = describeOsProgram(program);
+        if (argv.length === 1 && profile.warmTemplate && cwd === '/mnt/shared') {
+          const snapshot = getSnapshot();
+          const jobEntry = snapshot?.jobs?.find(j => j?.name === program || j === program)
+            ?? snapshot?.jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
+          const descriptorRef = snapshot?.jobDescriptors?.[program]
+            ?? snapshot?.jobDescriptors?.[profile.warmTemplate]
+            ?? jobEntry?.descriptor
+            ?? snapshot?.os?.packages?.[program]?.job
+            ?? null;
+          if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
+            try {
+              const found = await findWarmProcessTemplate({
+                program,
+                descriptorRef,
+                argv,
+                cwd,
+                trees: snapshot?.trees,
+                session: branch,
+              });
+              signal?.throwIfAborted();
+              if (found?.proc && Number.isSafeInteger(found.proc.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(found.proc.checkpointRoot)) {
+                const forkUpdates = buildProcTemplateForkUpdates({
+                  topic: found.topic,
+                  templatePid: found.pid,
+                  fromStep: found.proc.step,
+                  fromCheckpointRoot: found.proc.checkpointRoot,
+                  childPid: pid,
+                  permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
+                  tty: tty && (tty.cols !== found.proc.tty?.cols || tty.rows !== found.proc.tty?.rows) ? tty : null,
+                });
+                await submitLocalProcBatch(forkUpdates, { signal });
+                forkedTopic = found.topic;
+              }
+            } catch {
+              // Fall back cleanly to normal cold launch in the local branch.
+            }
+          }
+        }
+        if (!forkedTopic) {
+          try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }); }
+          catch (error) {
+            if (error?.outcome === 'rejected') throw jobFailure(error.message);
+            throw error;
+          }
         }
         jobPidHere = pid;
-        procTopic = jobSpec.procTopic;
+        procTopic = forkedTopic ?? jobSpec.procTopic;
         const local = localWindows.get(win.id);
         if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: argv[0].slice(0, 64) });
         syncWindows();
