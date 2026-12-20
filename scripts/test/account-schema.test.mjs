@@ -32,12 +32,18 @@ test('the account schema holds OAuth, assistant and agent tables, and agent rows
   for (const table of ['integration_oauth_access', 'integration_oauth_codes', 'integration_oauth_refresh',
     'integration_oauth_grants', 'integration_oauth_intents', 'mcp_connections', 'agents', 'agent_grants', 'agent_join_codes', 'agent_actions',
     'system_broadcasts', 'broadcast_keys', 'agent_versions', 'page_versions',
-    'subscriptions', 'billing_events', 'usage_periods', 'active_relay_leases',
+    'subscriptions', 'billing_events', 'usage_periods',
     'premium_grants', 'service_usage_daily', 'service_inventory_daily',
     'oauth_custom_providers', 'outbound_oauth_states', 'outbound_connections', 'outbound_page_grants', 'identity_groups', 'page_group_rules']) {
     assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE type=? AND name=?').get('table', table)?.name, table);
   }
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'account_setup%'").get(), undefined);
+  // The host relay's leases and caps, the pre-claim intents and the control mirror revision are gone (0043)
+  for (const gone of ['active_relay_leases', 'claim_intents'])
+    assert.equal(db.prepare('SELECT name FROM sqlite_master WHERE name=?').get(gone), undefined);
+  const columns = (table) => db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map(row => row.name);
+  for (const column of ['relay_ms_cap', 'relay_concurrent_cap']) assert.ok(!columns('accounts').includes(column), column);
+  assert.ok(!columns('tendrils').includes('control_mirror_revision'));
   db.exec("INSERT INTO accounts(id,created_at,email) VALUES('owner',1,'owner@example.test')");
   db.exec("INSERT INTO tendrils(id,owner_account,created_at) VALUES('aaaaaaaaaaaa','owner',1)");
   const signingKey = 'cd'.repeat(1952), wrapKey = 'ab'.repeat(1184);
