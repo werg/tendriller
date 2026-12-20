@@ -262,15 +262,18 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
       { timeout: 30_000 },
     );
 
-    // 4. Browser-to-Browser Zero-Server Direct P2P handshake (explicit 2-step Invite / Join with #clrtc1= link)
+    // 4. Browser-to-Browser Zero-Server Direct P2P handshake (explicit 2-step Invite / Join with #clrtc1= link).
+    // The Network popover's button opens the page's one Direct P2P card, the runtime's (Sync & connections)
     const openManualP2p = async page => {
       const pill = page.locator('#net-pill');
       await pill.waitFor({ state: 'visible', timeout: 25_000 });
       await pill.click();
-      const details = page.locator('#net-pop details[data-net="manual-p2p"]');
-      await details.waitFor({ state: 'visible', timeout: 10_000 });
-      if (!(await details.evaluate(el => el.open))) await details.locator('summary').click();
-      return details;
+      const opener = page.locator('#net-pop button[data-net="manual-p2p"]');
+      await opener.waitFor({ state: 'visible', timeout: 10_000 });
+      await opener.click();
+      const card = page.locator('tendril-utility [data-runtime-direct-p2p]');
+      await card.waitFor({ state: 'visible', timeout: 10_000 });
+      return card;
     };
 
     const p2pA = await openManualP2p(sharedA);
@@ -280,7 +283,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
     try {
       await outBoxA.waitFor({ state: 'visible', timeout: 25_000 });
     } catch (err) {
-      const p2pStatus = await p2pA.locator('[data-p2p="status"]').innerText().catch(() => '');
+      const p2pStatus = await p2pA.locator('[role="status"]').innerText().catch(() => '');
       throw new Error(`Manual P2P offer failed (status: "${p2pStatus}"): ${err.message}`);
     }
     const offerToken = (await outBoxA.inputValue()).trim();
@@ -288,7 +291,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
 
     const p2pB = await openManualP2p(pageB);
     await p2pB.locator('button[data-p2p-tab="join"]').click();
-    await p2pB.locator('textarea[aria-label="Peer P2P offer token"]').fill(offerToken);
+    await p2pB.locator('textarea[aria-label="Peer P2P invite link or offer token"]').fill(offerToken);
     await p2pB.locator('button', { hasText: 'Step 1: Accept Offer & Create Answer' }).click();
     const outBoxB = p2pB.locator('textarea[aria-label="Generated P2P answer token"]');
     await outBoxB.waitFor({ state: 'visible', timeout: 25_000 });
@@ -305,6 +308,11 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
       const wire = document.querySelector('#net-pop [data-net="wire"]')?.textContent || '';
       return /zero-server P2P/u.test(wire);
     }, { timeout: 25_000 });
+    // Back to the Network popover for the next step
+    for (const page of [sharedA, pageB]) {
+      await page.keyboard.press('Escape');
+      await page.locator('#net-pill').click();
+    }
 
     // 5. Pause host sync ("Go offline") on both browsers and verify zero errors
     for (const page of [sharedA, pageB]) {

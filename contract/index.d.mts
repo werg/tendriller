@@ -576,6 +576,11 @@ export interface RuntimeServices {
   perf(): RuntimePerf;
   /** Pure QR code as an SVG string (e.g. a link for a phone camera to open); no network work. */
   qrSvg(text: string, options?: { quiet?: number; label?: string; sizePx?: number }): string;
+  /**
+   * Open the page's one Direct P2P pairing card (zero-server `clrtc1.*` WebRTC invite and join, in
+   * Sync & connections); `token`: an invite link or offer token to join with. No network work.
+   */
+  openDirectP2p(token?: string): void;
   /** No-prompt inspection. Unknown filter keys are ignored; an empty filter queries nothing. */
   capabilities(filter?: readonly string[]): Promise<CapabilityReport>;
   readonly version: number;

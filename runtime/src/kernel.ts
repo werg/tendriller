@@ -26,6 +26,7 @@ import { createNotifications } from "./notifications";
 import { createAgentsStore } from "./agents";
 import { createChatStore } from "./chat";
 import { createBroadcastsStore } from "./broadcasts";
+import { requestDirectP2pOpen } from "./direct-p2p-bridge";
 
 async function registerServiceWorker(
   cfg: TendrilConfig,
@@ -273,6 +274,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
     ready: () => core.ready(),
     perf: () => readPerf(),
     qrSvg: (text, qrOptions) => renderQrSvg(text, qrOptions),
+    openDirectP2p: token => requestDirectP2pOpen(token),
     capabilities: filter => describeCapabilities(tracker.status().active, filter),
     version: cfg.version,
     identity,

@@ -112,7 +112,6 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-activity-progress', '@tendriller/kit/helpers/activity-progress', 'kit', 'helpers/activity-progress'],
   ['kit-release-url', '@tendriller/kit/helpers/release-url', 'kit', 'helpers/release-url'],
   ['kit-source-preview', '@tendriller/kit/helpers/source-preview', 'kit', 'helpers/source-preview'],
-  ['kit-direct-p2p', '@tendriller/kit/helpers/direct-p2p', 'kit', 'helpers/direct-p2p'],
   ['kit-private-app-loader', '@tendriller/kit/helpers/private-app-loader', 'kit', 'helpers/private-app-loader'],
   ['kit-private-shell', '@tendriller/kit/helpers/private-shell', 'kit', 'helpers/private-shell'],
   ['kit-browser-os-setup', '@tendriller/kit/helpers/browser-os-setup', 'kit', 'helpers/browser-os-setup'],

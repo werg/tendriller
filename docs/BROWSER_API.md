@@ -45,6 +45,7 @@ Safari device-qualification guarantee.
 | `ready()` | Authored UI readiness |
 | `perf()` | Local boot timeline: `{ timeOrigin, navigation, marks, spans, entries }` in ms since navigation start, covering the runtime, the browser owner, every session-Worker phase and admission/participation steps (`tendril:*` Performance marks, also shown in DevTools). No network work |
 | `qrSvg(text, { quiet?, label?, sizePx? })` | Render a QR code as an inline SVG string locally, for device-linking flows (show the link as text beside it as the fallback) |
+| `openDirectP2p(token?)` | Open the page's Direct P2P pairing card (zero-server `clrtc1.*` WebRTC invite and join, in Sync & connections), optionally on an invite link or offer token. A `#clrtc1=` invite link opens it on its own. Pages link to this card rather than building their own |
 | `on(...)` | Local readiness, capability and sensor observations |
 | `capabilities(filter?)` | Inspect selected browser APIs and permissions in parallel without requesting access |
 | `sensors` | Observe tracked use and cancel active or pending acquisitions |
