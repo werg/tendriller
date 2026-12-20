@@ -1,6 +1,6 @@
 // Finality-wait guard: apps never wait for finality. Finality is an opt-in hook for the few
-// transactions that need it (docs/design/PEER_TO_PEER.md), so every `.finalized(` call in shipped
-// code is listed in budgets.json `finalityWaits`, each with its kind:
+// transactions that need it (docs/design/PEER_TO_PEER.md), so every `.finalized(`, `.whenFinal(` and
+// `.queryFinal(` call in shipped code is listed in budgets.json `finalityWaits`, each with its kind:
 //   opt-in  the flow asked for finality on purpose (e.g. an explicit settle option), with the reason;
 //   debt    a normal flow that still waits for finality and should not (a performance finding: the
 //           user waits for the notary's watermark). The list may only shrink.
@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util';
 export const FINALITY_SCAN_DIRS = ['session', 'runtime/src', 'contract', 'tools/cli/lib', 'collaboration', 'docs/tutorial/templates', 'docs/tutorial/shared'];
 const SOURCE = /\.(mjs|js|ts|mts)$/;
 const SKIP = /(^|\/)(test|tests|node_modules|dist)(\/|$)|\.test\.|\.spec\.|\.d\.m?ts$/;
-const CALL = /\.finalized\s*\(/;
+const CALL = /\.(finalized|whenFinal|queryFinal)\s*\(/;
 
 function* files(root, directory) {
   let entries;
@@ -31,7 +31,7 @@ function* files(root, directory) {
   }
 }
 
-/** Every `.finalized(` call outside comments: { key, file, line, text }. */
+/** Every call that reads or waits for finality (`.finalized(`, `.whenFinal(`, `.queryFinal(`) outside comments: { key, file, line, text }. */
 export function finalityCallSites(root, dirs = FINALITY_SCAN_DIRS) {
   const sites = [];
   for (const directory of dirs) for (const file of files(root, directory)) {

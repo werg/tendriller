@@ -125,6 +125,17 @@ test('the finality guard fails an unlisted finalized() call and counts listed de
   assert.ok(checkFinality(root, budgets).some(row => row.kind === 'count' && !row.ok));
 });
 
+test('the finality guard also sees whenFinal and queryFinal, the other ways a flow reads or waits for finality', t => {
+  const root = mkdtempSync(join(tmpdir(), 'finality-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'session'), { recursive: true });
+  writeFileSync(join(root, 'session/b.mjs'), 'export const a = app => app.whenFinal(opId);\nexport const b = async app => (await app.session.queryFinal(domain, topic, {})).kind;\nexport const c = app => app.session.finality(domain).finalThroughMs;\n');
+  const sites = finalityCallSites(root);
+  assert.deepEqual(sites.map(site => site.line), [1, 2], 'a finality read of the cut (finality(domain)) is no wait and is not listed');
+  const rows = checkFinality(root, { finalityWaits: { maxDebt: 0, sites: { [sites[1].key]: { kind: 'opt-in', why: 'x' } } } });
+  assert.deepEqual(rows.filter(row => !row.ok).map(row => row.metric), ['session/b.mjs:1']);
+});
+
 test('route summaries count refusal reasons per endpoint, and leave them out when nothing was refused', () => {
   const items = [
     { method: 'POST', route: 'log/relaySignalFrame', status: 200 },
