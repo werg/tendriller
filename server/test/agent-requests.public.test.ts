@@ -181,6 +181,17 @@ it('DELETE /api/agent/pages/:id deletes a page even when its R2 notary manifest 
   expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page.id).first()).toBeNull();
 });
 
+it('DELETE /api/agent/pages/:id leaves a held page to the operator, as every agent call does', async () => {
+  const owner = await createAccountSession('held-agent-del@tendriller.example');
+  const { token } = await fixture(owner, 'scoped');
+  const page = await createOwnedPage(token, 'Held Page');
+  await inDO(page.id, t => { t.db.set('disabled', true); t.db.set('disabled_at', t.now()); });
+  const del = await agentReq(token, 'DELETE', `/api/agent/pages/${page.id}`);
+  expect([403, 404]).toContain(del.status);
+  await del.body?.cancel();
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page.id).first()).not.toBeNull();
+});
+
 it('hosted MCP grants share the exact same review and trusted delegation path', async () => {
   const owner = await createAccountSession('mcp-delegation@tendriller.example');
   const { token: agentToken } = await fixture(owner, 'scoped');

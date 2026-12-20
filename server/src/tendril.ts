@@ -387,6 +387,13 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "agent" && req.method === "DELETE" && decodeURIComponent(req.headers.get("x-tendril-rest") ?? "") === "") {
         const agentPrincipal = authenticateAgent(this, req);
         requireAgentScope(agentPrincipal, "host:manage");
+        // Early (before the log manifest is read), but under the same admission as every agent
+        // call: a held page, or a suspended owner's, is not the agent's to delete
+        await this.admitTraffic(kind);
+        if (this.db.get<string | null>("owner_account", null) && await this.checkPagePolicy() === "page") {
+          throw new HttpError(403, "disabled", "This tendril is unavailable");
+        }
+        if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled", "This tendril is unavailable");
         await this.destroy();
         return new Response(null, { status: 204 });
       }
