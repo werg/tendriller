@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -325,4 +326,99 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
   // A file of the commit that cannot be read refuses the check instead of checking the drive
   blobs.delete('blob-test');
   await assert.rejects(runSourceCheck(session, { ref: 'feature', topic: 'os/dev', cmd: 'true', build: false, lint: false }), err => err.code === 'source_ref_unreadable');
+});
+
+test('fork-and-test publishes the agent change, merges a concurrent text edit, and refuses an overlapping one', async () => {
+  const forkWith = async (liveChange, newText) => {
+    const { session, files } = makeMockSession();
+    files.set('/work/m.txt', { text: 'line1\nline2\nline3\nline4\nline5\n', version: 1 });
+    const branch = session.branch.bind(session);
+    let forks = 0;
+    // The page changes after the fork's base and working branches are taken
+    session.branch = async options => { const b = await branch(options); if (++forks === 2 && liveChange) liveChange(files); return b; };
+    const out = await forkAndTestSandbox(session, { edits: [{ path: '/work/m.txt', oldText: 'line1\n', newText }], publishOnPass: true });
+    return { out, files };
+  };
+  // Nothing changed on the page: the agent's version is written, and only the file it changed
+  const clean = await forkWith(null, 'LINE1\n');
+  assert.equal(clean.out.published, true);
+  assert.equal(clean.files.get('/work/m.txt').text, 'LINE1\nline2\nline3\nline4\nline5\n');
+  assert.equal(clean.files.get('/work/app.js').version, 1, 'a file the agent did not change is never written');
+  assert.deepEqual(clean.out.diff, [{ path: '/work/m.txt', change: 'modified', size: 30 }]);
+
+  // Someone changed another line meanwhile: a three-way merge keeps both
+  const mergedRun = await forkWith(files => files.set('/work/m.txt', { text: 'line1\nline2\nline3\nline4\nLINE5\n', version: 2 }), 'LINE1\n');
+  assert.equal(mergedRun.out.published, true);
+  assert.deepEqual(mergedRun.out.merged, ['/work/m.txt']);
+  assert.equal(mergedRun.files.get('/work/m.txt').text, 'LINE1\nline2\nline3\nline4\nLINE5\n');
+
+  // Someone changed the same line: nothing is written and the agent is told which file to rebase
+  const conflicted = await forkWith(files => files.set('/work/m.txt', { text: 'other1\nline2\nline3\nline4\nline5\n', version: 2 }), 'LINE1\n');
+  assert.equal(conflicted.out.published, false);
+  assert.deepEqual(conflicted.out.conflicts.map(c => c.path), ['/work/m.txt']);
+  assert.match(conflicted.out.conflictMessage, /\/work\/m\.txt/);
+  assert.equal(conflicted.files.get('/work/m.txt').text, 'other1\nline2\nline3\nline4\nline5\n');
+});
+
+test('page_fs writes to /src compare and swap on the hash the read returned', async () => {
+  const hex = text => createHash('sha256').update(text).digest('hex');
+  const fsFiles = new Map([['/src/app.js', 'let a = 1\n']]);
+  const results = new Map();
+  // A tiny guest: `sha256sum p; cat p` reads, `[guard] cat > p` writes from stdin
+  const runGuest = ({ cmd, stdin }) => {
+    const path = /cat '([^']+)'$/u.exec(cmd)?.[1] ?? /cat > '([^']+)'$/u.exec(cmd)?.[1];
+    if (cmd.startsWith('sha256sum')) {
+      const text = fsFiles.get(path);
+      return text === undefined ? { exitCode: 1, stdout: '', stderr: 'no such file' } : { exitCode: 0, stdout: `${hex(text)}  ${path}\n${text}`, stderr: '' };
+    }
+    const guard = /^if \[ "\$\(sha256sum '[^']+' 2>\/dev\/null\)" != '([0-9a-f]{64})  [^']+' \]/u.exec(cmd);
+    if (guard && guard[1] !== hex(fsFiles.get(path) ?? '')) return { exitCode: 75, stdout: '', stderr: 'changed' };
+    fsFiles.set(path, stdin);
+    return { exitCode: 0, stdout: '', stderr: '' };
+  };
+  const session = {
+    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs', 'source'] }] },
+    async query(topic, q) {
+      if (topic === 'os/dev' && q?.query === 'describe') return { format: 'chronolog-tool/v1', topic: 'os/dev' };
+      if (topic === 'os/dev' && q?.query === 'result') return { result: results.get(q.operationId) };
+      return null;
+    },
+    async simulate({ updates }) {
+      return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { 'os/dev': { results: [{ result: runGuest(updates[0].input.command) }] } } };
+    },
+    async submit({ operationId, updates }) {
+      results.set(operationId, runGuest(updates[0].input.command));
+      return { materialized: async () => ({ outcome: 'accepted' }) };
+    },
+  };
+  const read = await pageFsOp(session, { op: 'read', path: '/src/app.js' });
+  assert.equal(read.content, 'let a = 1\n');
+  assert.equal(read.version, hex('let a = 1\n'));
+  // Someone else writes the file between this read and the write: the write is refused
+  fsFiles.set('/src/app.js', 'let a = 2\n');
+  await assert.rejects(pageFsOp(session, { op: 'write', path: '/src/app.js', content: 'let a = 3\n', expectedVersion: read.version }), err => err.code === 'write_conflict');
+  assert.equal(fsFiles.get('/src/app.js'), 'let a = 2\n');
+  // edit reads and passes the version itself
+  const edited = await pageFsOp(session, { op: 'edit', path: '/src/app.js', oldText: '2', newText: '4' });
+  assert.equal(edited.op, 'edit');
+  assert.equal(fsFiles.get('/src/app.js'), 'let a = 4\n');
+});
+
+test('agent Excalidraw shapes get fractional indices after the scene, and a replaced element keeps its place', async () => {
+  const scene = { type: 'excalidraw', version: 2, elements: [{ id: 'one', type: 'rectangle', index: 'a0' }, { id: 'two', type: 'rectangle', index: 'az' }], appState: {}, files: [] };
+  const stored = new Map([['prev', new TextEncoder().encode(JSON.stringify(scene))]]);
+  const session = {
+    genesis: { domains: [{ domain: 'app', topics: ['wm'] }] },
+    async query() { return { list: [{ id: 'w1', kind: 'gui', appName: 'excalidraw', build: 'b', points: [{ id: 'p1', content: 'prev', gzip: false }] }] }; },
+    content: { async get(ref) { return stored.get(ref) ?? null; }, async put(bytes) { stored.set('next', bytes); return 'next'; } },
+    async submit() { return { materialized: async () => ({ outcome: 'accepted' }) }; },
+  };
+  await desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse', id: 'new1' }, { type: 'rectangle', id: 'new2', text: 'label' }, { type: 'diamond', id: 'one' }] });
+  const next = JSON.parse(new TextDecoder().decode(stored.get('next')));
+  const indexOf = id => next.elements.find(e => e.id === id).index;
+  assert.equal(indexOf('new1'), 'b00');
+  assert.equal(indexOf('new2'), 'b01');
+  assert.equal(indexOf('new2-txt'), 'b02');
+  assert.equal(indexOf('one'), 'a0', 'a replaced element keeps its index');
+  assert.equal(next.elements.find(e => e.id === 'one').type, 'diamond');
 });

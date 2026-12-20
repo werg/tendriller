@@ -73,7 +73,7 @@ const TOOL_SPECS = [
   },
   {
     name: 'page_fs',
-    description: 'Unified Chronolog POSIX filesystem & code-intelligence tool: read, write, optimistic edit, list, rm, AST symbols, or zero-commit ripgrep search across /mnt (shared drive), /src (live Git source repo), /db (schema.sql, tables/*.jsonl|csv, writable /db/exec), /www (served bundle), /proc, and /sys/topics/*.',
+    description: 'Unified Chronolog POSIX filesystem & code-intelligence tool: read, write, optimistic edit, list, rm, AST symbols, or zero-commit ripgrep search across /mnt (shared drive), /src (live Git source repo), /db (schema.sql, tables/*.jsonl|csv, writable /db/exec), /www (served bundle), /proc, and /sys/topics/*. A read returns the file\'s version; pass it as expectedVersion to write only if the file is still what you read (edit does this itself).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -92,6 +92,7 @@ const TOOL_SPECS = [
         topic: { type: 'string', minLength: 1, maxLength: 128 },
         domain: { type: 'string', minLength: 1, maxLength: 64 },
         operationId: { type: 'string', minLength: 1, maxLength: 128 },
+        expectedVersion: { type: ['string', 'integer'], minLength: 1, maxLength: 128 },
       },
       required: ['page', 'op'],
       additionalProperties: false,

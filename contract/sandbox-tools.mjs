@@ -796,6 +796,8 @@ export async function runSandboxPageBuild(session, {
 
 const UTF8_DECODER = new TextDecoder();
 const UTF8_ENCODER = new TextEncoder();
+/** The exit status of a page_fs write whose file changed since it was read (EX_TEMPFAIL). */
+const WRITE_CONFLICT_EXIT = 75;
 const KERNEL_MARK = '\x1echronolog-kernel/1 ';
 const SAFE_PID = /^[A-Za-z0-9._-]{1,64}$/u;
 
@@ -968,6 +970,7 @@ export async function pageFsOp(session, {
   topic,
   domain = null,
   operationId,
+  expectedVersion = undefined,
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(session, domain, drive);
   // Unified Chronolog POSIX / Plan 9 virtual mounts (`/src`, `/db`, `/www`, `/proc`, `/sys`):
@@ -978,15 +981,24 @@ export async function pageFsOp(session, {
     if (clean.split('/').includes('..')) throw Object.assign(new Error(`Invalid path: ${path}`), { code: 'invalid_path' });
     const osTopic = await resolveOsTopic(session, topic);
     if (op === 'read') {
+      // The file's SHA-256 comes with it, from the same run: it is the `version` a write passes
+      // back (`expectedVersion`) to change the file only if it is still what was read
       const run = await invokeLogTool(session, {
         topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'always',
-        argv: ['cat', clean],
+        cmd: `sha256sum ${shellQuote(clean)} 2>/dev/null; cat ${shellQuote(clean)}`,
       });
       if (!run.accepted || run.result?.exitCode !== 0) {
         throw Object.assign(new Error(run.result?.stderr?.trim() || `File not found: ${clean}`), { code: 'file_not_found' });
       }
-      const text = String(run.result?.stdout ?? '');
-      return { op: 'read', path: clean, version: null, bytes: UTF8_ENCODER.encode(text).byteLength, content: text };
+      let text = String(run.result?.stdout ?? '');
+      let version = null;
+      const firstLine = text.slice(0, text.indexOf('\n') + 1);
+      const hashed = /^([0-9a-f]{64}) {2}(.*)\n$/u.exec(firstLine);
+      if (hashed && hashed[2] === clean) {
+        version = hashed[1];
+        text = text.slice(firstLine.length);
+      }
+      return { op: 'read', path: clean, version, bytes: UTF8_ENCODER.encode(text).byteLength, content: text };
     }
     if (op === 'list') {
       const run = await invokeLogTool(session, {
@@ -1011,12 +1023,23 @@ export async function pageFsOp(session, {
       if (typeof content !== 'string') throw Object.assign(new Error('content must be a string.'), { code: 'invalid_write' });
       const parent = clean.slice(0, clean.lastIndexOf('/')) || '/';
       const mk = clean.startsWith('/src/') && parent !== '/src' ? `mkdir -p ${shellQuote(parent)} && ` : '';
+      // Compare and swap inside the one run that writes: the file must still hash to what was read
+      const expected = typeof expectedVersion === 'string' && /^[0-9a-f]{64}$/u.test(expectedVersion) ? expectedVersion : null;
+      if (expectedVersion !== undefined && expectedVersion !== null && expected === null) {
+        throw Object.assign(new Error('expectedVersion for this path is the SHA-256 a read returned as its version.'), { code: 'invalid_write' });
+      }
+      const guard = expected
+        ? `if [ "$(sha256sum ${shellQuote(clean)} 2>/dev/null)" != ${shellQuote(`${expected}  ${clean}`)} ]; then echo ${shellQuote(`${clean} changed since it was read`)} >&2; exit ${WRITE_CONFLICT_EXIT}; fi; `
+        : '';
       const run = await invokeLogTool(session, {
         topic: osTopic, domain: resolvedDomain, drive, preview: false, ephemeral: 'never',
-        cmd: `${mk}cat > ${shellQuote(clean)}`,
+        cmd: `${guard}${mk}cat > ${shellQuote(clean)}`,
         stdin: content,
         ...(typeof operationId === 'string' && operationId ? { operationId } : {}),
       });
+      if (expected && run.accepted && run.result?.exitCode === WRITE_CONFLICT_EXIT) {
+        throw Object.assign(new Error(`${clean} changed since it was read: read it again and redo the change.`), { code: 'write_conflict', path: clean });
+      }
       if (!run.accepted || run.result?.exitCode !== 0) {
         throw Object.assign(new Error(run.result?.stderr?.trim() || `Write refused (${run.rejectionCode ?? 'error'}): ${clean}`), { code: run.rejectionCode ?? 'write_refused' });
       }
@@ -1034,7 +1057,9 @@ export async function pageFsOp(session, {
       const updated = replaceAll
         ? cur.content.split(oldText).join(newText)
         : cur.content.slice(0, first) + newText + cur.content.slice(first + oldText.length);
-      const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, domain: resolvedDomain, operationId });
+      // Written only if the file is still what was read (when the read could hash it)
+      const written = await pageFsOp(session, { op: 'write', path: clean, content: updated, drive, topic: osTopic, domain: resolvedDomain, operationId,
+        ...(cur.version ? { expectedVersion: cur.version } : {}) });
       return { ...written, op: 'edit' };
     }
     if (op === 'rm') {
@@ -1092,7 +1117,10 @@ export async function pageFsOp(session, {
       const st = await session.query(drive, { query: 'stat', arguments: { path: parent } }).catch(() => null);
       if (!st) updates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
     }
-    updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes) } } });
+    // `expectedVersion` (the version a read returned): written only if the file is still that version
+    const version = typeof expectedVersion === 'string' && /^\d+$/u.test(expectedVersion) ? Number(expectedVersion) : expectedVersion;
+    const guard = version !== undefined && version !== null ? { expectedVersion: version, onConflict: 'reject' } : {};
+    updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes), ...guard } } });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-write.${globalThis.crypto.randomUUID()}`;
     const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
     const done = await sub.materialized();
@@ -1213,7 +1241,16 @@ export async function forkAndTestSandbox(session, {
 } = {}) {
   const osTopic = await resolveOsTopic(session, topic);
   const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
-  const branch = await session.branch({ domain: resolvedDomain });
+  // The fork's base: the page as it was when this forked, kept unchanged beside the working
+  // branch, so a publish can tell the agent's changes from changes made on the page meanwhile
+  const base = await session.branch({ domain: resolvedDomain });
+  let branch;
+  try {
+    branch = await session.branch({ domain: resolvedDomain });
+  } catch (error) {
+    await base.close();
+    throw error;
+  }
   try {
     const branchUpdates = [];
     const touchedPaths = new Map(); // vfsPath -> { kind: 'write' | 'delete', base64?, ref?, text?, bytes? }
@@ -1281,58 +1318,82 @@ export async function forkAndTestSandbox(session, {
       }
     }
 
-    // Compute exact diff in O(touchedPaths) instead of crawling the entire VFS!
+    // The agent's changes, against the fork's base, in O(touched paths) (never a crawl of the VFS).
+    // A touched path the agent left as the base had it is no change and is never written.
     const diff = [];
-    const publishUpdates = [];
-    const pubDirs = new Set();
+    const changes = [];
+    const contentApi = branch.content ?? session.content;
     const touchedList = [...touchedPaths.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    const priorStats = await Promise.all(touchedList.map(([p]) =>
-      session.query(drive, { query: 'stat', arguments: { path: p } }).catch(() => null),
-    ));
-
-    for (let i = 0; i < touchedList.length; i++) {
-      const [p, entry] = touchedList[i];
-      const prior = priorStats[i];
-      if (entry.kind === 'delete') {
-        if (prior) {
-          diff.push({ path: p, change: 'deleted' });
-          publishUpdates.push({ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: p, recursive: false } } });
+    for (const [p, entry] of touchedList) {
+      let ours = null;
+      if (entry.kind !== 'delete') {
+        if (typeof entry.base64 === 'string') ours = decodeBase64Bytes(entry.base64);
+        else if (typeof entry.text === 'string') ours = UTF8_ENCODER.encode(entry.text);
+        else if (typeof entry.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(entry.ref) && typeof contentApi?.get === 'function') {
+          ours = await contentApi.get(entry.ref.slice('cas:sha256-'.length)).catch(() => null);
         }
-        continue;
+        if (!(ours instanceof Uint8Array)) ours = (await readVfsEntry(branch, drive, p, contentApi).catch(() => ({ bytes: null }))).bytes;
+        if (!(ours instanceof Uint8Array)) continue;
       }
-      let base64 = entry.base64 ?? null;
-      let size = entry.size ?? 0;
-      if (!base64) {
-        const contentApi = branch.content ?? session.content;
-        if (typeof entry.text === 'string') {
-          const b = UTF8_ENCODER.encode(entry.text);
-          base64 = encodeBase64Bytes(b);
-          size = b.byteLength;
-        } else if (typeof entry.ref === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(entry.ref) && typeof contentApi?.get === 'function') {
-          const b = await contentApi.get(entry.ref.slice('cas:sha256-'.length)).catch(() => null);
-          if (b) { base64 = encodeBase64Bytes(b); size = b.byteLength; }
-        } else {
-          const b = await readVfsBinary(branch, drive, p, contentApi).catch(() => null);
-          if (b) { base64 = encodeBase64Bytes(b); size = b.byteLength; }
-        }
-      }
-      if (!base64) continue;
-      diff.push({ path: p, change: prior ? 'modified' : 'added', size });
-      const parent = p.slice(0, p.lastIndexOf('/')) || '/';
-      if (parent !== '/' && !pubDirs.has(parent)) {
-        pubDirs.add(parent);
-        publishUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
-      }
-      publishUpdates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: p, base64 } } });
+      const { bytes: baseBytes } = await readVfsEntry(base, drive, p, base.content ?? session.content);
+      if (sameBytes(baseBytes, ours)) continue;
+      diff.push({ path: p, change: ours === null ? 'deleted' : baseBytes === null ? 'added' : 'modified', ...(ours ? { size: ours.byteLength } : {}) });
+      changes.push({ path: p, base: baseBytes, ours });
     }
 
     let published = false;
     let savedProposalPath = null;
-    if (publishOnPass && execResult.ok && publishUpdates.length > 0) {
-      const op = await session.submit({ domain: resolvedDomain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, attest: true, updates: publishUpdates });
-      const done = await op.materialized();
-      if (typeof session.sync === 'function') await session.sync();
-      published = done.outcome === 'accepted';
+    const conflicts = [];
+    const merged = [];
+    let publishRejection = null;
+    if (publishOnPass && execResult.ok && changes.length > 0) {
+      // Each changed file against the page as it is now: unchanged since the fork takes the agent's
+      // version; changed on the page takes a clean three-way merge of a text file; anything else is
+      // a conflict, and then nothing is written (the agent rebases on the page as it is now)
+      const publishUpdates = [];
+      const pubDirs = new Set();
+      for (const change of changes) {
+        const { stat: liveStat, bytes: live } = await readVfsEntry(session, drive, change.path, session.content);
+        let next;
+        if (sameBytes(live, change.base)) next = change.ours;
+        else if (sameBytes(live, change.ours)) continue;
+        else {
+          next = change.base && change.ours && live ? mergeText3(change.base, change.ours, live) : null;
+          if (next === null) {
+            conflicts.push({
+              path: change.path,
+              reason: change.ours === null ? 'changed on the page since the fork; the agent deleted it'
+                : live === null ? 'deleted on the page since the fork; the agent changed it'
+                : change.base === null ? 'added on the page and by the agent since the fork'
+                : 'changed on the page since the fork, overlapping the agent\'s change (or not text)',
+            });
+            continue;
+          }
+          merged.push(change.path);
+        }
+        // Written only if the file is still as read here: a write between this read and the publish refuses it
+        const guard = live !== null && liveStat?.version !== undefined ? { expectedVersion: liveStat.version, onConflict: 'reject' } : {};
+        if (next === null) {
+          publishUpdates.push({ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: change.path, recursive: false } } });
+          continue;
+        }
+        const parent = change.path.slice(0, change.path.lastIndexOf('/')) || '/';
+        if (parent !== '/' && !pubDirs.has(parent)) {
+          pubDirs.add(parent);
+          publishUpdates.push({ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } });
+        }
+        publishUpdates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: change.path, base64: encodeBase64Bytes(next), ...guard } } });
+      }
+      if (conflicts.length === 0) {
+        if (publishUpdates.length === 0) published = true;
+        else {
+          const op = await session.submit({ domain: resolvedDomain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, attest: true, updates: publishUpdates });
+          const done = await op.materialized();
+          if (typeof session.sync === 'function') await session.sync();
+          published = done.outcome === 'accepted';
+          if (!published) publishRejection = done.rejectionCode ?? 'refused';
+        }
+      }
     } else if (typeof proposeTitle === 'string' && proposeTitle.trim()) {
       const id = globalThis.crypto.randomUUID().slice(0, 12);
       const targetPath = typeof proposalPath === 'string' && proposalPath.trim()
@@ -1362,10 +1423,94 @@ export async function forkAndTestSandbox(session, {
       result: execResult,
       diff,
       published,
+      ...(merged.length ? { merged } : {}),
+      ...(conflicts.length ? {
+        conflicts,
+        conflictMessage: `Not published: ${conflicts.length} file(s) changed on the page since the fork (${conflicts.map(c => c.path).join(', ')}). Fork again from the page as it is now and reapply the change.`,
+      } : {}),
+      ...(publishRejection ? { publishRejection } : {}),
       ...(savedProposalPath ? { proposalPath: savedProposalPath } : {}),
     };
   } finally {
     await branch.close();
+    await base.close();
+  }
+}
+
+/** A VFS path's stat and bytes (null when it is no file; an empty file is empty bytes). */
+async function readVfsEntry(target, drive, path, contentApi) {
+  const stat = await target.query(drive, { query: 'stat', arguments: { path } }).catch(() => null);
+  if (!stat || stat.kind !== 'file') return { stat, bytes: null };
+  if (Number(stat.size ?? 0) === 0) return { stat, bytes: new Uint8Array(0) };
+  return { stat, bytes: await readVfsBinary(target, drive, path, contentApi) };
+}
+
+function sameBytes(a, b) {
+  if (a === null || b === null) return a === b;
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+const textLines = bytes => {
+  const text = STRICT_UTF8.decode(bytes);
+  if (text.includes('\0')) throw new TypeError('binary');
+  return text === '' ? [] : text.split(/(?<=\n)/u);
+};
+
+/** Line matches of `a` in `b` (a longest common subsequence): `map[i]` is `a[i]`'s line in `b`, or -1. Null past the size bound. */
+function lineMatches(a, b) {
+  const n = a.length, m = b.length;
+  const map = new Int32Array(n).fill(-1);
+  let pre = 0;
+  while (pre < n && pre < m && a[pre] === b[pre]) { map[pre] = pre; pre++; }
+  let suf = 0;
+  while (suf < n - pre && suf < m - pre && a[n - 1 - suf] === b[m - 1 - suf]) { map[n - 1 - suf] = m - 1 - suf; suf++; }
+  const an = n - pre - suf, bm = m - pre - suf;
+  if (an > 0 && bm > 0) {
+    if (an * bm > 4_000_000) return null;
+    const w = bm + 1;
+    const dp = new Uint32Array((an + 1) * w);
+    for (let i = an - 1; i >= 0; i--) {
+      for (let j = bm - 1; j >= 0; j--) {
+        dp[i * w + j] = a[pre + i] === b[pre + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < an && j < bm) {
+      if (a[pre + i] === b[pre + j]) { map[pre + i] = pre + j; i++; j++; }
+      else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+      else j++;
+    }
+  }
+  return map;
+}
+
+/**
+ * Three-way line merge of text files (diff3): the agent's change (`ours`) and the page's (`live`)
+ * against the fork's `base`. Null on overlapping changes, binary content or a file too big to match.
+ */
+function mergeText3(baseBytes, oursBytes, liveBytes) {
+  let base, ours, live;
+  try { base = textLines(baseBytes); ours = textLines(oursBytes); live = textLines(liveBytes); } catch { return null; }
+  const mo = lineMatches(base, ours), ml = lineMatches(base, live);
+  if (!mo || !ml) return null;
+  const out = [];
+  const same = (x, y) => x.length === y.length && x.every((line, t) => line === y[t]);
+  const resolve = (b, o, l) => {
+    if (same(o, b)) { out.push(...l); return true; }
+    if (same(l, b) || same(o, l)) { out.push(...o); return true; }
+    return false;
+  };
+  let i = 0, j = 0, k = 0;
+  for (;;) {
+    let s = i;
+    while (s < base.length && (mo[s] < 0 || ml[s] < 0)) s++;
+    if (s >= base.length) return resolve(base.slice(i), ours.slice(j), live.slice(k)) ? UTF8_ENCODER.encode(out.join('')) : null;
+    if (s === i && mo[s] === j && ml[s] === k) { out.push(base[i]); i++; j++; k++; continue; }
+    if (!resolve(base.slice(i, s), ours.slice(j, mo[s]), live.slice(k, ml[s]))) return null;
+    i = s; j = mo[s]; k = ml[s];
   }
 }
 
@@ -1654,10 +1799,59 @@ export async function desktopOpenApp(session, {
   return { ok: true, id: winId, kind, title: niceTitle, ...(!isTerminal ? { appName: cleanApp } : {}), operationId: opId };
 }
 
-function makeExcalidrawElements(shapes) {
+// Excalidraw's element order keys: the `fractional-indexing` keys (base 62) its scenes use, so new
+// elements sort after the scene's last element (`generateKeyBetween(last, null)`)
+const INDEX_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const indexIntegerLength = head => (head >= 'a' && head <= 'z' ? head.charCodeAt(0) - 95
+  : head >= 'A' && head <= 'Z' ? 92 - head.charCodeAt(0) : null);
+
+/** Whether `key` is a valid fractional index (an integer part, then a fraction not ending in 0). */
+function validFractionalIndex(key) {
+  if (typeof key !== 'string' || key === '' || key === `A${'0'.repeat(26)}`) return false;
+  if ([...key].some(c => !INDEX_DIGITS.includes(c))) return false;
+  const length = indexIntegerLength(key[0]);
+  return length !== null && length <= key.length && !key.slice(length).endsWith('0');
+}
+
+/** A key between fraction `a` and the end (`fractional-indexing` midpoint with no upper bound). */
+function indexMidpoint(a) {
+  const digit = a ? INDEX_DIGITS.indexOf(a[0]) : 0;
+  if (INDEX_DIGITS.length - digit > 1) return INDEX_DIGITS[Math.round(0.5 * (digit + INDEX_DIGITS.length))];
+  return INDEX_DIGITS[digit] + indexMidpoint(a.slice(1));
+}
+
+function incrementIndexInteger(x) {
+  const head = x[0];
+  const digits = x.slice(1).split('');
+  let carry = true;
+  for (let i = digits.length - 1; carry && i >= 0; i--) {
+    const d = INDEX_DIGITS.indexOf(digits[i]) + 1;
+    if (d === INDEX_DIGITS.length) digits[i] = '0';
+    else { digits[i] = INDEX_DIGITS[d]; carry = false; }
+  }
+  if (!carry) return head + digits.join('');
+  if (head === 'Z') return 'a0';
+  if (head === 'z') return null;
+  const next = String.fromCharCode(head.charCodeAt(0) + 1);
+  if (next > 'a') digits.push('0');
+  else digits.pop();
+  return next + digits.join('');
+}
+
+/** The key after `a` (`generateKeyBetween(a, null)`; `a0` for an empty scene). */
+function fractionalIndexAfter(a) {
+  if (a === null) return 'a0';
+  const integer = a.slice(0, indexIntegerLength(a[0]));
+  const next = incrementIndexInteger(integer);
+  return next === null ? integer + indexMidpoint(a.slice(integer.length)) : next;
+}
+
+function makeExcalidrawElements(shapes, { after = null } = {}) {
   const out = [];
   const now = Date.now();
   let seq = 1;
+  let lastIndex = after;
+  const nextIndex = () => { seq += 1; return (lastIndex = fractionalIndexAfter(lastIndex)); };
   for (const s of Array.isArray(shapes) ? shapes : []) {
     if (!s || typeof s !== 'object') continue;
     const type = ['rectangle', 'ellipse', 'diamond', 'text', 'arrow', 'line'].includes(s.type) ? s.type : 'rectangle';
@@ -1685,7 +1879,7 @@ function makeExcalidrawElements(shapes) {
       opacity: 100,
       groupIds: [],
       frameId: null,
-      index: `a${seq++}`,
+      index: nextIndex(),
       roundness: type === 'rectangle' || type === 'diamond' ? { type: 3 } : null,
       seed: Math.floor(Math.random() * 1e9),
       version: 1,
@@ -1748,7 +1942,7 @@ function makeExcalidrawElements(shapes) {
           opacity: 100,
           groupIds: [],
           frameId: null,
-          index: `a${seq++}`,
+          index: nextIndex(),
           roundness: null,
           seed: Math.floor(Math.random() * 1e9),
           version: 1,
@@ -1824,9 +2018,15 @@ export async function desktopDrawExcalidraw(session, {
     if (parsed.appState && typeof parsed.appState === 'object') appState = { ...appState, ...parsed.appState };
     if (Array.isArray(parsed.files)) files = parsed.files;
   }
-  const added = makeExcalidrawElements(shapes);
+  // New elements go after the scene's last element; one that replaces an element (the same id)
+  // keeps that element's place
+  const lastIndex = existingElements.map(e => e?.index).filter(validFractionalIndex).sort().at(-1) ?? null;
+  const added = makeExcalidrawElements(shapes, { after: lastIndex });
   const byId = new Map(existingElements.map(e => [e.id, e]));
-  for (const el of added) byId.set(el.id, el);
+  for (const el of added) {
+    const kept = byId.get(el.id)?.index;
+    byId.set(el.id, validFractionalIndex(kept) ? { ...el, index: kept } : el);
+  }
   const scene = {
     type: 'excalidraw',
     version: 2,
