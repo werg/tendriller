@@ -312,7 +312,7 @@ A pinned interpretation (a custom ordering or derivation program: `interpretatio
 
 A write's outcome stays revisable by late earlier writes until an anchor statement from the log's settlement signers makes it final, and a revision can change later SQL outcomes, balances, or schema. Always render from coherent snapshots (`createLiveView` / `session.query`) and keep local drafts separate (`createViewStore`).
 
-For optimistic concurrency, `createGuardedTx(session, options)` records what a command read and submits the operation with those assumptions: `readRow` / `readSql` / `readQuery` capture `row_matches` / `based_on_row` assumptions, `requireTopicUnchanged(topic)`, `requireOwnHistory()` and `requireOp(opId, kind)` add explicit ones, and `addSqlPrecondition` / `addSqlPostcondition` attach SQL checks. When a late earlier operation invalidates an assumption, the guarded operation rejects without committing mutations, or accepts an explicit conflict-recording alternative with `onFailed: 'record_conflict'`. Every replica evaluates the same chosen alternative.
+For optimistic concurrency, a `chronolog/sql` transaction takes read-only `preconditions` (`based_on_row` against a row's `_last_op_id`, `row_matches`, or arbitrary SQL) and `postconditions`. When a late earlier operation changes what a precondition read, the transaction rejects without committing mutations, and every replica evaluates the same outcome.
 
 ## Finality and external effects
 
