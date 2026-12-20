@@ -31,6 +31,38 @@ on:
       - 'tools/cli/lib/page-derivation.mjs'
       - 'test/artifacts/chronolog-peer-session-*'
       - '.github/workflows/desktop-peers.yml'
+  # Work lands on main directly, so a pull_request-only trigger would never run this suite
+  push:
+    branches: [main]
+    paths:
+      - 'docs/tutorial/templates/desktop/**'
+      - 'docs/tutorial/shared/**'
+      - 'scripts/test/browser/desktop-*.test.mjs'
+      - 'scripts/test-desktop-peers.mjs'
+      - 'session/**'
+      - 'server/src/**'
+      - 'runtime/src/**'
+      - 'scripts/test/provisional-process.test.mjs'
+      - 'scripts/test/desktop-domain.test.mjs'
+      - 'scripts/test/canvas-view.test.mjs'
+      - 'scripts/test/sim-lobby.test.mjs'
+      - 'scripts/test/turn-seats.test.mjs'
+      - 'docs/tutorial/templates/desktop/turn-seats.mjs'
+      - 'scripts/test/doom-sound.test.mjs'
+      - 'docs/tutorial/templates/desktop/doom-sound.mjs'
+      - 'scripts/test/frame-history.test.mjs'
+      - 'docs/tutorial/templates/desktop/frame-history.mjs'
+      - 'scripts/test/simulation-runtime.test.mjs'
+      - 'scripts/test/desktop-links.test.mjs'
+      - 'scripts/test/desktop-build-note.test.mjs'
+      - 'scripts/test/nix-wasi-and-p2p.test.mjs'
+      - 'scripts/test/desktop-agentic.test.mjs'
+      - 'scripts/test/desktop-assets.test.mjs'
+      - 'scripts/test/desktop-ux-helpers.test.mjs'
+      - 'tools/cli/lib/nix-wasi.mjs'
+      - 'tools/cli/lib/page-derivation.mjs'
+      - 'test/artifacts/chronolog-peer-session-*'
+      - '.github/workflows/desktop-peers.yml'
 
 permissions:
   contents: read
