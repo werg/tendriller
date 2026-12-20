@@ -1126,7 +1126,8 @@ try {
     await writeFile(values.out, JSON.stringify(report, null, 2));
     console.log(`Saved report to ${values.out}`);
   }
-  if (failed.length > 0) process.exitCode = 1;
+  // A failed action, an action over its budget or a runtime error is a failed run (the report is saved first)
+  if (failed.length > 0 || over.length > 0 || report.errors.length > 0) process.exitCode = 1;
 } finally {
   if (rssTimer) clearInterval(rssTimer);
   await Promise.all([...peers, ...(latecomerPeer ? [latecomerPeer] : [])].map(p => p.context.close().catch(() => {})));
