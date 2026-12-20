@@ -91,6 +91,7 @@ export async function runProjectHubBench() {
       }));
       sessionLatencies.push(ms);
     }
+    await session.sync();
 
     // 50 worktrees initial sync vs unchanged diff-gated re-sync vs 2-row delta sync
     const wts50 = Array.from({ length: 50 }, (_, i) => ({
@@ -109,6 +110,7 @@ export async function runProjectHubBench() {
     }
     const wtsDelta = wts50.map((w, idx) => idx < 2 ? { ...w, dirty: !w.dirty, ahead: w.ahead + 1 } : w);
     const wtDeltaMs = await timeOp(() => hub.worktrees.sync('tendriller', wtsDelta, { machineId: 'devbox-0', prune: true }));
+    await session.sync();
 
     // 25 large 12 KB plans (~300 KB total markdown in SQLite-CAS)
     const planBody = '# Multi-Agent Architecture Plan\n\n' + 'Section covering Chronolog SQLite-CAS indexing, FTS5 rowid mapping, and branch views. '.repeat(140);
@@ -122,7 +124,9 @@ export async function runProjectHubBench() {
         status: i % 2 ? 'approved' : 'active',
         authorHandle: 'agent-0',
       })));
+      if ((i + 1) % 5 === 0) await session.sync();
     }
+    await session.sync();
 
     // 6 goals x 4 milestones + 12 widgets + 60 chat messages + 200 timeline events
     for (let g = 0; g < 6; g++) {
@@ -144,7 +148,9 @@ export async function runProjectHubBench() {
     const eventLatencies = [];
     for (let e = 0; e < 200; e++) {
       eventLatencies.push(await timeOp(() => hub.event(`CI pipeline run #${e} passed across all workspaces`, { kind: 'test', repoId: 'tendriller', handle: `agent-${e % 8}` })));
+      if ((e + 1) % 50 === 0) await session.sync();
     }
+    await session.sync();
 
     // Steady-state status update latency on the populated DB (20 samples)
     const statusSteadyLatencies = [];

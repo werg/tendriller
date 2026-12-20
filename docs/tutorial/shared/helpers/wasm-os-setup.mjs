@@ -449,11 +449,13 @@ async function prepareWasmOsTopic(app, {
 }
 
 /** Read a pre-instrumented Asyncify continuation bundle (`<name>.continuation.{wasm,json}`). */
-export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = null } = {}) {
-  const locate = file => wasmOsDir ? wasmOsArtifact(wasmOsDir, file) : join(artifactsDir, file);
+export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = null, allowMinimalShell = false } = {}) {
+  const locate = file => wasmOsDir
+    ? (allowMinimalShell ? tryWasmOsArtifact(wasmOsDir, file) : wasmOsArtifact(wasmOsDir, file))
+    : join(artifactsDir, file);
   const wasmPath = locate(`${name}.continuation.wasm`);
   const jsonPath = locate(`${name}.continuation.json`);
-  if (!existsSync(wasmPath) || !existsSync(jsonPath)) return null;
+  if (!wasmPath || !jsonPath || !existsSync(wasmPath) || !existsSync(jsonPath)) return null;
   const manifest = JSON.parse(readFileSync(jsonPath, 'utf8'));
   const bytes = new Uint8Array(readFileSync(wasmPath));
   return { ...manifest, bytes };
@@ -463,12 +465,12 @@ export function readInteractiveContinuation(artifactsDir, name, { wasmOsDir = nu
  * Store a process tree's program and its interactive apps' programs and descriptors (the parts of
  * `ensureProcTreeTopic` that need no binding). Returns `{ std, module, registeredApps }`.
  */
-export async function prepareProcTree(app, { apps = [], artifactsDir = null, wasmOsDir = null, maxMemoryBytes = 4 * 1024 * 1024, maxFuel = 5_000_000 } = {}) {
+export async function prepareProcTree(app, { apps = [], artifactsDir = null, wasmOsDir = null, allowMinimalShell = false, maxMemoryBytes = 4 * 1024 * 1024, maxFuel = 5_000_000 } = {}) {
   const std = await seedStandardModules(app.cas);
   const putApps = [];
   if (wasmOsDir || artifactsDir) {
     for (const { name, kind } of apps) {
-      const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir });
+      const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir, allowMinimalShell });
       if (!prog) continue;
       const progRef = casRef(await putUnlessHostHolds(app, cas => putAppProgram(cas, prog)));
       const descRef = await putWasiProcV3Descriptor(app.cas, {
@@ -502,6 +504,7 @@ export async function ensureProcTreeTopic(app, {
   apps = [],
   artifactsDir = null,
   wasmOsDir = null,
+  allowMinimalShell = false,
   allowPublicWrite = true,
   // An app's descriptor's memory when its program declares less (or none)
   maxMemoryBytes = 4 * 1024 * 1024,
@@ -512,7 +515,7 @@ export async function ensureProcTreeTopic(app, {
   prepared = null,
 } = {}) {
   const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
-  const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, maxMemoryBytes, maxFuel });
+  const { std, module, registeredApps } = prepared ?? await prepareProcTree(app, { apps, artifactsDir, wasmOsDir, allowMinimalShell, maxMemoryBytes, maxFuel });
   const descriptors = [...extraDescriptors, ...registeredApps.map(item => item.descriptorRef)];
   const existing = app.session.authority?.latest().registers.bindings?.get(topic) ?? null;
   if (!existing) {
@@ -641,6 +644,7 @@ export async function provisionDeclarativeSandbox(app, spec, { callerDir = null,
     domain,
     apps,
     wasmOsDir,
+    allowMinimalShell: Boolean(spec.allowMinimalShell),
     allowPublicWrite: spec.allowPublicWrite !== false,
     ...(Number.isSafeInteger(spec.limits?.maxMemoryBytes) ? { maxMemoryBytes: spec.limits.maxMemoryBytes } : {}),
     ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits.maxFuel } : {}),

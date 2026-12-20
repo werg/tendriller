@@ -72,7 +72,7 @@ export function usePortableBuild(plan) {
   const pub = source.manifest?.publication;
   const pubOk = pub == null || pub === 'public' || pub === 'auto' || pub === 'encrypted'
     || (typeof pub === 'object' && !Array.isArray(pub) && !(Array.isArray(pub.sharedDependencies) && pub.sharedDependencies.length > 0));
-  return mode === 'bundle' && source.kind === 'declarative' && !source.origin &&
+  return mode === 'bundle' && (source.kind === 'declarative' || (source.kind === 'instance' && Boolean(source.manifest))) &&
     !existsSync(join(source.directory, 'build.mjs')) && !existsSync(join(source.directory, 'publish.mjs')) &&
     /^page\.(mjs|jsx|tsx?)$/u.test(source.manifest.entry ?? 'page.mjs') &&
     (!source.manifest.worker || typeof source.manifest.worker === 'object' || source.manifest.worker === 'worker.mjs') &&
@@ -86,7 +86,7 @@ export async function buildPortablePage({ workspaceRoot, plan, context, commitFi
   try {
     if (!commitFiles) {
       const { collectDirectorySourceFiles } = await import('./source-git.mjs');
-      const { files, fileModes } = await collectDirectorySourceFiles(plan.pageDir);
+      const { files, fileModes } = await collectDirectorySourceFiles(plan.source.directory);
       commitFiles = new Map(Object.entries(files).filter(([path]) => fileModes[path] !== '120000'));
     }
     const manifestBytes = commitFiles.get('tendril.json');
@@ -238,6 +238,28 @@ export async function buildPublicSnapshot({ commitFiles, runtime, context, sourc
     html: { pageName: context.page.name ?? '', ...(manifest.html !== 'index.html' ? { path: manifest.html } : {}) },
   };
   if (wasm) {
+    // tendril-build.wasm synthesizes a minimal `servePageWorker({ definition })` stub when
+    // worker.mjs is omitted, which omits `imports`, `topics`, `groups`, `observations`, and
+    // declarative `worker` options needed by `--browser-first` pages. Provide the full
+    // declarative Worker source before invoking tendril-build.wasm so Oxc rewrites its imports.
+    if (!workerPath && !files.has('page/worker.mjs') && files.has('page/domain.mjs')) {
+      const hasExt = files.has('page/worker-extensions.mjs');
+      const extraLines = workerConfig
+        ? Object.entries(workerConfig).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
+        : '';
+      const generatedWorker =
+        `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\n` +
+        `import * as domain from './domain.mjs';\n` +
+        (hasExt ? `import registerExtensions from './worker-extensions.mjs';\n` : '') +
+        `servePageWorker({\n` +
+        `  definition: domain.definition,\n` +
+        `  imports: domain.imports,\n` +
+        `  topics: domain.topics,\n` +
+        `  groups: domain.groups,\n` +
+        `  observations: domain.observations ?? null,\n` +
+        `${extraLines}${hasExt ? '  extensions: registerExtensions,\n' : ''}});\n`;
+      files.set('page/worker.mjs', new TextEncoder().encode(generatedWorker));
+    }
     const job = { files, runtime: sdk, configuration, signal, wasm };
     let result;
     if (cache) {
