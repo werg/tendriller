@@ -371,20 +371,30 @@ export async function signalViews(service: SignalReader, logId: string, principa
   return views?.length === principals.length ? views : principals.map(() => null);
 }
 
+/** How many authority changes one push rechecks through before it leaves delivery to the ring. */
+const PUSH_RECHECKS = 3;
+
 /** Push a relayed frame or a `$log` notice to the page's signal sockets it is for (a `$log` notice joins the ring, which a reconnecting socket catches up from). */
 export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
   const room = signalRoom(tendril);
   const item = signal.topic === '$log' ? room.append(signal) : signal;
-  const listeners: { ws: WebSocket; key: string }[] = [];
-  for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
-    if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
-    const state = signalSocketState(tendril, ws);
-    if (state && state.logId === logId && forSignalSocket(item, state.signerId)) listeners.push({ ws, key: state.signerHex });
+  let listeners: { ws: WebSocket; key: string }[] = [];
+  let views: Awaited<ReturnType<typeof signalViews>> | null = null;
+  // The authority changed while checking this push: check again under the new authority (a
+  // listener it removed is refused there), rather than drop the frame for every listener
+  for (let attempt = 0; attempt < PUSH_RECHECKS && views === null; attempt++) {
+    listeners = [];
+    for (const ws of tendril.ctx.getWebSockets(SIGNAL_TAG)) {
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN) continue;
+      const state = signalSocketState(tendril, ws);
+      if (state && state.logId === logId && forSignalSocket(item, state.signerId)) listeners.push({ ws, key: state.signerHex });
+    }
+    if (!listeners.length) return;
+    const relay = signalHost(tendril);
+    const checked = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
+    if (signalHosts.get(tendril) === relay) views = checked;
   }
-  if (!listeners.length) return;
-  const relay = signalHost(tendril);
-  const views = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
-  if (signalHosts.get(tendril) !== relay) return; // authority changed while checking this push
+  if (views === null) return; // the authority kept changing: listeners catch up from the ring on their next read
   // Share an encoding only for identical views returned by the authority check.
   const encoded = new Map<RelayedSignal, string>();
   for (const [index, { ws }] of listeners.entries()) {

@@ -11,7 +11,7 @@ import {
   encodeLogWire,
   signHostRequest,
 } from '@chronolog/peer-session/log-service';
-import { handleLogSignalMessage, closeLogSignalSocket } from '../src/log-service';
+import { handleLogSignalMessage, closeLogSignalSocket, noteAuthorityMark, pushSignal } from '../src/log-service';
 import { sharedFileKey } from '../src/shared-files';
 
 async function publishPublicDemoPage() {
@@ -316,7 +316,18 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
       const ws1Rejoin = makeFakeWs();
       await handleLogSignalMessage(t, ws1Rejoin, auth1Rejoin);
 
+      // A notice pushed while the log's authority changes is checked again under the new
+      // authority and still reaches the listeners it is for, instead of being dropped for all
+      const ws2Before = ws2.sent.length;
+      const pushing = pushSignal(t, genesis.logId, { from: 'service', to: null, seq: 0, topic: '$log', payload: { entries: [] }, sentAtMs: Date.now() } as never);
+      noteAuthorityMark(t, 'mark-changed-during-push');
+      await pushing;
+      const pushedDuringChange = ws2.sent.slice(ws2Before);
+      const ws2ClosedAfterPush = ws2.closed;
+
       return {
+        pushedDuringChange,
+        ws2ClosedAfterPush,
         raceClosed,
         ws1Tab2ClosedBeforeClose,
         ws3DeniedSent: ws3Denied.sent,
@@ -329,6 +340,9 @@ it('enforces a soft simultaneous participant cap with rejoin grace and syncs liv
     }
   });
 
+  expect(outcome.ws2ClosedAfterPush).toBeNull();
+  expect(outcome.pushedDuringChange).toHaveLength(1);
+  expect(outcome.pushedDuringChange[0].signals[0]).toMatchObject({ topic: '$log' });
   expect(outcome.raceClosed.filter(c => c === null)).toHaveLength(1);
   expect(outcome.raceClosed).toContainEqual({ code: 4009, reason: 'Room is full' });
   expect(outcome.ws1Tab2ClosedBeforeClose).toBeNull();
