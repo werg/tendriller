@@ -97,10 +97,33 @@ export async function setGrant(app, subject, role, target = PAGE) {
 
 export function replaceGrantAssertions(registers, subject, role, target = PAGE) {
   const held = grantsTo(registers, subject, target);
-  return [
+  const page = [
     ...(role !== null && !held.includes(role) ? [{ relation: 'grant', subject, role, target }] : []),
     ...held.filter(r => r !== role).map(r => ({ relation: 'revoke_grant', subject, role: r, target })),
   ];
+  // A page grant that changes takes the key-group readers it justified with it, in the same fact
+  return page.length > 0 && target === PAGE ? [...page, ...keyReaderRevocations(registers, subject, role)] : page;
+}
+
+/** Roles whose holders a `role:writer` group selector names (session/log-groups.mjs `logGroupPolicy`). */
+const KEY_READER_ROLES = Object.freeze(['owner', 'admin', 'writer']);
+/** Subjects that stand for an audience rather than a named account or device. */
+const audienceSubject = subject => subject === ANYONE || subject === SIGNED_IN || subject.startsWith('org:');
+
+/**
+ * The revocations that keep declared key groups (`keys:<group>`) in step with the page's grants
+ * when an audience subject (`@anyone`, `@signed-in`, `org:<group>`) leaves writer on the page
+ * (`role` its page role from now on, null: none). A `role:writer` or `role:admin` group names the
+ * subjects holding that role on the page when its policy is written; an audience no longer
+ * holding it must not keep reading the group, or opening a page to read (`@signed-in` from writer
+ * to reader) would hand every signed-in visitor the key. Named accounts and devices are left to
+ * the group's own policy (`groups.member`, `groups.declare`).
+ */
+export function keyReaderRevocations(regs, subject, role) {
+  if (!regs || !audienceSubject(subject) || KEY_READER_ROLES.includes(role)) return [];
+  return liveGrants(regs).filter(g => g.subject === subject && g.target.startsWith('keys:'))
+    .map(g => ({ relation: 'revoke_grant', subject, role: g.role, target: g.target }))
+    .sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
 }
 
 /**

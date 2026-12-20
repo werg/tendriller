@@ -9,7 +9,7 @@ import { bindingExtensions } from './log-bindings.mjs';
 import { domainLabel } from '@chronolog/peer-session';
 import { groupLabelOfDomain, groupPolicyOf, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.mjs';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.mjs';
-import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
+import { ANYONE, PAGE, SIGNED_IN, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.mjs';
 import { sourceExtensions } from './log-source.mjs';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite } from './log-invite-keyring.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
@@ -82,7 +82,11 @@ export async function setAccess(app, level, { newlyCreated = false } = {}) {
     ]);
     return;
   }
-  if (app.openRole !== plan.anyone) await app.setOpenRole(plan.anyone);
+  if (app.openRole !== plan.anyone) {
+    await app.setOpenRole(plan.anyone);
+    // `setOpenRole` writes only the page grant: a key group `@anyone` read as a writer goes with it
+    await submitAssertions(app, keyReaderRevocations(registersOf(app), ANYONE, plan.anyone));
+  }
   await setGrant(app, SIGNED_IN, plan.signedIn);
   const guests = guestsOf(app);
   await setGuestWriters(app, plan.guests, guestTargets(app, guests?.topics ?? null));

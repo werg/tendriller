@@ -40,3 +40,28 @@ test('shipped knowledge template declares the owner-only personal group (agents:
   const domain = await import('../../test/fixtures/templates/knowledge/domain.mjs');
   assert.ok(domain.topics.personal && domain.topics.memory, 'knowledge domain defines both shared memory and owner-only personal topics');
 });
+
+test('a role:writer group stops naming @signed-in once the page opens to read', async () => {
+  const { logGroupPolicy, groupPolicyAssertions } = await import('../../session/log-groups.mjs');
+  const { replaceGrantAssertions, keyReaderRevocations } = await import('../../session/log-grants.mjs');
+  const pageGrants = [{ subject: '@signed-in', role: 'writer', target: 'page' }, { subject: 'acct:owner', role: 'owner', target: 'page' }];
+  const decl = normalizeGroupDeclaration('team', { members: ['role:writer'], topics: ['notes'] });
+  const policy = logGroupPolicy(decl, { pageGrants });
+  assert.deepEqual(policy, [{ subject: '@signed-in', role: 'reader' }, { subject: 'acct:owner', role: 'reader' }]);
+  // The registers as the genesis writes them: the page grants and the group's cut target
+  const grants = new Map();
+  for (const g of [...pageGrants, ...groupPolicyAssertions('g1', policy).filter(a => a.relation === 'grant')]) {
+    grants.set(`${g.subject} ${g.role} ${g.target}`, { subject: g.subject, role: g.role, target: g.target });
+  }
+  const regs = { grants, timeMs: 0, cuts: new Set(['keys:g1']) };
+  // Opening to read (`@signed-in` writer -> reader) takes @signed-in's group key grant in the same fact
+  assert.deepEqual(replaceGrantAssertions(regs, '@signed-in', 'reader'), [
+    { relation: 'grant', subject: '@signed-in', role: 'reader', target: 'page' },
+    { relation: 'revoke_grant', subject: '@signed-in', role: 'writer', target: 'page' },
+    { relation: 'revoke_grant', subject: '@signed-in', role: 'reader', target: 'keys:g1' },
+  ]);
+  // Nearest kept case: still a writer (no change), or a named account (left to the group's policy)
+  assert.deepEqual(replaceGrantAssertions(regs, '@signed-in', 'writer'), []);
+  assert.deepEqual(keyReaderRevocations(regs, '@signed-in', 'writer'), []);
+  assert.deepEqual(keyReaderRevocations(regs, 'acct:owner', null), []);
+});
