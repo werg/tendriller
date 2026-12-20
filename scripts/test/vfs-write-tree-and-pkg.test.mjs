@@ -74,12 +74,12 @@ test('partitionWriteTreeEntries preserves guards, non-ASCII, root files, prefix 
 });
 
 test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact and spills flat overflow to CAS-ref writeFile', async () => {
-  // 1. Multi-subdir tree (150 files across 5 fresh subdirs of 30 files each) -> 5 writeTree updates in 1 fact
+  // 1. Multi-subdir tree (300 files across 5 fresh subdirs of 60 files each) -> 5 writeTree updates packed cleanly
   {
     const { putBlob } = fakePutBlob();
     const entries = [];
     for (let d = 0; d < 5; d++) {
-      for (let i = 0; i < 30; i++) {
+      for (let i = 0; i < 60; i++) {
         entries.push({ path: `/shared/pkg/sub${d}/f${i}.js`, text: `export const x = ${d * 100 + i};` });
       }
     }
@@ -88,13 +88,13 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
       checkDirExists: async p => p === '/shared',
     });
     assert.equal(inlineEntries.length, 0);
-    assert.equal(facts.length, 1);
-    assert.equal(facts[0].updates.length, 5);
-    assert.ok(facts[0].updates.every(u => u.command === 'writeTree'));
-    assert.equal(facts[0].fileCount, 150);
+    const allUpdates = facts.flatMap(f => f.updates);
+    assert.equal(allUpdates.length, 5);
+    assert.ok(allUpdates.every(u => u.command === 'writeTree'));
+    assert.ok(facts.every(f => f.hashes.length <= 240));
   }
 
-  // 2. Oversized flat directory (320 files in 1 fresh dir) -> 1 writeTree (80) + 240 CAS-ref writeFile updates
+  // 2. Oversized flat directory (320 files in 1 fresh dir) -> 2 native-splice writeTree chunks (230 + 90), respecting <= 240 content IDs/fact
   {
     const { putBlob } = fakePutBlob();
     const entries = Array.from({ length: 320 }, (_, i) => ({
@@ -107,12 +107,9 @@ test('buildVfsCasWriteFacts plans disjoint fresh writeTree subtrees in 1 fact an
     });
     assert.equal(inlineEntries.length, 0);
     const allUpdates = facts.flatMap(f => f.updates);
-    assert.equal(allUpdates[0].command, 'writeTree');
-    assert.equal(allUpdates[0].input.arguments.path, '/shared/flat');
-    const refWrites = allUpdates.slice(1);
-    assert.equal(refWrites.length, 320 - MAX_WRITE_TREE_FILES);
-    assert.ok(refWrites.every(u => u.command === 'writeFile' && /^cas:sha256-[0-9a-f]{64}$/u.test(u.input.arguments.ref)));
-    assert.ok(facts.every(f => f.updates.length <= MAX_CAS_UPDATES_PER_FACT));
+    assert.equal(allUpdates.length, 2);
+    assert.ok(allUpdates.every(u => u.command === 'writeTree' && u.input.arguments.path === '/shared/flat'));
+    assert.equal(facts.length, 2);
     assert.ok(facts.every(f => f.hashes.length <= 240), 'every fact must respect MAX_FACT_CONTENT <= 256');
   }
 

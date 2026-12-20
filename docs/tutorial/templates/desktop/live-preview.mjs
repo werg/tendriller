@@ -473,7 +473,7 @@ export function createLivePreview(container, {
         headers: { 'x-chronolog-ws': '1', 'content-type': 'text/plain' },
         body: String(data.data ?? ''),
       };
-      const out = await dispatchVirtualPortRequest(os, wsReq, { appDir, handlerPath, apiPrefix: '/api' });
+      const out = await dispatchVirtualPortRequest(os, wsReq, { appDir, handlerPath, apiPrefix: '/api', session });
       iframe.contentWindow?.postMessage({
         channel: BRIDGE_CHANNEL,
         bridgeId,
@@ -489,7 +489,7 @@ export function createLivePreview(container, {
     }
     if (data.kind !== 'request') return;
     handlerPath = await detectHandler(appDir);
-    const out = await dispatchVirtualPortRequest(os, data, { appDir, handlerPath, apiPrefix: '/api' });
+    const out = await dispatchVirtualPortRequest(os, data, { appDir, handlerPath, apiPrefix: '/api', session });
     const portTag = data.port ? `localhost:${data.port}` : '';
     reqLog.unshift({ method: data.method, url: portTag ? `${portTag}${data.url}` : data.url, status: out.status, ms: out.ms, mode: out.mode, preview: String(out.body ?? '').slice(0, 140) });
     if (reqLog.length > 50) reqLog.length = 50;

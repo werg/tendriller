@@ -195,3 +195,48 @@ export async function forkDevBoxBranch(session, { domain = null, label = null } 
     snapshot,
   };
 }
+
+/**
+ * Schedule non-blocking background pre-warming of the Dev Box OS environment & CAS metadata
+ * during browser idle time (`requestIdleCallback` with `setTimeout` fallback), reducing cold
+ * first-wake latency without impacting initial page load.
+ */
+export function scheduleDevBoxPrewarm(session, {
+  domain = null,
+  osTopic = 'os/dev',
+  delayMs = 1500,
+  onReady = () => {},
+} = {}) {
+  let cancelled = false;
+  let timer = null;
+  let idleId = null;
+
+  const run = async () => {
+    if (cancelled || !session) return;
+    try {
+      const snap = await captureDevBoxSnapshot(session, { domain, osTopic });
+      if (!cancelled) onReady(snap);
+    } catch {}
+  };
+
+  const kick = () => {
+    if (cancelled) return;
+    if (typeof globalThis.requestIdleCallback === 'function') {
+      idleId = globalThis.requestIdleCallback(() => { void run(); }, { timeout: 5000 });
+    } else {
+      void run();
+    }
+  };
+
+  timer = setTimeout(kick, Math.max(0, Number(delayMs) || 0));
+
+  return {
+    cancel() {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (idleId !== null && typeof globalThis.cancelIdleCallback === 'function') {
+        globalThis.cancelIdleCallback(idleId);
+      }
+    },
+  };
+}
