@@ -39,7 +39,11 @@ const server = createServer(async (req, res) => {
   if (path === '/fixture/notary') { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify({ issuerPublicKeyHex: serviceKeyHex, anchorKeyHex: serviceKeyHex, finality: 'host' })); return; }
   if (path.startsWith('/_tendril/log/')) {
     const payload = req.method === 'POST' ? await body(req) : undefined;
-    const response = await logService.handle(new Request(`http://localhost/log/${path.slice('/_tendril/log/'.length)}${url.search}`, { method: req.method, headers: { 'content-type': 'application/json' }, ...(payload ? { body: payload } : {}) }));
+    const headers = {};
+    if (req.headers['content-type']) headers['content-type'] = req.headers['content-type'];
+    else headers['content-type'] = 'application/json';
+    if (req.headers.accept) headers.accept = req.headers.accept;
+    const response = await logService.handle(new Request(`http://localhost/log/${path.slice('/_tendril/log/'.length)}${url.search}`, { method: req.method, headers, ...(payload ? { body: payload } : {}) }));
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
     return;
