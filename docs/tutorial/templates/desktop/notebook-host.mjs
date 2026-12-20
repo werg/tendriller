@@ -394,12 +394,13 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         let all = expected ? updates.map(update => update.command === 'deliver' && update.input.arguments.pid === expected.pid
           ? { ...update, input: { ...update.input, arguments: { ...update.input.arguments, inputAfter: proc?.lastInput ?? null } } } : update) : updates;
         // The shipping SDK forks a named checkpoint without changing its
-        // permissions. Restore the room policy only on the fresh child, in
-        // the very same operation used for preview and publication.
+        // permissions. Restore the room/private policy right after `fork` (never
+        // after `deliver`) on the fresh child, in the same atomic operation.
         if (template && args.pid === template.pid && updates[0].command === 'fork' &&
             !all.some(update => update.command === 'setPermissions')) {
-          all = [...all, {topic, command:'setPermissions', input:{command:'setPermissions',
-            arguments:{pid:args.childPid, permissions:template.permissions}}}];
+          const setPerm = { topic, command: 'setPermissions', input: { command: 'setPermissions',
+            arguments: { pid: args.childPid, permissions: template.permissions } } };
+          all = [all[0], setPerm, ...all.slice(1)];
         }
         const positioned = all;
         // Interrupt aborts the run this device prepares: on a run lane a one-shot run stops at once,
@@ -755,12 +756,15 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
       const runs = [];
       const granted = mode === 'shared' ? await permissions() : undefined;
+      const effectivePermissions = mode === 'private'
+        ? { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' }
+        : (granted ?? { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' });
       // Both shared and private persisted workspaces can O(1) CoW-fork the pre-warmed kernel
       // template (private branches inherit the read-only template in their cloned engine and write
       // only to the local branch overlay, never to the shared log).
       const tplPid = templatePidForKernel(program.descriptorRef);
       const template = named === null && tplPid && request.op === 'execute' ? {
-        pid: tplPid, permissions: granted ?? {compute:'writers',deliver:'writers',signal:'writers',fork:'writers'},
+        pid: tplPid, permissions: effectivePermissions,
       } : null;
       // Never spawn a duplicate 21 MB CPython boot concurrently while background warmTemplate()
       // is already booting the shared template in this browser Worker. Await it (abortable) so
@@ -787,7 +791,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       }
       const session = (window, newId) => createKernelSession({
         transport: transport(mode, runs, progress, template), window, descriptorRef: program.descriptorRef, topic,
-        ...(mode === 'shared' && { permissions: granted }),
+        permissions: effectivePermissions,
         ...(template && { templatePid: template.pid }),
         ...(newId && { newId }),
       });

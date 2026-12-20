@@ -277,7 +277,7 @@ test('createProcessPrefetcher deduplicates os.prefetchProcess calls per descript
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], ['os.prefetchProcess', [{ ...proc, priority: 'high' }]]);
   prefetch({ ...proc, checkpointRoot: 'cas:sha256-ddd' });
-  assert.deepEqual(calls[1], ['os.prefetchProcess', [{ checkpointRoot: 'cas:sha256-ddd', priority: 'high' }]]);
+  assert.deepEqual(calls[1], ['os.prefetchProcess', [{ descriptorRef: 'cas:sha256-aaa', checkpointRoot: 'cas:sha256-ddd', priority: 'high' }]]);
 });
 
 test('cooked line-mode REPL omits committing ops on broadcast and skips passive-viewer Wasm previews', async () => {

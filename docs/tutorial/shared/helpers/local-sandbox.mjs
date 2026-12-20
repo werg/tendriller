@@ -22,10 +22,12 @@ const processPermissions = (permissions, inherited, replacement) => Object.fromE
 );
 
 // A scratchpad process is controlled by its local signer, even when that
-// signer has no writer role on the published log.
+// signer has no writer role on the published log. Rewrite `'writers'` -> `'owner'`
+// on both `spawn` and `setPermissions` (including atomic warm-template forks).
 function scratchpadUpdates(updates) {
   return updates.map(update => {
-    if ((update.topic !== 'procs' && !isProcessTreeTopic(update.topic)) || (update.command ?? update.input?.command) !== 'spawn') return update;
+    const cmd = update.command ?? update.input?.command;
+    if ((update.topic !== 'procs' && !isProcessTreeTopic(update.topic)) || (cmd !== 'spawn' && cmd !== 'setPermissions')) return update;
     const args = update.input?.arguments;
     if (!args || typeof args !== 'object') return update;
     return {
