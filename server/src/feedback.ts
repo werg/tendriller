@@ -10,30 +10,9 @@ import {
 import { HttpError } from './http';
 import type { Env } from './env';
 
-const ENSURE_SQL = `CREATE TABLE IF NOT EXISTS agent_feedback (
-  id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,
-  severity TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open',
-  title TEXT NOT NULL,
-  description TEXT NOT NULL,
-  tool TEXT,
-  command TEXT,
-  page TEXT,
-  error_code TEXT,
-  repro TEXT,
-  tags_json TEXT NOT NULL DEFAULT '[]',
-  surface TEXT NOT NULL,
-  author TEXT,
-  context_json TEXT NOT NULL DEFAULT '{}',
-  created_at INTEGER NOT NULL,
-  resolved_at INTEGER,
-  resolution_note TEXT
-)`;
-
-async function ensureTable(env: Env): Promise<void> {
-  await env.ACCOUNTS.prepare(ENSURE_SQL).run();
-}
+/** Reports one author may file per hour: far above any real report rate, well below a flood. */
+export const FEEDBACK_PER_AUTHOR_PER_HOUR = 60;
+const HOUR_MS = 3_600_000;
 
 export async function recordAgentFeedback(
   env: Env,
@@ -46,12 +25,15 @@ export async function recordAgentFeedback(
   } catch (err) {
     throw new HttpError(400, 'invalid_feedback', err instanceof Error ? err.message : String(err));
   }
-  await ensureTable(env);
-  await env.ACCOUNTS.prepare(
+  // One statement counts and inserts, so parallel reports cannot pass the hourly bound together.
+  // The operator's token (`admin_token`) is not bounded.
+  const bounded = report.author !== null && report.author !== 'admin_token';
+  const inserted = await env.ACCOUNTS.prepare(
     `INSERT INTO agent_feedback (
       id, kind, severity, status, title, description, tool, command, page,
       error_code, repro, tags_json, surface, author, context_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE NOT ? OR (SELECT COUNT(*) FROM agent_feedback WHERE author = ? AND created_at > ?) < ?`,
   ).bind(
     report.id,
     report.kind,
@@ -69,7 +51,14 @@ export async function recordAgentFeedback(
     report.author,
     JSON.stringify(report.context),
     report.createdAt,
+    bounded ? 1 : 0,
+    report.author,
+    report.createdAt - HOUR_MS,
+    FEEDBACK_PER_AUTHOR_PER_HOUR,
   ).run();
+  if (!inserted.meta.changes) {
+    throw new HttpError(429, 'feedback_rate_limited', `At most ${FEEDBACK_PER_AUTHOR_PER_HOUR} feedback reports an hour. Thanks: the earlier ones are filed.`);
+  }
   return report;
 }
 
@@ -77,7 +66,6 @@ export async function listFeedbackForAdmin(
   env: Env,
   { status, kind, severity, limit = 100 }: { status?: string | null; kind?: string | null; severity?: string | null; limit?: number } = {},
 ) {
-  await ensureTable(env);
   const clauses: string[] = [];
   const binds: unknown[] = [];
   if (status && (FEEDBACK_STATUSES as readonly string[]).includes(status)) {
@@ -134,7 +122,6 @@ export async function updateFeedbackStatusForAdmin(
   const note = input.resolutionNote === undefined || input.resolutionNote === null
     ? null : String(input.resolutionNote).trim().slice(0, 2000) || null;
   const resolvedAt = status === 'resolved' || status === 'wontfix' ? Date.now() : null;
-  await ensureTable(env);
   const res = await env.ACCOUNTS.prepare(
     `UPDATE agent_feedback SET status = ?, resolved_at = ?, resolution_note = ? WHERE id = ?`,
   ).bind(status, resolvedAt, note, id).run();
