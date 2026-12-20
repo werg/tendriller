@@ -52,7 +52,7 @@ import { osUpdateAvailable, osUpdateNote } from './os-update.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
 import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar } from './key-bar.mjs';
-import { formatBytes, friendlyError, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
+import { formatBytes, friendlyError, pendingSync, procFailureReason, showFailure, wheelhouseReader } from './friendly-failures.mjs';
 import { createActivityTracker, mountActivityHud } from '@tendriller/kit/helpers/activity-progress';
 import { loadSavedPrivateWindows, savePrivateWindows } from './private-windows.mjs';
 import { lazyModule } from './lazy-loader.mjs';
@@ -2788,7 +2788,13 @@ const boot = async () => {
         roomFullNotified = true;
         toast('This Shared VM is at its 10-person limit (returning participants can rejoin). Open Shared VMs to launch your own or join another!', { tone: 'warn' });
       }
+      // Updating access keys is a pending state: one quiet note, no failure (the write goes out by itself)
+      if (pendingSync(st?.syncError) && !pendingSync(previousStatus?.syncError)) {
+        const note = friendlyError(st.syncError);
+        toast(`${note?.title ?? 'Updating access keys…'} ${note?.next ?? ''}`.trim());
+      }
       for (const [field, operation] of [['contentPublishError', 'Publishing local content'], ['lastPrefetchError', 'Background download'], ['syncError', 'Workspace sync']]) {
+        if (field === 'syncError' && pendingSync(st?.syncError)) continue;
         if (st?.[field] && st[field] !== previousStatus?.[field]) backgroundError(Error(st[field]), operation);
       }
       previousStatus = st;

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, jobFailure, MISSING_COMMAND_FALLBACK, procFailureReason, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
+  formatBytes, friendlyBlock, friendlyError, friendlyTerminal, jobFailure, MISSING_COMMAND_FALLBACK, pendingSync, procFailureReason, needsFriendly, receivedSince, SHELL_BUILTINS, wheelhouseReader,
 } from '../../docs/tutorial/templates/desktop/friendly-failures.mjs';
 import { createOfflineGrace } from '../../docs/tutorial/templates/desktop/offline-grace.mjs';
 
@@ -58,6 +58,21 @@ test('a thrown refusal reads the same whatever engine threw it; the page’s own
   assert.equal(friendlyError(new Error('vfs_write_rejected:vfs:version_conflict')).kind, 'conflict');
   assert.equal(friendlyError(new Error('OS_EXEC_REFUSED:proc:compute_denied')).title, 'Only people the owner allows may run this program’s next step.');
   assert.equal(friendlyError(new Error('Something odd')), null);
+});
+
+test('a write waiting for new access keys reads as a pending state, never a failed sync', async () => {
+  const { diagnosticFinding } = await import('../../session/diagnostics.mjs');
+  for (const syncError of ['EPOCH_EXPIRED: EPOCH_EXPIRED: a reader of g@1 lost read before 21000; start the next epoch and rewrap', 'EPOCH_ROTATION_REQUIRED']) {
+    assert.equal(pendingSync(syncError), true);
+    assert.deepEqual(friendlyError(new Error(syncError)), { title: 'Updating access keys…', next: 'Your changes are saved and go out in a moment.', code: syncError.split(':')[0], kind: 'pending' });
+    const state = diagnosticFinding('SYNC_FAILED', { state: { online: true, syncError } }).state;
+    assert.equal(state.keysUpdating, true);
+    assert.equal(state.syncFailed, undefined);
+  }
+  // Any other sync error is still a failure
+  assert.equal(pendingSync('INGRESS_RATE_LIMITED: wait'), false);
+  assert.equal(pendingSync(null), false);
+  assert.equal(diagnosticFinding('SYNC_FAILED', { state: { syncError: 'UNAUTHORIZED: no' } }).state.syncFailed, true);
 });
 
 test('blocks that need nothing are appended at once, in order', () => {

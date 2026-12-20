@@ -381,6 +381,8 @@ export const EXACT = Object.freeze({
   DUPLICATE_FACT: 'This signed fact was already sequenced on the log. Keep the existing settled entry; no re-submission is required.',
   INGRESS_RATE_LIMITED: 'This principal exceeded the log\'s tumbling ingress rate window. Wait for the next window bucket before submitting additional facts.',
   LOG_SESSION_TEST_REQUIRES_AT_LEAST_ONE_PEER: 'The log-session test harness requires at least one peer identity. Pass at least one peer before starting the harness.',
+  EPOCH_EXPIRED: 'Updating access keys: a reader\'s access ended, so this page starts new keys before your write goes out. Nothing to do; the write stays queued and is sent under the new keys on the next sync.',
+  EPOCH_ROTATION_REQUIRED: 'Updating access keys: the page started new keys since this write was sealed. Nothing to do; the write stays queued and is sent again under the new keys.',
   MEMBER_REMOVED_NO_KEY: 'This device was removed from the key group and has no lockbox for the current epoch. Ask an administrator to re-admit this device before writing.',
   MISSING_GROUP_KEY: 'This session does not hold the group epoch key required to encrypt or decrypt this entry. Boot or sync lockboxes from the log service first.',
   PREDICATE_PROGRAM_IN_INGRESS: 'A predicate WASM program cannot run inside an ingress-stratum Datalog rule. Move the predicate check out of the ingress stratum or evaluate it on participants.',
