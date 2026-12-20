@@ -21,11 +21,12 @@ export function findR0vm(env = process.env, home = homedir()) {
   return candidates.find(path => existsSync(path)) ?? null;
 }
 
-async function provePageExport(session, args) {
+async function provePageExport(session, args, signal) {
   const prover = args.prover ?? process.env.CHRONOLOG_PAGE_PROVER;
   if (!prover) throw invalid('Proving runs Chronolog\'s tools/prove-page-observation.mjs: pass `prover` (its path in a Chronolog checkout with built proof artifacts) or set CHRONOLOG_PAGE_PROVER, or pass a `bundle` proven elsewhere.');
   const r0vm = findR0vm();
   if (!r0vm) throw Object.assign(new Error('Proving needs RISC Zero\'s r0vm (3.1.0): install it with Chronolog\'s tools/install-proof-toolchain.sh, then set RISC0_SERVER_PATH or put r0vm on PATH.'), { code: 'page_prover_unavailable' });
+  signal?.throwIfAborted();
   const witnesses = await session.extensions.call('observations.witnesses', [args.name]);
   const dir = await mkdtemp(join(tmpdir(), 'tendril-prove-'));
   try {
@@ -37,7 +38,11 @@ async function provePageExport(session, args) {
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
     const timer = setTimeout(() => child.kill('SIGTERM'), (args.timeoutMinutes ?? 720) * 60_000);
-    const [code] = await once(child, 'close').finally(() => clearTimeout(timer));
+    // The prover runs for hours: it stops when the call is cancelled, the client disconnects or the call's own lifetime ends
+    const stop = () => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 5_000).unref(); };
+    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+    const [code] = await once(child, 'close').finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', stop); });
+    if (signal?.aborted) throw Object.assign(new Error('Proving was cancelled: the client went away or the call ended.'), { code: 'page_proof_cancelled' });
     const lines = tail.trim().split('\n'), cause = lines.find(line => /^\s*Error\b/u.test(line));
     if (code !== 0) throw Object.assign(new Error(`The prover failed (exit ${code}): ${[cause, ...lines.slice(-2)].filter(Boolean).join(' ')}`), { code: 'page_proof_failed' });
     return await readFile(output, 'utf8');
@@ -56,7 +61,7 @@ const MCP_ADMIN_TOOL_NAMES = new Set([
 
 export const isMcpAdminTool = (name) => MCP_ADMIN_TOOL_NAMES.has(name);
 
-export async function handleMcpAdminTool({ name, args, session }) {
+export async function handleMcpAdminTool({ name, args, session, signal }) {
   if (name === 'page_devices') {
     const state = await session.extensions.call('admission.state', []);
     return {
@@ -133,7 +138,7 @@ export async function handleMcpAdminTool({ name, args, session }) {
     return { page: args.page, consent: await session.extensions.call('observations.consent', [args.name, args.to]) };
   }
   if (name === 'page_observation_prove') {
-    const bundle = args.bundle ?? await provePageExport(session, args);
+    const bundle = args.bundle ?? await provePageExport(session, args, signal);
     const out = { page: args.page, verdict: await session.extensions.call('observations.attachProof', [args.name, bundle]) };
     if (args.to) Object.assign(out, { delivered: await session.extensions.call('outbox.send', [args.name, args.to, { evidence: 'proof' }]) });
     return out;

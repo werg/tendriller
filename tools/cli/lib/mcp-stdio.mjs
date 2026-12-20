@@ -713,7 +713,10 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  const timeout = (isMcpBuildTool(message.params?.name) || message.params?.name === 'source_check') ? 300_000 : 30_000;
+  // Proving takes as long as the caller allows (page_observation_prove's own timeoutMinutes, at most 48 h); the others are short
+  const proveMinutes = Number.isInteger(message.params?.arguments?.timeoutMinutes) ? Math.min(Math.max(message.params.arguments.timeoutMinutes, 1), 2880) : 720;
+  const timeout = message.params?.name === 'page_observation_prove' ? proveMinutes * 60_000
+    : (isMcpBuildTool(message.params?.name) || message.params?.name === 'source_check') ? 300_000 : 30_000;
   const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
 
@@ -890,7 +893,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         return toolOk(await session.query(args.query, args.input ?? null));
       }
       if (isMcpAdminTool(name)) {
-        return toolOk(await handleMcpAdminTool({ name, args, session }));
+        return toolOk(await handleMcpAdminTool({ name, args, session, signal }));
       }
       const sourceTools = await loadSourceTools();
       if (sourceTools.sourceTool(name)) {
