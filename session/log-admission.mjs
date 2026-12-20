@@ -177,14 +177,21 @@ export async function withdrawSince(app, { by, sinceMs } = {}) {
   const since = () => {
     const out = [];
     for (const { domain } of app.genesis.domains) {
+      // Page by (authorTimeMs, factId), and only forward: a page whose last dated command does not
+      // move the place past where it stood (or that has none) ends the walk, and a command seen
+      // twice is kept once, so a fact without an author time can never restart or loop it
+      const seen = new Set();
       let after = start;
       for (;;) {
-        const page = finalCommands(domain, after ? { after, limit: 256 } : { limit: 256 });
-        out.push(...page);
+        const page = finalCommands(domain, { after, limit: 256 });
+        for (const c of page) if (!seen.has(c.factId)) { seen.add(c.factId); out.push(c); }
         if (page.length < 256) break;
-        after = { authorTimeMs: page.at(-1).authorTimeMs ?? 0, factId: page.at(-1).factId };
+        const last = page.findLast(c => Number.isSafeInteger(c.authorTimeMs));
+        const forward = last && (last.authorTimeMs > after.authorTimeMs || (last.authorTimeMs === after.authorTimeMs && last.factId > after.factId));
+        if (!forward) break;
+        after = { authorTimeMs: last.authorTimeMs, factId: last.factId };
       }
-      out.push(...provisionalCommands(domain, start ? { after: start } : {}));
+      for (const c of provisionalCommands(domain, { after: start })) if (!seen.has(c.factId)) { seen.add(c.factId); out.push(c); }
     }
     // Both lists start at sinceMs
     return out.filter(c => c.withdrawn !== true);
