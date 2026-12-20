@@ -15,7 +15,7 @@ import { fileVersions } from './startup.mjs';
 
 export { slimProcessRecord, slimProcessTree, slimStepHistory, stepHasContent };
 
-const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/nb-/u;
+const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/(?:nb-|tpl-python-kernel-)/u;
 const PROC_TOPIC_RE = /^proc-tree\//u;
 const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
 
