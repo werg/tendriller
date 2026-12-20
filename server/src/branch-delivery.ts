@@ -164,6 +164,11 @@ export function resolveBranchDeliveryForAccount(
   return evaluateBranchDeliveryForPrincipal(t, state, { accountId, keys, linkId: null, inviteIds, isOwner, isAnonymous: false }, requestedBranch);
 }
 
+/** The branch an anonymous visitor (no account, no link) reads, as the page's root routes them. */
+export function resolveBranchDeliveryForAnonymous(t: Tendril, state: LogBranchState | null, requestedBranch?: string | null): BranchDeliveryDecision {
+  return evaluateBranchDeliveryForPrincipal(t, state, { accountId: null, keys: [], linkId: null, inviteIds: [], isOwner: false, isAnonymous: true }, requestedBranch);
+}
+
 /**
  * Whether a principal's devices administer the page log: a signed-in account's devices, or a
  * granted agent's (`agent:<id>`), holding the log's owner or admin role.
