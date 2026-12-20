@@ -106,7 +106,7 @@ export async function initializePageData(context, { imports, topics, browserFirs
       await traceSpan('init:settings', async () => {
         if (paranoid && owner.app.admissionMode !== 'approval') await owner.app.setAdmissionMode('approval');
         if (grantRole && ownerGrantOf(owner.app.session.authority?.latest().registers) !== grantRole) await setOwnerGrant(owner.app, grantRole);
-        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access, { newlyCreated: created });
+        if (access !== null && accessOf(owner.app) !== access) await setAccess(owner.app, access, { newlyCreated: created, groups });
       });
       dataInitialized = true;
       if (provisionSandbox) await traceSpan('init:sandbox', () => provisionSandbox(owner));

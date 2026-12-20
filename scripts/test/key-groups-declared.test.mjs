@@ -65,3 +65,24 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
   assert.deepEqual(keyReaderRevocations(regs, '@signed-in', 'writer'), []);
   assert.deepEqual(keyReaderRevocations(regs, 'acct:owner', null), []);
 });
+
+test('closing the page again gives a declared role:writer group back to @signed-in', async () => {
+  const { declaredAudienceReaders } = await import('../../session/log-admission.mjs');
+  const groups = { team: { members: ['role:writer'], topics: ['notes'] }, journal: { members: ['owner'], topics: ['journal'] } };
+  const domains = [
+    { domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['main'] },
+    { domain: 'g-team', privacy: { content: { group: 'g1' } }, topics: ['notes'] },
+    { domain: 'g-journal', privacy: { content: { group: 'g2' } }, topics: ['journal'] },
+  ];
+  const regsWith = signedInRole => ({ timeMs: 0, cuts: new Set(['keys:g1', 'keys:g2']), grants: new Map([
+    ['a', { subject: '@signed-in', role: signedInRole, target: 'page' }],
+    ['b', { subject: 'acct:owner', role: 'owner', target: 'page' }],
+    ['c', { subject: 'acct:owner', role: 'reader', target: 'keys:g1' }],
+    ['d', { subject: 'grp:owners', role: 'reader', target: 'keys:g2' }],
+  ]) });
+  const appWith = regs => ({ genesis: { domains }, session: { authority: { latest: () => ({ registers: regs }) } } });
+  // Private again (`@signed-in` writes): the team group's key comes back to it, the owner-only group stays closed
+  assert.deepEqual(declaredAudienceReaders(appWith(regsWith('writer')), groups), [{ relation: 'grant', subject: '@signed-in', role: 'reader', target: 'keys:g1' }]);
+  // Still open to read: nothing to give back
+  assert.deepEqual(declaredAudienceReaders(appWith(regsWith('reader')), groups), []);
+});
