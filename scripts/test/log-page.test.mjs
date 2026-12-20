@@ -193,9 +193,8 @@ test('pageRunOptions: a page adds its run lane and a lazy proof verifier to whom
 test('pageDerive: a submitter runs and signs its own commands; every device takes a claimed result, and runs the unclaimed or disputed', async () => {
   assert.equal(pageDerive(undefined), null);
   assert.equal(pageDerive('execute'), null);
-  const { policy, attest, deferUnclaimedMs } = pageDerive('submitters');
+  const { policy, attest } = pageDerive('submitters');
   assert.equal(attest, 'own');
-  assert.equal(deferUnclaimedMs, 30_000, 'passive visitors wait briefly for deferred or re-attested claims before downloading Wasm');
   assert.equal(policy.mode, 'trust', 'it runs what nobody claimed: it never waits for another device');
   assert.equal(policy.threshold, 1);
   assert.equal(policy.trustedSigners, '*');

@@ -155,10 +155,7 @@ export function pageRunOptions(derive, { runLane, processProofs } = {}) {
 
 export function pageDerive(derive) {
   if (derive === undefined || derive === null || derive === 'execute') return null;
-  // Wait briefly for a submitter's deferred or re-attested claim (e.g. when a concurrent write
-  // reorders a fact and its author re-attests via `attest: 'own'`) before forcing passive visitors
-  // to download and execute heavy Wasm locally. Still executes immediately if this device writes.
-  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: 'own', deferUnclaimedMs: 30_000 };
+  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: 'own' };
   if (typeof derive === 'object' && derive.policy && typeof derive.policy.mode === 'string') return derive;
   throw Object.assign(Error(`derive must be 'execute', 'submitters' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
 }
