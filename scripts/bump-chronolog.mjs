@@ -99,6 +99,8 @@ export function readTarballMetadata(tarballPath) {
   };
 }
 
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+
 export function validateChronologTarball(pkgKey, tarballPath, { allowDirty = false } = {}) {
   const spec = PACKAGE_SPECS[pkgKey];
   assert(spec, `UNKNOWN_CHRONOLOG_PACKAGE:${pkgKey}`);
@@ -110,6 +112,11 @@ export function validateChronologTarball(pkgKey, tarballPath, { allowDirty = fal
   assert.match(provenance.sourceTree, /^[a-f0-9]{40}$/, 'INVALID_PROVENANCE_TREE');
   if (!allowDirty) {
     assert.equal(provenance.dirty, false, `DIRTY_CHRONOLOG_TARBALL:${pkgKey}`);
+    // A local build without --release is a clean snapshot, `0.2.3-g<sha>`: a prerelease, which no
+    // `>=0.2.0` range accepts. The bump installs with --legacy-peer-deps and passes, but CI's `npm ci`
+    // fails ERESOLVE on @chronolog/wasm-os's peer of @chronolog/peer-session (seen on every pin
+    // committed from a snapshot). A pin to commit is a release: --release, or --from-npm.
+    assert(RELEASE_VERSION.test(metadata.version), `RELEASE_VERSION_REQUIRED:${pkgKey}@${metadata.version} (build with --release, or use --from-npm)`);
   }
   if (spec.requireProfile) {
     assert.equal(provenance.profile, spec.requireProfile, `INVALID_PROVENANCE_PROFILE:${provenance.profile}`);

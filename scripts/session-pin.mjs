@@ -59,6 +59,8 @@ export function readSessionPin(root=resolve(import.meta.dirname,'..')){
  const json=name=>{assert(files.has('package/'+name),'SESSION_ARCHIVE_METADATA_MISSING');return JSON.parse(files.get('package/'+name).toString('utf8'));};
  const metadata=json('package.json'),proof=json('provenance.json'),result=validateSessionProvenance(proof);
  assert.equal(metadata.name,'@chronolog/peer-session','INVALID_SESSION_PACKAGE');
+ // A snapshot (`0.2.3-g<sha>`) is a prerelease that @chronolog/wasm-os's peer range (>=0.2.0) rejects: `npm ci` fails ERESOLVE
+ assert(/^\d+\.\d+\.\d+$/.test(metadata.version),'RELEASE_SESSION_VERSION_REQUIRED');
  const entry=metadata.exports?.['./webrtc-native'],native=typeof entry==='string'?entry:entry?.import??entry?.default;
  assert(typeof native==='string'&&native.startsWith('./')&&!native.split('/').includes('..')&&files.has('package/'+native.slice(2)),'NATIVE_RTC_EXPORT_REQUIRED');
  return result;

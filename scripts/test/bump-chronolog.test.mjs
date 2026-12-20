@@ -35,7 +35,7 @@ function makeTarGz(entries) {
   return gzipSync(Buffer.concat(blocks));
 }
 
-function writeChronologFixtures(chronologDir, { source, sourceTree, dirty = false, packSource = source }) {
+function writeChronologFixtures(chronologDir, { source, sourceTree, dirty = false, packSource = source, version = '0.2.0' }) {
   const peerDir = join(chronologDir, 'artifacts/peer-session');
   const packDir = join(chronologDir, 'artifacts/pack');
   mkdirSync(peerDir, { recursive: true });
@@ -50,7 +50,7 @@ function writeChronologFixtures(chronologDir, { source, sourceTree, dirty = fals
     makeTarGz({
       'package/package.json': JSON.stringify({
         name: '@chronolog/peer-session',
-        version: '0.2.0',
+        version,
         exports: { './webrtc-native': { import: './webrtc-native.mjs' } },
       }),
       'package/webrtc-native.mjs': 'export const ok = true;\n',
@@ -68,7 +68,7 @@ function writeChronologFixtures(chronologDir, { source, sourceTree, dirty = fals
   writeFileSync(
     packFile,
     makeTarGz({
-      'package/package.json': JSON.stringify({ name: '@chronolog/pack', version: '0.2.0' }),
+      'package/package.json': JSON.stringify({ name: '@chronolog/pack', version }),
       'package/provenance.json': JSON.stringify({
         format: 'chronolog-pack-package/v1',
         repository: 'werg/chronolog',
@@ -97,6 +97,27 @@ test('validateChronologTarball enforces clean provenance unless allowDirty is se
     assert.throws(() => validateChronologTarball('peer-session', dirty.peerFile), /DIRTY_CHRONOLOG_TARBALL/);
     const dirtyOk = validateChronologTarball('peer-session', dirty.peerFile, { allowDirty: true });
     assert.equal(canonicalTarballName('peer-session', dirtyOk.provenance), 'chronolog-peer-session-5597b626-dirty.tgz');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a clean snapshot build (0.2.3-g<sha>) is no pin to commit: it fails npm ci on wasm-os\'s peer range, so only allowDirty accepts it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bump-chronolog-snapshot-'));
+  try {
+    const source = '90278d5700000000000000000000000000000000';
+    const sourceTree = '3333333333333333333333333333333333333333';
+    for (const version of ['0.2.3-g90278d57', '0.2.4-rc.1', '0.2.4+build']) {
+      const snapshot = writeChronologFixtures(join(dir, version), { source, sourceTree, dirty: false, version });
+      for (const pkgKey of ['peer-session', 'pack']) {
+        const file = pkgKey === 'pack' ? snapshot.packFile : snapshot.peerFile;
+        assert.throws(() => validateChronologTarball(pkgKey, file), /RELEASE_VERSION_REQUIRED/);
+        assert.equal(validateChronologTarball(pkgKey, file, { allowDirty: true }).metadata.version, version);
+      }
+    }
+    const release = writeChronologFixtures(join(dir, 'release'), { source, sourceTree, dirty: false, version: '0.2.4' });
+    assert.equal(validateChronologTarball('peer-session', release.peerFile).metadata.version, '0.2.4');
+    assert.equal(validateChronologTarball('pack', release.packFile).metadata.version, '0.2.4');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
