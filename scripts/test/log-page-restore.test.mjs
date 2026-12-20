@@ -11,7 +11,7 @@ import {
   createLogServiceHandler,
   createBuiltinRuntime,
 } from '@chronolog/peer-session/log-service';
-import { giveAwayAgentCreation, openLogPage, syncOwnerRole, readPageBuilderPolicy, verifyPageBuilderStep } from '../../session/log-page.mjs';
+import { giveAwayAgentCreation, openLogPage, syncOwnerRole, readPageBuilderPolicy } from '../../session/log-page.mjs';
 import { setGuestDeciders } from '../../session/log-grants.mjs';
 
 const BASE = 'https://page.test/';
@@ -231,7 +231,6 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
     const submit = async input => (await app.submit({ updates: [{ topic: '$builders', input }] })).finalized();
     assert.equal((await submit({ action: 'prove', verified: { status: 'step-invalid' } })).outcome, 'rejected');
     const [lie, a, b] = await Promise.all(identities.map((id, i) => vote(id, i ? 1 : 2)));
-    await assert.rejects(verifyPageBuilderStep(app, { claim: lie, proof: {} }), /PAGE_BUILD_PROOF_INVALID/);
     const challenge = createDerivationChallenge(lie, a.payload.outputRef, app.publicKeyHex);
     assert.equal((await submit(challenge)).outcome, 'accepted');
     const attest = claims => submit({ action: 'attest', challenge: claimId(lie), claims });

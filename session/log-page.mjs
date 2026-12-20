@@ -191,19 +191,6 @@ export async function readPageBuilderPolicy(app) {
   return { trustedSigners, trustedAuditors, disputed, disputedDerivations, threshold, requireAudit, quorum };
 }
 
-/** Run the kernel verifier locally. Participants vote on the independently
- * recomputed output. Never relay an untrusted verdict as a governance command. */
-export async function verifyPageBuilderStep(app, { claim, proof }) {
-  const { verifyClaim, verifyReplayStep } = await import('@chronolog/peer-session/kernel');
-  if (!verifyClaim(claim, 'build') || !claim.payload.steps || proof?.steps !== claim.payload.steps)
-    throw new Error('PAGE_BUILD_PROOF_INVALID');
-  // The pinned Chronolog has no replay-step verifier (its v2 replay steps went with eb972c8e): a
-  // step proof is refused, never taken unchecked
-  if (typeof verifyReplayStep !== 'function') throw Object.assign(new Error('PAGE_BUILD_PROOF_UNVERIFIABLE'), { code: 'PAGE_BUILD_PROOF_UNVERIFIABLE' });
-  const { drvRef, outputRef, runtime } = claim.payload;
-  return verifyReplayStep({ cas: app.cas, proof, derivation: { drvRef, outputRef, runtime }, fuelBudget: 10_000_000 });
-}
-
 /** The page log's Git source topic (contract/source.mjs `SOURCE_TOPIC`). */
 export const PAGE_SOURCE_TOPIC = 'source';
 
