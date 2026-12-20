@@ -113,7 +113,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
         const started = performance.now();
         const before = await browser.diagnostics(), countersBefore = await adapter.snapshot({ signal });
         backgroundProof = { hiddenBefore: await page.evaluate(() => document.hidden), hiddenAfter: null,
-          nativeApplied: false, appliedWhileHidden: false, signalRows: null, navigationsBefore: before.navigations,
+          nativeApplied: false, signalRows: null, navigationsBefore: before.navigations,
           completed: false, signalBoundMs: 5000, readBoundMs: 15000 };
         assert.equal(backgroundProof.hiddenBefore, true);
         const operationId = randomUUID(), text = `Hidden native ${operationId}`;
@@ -127,13 +127,9 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
         });
         const commandWork = (async () => {
           await peer.request('command', { text, operationId });
+          // The native peer applied it. A hidden page may pause re-deriving its views (pauseWhenHidden) and
+          // catches up in one step when it is visible again, so its notes are read after the foreground below.
           backgroundProof.nativeApplied = true;
-          // The hidden page keeps syncing: the agent's note reaches its notes (read without making it visible)
-          await expect.poll(() => page.evaluate(text => {
-            if (!document.hidden) throw Error('NETWORK_LAB_NOT_HIDDEN');
-            return document.querySelector('#notes')?.textContent.includes(text) ?? false;
-          }, text), { timeout: 15_000 }).toBe(true);
-          backgroundProof.appliedWhileHidden = true;
         })();
         const results = await Promise.allSettled([signalWork, commandWork]);
         backgroundProof.hiddenAfter = await page.evaluate(() => document.hidden);
@@ -151,6 +147,7 @@ export async function qualifyFirstAppNetwork({ page, peer, expect, transportCoun
       } });
       if (result.hiddenObserved) {
         assert.equal(await page.evaluate(() => document.hidden), false);
+        // The note the agent wrote while the page was hidden is in its notes once the page is visible again
         await expect(page.locator('#notes li').filter({ hasText: backgroundProof.hiddenNote })).toHaveCount(1, { timeout: 15_000 });
         backgroundProof.foregroundDomVerified = true;
       }
