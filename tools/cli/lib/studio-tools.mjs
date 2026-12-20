@@ -7,6 +7,8 @@
  * - `page_presence_announce`: what the agent is doing, in its device's presence (`session.presence`)
  */
 
+import { createOsBridge } from '@tendriller/core/os-bridge';
+
 const invalid = message => Object.assign(Error(message), { code: 'invalid_arguments' });
 const fail = (code, message) => Object.assign(Error(message), { code });
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -131,34 +133,6 @@ async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', ma
   return entries;
 }
 
-async function ensureVfsParents(session, filePath, { vfsTopic = 'vfs', domain = 'os' } = {}) {
-  const parts = normalizeVfsPath(filePath).split('/').filter(Boolean);
-  let cur = '';
-  for (let i = 0; i < parts.length - 1; i++) {
-    cur += '/' + parts[i];
-    const exists = await session.query(vfsTopic, { query: 'stat', arguments: { path: cur } }).catch(() => null);
-    if (!exists) {
-      const op = await session.submit({
-        domain,
-        operationId: `studio.mkdir.${cur.replace(/[^a-zA-Z0-9]/g, '_')}.${crypto.randomUUID().slice(0, 8)}`,
-        updates: [{ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path: cur } } }],
-      });
-      await op.materialized().catch(() => {});
-    }
-  }
-}
-
-async function writeVfsFile(session, path, text, { vfsTopic = 'vfs', domain = 'os', mediaType = 'text/plain', operationId } = {}) {
-  const norm = normalizeVfsPath(path);
-  await ensureVfsParents(session, norm, { vfsTopic, domain });
-  const op = await session.submit({
-    domain,
-    operationId: operationId ?? `studio.write.${crypto.randomUUID()}`,
-    updates: [{ topic: vfsTopic, command: 'writeFile', input: { command: 'writeFile', arguments: { path: norm, text, mediaType } } }],
-  });
-  return op.materialized();
-}
-
 /** Set this agent device's `who` and `activity` presence sections (the page session's one presence). */
 async function sendPresence(session, { phase, label = 'MCP Agent', summary = '', targetPath = null }) {
   if (session.presence?.available !== true || typeof session.presence.section !== 'function') return false;
@@ -201,8 +175,11 @@ export async function runStudioTool(session, key, args, { signal } = {}) {
       const accepted = sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
       return { vfsTopic, path, preview: true, accepted, outcomes: sim.outcomes };
     }
-    const materialized = await writeVfsFile(session, path, args.text, { vfsTopic, mediaType, operationId: args.operationId });
-    await session.sync?.().catch(() => {});
+    // The OS bridge's write is the Desktop's own: guarded by the file's revision (a concurrent edit is refused, not
+    // overwritten), chunked under the wire limit, parents created with it, pushed to the host, and a refused write
+    // throws (vfs_write_rejected:<code>) instead of coming back inside a success.
+    const materialized = await createOsBridge(session, { vfsTopic }).writeFiles(
+      [{ path, text: args.text, mediaType }], { push: typeof session.submit === 'function', signal, operationId: args.operationId });
     return { vfsTopic, path, preview: false, operationId: args.operationId, materialized };
   }
 
