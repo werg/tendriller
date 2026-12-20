@@ -9,6 +9,7 @@ import {
   extractCodeSymbols,
   forkAndTestSandbox,
   notebookSandboxOp,
+  desktopDrawExcalidraw,
   pageFsOp,
   runSandboxPageBuild,
   searchSandboxCode,
@@ -237,4 +238,31 @@ test('a page build stops when its source files are refused on the drive', async 
     err => err.code === 'sandbox_stage_refused' && err.reason === 'WRITE_DENIED',
   );
   assert.deepEqual(ran, ['mkdir'], 'nothing ran after the refused staging');
+});
+
+test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of replacing it', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const scene = { type: 'excalidraw', version: 2, elements: [{ id: 'user-box', type: 'rectangle' }], appState: { viewBackgroundColor: '#fff' }, files: [] };
+  const stored = new Map([['prev', new Uint8Array(gzipSync(JSON.stringify(scene)))]]);
+  const head = { id: 'p1', content: 'prev', gzip: true };
+  let saved = null;
+  const session = {
+    genesis: { domains: [{ domain: 'app', topics: ['wm'] }] },
+    async query() { return { list: [{ id: 'w1', kind: 'gui', appName: 'excalidraw', build: 'b', points: [head] }] }; },
+    content: {
+      async get(ref) { return stored.get(ref) ?? null; },
+      async put(bytes) { stored.set('next', bytes); return 'next'; },
+    },
+    async submit({ updates }) { saved = updates[0].input.arguments; return { materialized: async () => ({ outcome: 'accepted' }) }; },
+  };
+  const out = await desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse', id: 'agent-oval' }] });
+  assert.equal(out.elementCount, 2);
+  const next = JSON.parse(new TextDecoder().decode(stored.get('next')));
+  assert.deepEqual(next.elements.map(e => e.id), ['user-box', 'agent-oval']);
+  assert.equal(saved.base, 'p1');
+  // A scene it cannot read is refused rather than replaced
+  stored.set('prev', new Uint8Array([1, 2, 3]));
+  saved = null;
+  await assert.rejects(desktopDrawExcalidraw(session, { shapes: [{ type: 'ellipse' }] }), err => err.code === 'excalidraw_scene_unreadable');
+  assert.equal(saved, null);
 });
