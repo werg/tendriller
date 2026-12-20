@@ -446,18 +446,31 @@ export async function publishSandboxBuild({
   skipPublicShell = false,
   sourceCommit = null,
   sourceTreeHash = null,
+  lockfile = null,
+  testReceipt = null,
+  compilerRef = null,
   verification,
 }) {
   if (!built?.ok || !built.treeRoot || !Array.isArray(built.files) || !Array.isArray(built.assets)) {
     throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
   }
   const sourceMeta = sourceCommit ? { sourceCommit, sourceTreeHash } : await resolveSourceCommitMeta(session, branch === 'main' ? null : branch);
-  const buildAttestation = createBuildAttestation(built, {
+  const baseAttestation = createBuildAttestation(built, {
     branch,
     sourceCommit: sourceMeta.sourceCommit,
     sourceTreeHash: sourceMeta.sourceTreeHash,
     builderKey: session?.identity?.publicKey ?? session?.publicKeyHex ?? null,
   });
+  const slsaProvenance = await createSlsaBuildProvenance({
+    sourceCommit: sourceMeta.sourceCommit,
+    lockfile,
+    compilerRef: compilerRef ?? built.report?.compilerRef ?? null,
+    sdkImportmap: defaultRuntimeImportmap(),
+    testReceipt,
+    buildResult: built,
+    builderKeyHex: session?.identity?.publicKey ?? session?.publicKeyHex ?? null,
+  }).catch(() => null);
+  const buildAttestation = slsaProvenance ? { ...baseAttestation, slsaProvenance } : baseAttestation;
   const meta = encrypted !== false && typeof session?.extensions?.call === 'function'
     ? await session.extensions.call('privatePub.meta', []).catch(() => null)
     : null;
@@ -636,7 +649,14 @@ export async function verifyReleaseBuild(session, {
   }
   const stripTreePrefix = v => String(v ?? '').replace(/^(?:cas|build|tree):sha256-/u, '');
   const treeMatch = !attestation?.treeRoot || stripTreePrefix(attestation.treeRoot) === stripTreePrefix(rebuilt.treeRoot);
-  const verified = filesChecked > 0 && mismatches.length === 0 && treeMatch;
+  let slsaCheck = null;
+  if (attestation?.slsaProvenance) {
+    slsaCheck = await verifySlsaBuildProvenance(attestation.slsaProvenance, {
+      reproducedBuild: rebuilt,
+      expectedSourceCommit: attestation.sourceCommit ?? null,
+    });
+  }
+  const verified = filesChecked > 0 && mismatches.length === 0 && treeMatch && (slsaCheck ? slsaCheck.ok : true);
   return {
     ok: verified,
     verified,
@@ -648,6 +668,7 @@ export async function verifyReleaseBuild(session, {
     actualTreeRoot: rebuilt.treeRoot,
     filesChecked,
     mismatches,
+    ...(slsaCheck ? { slsaVerified: slsaCheck.ok, slsaMismatches: slsaCheck.mismatches } : {}),
     attestation,
   };
 }

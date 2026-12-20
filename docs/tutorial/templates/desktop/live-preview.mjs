@@ -45,6 +45,8 @@ export function createLivePreview(container, {
   let autoReload = true;
   let autoRebuild = true;
   let lastDigest = '';
+  let lastHtml = null;
+  let lastAssets = null;
   let lastAutoBuildDigest = '';
   let lastWatchedSourceSig = '';
   let hmrTimer = null;
@@ -266,9 +268,36 @@ export function createLivePreview(container, {
         await runBuildAndReload();
         return;
       }
+      // Zero-reload CSS HMR fast path: if HTML and all non-CSS assets are unchanged and the iframe
+      // is already mounted, hot-swap only the changed <style> tags in-place (preserves DOM/scroll state!).
+      if (!force && lastHtml === html && lastAssets && iframe.contentWindow) {
+        const allKeys = new Set([...Object.keys(lastAssets), ...Object.keys(assets)]);
+        const changedCss = [];
+        let nonCssChanged = false;
+        for (const k of allKeys) {
+          if (lastAssets[k] !== assets[k]) {
+            if (/\.css$/iu.test(k) && typeof assets[k] === 'string') {
+              changedCss.push({ path: k, text: assets[k] });
+            } else {
+              nonCssChanged = true;
+              break;
+            }
+          }
+        }
+        if (!nonCssChanged && changedCss.length > 0 && postHmrPatch(iframe.contentWindow, { bridgeId, css: changedCss })) {
+          lastAssets = { ...assets };
+          statusEl.textContent = handlerPath
+            ? `Live · ${appDir} + ${handlerPath.split('/').pop()} (HMR)`
+            : `Live · ${appDir} (HMR)`;
+          emitTelemetry({ appDir, status: 'ok', handlerPath: handlerPath || null, buildError: null, consoleErrors: [] });
+          return;
+        }
+      }
       consoleErrors = [];
       const sdkOrigin = typeof location !== 'undefined' && /^https?:$/u.test(location.protocol) ? location.origin : '';
       iframe.srcdoc = buildPreviewDocument(html, { assets, apiPrefix: '/api', bridgeId, sdkOrigin });
+      lastHtml = html;
+      lastAssets = { ...assets };
       statusEl.textContent = handlerPath
         ? `Live · ${appDir} + ${handlerPath.split('/').pop()}`
         : `Live · ${appDir}`;

@@ -40,6 +40,7 @@ import {
   runSpeculativeMachineForks,
 } from '../../contract/machine-fork-compare.mjs';
 import {
+  DEVBOX_MCP_TOOL_SPECS,
   dispatchSandboxMcpTool,
   isSandboxMcpTool,
   sandboxMcpToolAccess,
@@ -282,7 +283,12 @@ test('Hybrid Burst Compute classifies Wasm vs native workloads and dispatches/fa
 test('MCP exposes page_test, page_machine_fork, page_proc_debug, and page_burst_classify with exact access rules', async () => {
   for (const tool of ['page_test', 'page_machine_fork', 'page_proc_debug', 'page_burst_classify']) {
     assert.equal(isSandboxMcpTool(tool), true);
+    assert.ok(DEVBOX_MCP_TOOL_SPECS.some(s => s.name === tool), `DEVBOX_MCP_TOOL_SPECS must declare ${tool}`);
   }
+  const gatewaySrc = readFileSync(new URL('../../server/src/mcp-gateway.ts', import.meta.url), 'utf8');
+  const stdioSrc = readFileSync(new URL('../../tools/cli/lib/mcp-stdio.mjs', import.meta.url), 'utf8');
+  assert.match(gatewaySrc, /DEVBOX_MCP_TOOL_SPECS/u, 'Hosted MCP gateway must spread DEVBOX_MCP_TOOL_SPECS');
+  assert.match(stdioSrc, /DEVBOX_MCP_TOOL_SPECS/u, 'Local stdio MCP must spread DEVBOX_MCP_TOOL_SPECS');
   assert.equal(sandboxMcpToolAccess('page_test', { preview: true }), 'read');
   assert.equal(sandboxMcpToolAccess('page_test', { preview: false }), 'write');
   assert.equal(sandboxMcpToolAccess('page_machine_fork', {}), 'read');
