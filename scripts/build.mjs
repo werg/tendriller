@@ -526,7 +526,8 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     outdir: homeOut,
     bundle: true,
     format: "esm",
-    splitting: false,
+    splitting: true,
+    chunkNames: "chunk-[name]-[hash]",
     minify: true,
     target: "es2022",
     entryNames: "[name]",
@@ -535,10 +536,17 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     loader: { ".wasm": "file" },
     plugins: [tendrillerPackages, noContinuationCompiler],
     logLevel: "silent",
-  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": `${runtimeId}:home-virt-v2`, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
-  // Like the page builder, start the config alongside the entry module.
-  // The setup, connect and dashboard routes all use this same device module.
-  const boot = pageBootHints(['page.mjs', 'home-session.mjs']);
+  }, { name: "home-bundle", pluginKeys: { "tendriller-packages": `${runtimeId}:home-virt-v3`, "no-continuation-compiler": "v1" }, inputs: () => [join(sdkDir, "package.json"), join(kitDir, "package.json")] });
+  // Preload the entry, session, and dashboard modules and prestart the page Worker immediately
+  // alongside index.html so Personal Home never waits for a serial JS waterfall.
+  const homeStaticChunks = [];
+  for (const entryName of ['page.mjs', 'home-session.mjs', 'dashboard.mjs']) {
+    const src = readFileSync(join(homeOut, entryName), 'utf8');
+    for (const m of src.matchAll(/\b(?:from|import)\s*["']\.\/(chunk-[^"']+\.mjs)["']/gu)) {
+      if (!homeStaticChunks.includes(m[1])) homeStaticChunks.push(m[1]);
+    }
+  }
+  const boot = pageBootHints(['page.mjs', 'home-session.mjs', 'dashboard.mjs', ...homeStaticChunks], { worker: 'worker.mjs' });
   writeJson(join(homeOut, BOOT_HINTS_FILE), boot);
   const rawHomeHtml = readFileSync(join(homeSrc, "index.html"), "utf8").replace("</head>", `
   <link rel="preload" href="./configuration.json" as="fetch" crossorigin>

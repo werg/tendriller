@@ -184,51 +184,50 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
 .hero-ribbon-list li{display:inline-flex;align-items:center;gap:.38rem}
 .hero-ribbon-list li::before{content:"";width:.34rem;height:.34rem;border-radius:50%;background:var(--green);opacity:.85}
 
-/* Bring any agent + copy/paste prompt */
-.start-head{max-width:48rem;margin-bottom:1.45rem}
+/* Bring any agent + compact copy/paste prompt */
+.start-head{max-width:48rem;margin-bottom:1.15rem}
 .start-head p{font-size:1.03rem;color:var(--muted);text-wrap:pretty}
 .start-head strong{color:var(--ink);font-weight:690}
 
 .prompt-card{
+  max-width:52rem;
   background:var(--surface);border:1px solid var(--line-strong);
-  border-radius:var(--radius);box-shadow:var(--shadow);
+  border-radius:var(--radius-sm);box-shadow:var(--shadow);
   overflow:hidden;
 }
-.prompt-bar{
-  display:flex;align-items:center;justify-content:space-between;gap:.65rem 1rem;flex-wrap:wrap;
-  padding:.75rem 1.25rem;background:var(--surface-2);border-bottom:1px solid var(--line);
+.prompt-compact{
+  display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;
+  padding:.6rem .85rem;
 }
-.prompt-label{font-size:.74rem;font-weight:750;letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
-.prompt-body{padding:1.1rem 1.3rem 1.15rem}
+.prompt-hint{flex:1 1 16rem;min-width:0;font-size:.84rem;line-height:1.38;color:var(--muted)}
+.prompt-actions{display:inline-flex;align-items:center;gap:.65rem;flex:none;margin-left:auto}
+.prompt-toggle{
+  appearance:none;background:none;border:1px solid var(--line-strong);border-radius:8px;
+  padding:.34rem .62rem;color:var(--muted);font:620 .78rem/1 var(--sans,inherit);
+  cursor:pointer;transition:color .15s,border-color .15s,background .15s;
+}
+.prompt-toggle:hover{color:var(--ink);border-color:var(--ink);background:var(--surface-2)}
+.prompt-drawer{padding:0 .85rem .85rem;border-top:1px solid var(--line)}
+.prompt-drawer[hidden]{display:none}
 .prompt-quote{
-  margin:0;padding:.95rem 1.1rem;border-radius:var(--radius-sm);
+  margin:.75rem 0 0;padding:.8rem .95rem;border-radius:var(--radius-sm);
   background:var(--paper);border:1px solid var(--line);
-  font:500 .8rem/1.52 var(--mono);color:var(--ink);
+  font:500 .78rem/1.48 var(--mono);color:var(--ink);
   white-space:pre-wrap;overflow-wrap:anywhere;
+  max-height:16rem;overflow:auto;
 }
 .prompt-quote:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--ring)}
-.prompt-foot{display:flex;align-items:center;justify-content:space-between;gap:.75rem 1rem;flex-wrap:wrap;margin-top:.95rem}
-.prompt-foot-left{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;min-width:0}
 .copy-btn{
   appearance:none;display:inline-flex;align-items:center;gap:.45rem;flex:none;
-  min-height:2.45rem;padding:.48rem 1.05rem;border-radius:10px;
+  min-height:2.25rem;padding:.42rem .95rem;border-radius:9px;
   border:1px solid var(--green);background:var(--green);color:#fff;
-  font-family:inherit;font-size:.88rem;font-weight:680;line-height:1;
+  font-family:inherit;font-size:.86rem;font-weight:680;line-height:1;
   cursor:pointer;transition:background .15s,transform .08s;
 }
 .copy-btn:hover{background:var(--green-2)}
 .copy-btn:active{transform:translateY(1px)}
-.prompt-hint{font-size:.82rem;color:var(--muted)}
-.prompt-doc-link{font-size:.82rem;font-weight:640;color:var(--green);text-decoration:none;white-space:nowrap}
+.prompt-doc-link{font-size:.8rem;font-weight:640;color:var(--green);text-decoration:none;white-space:nowrap}
 .prompt-doc-link:hover{text-decoration:underline}
-.reply-strip{
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;
-  padding:.85rem 1.3rem 1.05rem;
-  background:color-mix(in srgb,var(--green-soft) 55%,var(--surface));
-  border-top:1px solid var(--line);
-  font-size:.8rem;color:var(--muted);
-}
-.reply-strip strong{display:block;color:var(--ink);font-size:.83rem;margin-bottom:.1rem}
 
 /* Core pillars (2x2 bento + full-width Chronolog OS spotlight) */
 .pillars{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.1rem}
@@ -549,9 +548,8 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
   .hero-grid{padding:1.25rem 1.2rem 1.5rem}
   .hero-copy h1{font-size:clamp(1.85rem,7.8vw,2.5rem);white-space:normal}
   .hero-ribbon{padding:.8rem 1.2rem}
-  .prompt-bar,.prompt-body,.reply-strip{padding-left:1rem;padding-right:1rem}
-  .prompt-quote{max-height:20rem;overflow:auto}
-  .reply-strip{grid-template-columns:1fr;gap:.65rem}
+  .prompt-compact{padding:.65rem .75rem}
+  .prompt-actions{margin-left:0}
   .ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
   .trust-card:first-child{grid-template-columns:1fr;padding:1.2rem}
   .trust-card:first-child .icon,.trust-card:first-child h3,.trust-card:first-child>p:not(.trust-note){grid-column:1;grid-row:auto}
@@ -661,23 +659,16 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
     </div>
 
     <div class="prompt-card" aria-label="Agent prompt">
-      <div class="prompt-bar">
-        <span class="prompt-label"${c("home.start.promptLabel", h.start.promptLabel)}>${txt(h.start.promptLabel)}</span>
-        <a class="prompt-doc-link" href="${base}/docs/BUILD_AN_APP.md">Full guide (.md)</a>
-      </div>
-
-      <div class="prompt-body">
-        <pre id="prompt-text" class="prompt-quote" tabindex="0">${escapeHtml(initialPrompt)}</pre>
-        <div class="prompt-foot">
-          <div class="prompt-foot-left">
-            <button type="button" id="copy-prompt" class="copy-btn">${icon("copy")}<span>Copy prompt</span></button>
-            <span class="prompt-hint" id="copy-status" role="status" aria-live="polite"${c("home.start.promptHint", h.start.promptHint)}>${txt(h.start.promptHint)}</span>
-          </div>
+      <div class="prompt-compact">
+        <button type="button" id="copy-prompt" class="copy-btn">${icon("copy")}<span>Copy prompt</span></button>
+        <span class="prompt-hint" id="copy-status" role="status" aria-live="polite"${c("home.start.promptHint", h.start.promptHint)}>${txt(h.start.promptHint)}</span>
+        <div class="prompt-actions">
+          <button type="button" id="toggle-prompt" class="prompt-toggle" aria-expanded="false" aria-controls="prompt-drawer">View</button>
+          <a class="prompt-doc-link" href="${base}/docs/BUILD_AN_APP.md">Guide (.md)</a>
         </div>
       </div>
-
-      <div class="reply-strip">
-        ${h.start.replyStrip.map((r, i) => `<div><strong${c(`home.start.replyStrip.${i}.title`, r.title)}>${txt(r.title)}</strong><span${c(`home.start.replyStrip.${i}.body`, r.body)}>${txt(r.body)}</span></div>`).join("")}
+      <div id="prompt-drawer" class="prompt-drawer" hidden>
+        <pre id="prompt-text" class="prompt-quote" tabindex="0">${escapeHtml(initialPrompt)}</pre>
       </div>
     </div>
   </section>
@@ -857,6 +848,15 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
   const text=document.getElementById('prompt-text');
   const copy=document.getElementById('copy-prompt');
   const status=document.getElementById('copy-status');
+  const toggle=document.getElementById('toggle-prompt');
+  const drawer=document.getElementById('prompt-drawer');
+  toggle?.addEventListener('click',()=>{
+    if(!drawer)return;
+    const open=drawer.hidden;
+    drawer.hidden=!open;
+    toggle.setAttribute('aria-expanded',String(open));
+    toggle.textContent=open?'Hide':'View';
+  });
   let timer;
   copy?.addEventListener('click',async()=>{
     const val=text?.textContent||'';
@@ -869,6 +869,10 @@ export function landingPage(publicBase: string, options?: { editable?: boolean; 
       clearTimeout(timer);
       timer=setTimeout(()=>{if(label)label.textContent='Copy prompt';},2400);
     }catch{
+      if(drawer&&drawer.hidden){
+        drawer.hidden=false;
+        if(toggle){toggle.setAttribute('aria-expanded','true');toggle.textContent='Hide';}
+      }
       if(text){
         const r=document.createRange();r.selectNodeContents(text);
         const s=window.getSelection();s?.removeAllRanges();s?.addRange(r);

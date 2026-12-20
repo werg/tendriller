@@ -459,7 +459,18 @@ test('Home Tendril Dashboard renders cleanly at desktop & phone widths in light 
       const sharedHref = await page.getAttribute('a:has-text("Open")', 'href');
       assert.equal(sharedHref, 'https://tendriller.dev/auth/page?tendril=shrd00000001&bare=1', 'Shared with you link is real, not #');
 
-      // 1b. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor, Share & Delete
+      // 1b. Integrated bulk selection on the normal grid (no separate duplicate list) + sleek archived bar
+      assert.equal(await page.locator('summary:has-text("Bulk manage pages")').count(), 0, 'legacy separate Bulk manage box is gone');
+      await page.waitForSelector('.home-archived-disclosure > summary:has-text("Archived pages")');
+      await page.click('.home-select-btn');
+      await page.waitForSelector('.home-bulk-bar:not([hidden])');
+      await page.click('a.ds-item:has-text("Project Roadmap")');
+      assert.equal(await page.getAttribute('a.ds-item:has-text("Project Roadmap")', 'data-selected'), 'true', 'clicking card in Select mode selects it');
+      await page.waitForSelector('.home-bulk-count:has-text("1 selected")');
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.home-bulk-bar:not([hidden])').count(), 0, 'Escape exits Select mode cleanly');
+
+      // 1c. Click ⋯ manage button on Project Roadmap card -> opens pageSheet with Instant unlock, Agent grants, Subdomain editor, Share & Delete
       await page.click('li:has-text("Project Roadmap") [data-action="manage-page"]');
       await page.waitForSelector('dialog[open] button:has-text("Enable instant unlock")');
       await page.waitForSelector('dialog[open] :text("Connected agents for this page")');

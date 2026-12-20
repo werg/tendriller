@@ -202,3 +202,25 @@ it('binds the signed workflow to one submission and checks protected main and th
   job.conclusion = 'skipped';
   await expect(verify()).rejects.toThrow('Required check');
 });
+
+it('public read-only release log routes allow cross-origin page checks while submit stays non-CORS', async () => {
+  const preflight = await req('/team/releases/aaaaaaaaaaaa/_tendril/log/genesisOf', {
+    anonymous: true,
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://home-f4le.tendriller.site',
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'content-type',
+    },
+  });
+  expect(preflight.status).toBe(204);
+  expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  expect(preflight.headers.get('Access-Control-Allow-Methods')).toContain('POST');
+
+  const submitPreflight = await req('/team/releases/aaaaaaaaaaaa/submit', {
+    anonymous: true,
+    method: 'OPTIONS',
+    headers: { Origin: 'https://home-f4le.tendriller.site' },
+  });
+  expect(submitPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
+});

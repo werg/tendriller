@@ -5,17 +5,18 @@ import { mountNameLine } from '@tendriller/kit/helpers/name-line';
 import { accessFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { approveHomeDevice } from '@tendriller/kit/helpers/home-setup';
 import { mountCentralAccess, mountConnectedPageAccess, mountGovernance } from '@tendriller/kit/helpers/home-access';
-import { openHomeRecoveryDialog } from '@tendriller/kit/helpers/home-recovery';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
-import { mountDiagnosticsPanel } from '@tendriller/kit/helpers/diagnostics-panel';
 import { mountRecoveryRequest, mountTrustedContacts, recoveryRequestNotices } from '@tendriller/kit/ui/trusted-contacts';
-import { mountBootRollbackPrompt, mountRollbackControl, mountUpstreamUpdateBanner } from '@tendriller/kit/helpers/upstream-upgrade';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 import {
   adoptDesign, mountAppShell, mountSheet, mountCollection, mountFieldEditor, localSuggestions,
   badge, copyButton, confirmInPlace, toast, whatsThis, el, icon,
 } from '@tendriller/kit/ui/design';
+
+const loadHomeRecovery = () => import('@tendriller/kit/helpers/home-recovery');
+const loadDiagnosticsPanel = () => import('@tendriller/kit/helpers/diagnostics-panel');
+const loadUpstreamUpgrade = () => import('@tendriller/kit/helpers/upstream-upgrade');
 
 adoptDesign(document);
 
@@ -273,10 +274,18 @@ const systemSheet = mountSheet({
       return () => handle?.close?.();
     }
     if (id === 'diagnostics') {
-      const handle = mountDiagnosticsPanel(body);
-      activeDiagnosticsHandle = handle;
-      if (latestDiagnosticsStatus) handle.update(latestDiagnosticsStatus);
+      let closed = false;
+      let handle = null;
+      body.append(el('p.ds-muted', 'Loading diagnostics…'));
+      void loadDiagnosticsPanel().then(({ mountDiagnosticsPanel }) => {
+        if (closed) return;
+        body.replaceChildren();
+        handle = mountDiagnosticsPanel(body);
+        activeDiagnosticsHandle = handle;
+        if (latestDiagnosticsStatus) handle.update(latestDiagnosticsStatus);
+      }).catch(() => {});
       return () => {
+        closed = true;
         if (activeDiagnosticsHandle === handle) activeDiagnosticsHandle = null;
         handle?.close?.();
       };
@@ -1053,7 +1062,7 @@ function renderHero() {
         onClick: () => switchTab('unlock'),
       }),
       statTile({
-        value: acct.unlimitedHost ? 'Self-hosted' : (acct.planName || 'Free'),
+        value: acct.planName || (acct.unlimitedHost ? 'Unlimited' : 'Free'),
         label: 'Current plan',
         hint: 'Billing →',
         onClick: () => switchTab('account'),
@@ -1181,32 +1190,167 @@ function pageCardTags(item) {
   return tags;
 }
 
+let bulkSelectMode = false;
+const selectedPageIds = new Set();
+
+function manageableAccountPages() {
+  return mergedPages.filter(p => p.accountPage && !p.isCurrentHome);
+}
+
+const selectModeBtn = el('button.ds-btn.secondary.sm.home-select-btn', {
+  type: 'button',
+  hidden: true,
+  'aria-pressed': 'false',
+  onclick: () => toggleBulkSelectMode(!bulkSelectMode),
+}, 'Select');
+
+const bulkBar = el('div.home-bulk-bar', { hidden: true, role: 'region', 'aria-label': 'Bulk page actions' });
+
+function syncCardSelectionAttrs() {
+  for (const a of pagesWrap.querySelectorAll('.ds-item[data-ds-item]')) {
+    const id = a.dataset.dsItem;
+    const item = mergedPages.find(p => p.id === id);
+    const selectable = Boolean(item?.accountPage && !item?.isCurrentHome);
+    a.dataset.selectable = String(selectable);
+    a.dataset.selected = String(bulkSelectMode && selectable && selectedPageIds.has(item.accountPage.id));
+  }
+}
+
+function syncSelectionDom() {
+  pagesWrap.classList.toggle('home-selecting', bulkSelectMode);
+  const manageable = manageableAccountPages();
+  selectModeBtn.hidden = manageable.length === 0;
+  selectModeBtn.setAttribute('aria-pressed', String(bulkSelectMode));
+  selectModeBtn.textContent = bulkSelectMode ? 'Cancel' : 'Select';
+  const validIds = new Set(manageable.map(p => p.accountPage.id));
+  for (const id of [...selectedPageIds]) {
+    if (!validIds.has(id)) selectedPageIds.delete(id);
+  }
+  syncCardSelectionAttrs();
+  if (!bulkSelectMode) {
+    bulkBar.hidden = true;
+    bulkBar.replaceChildren();
+    return;
+  }
+  bulkBar.hidden = false;
+  const count = selectedPageIds.size;
+  const allSelected = manageable.length > 0 && count === manageable.length;
+  const runBulk = async (action, btn) => {
+    const ids = [...selectedPageIds];
+    if (!ids.length) return;
+    if (action === 'delete') {
+      const ok = await confirmInPlace(btn, {
+        message: `Delete ${ids.length} ${ids.length === 1 ? 'page' : 'pages'} permanently from the host? Devices keep their local copy.`,
+        confirmLabel: `Delete ${ids.length}`,
+        cancelLabel: 'Cancel',
+      });
+      if (!ok) return;
+    }
+    btn.disabled = true;
+    try {
+      await accountPost('./_tendril/account/pages/bulk', { action, ids, ...(action === 'delete' ? { confirm: 'DELETE' } : {}) });
+      toast(`Applied “${action}” to ${ids.length} ${ids.length === 1 ? 'page' : 'pages'}`);
+      selectedPageIds.clear();
+      bulkSelectMode = false;
+      await Promise.all([refreshAccountOverview(), renderDirectory()]);
+    } catch (err) {
+      toast(err?.message || 'Bulk action failed', { tone: 'danger' });
+      btn.disabled = false;
+    }
+  };
+  const mkAction = (label, action, tone = 'secondary') => {
+    const b = el(`button.ds-btn.${tone}.sm`, {
+      type: 'button',
+      disabled: count === 0,
+      onclick: () => void runBulk(action, b),
+    }, label);
+    return b;
+  };
+  bulkBar.replaceChildren(
+    el('div.home-bulk-left',
+      el('span.home-bulk-count', `${count} selected`),
+      el('button.ds-btn.ghost.sm', {
+        type: 'button',
+        onclick: () => {
+          if (allSelected) selectedPageIds.clear();
+          else for (const p of manageable) selectedPageIds.add(p.accountPage.id);
+          linksCollection.setItems(mergedPages);
+          syncSelectionDom();
+        },
+      }, allSelected ? 'Clear' : `Select all (${manageable.length})`),
+    ),
+    el('div.home-bulk-actions',
+      mkAction('Pin', 'pin'),
+      mkAction('Unpin', 'unpin'),
+      mkAction('Archive', 'archive'),
+      mkAction('Delete', 'delete', 'danger'),
+      el('button.ds-btn.ghost.sm', { type: 'button', onclick: () => toggleBulkSelectMode(false) }, 'Done'),
+    ),
+  );
+}
+
+function togglePageSelection(item) {
+  if (!item?.accountPage || item.isCurrentHome) return;
+  const id = item.accountPage.id;
+  if (selectedPageIds.has(id)) selectedPageIds.delete(id);
+  else selectedPageIds.add(id);
+  linksCollection.setItems(mergedPages);
+  syncSelectionDom();
+}
+
+function toggleBulkSelectMode(next) {
+  bulkSelectMode = Boolean(next);
+  if (!bulkSelectMode) selectedPageIds.clear();
+  linksCollection.setItems(mergedPages);
+  syncSelectionDom();
+}
+
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && bulkSelectMode) toggleBulkSelectMode(false);
+});
+
 const linksCollection = mountCollection(pagesWrap, {
   items: null,
   href: item => item.openUrl || item.url || pageSheet.href(item.id),
   onOpen: (item, ev) => {
     ev.preventDefault();
+    if (bulkSelectMode) {
+      togglePageSelection(item);
+      return;
+    }
     if (item.isCurrentHome) {
       pageSheet.open(item.id);
       return;
     }
     openPageDirect(item);
   },
-  toCard: item => ({
-    title: item.title,
-    subtitle: item.notes || (item.url ? item.url.replace(/^https?:\/\//i, '').replace(/\/+$/, '') : '') || 'Temporarily unreachable',
-    icon: pageCardIcon(item),
-    tags: pageCardTags(item),
-    at: item.updated_at ? new Date(item.updated_at) : null,
-    badge: pageCardBadge(item),
-    action: {
-      icon: 'more',
-      label: `Manage ${item.title}`,
-      ariaLabel: `Manage ${item.title}`,
-      dataset: { action: 'manage-page' },
-      run: () => pageSheet.open(item.id),
-    },
-  }),
+  toCard: item => {
+    const selectable = Boolean(item.accountPage && !item.isCurrentHome);
+    const isSelected = bulkSelectMode && selectable && selectedPageIds.has(item.accountPage.id);
+    return {
+      title: item.title,
+      subtitle: item.notes || (item.url ? item.url.replace(/^https?:\/\//i, '').replace(/\/+$/, '') : '') || 'Temporarily unreachable',
+      icon: pageCardIcon(item),
+      tags: pageCardTags(item),
+      at: item.updated_at ? new Date(item.updated_at) : null,
+      badge: pageCardBadge(item),
+      action: bulkSelectMode
+        ? (selectable ? {
+            icon: isSelected ? 'check' : 'plus',
+            label: isSelected ? `Deselect ${item.title}` : `Select ${item.title}`,
+            ariaLabel: isSelected ? `Deselect ${item.title}` : `Select ${item.title}`,
+            dataset: { action: 'toggle-select-page' },
+            run: () => togglePageSelection(item),
+          } : null)
+        : {
+            icon: 'more',
+            label: `Manage ${item.title}`,
+            ariaLabel: `Manage ${item.title}`,
+            dataset: { action: 'manage-page' },
+            run: () => pageSheet.open(item.id),
+          },
+    };
+  },
   filters: [
     { id: 'all', label: 'All' },
     { id: 'pinned', label: 'Pinned', test: item => Boolean(item.accountPage?.pinned) },
@@ -1228,6 +1372,13 @@ const linksCollection = mountCollection(pagesWrap, {
     action: { label: 'Build or link a page', icon: 'plus', run: () => addSheet.open('new') },
   },
 });
+// Place the Select button right in the collection toolbar and the bulk action bar right above the cards.
+pagesWrap.querySelector('.ds-toolbar')?.append(selectModeBtn);
+const pagesListEl = pagesWrap.querySelector('.ds-items');
+pagesListEl?.before(bulkBar);
+if (pagesListEl && typeof MutationObserver !== 'undefined') {
+  new MutationObserver(() => syncCardSelectionAttrs()).observe(pagesListEl, { childList: true });
+}
 pagesWrap.append(extraPagesSlot);
 
 const publishHint = el('code', 'tendril template publish <name> --to account');
@@ -1522,7 +1673,7 @@ function renderAccountTab() {
   const metersCard = el('section.ds-card',
     el('div.ds-section-head',
       el('strong', `Usage & Quotas · ${acct.planName}`),
-      badge(acct.unlimitedHost ? 'Unlimited host' : acct.planName, 'accent'),
+      badge(acct.planName || (acct.unlimitedHost ? 'Unlimited' : 'Free'), 'accent'),
     ),
     el('div.home-meter-list',
       meterRow('Active pages', String(activeUsed), limits.activePages == null ? 'Unlimited' : String(limits.activePages), ratio(activeUsed, limits.activePages)),
@@ -1557,7 +1708,11 @@ function renderAccountTab() {
   };
   const billingBody = [];
   if (bInfo?.unlimitedHost) {
-    billingBody.push(el('p.ds-muted', { style: 'margin:0' }, 'This deployment runs with unlimited self-hosted quotas.'));
+    billingBody.push(el('p.ds-muted', { style: 'margin:0' },
+      bInfo.serviceUnlimited && !bInfo.checkoutLive
+        ? 'This deployment runs with unlimited self-hosted quotas.'
+        : 'This account has unlimited host quotas.',
+    ));
   } else {
     if (bInfo?.checkoutLive) {
       const curPlan = bInfo.billingPlan || acct.planId;
@@ -2100,68 +2255,9 @@ function renderAccountTab() {
 }
 
 function renderExtraPageSections() {
+  syncSelectionDom();
   if (!accountOverview) { extraPagesSlot.replaceChildren(); return; }
   const nodes = [];
-
-  const manageablePages = mergedPages.filter(p => p.accountPage && !p.isCurrentHome);
-  if (manageablePages.length > 0) {
-    const selectedIds = new Set();
-    const countLabel = el('strong', '0 selected');
-    const actionSel = el('select.ds-input', { 'aria-label': 'Bulk page action', style: 'width:auto;min-height:2rem;padding:.25rem 2rem .25rem .65rem;font-size:.84rem' },
-      el('option', { value: 'pin' }, 'Pin'),
-      el('option', { value: 'unpin' }, 'Unpin'),
-      el('option', { value: 'archive' }, 'Archive'),
-      el('option', { value: 'delete' }, 'Delete permanently'),
-    );
-    const applyBtn = el('button.ds-btn.secondary.sm', {
-      type: 'button',
-      disabled: true,
-      onclick: async () => {
-        const ids = [...selectedIds];
-        if (!ids.length) return;
-        const action = actionSel.value;
-        if (action === 'delete') {
-          const ok = await confirmInPlace(applyBtn, {
-            message: `Delete ${ids.length} ${ids.length === 1 ? 'page' : 'pages'} permanently from the host? Devices keep their local copy.`,
-            confirmLabel: `Delete ${ids.length}`,
-            cancelLabel: 'Cancel',
-          });
-          if (!ok) return;
-        }
-        applyBtn.disabled = true;
-        try {
-          await accountPost('./_tendril/account/pages/bulk', { action, ids, ...(action === 'delete' ? { confirm: 'DELETE' } : {}) });
-          toast(`Applied “${action}” to ${ids.length} ${ids.length === 1 ? 'page' : 'pages'}`);
-          await Promise.all([refreshAccountOverview(), renderDirectory()]);
-        } catch (err) {
-          toast(err?.message || 'Bulk action failed', { tone: 'danger' });
-          applyBtn.disabled = false;
-        }
-      },
-    }, 'Apply');
-    const checkboxes = manageablePages.map(p => {
-      const cb = el('input.ds-check', {
-        type: 'checkbox',
-        onchange: () => {
-          if (cb.checked) selectedIds.add(p.accountPage.id);
-          else selectedIds.delete(p.accountPage.id);
-          countLabel.textContent = `${selectedIds.size} selected`;
-          applyBtn.disabled = selectedIds.size === 0;
-        },
-      });
-      return el('label.home-check-row',
-        el('span', { style: 'display:flex;align-items:center;gap:.6rem;min-width:0' }, cb, el('strong', p.title)),
-        el('small.ds-muted', p.accountPage.pinned ? 'Pinned' : (p.accountPage.summary?.subdomain || p.accountPage.id)),
-      );
-    });
-    nodes.push(el('details.ds-card.home-disclosure',
-      el('summary', `Bulk manage pages (${manageablePages.length}) — Pin, Archive, or Delete multiple`),
-      el('div', { style: 'display:grid;gap:.65rem;margin-top:.6rem' },
-        el('div.home-bulk-bar', countLabel, el('div', { style: 'display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' }, actionSel, applyBtn)),
-        el('div.home-bulk-list', ...checkboxes),
-      ),
-    ));
-  }
 
   if (activePagesCursor) {
     const moreBtn = el('button.ds-btn.secondary.sm', {
@@ -2256,9 +2352,16 @@ function renderExtraPageSections() {
         }
       },
     }, 'Load more archived') : null;
-    nodes.push(el('details.ds-card.home-disclosure',
-      el('summary', `Archived pages (${accountOverview.archivedTotal ?? archived.length})`),
-      el('div', { style: 'display:grid;gap:.45rem;margin-top:.5rem' }, ...archRows, moreArchBtn),
+    const archivedCount = accountOverview.archivedTotal ?? archived.length;
+    nodes.push(el('details.home-archived-disclosure',
+      el('summary',
+        el('span.home-archived-summary-left',
+          el('span.home-archived-chevron', { 'aria-hidden': 'true' }, icon('chevron')),
+          el('span', 'Archived pages'),
+        ),
+        badge(`${archivedCount}`, 'neutral'),
+      ),
+      el('div.home-archived-body', ...archRows, moreArchBtn),
     ));
   }
   extraPagesSlot.replaceChildren(...nodes);
@@ -2358,6 +2461,7 @@ function rebuildMergedPages() {
     });
   }
   linksCollection.setItems(mergedPages);
+  syncSelectionDom();
   const candidates = mergedPages.filter(item => !item.isCurrentHome && !item.log_id && /^[0-9a-f]{64}$/u.test(item.accountPage?.summary?.log_id ?? ''));
   connectionsSlot.replaceChildren();
   if (accountOverview?.account?.accessMode === 'unified' && admissionState?.administrator && candidates.length) {
@@ -2856,13 +2960,13 @@ function updateAccessSetup() {
   }
   const ready = admissionState?.phase === 'admitted' && admissionState.administrator;
   const start = () => {
-    void openHomeRecoveryDialog({mode:'setup', enabled:admissionState.homeRecoveryEnabled, configuration, session, logId:admissionState.logId,
+    void loadHomeRecovery().then(({ openHomeRecoveryDialog }) => openHomeRecoveryDialog({mode:'setup', enabled:admissionState.homeRecoveryEnabled, configuration, session, logId:admissionState.logId,
       onComplete:async method => {
         await accountPost('./_tendril/account/access/complete', {method});
         accountOverview.account.accessMode = 'unified';
         setupSlot.replaceChildren();
       },
-    });
+    }));
   };
   setupSlot.replaceChildren(el('strong', 'Finish setting up your Personal Home'),
     ready ? el('button.ds-btn.secondary.sm', {type:'button', onclick:start}, 'Choose recovery method')
@@ -2871,7 +2975,8 @@ function updateAccessSetup() {
 
 function manageHomeRecovery(mode) {
   if (scopeParam !== 'account' || !session) return;
-  return openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session, logId:admissionState?.logId});
+  return loadHomeRecovery().then(({ openHomeRecoveryDialog }) =>
+    openHomeRecoveryDialog({mode, enabled:admissionState?.homeRecoveryEnabled, configuration, session, logId:admissionState?.logId}));
 }
 
 /** A device that lost access asks Home's trusted contacts (resumes a request already on the log). */
@@ -2941,6 +3046,10 @@ const slowBootTimer = setTimeout(() => {
   );
 }, 10_000);
 
+// Fetch account overview immediately in parallel with Worker startup so Personal Home paints
+// real page cards right away instead of sitting on a blank skeleton while the Worker opens.
+const earlyOverviewPromise = refreshAccountOverview();
+
 try {
   ({configuration, pageStorage, session} = await openHome(({attempt, delayMs}) => {
     shell.setSubtitle(`Reconnecting (attempt ${attempt}, retrying in ${Math.max(1, Math.round(delayMs / 1000))}s)…`);
@@ -3006,26 +3115,31 @@ try {
     void renderDirectory();
   });
   void renderDirectory();
-  void refreshAccountOverview();
+  if (scopeParam === 'account') void earlyOverviewPromise;
+  else void refreshAccountOverview();
   void refreshTeamOverview();
   // Central access for Home itself (the host keeps Home's keys for new devices; on by default unless paranoid)
   mountCentralAccess(session, { root: centralAccessSlot });
   offerOrganizationApprovals();
-  rollbackControl = mountRollbackControl(rollbackControlSlot, {
-    session,
-    configuration,
-    pageBaseUrl: pageApiUrl('./'),
-  });
-  if (scopeParam === 'account' || configuration?.params?.upstream) {
-    upstreamBanner = mountUpstreamUpdateBanner(upstreamBannerSlot, {
+  // Load update-check & rollback controls lazily after Home is interactive so the 3 MB
+  // release-channel verifier never blocks first paint.
+  void loadUpstreamUpgrade().then(({ mountRollbackControl, mountUpstreamUpdateBanner }) => {
+    rollbackControl = mountRollbackControl(rollbackControlSlot, {
       session,
       configuration,
-      serviceOrigin: configuration?.serviceOrigin || accountOverview?.serviceOrigin || null,
       pageBaseUrl: pageApiUrl('./'),
-      slug: 'home',
-      paranoid: Boolean(admissionState?.paranoid),
     });
-  }
+    if (scopeParam === 'account' || configuration?.params?.upstream) {
+      upstreamBanner = mountUpstreamUpdateBanner(upstreamBannerSlot, {
+        session,
+        configuration,
+        serviceOrigin: configuration?.serviceOrigin || accountOverview?.serviceOrigin || null,
+        pageBaseUrl: pageApiUrl('./'),
+        slug: 'home',
+        paranoid: Boolean(admissionState?.paranoid),
+      });
+    }
+  }).catch(() => {});
 } catch (err) {
   clearTimeout(slowBootTimer);
   document.getElementById('boot')?.remove();
@@ -3052,9 +3166,9 @@ try {
       ...(missing || unreserved ? [] : [el('a.ds-btn.secondary.sm', { href: recoveryHref('boot'), dataset: { action: 'home-recovery-link' } }, icon('shield'), el('span', 'Open Home recovery'))]),
     ),
   );
-  mountBootRollbackPrompt(recoveryBannerSlot, {
+  void loadUpstreamUpgrade().then(({ mountBootRollbackPrompt }) => mountBootRollbackPrompt(recoveryBannerSlot, {
     session,
     configuration,
     pageBaseUrl: pageApiUrl('./'),
-  });
+  })).catch(() => {});
 }

@@ -621,8 +621,9 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   const spec = planSpec(ent.plan);
   const sub = ent.subscription;
 
+  const isSelfHostedUnlimited = ent.serviceUnlimited && !ent.billingConfigured;
   const statusBadge = ent.unlimitedHost
-    ? `<span class="badge ok">Self-Hosted · Unlimited</span>`
+    ? `<span class="badge ok">${isSelfHostedUnlimited ? "Self-Hosted · Unlimited" : "Unlimited plan"}</span>`
     : ent.inGracePeriod
       ? `<span class="badge warn">Past due · Grace period until ${escape(new Date(sub!.graceUntil!).toISOString().slice(0, 10))}</span>`
       : sub?.cancelAtPeriodEnd && sub.periodEnd
@@ -763,6 +764,11 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
   ]);
   const spec = planSpec(ent.plan);
   const sub = ent.subscription;
+  const isSelfHostedUnlimited = ent.serviceUnlimited && !ent.billingConfigured;
+  const planName = ent.plan === "unlimited" ? (isSelfHostedUnlimited ? "Self-Hosted" : "Unlimited") : spec.name;
+  const tagline = ent.plan === "unlimited" && !isSelfHostedUnlimited
+    ? "Unlimited host quotas enabled on this account."
+    : spec.tagline;
   const effectiveMcpCalls = ent.premiumGrant ? ent.usage.mcpCalls : Math.max(0, ent.usage.mcpCalls - ent.usage.complimentaryMcpCalls);
   const effectiveMediaBytes = ent.premiumGrant ? ent.usage.mediaBytes : Math.max(0, ent.usage.mediaBytes - ent.usage.complimentaryMediaBytes);
   return {
@@ -770,9 +776,10 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
     email,
     plan: ent.plan,
     billingPlan: ent.billingPlan,
-    planName: spec.name,
-    tagline: spec.tagline,
+    planName,
+    tagline,
     unlimitedHost: ent.unlimitedHost,
+    serviceUnlimited: ent.serviceUnlimited,
     inGracePeriod: ent.inGracePeriod,
     premiumGrant: ent.premiumGrant ? { plan: ent.premiumGrant.plan, expiresAt: ent.premiumGrant.expiresAt } : null,
     subscription: sub ? {

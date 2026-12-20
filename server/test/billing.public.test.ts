@@ -592,5 +592,15 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     }), env);
     expect(billingTeam.status).toBe(200);
     expect(await billingTeam.text()).toContain("Team plan");
+
+    await applyPlanToAccount(env, h.account!, "unlimited");
+    const billingUnlimited = await route(new Request(`${BASE}/dashboard/billing`, {
+      method: "GET",
+      headers: { Cookie: h.session! },
+    }), env);
+    expect(billingUnlimited.status).toBe(200);
+    const unlimitedHtml = await billingUnlimited.text();
+    expect(unlimitedHtml).toContain("Unlimited plan");
+    expect(unlimitedHtml).not.toContain("Self-Hosted · Unlimited");
   });
 });
