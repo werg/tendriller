@@ -17,7 +17,7 @@
 // Records, all under `shared/` in `FILES`:
 // - `roots/v3/<root>`: the root's state (`filling`, `complete`, `collecting`), the day it was
 //   admitted and the day a node of it was last served.
-// - `packs/v3/<pack>`: one upload call's nodes, as frames; `<pack>` is the SHA-256 of their hashes.
+// - `packs/v3/<pack>`: one upload call's nodes, as frames; `<pack>` is the SHA-256 of those frames.
 // - `batches/v3/<root>/<batch>`: the nodes one call (or one walk) took for the root, each as
 //   `[hash, pack, offset, length, links]` (the stored body's place and length). A walk that finds a node in another held image records
 //   it pointing into that image's pack, so the node is neither sent nor stored again.
@@ -742,19 +742,23 @@ export async function putSharedNodes(
     else borrowed.push(entry);
   }
   if (fresh.length > 0) {
-    const pack = await sha256Hex(fresh.map(node => node.hash).join(''));
-    const entries: Entry[] = [];
+    const placed: [string, number, number, readonly string[]][] = [];
     let offset = 0;
     for (const node of fresh) {
-      entries.push([node.hash, pack, offset + 36, node.bytes.byteLength, node.links]);
+      placed.push([node.hash, offset + 36, node.bytes.byteLength, node.links]);
       offset += 36 + node.bytes.byteLength;
     }
     // The pack first: a batch record never names bytes the store lacks. A call that takes all it
     // sent, in order (the fill's calls), stores its body as it came: no second copy of its bytes
     // (a Worker holds several calls in one isolate's 128 MB)
     const whole = frames !== undefined && fresh.length === nodes.length && fresh.every((node, i) => node.hash === nodes[i]!.hash) &&
-      frames.byteLength === entries.reduce((n, entry) => n + 36 + entry[3], 0);
-    await env.FILES.put(PACKS + pack, whole ? frames : encodeSharedFrames(fresh));
+      frames.byteLength === offset;
+    const body = whole ? frames : encodeSharedFrames(fresh);
+    // Named by its bytes: a node may arrive compressed or canonical, so the same node hashes in
+    // another encoding are another pack, never an overwrite under offsets recorded for the first
+    const pack = await sha256Hex(body);
+    const entries: Entry[] = placed.map(([hash, at, length, links]) => [hash, pack, at, length, links]);
+    await env.FILES.put(PACKS + pack, body);
     await writeBatch(env, map, root, pack, entries);
   }
   await writeBatch(env, map, root, 'borrowed-' + await sha256Hex(borrowed.map(entry => entry[0]).sort().join('')), borrowed);

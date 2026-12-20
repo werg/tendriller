@@ -165,6 +165,31 @@ describe('shared OS image store', () => {
     expect(await advanceSharedRoot(env, second.root.hash, T0)).toEqual({ state: 'complete', missing: [] });
   });
 
+  it('the same node sent compressed for one filling image and canonical for another lands in two packs, never one overwritten', async () => {
+    const common = node(new Uint8Array(4096));
+    const first = image(common), second = image(common);
+    const compressed = encodeCasBody(common.bytes);
+    expect(compressed.length).toBeLessThan(common.bytes.length);
+    for (const img of [first, second]) {
+      await admitSharedRoot(env, img.root.hash, T0);
+      expect((await putSharedNodes(env, img.root.hash, img.all.filter(n => n !== common), T0)).refused).toEqual([]);
+    }
+    // Neither image is complete yet, so neither lends the shared chunk: each call stores it
+    expect(await putSharedNodes(env, first.root.hash, [common], T0)).toEqual({ stored: 1, refused: [] });
+    expect(await putSharedNodes(env, second.root.hash, [{ hash: common.hash, bytes: compressed }], T0)).toEqual({ stored: 1, refused: [] });
+    for (const img of [first, second]) expect(await advanceSharedRoot(env, img.root.hash, T0)).toEqual({ state: 'complete', missing: [] });
+    const stored: number[] = [];
+    for (const o of (await env.FILES.list({ prefix: 'shared/packs/v3/' })).objects) {
+      for (const n of decodeSharedFrames(new Uint8Array(await (await env.FILES.get(o.key))!.arrayBuffer()))) {
+        if (n.hash === common.hash) stored.push(n.bytes.length);
+      }
+    }
+    expect(stored.sort((a, b) => a - b)).toEqual([compressed.length, common.bytes.length].sort((a, b) => a - b));
+    clearSharedContentCaches();
+    const read = await readSharedNode(env, common.hash, T0);
+    expect([compressed.length, common.bytes.length]).toContain(read?.length);
+  });
+
   it('admits a large Python package node up to 2 MiB and refuses a compressed node one byte over', async () => {
     const limit = 2 * 1024 * 1024;
     const overhead = node(new Uint8Array(limit)).bytes.length - limit;
