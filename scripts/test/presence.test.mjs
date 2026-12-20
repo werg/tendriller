@@ -159,3 +159,33 @@ test('pagePresence observes and preserves sections updated through the shared ow
   assert.deepEqual(owner.section('who'), { label: 'Steward', kind: 'agent' });
   off();
 });
+
+test('pagePresence drops a published section entry even when another process published meanwhile', async () => {
+  let sharedState = { agent: { handle: 'old' } };
+  let gate = null;
+  const makeSource = ({ slow = false } = {}) => ({
+    get state() { return sharedState; },
+    set(next) {
+      sharedState = next ?? null;
+      if (!slow) return Promise.resolve();
+      return new Promise(resolve => { gate = resolve; });
+    },
+    list: () => [],
+    members: () => [],
+    onChange: () => () => {},
+  });
+  const owner = pagePresence({ publicKeyHex: 'me', presence: makeSource({ slow: true }) });
+  const consumer = pagePresence({ publicKeyHex: 'me', presence: makeSource() });
+  // The owner removes `agent`; before the owner hears its publish acknowledged, the consumer sets a new card
+  const removing = owner.set('agent', null);
+  while (gate === null) await new Promise(resolve => setImmediate(resolve));
+  const card = { handle: 'new' };
+  await consumer.set('agent', card);
+  gate(); await removing;
+  assert.deepEqual(owner.section('agent'), card, 'the owner no longer overrides the later card with its old removal');
+  gate = null;
+  const later = owner.set('who', { label: 'Steward', kind: 'agent' });
+  while (gate === null) await new Promise(resolve => setImmediate(resolve));
+  gate(); await later;
+  assert.deepEqual(sharedState, { agent: card, who: { label: 'Steward', kind: 'agent' } });
+});

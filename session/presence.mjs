@@ -53,7 +53,6 @@ export function pagePresence(session) {
   const isPlainState = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const sections = new Map();
   let publishing = null;
-  let publishSeq = 0;
   // When `source` exposes this device's live owner state (`LogPresenceApi.state` or attached
   // `RemoteLogApplicationSession.presence.state`), merge sections published by other processes
   // sharing the same native owner (such as an attached chat consumer announcing `agent`).
@@ -82,14 +81,15 @@ export function pagePresence(session) {
     // Coalesce the sections set in one turn into one signed frame
     publishing ??= Promise.resolve().then(() => {
       publishing = null;
-      const seq = publishSeq;
-      const next = state();
-      const pending = Promise.resolve(source.set(next));
+      const published = new Map(sections);
+      const pending = Promise.resolve(source.set(state()));
       if (hasOwnerState) {
+        // Once the owner holds what this process published, its state is the truth: drop each
+        // section entry not set again here since (a later set publishes again). One kept past
+        // its publish would override what another process sharing the owner sets later; a
+        // removal (null) kept so would delete that process's section on every publish here.
         return pending.then(() => {
-          if (seq === publishSeq && JSON.stringify(source.state ?? null) === JSON.stringify(next ?? null)) {
-            sections.clear();
-          }
+          for (const [name, value] of published) if (sections.has(name) && sections.get(name) === value) sections.delete(name);
         });
       }
       return pending;
@@ -108,7 +108,6 @@ export function pagePresence(session) {
       if (bytes > MAX_PRESENCE_STATE_BYTES) {
         return Promise.reject(presenceError('PRESENCE_STATE_TOO_LARGE', `This device's presence would be ${bytes} bytes; Chronolog carries at most ${MAX_PRESENCE_STATE_BYTES}. Shorten the "${section}" section.`));
       }
-      publishSeq += 1;
       sections.set(section, value ?? null);
       return publish();
     },
