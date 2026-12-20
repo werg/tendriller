@@ -57,7 +57,9 @@ jobs:
               const s = r.scenarios?.[name];
               if (!s?.summary) { bad.push(`${name}: missing scenario`); continue; }
               if (s.runs?.some(run => run.timedOut)) bad.push(`${name}: timed out`);
-              if ((s.summary.jsHeapUsedMiB?.max ?? 0) > 384) bad.push(`${name}: jsHeapUsedMiB=${s.summary.jsHeapUsedMiB.max} > 384`);
+              const heap = s.summary.jsHeapUsedMiB?.max;
+              if (!Number.isFinite(heap)) bad.push(`${name}: no jsHeapUsedMiB measurement (the CDP heap read failed)`);
+              else if (heap > 384) bad.push(`${name}: jsHeapUsedMiB=${heap} > 384`);
             }
             if (bad.length) { console.error("LARGE_BENCH_FAILED:\n" + bad.join("\n")); process.exit(1); }
           '
