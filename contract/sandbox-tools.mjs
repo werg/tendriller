@@ -2278,12 +2278,23 @@ async function defaultPrepareCheckEntries(entries) {
   return { files, assets: [], treeRoot: `cas:sha256-${treeHash}`, tree: { bytes: new Uint8Array(), links: [] }, blobs: [] };
 }
 
-async function readSourceSnapshotForCheck(session, ref) {
+const sourceUnreadable = (commitSha, why) => Object.assign(
+  new Error(`The source of ${commitSha.slice(0, 12)} could not be read (${why}), so it cannot be checked.`),
+  { code: 'source_ref_unreadable', commitSha },
+);
+
+/**
+ * `ref`'s commit on `chronolog/source` and, with `withFiles`, every file of its tree. A tree or file
+ * it cannot read refuses the check (`source_ref_unreadable`): checking part of a commit, or the
+ * drive in its place, would report a result for code it did not check.
+ */
+async function readSourceSnapshotForCheck(session, ref, { withFiles = true } = {}) {
+  let commitSha = null;
+  let defaultBranch;
   try {
     const summary = await session.query('source', { kind: 'summary' });
     if (!summary || typeof summary !== 'object') return { commitSha: null, files: null };
-    const defaultBranch = typeof summary.defaultBranch === 'string' ? summary.defaultBranch : 'main';
-    let commitSha = null;
+    defaultBranch = typeof summary.defaultBranch === 'string' ? summary.defaultBranch : 'main';
     if (typeof ref === 'string' && ref.trim()) {
       const clean = ref.trim();
       if (/^[0-9a-f]{40}$/u.test(clean)) {
@@ -2299,34 +2310,32 @@ async function readSourceSnapshotForCheck(session, ref) {
     } else if (typeof summary.head === 'string') {
       commitSha = summary.head;
     }
-    if (!commitSha) return { commitSha: null, files: null, defaultBranch };
-    const commitsRes = await session.query('source', { kind: 'commits', shas: [commitSha] });
-    const head = commitsRes?.commits?.[0];
-    if (!head?.treeRef || typeof session.content?.get !== 'function') {
-      return { commitSha, files: null, defaultBranch };
-    }
-    const dec = new TextDecoder();
-    const files = {};
-    const walk = async (treeRef, prefix) => {
-      const bytes = await session.content.get(treeRef);
-      if (!bytes) return;
-      const parsed = JSON.parse(dec.decode(bytes));
-      for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
-        const [name, mode, _sha, childRef] = item;
-        const rel = prefix ? `${prefix}/${name}` : name;
-        if (mode === '40000' || mode === '040000') {
-          await walk(childRef, rel);
-        } else if (childRef) {
-          const blob = await session.content.get(childRef);
-          if (blob) files[rel] = blob;
-        }
-      }
-    };
-    await walk(head.treeRef, '');
-    return { commitSha, files: Object.keys(files).length > 0 ? files : null, defaultBranch };
   } catch {
     return { commitSha: null, files: null };
   }
+  if (!commitSha || !withFiles) return { commitSha, files: null, defaultBranch };
+  const commitsRes = await session.query('source', { kind: 'commits', shas: [commitSha] }).catch(() => null);
+  const head = commitsRes?.commits?.[0];
+  if (!head?.treeRef) throw sourceUnreadable(commitSha, 'no commit tree');
+  if (typeof session.content?.get !== 'function') throw sourceUnreadable(commitSha, 'no content store');
+  const dec = new TextDecoder();
+  const files = {};
+  const read = async ref => {
+    const bytes = await session.content.get(ref).catch(() => null);
+    if (!bytes) throw sourceUnreadable(commitSha, `missing ${String(ref).slice(0, 24)}`);
+    return bytes;
+  };
+  const walk = async (treeRef, prefix) => {
+    const parsed = JSON.parse(dec.decode(await read(treeRef)));
+    for (const item of Array.isArray(parsed?.entries) ? parsed.entries : []) {
+      const [name, mode, _sha, childRef] = item;
+      const rel = prefix ? `${prefix}/${name}` : name;
+      if (mode === '40000' || mode === '040000') await walk(childRef, rel);
+      else if (childRef) files[rel] = await read(childRef);
+    }
+  };
+  await walk(head.treeRef, '');
+  return { commitSha, files: Object.keys(files).length > 0 ? files : null, defaultBranch };
 }
 
 /**
@@ -2361,8 +2370,10 @@ export async function runSourceCheck(session, {
     if (!commitSha) {
       throw Object.assign(new Error(`Source ref "${ref}" could not be resolved on chronolog/source.`), { code: 'source_ref_not_found' });
     }
+    if (!effectiveFiles) throw sourceUnreadable(commitSha, 'empty tree');
   } else if (!effectiveFiles) {
-    const snap = await readSourceSnapshotForCheck(session, null);
+    // Only HEAD's name: the check builds the drive's source as it is
+    const snap = await readSourceSnapshotForCheck(session, null, { withFiles: false });
     commitSha = snap.commitSha;
   }
 
@@ -2415,13 +2426,26 @@ export async function runSourceCheck(session, {
   let tests = null;
   let testsOk = true;
   if (typeof cmd === 'string' && cmd.trim()) {
-    const testRun = await invokeLogTool(session, {
-      topic: osTopic,
-      domain: resolvedDomain,
-      drive,
-      cmd: cmd.trim(),
-      preview: true,
-    });
+    // The tests run on the source being checked: a branch with the same files staged as the build's
+    // (`/mnt/src`), not the live drive
+    let testRun;
+    if (effectiveFiles) {
+      const branch = await session.branch({ domain: resolvedDomain });
+      try {
+        await stageSourceFiles(branch, { domain: resolvedDomain, drive, pageDir: '/mnt/src', sourceFiles: effectiveFiles, isBranch: true });
+        testRun = await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, drive, cmd: cmd.trim(), isBranch: true, applyDrive: false });
+      } finally {
+        await branch.close();
+      }
+    } else {
+      testRun = await invokeLogTool(session, {
+        topic: osTopic,
+        domain: resolvedDomain,
+        drive,
+        cmd: cmd.trim(),
+        preview: true,
+      });
+    }
     const exitCode = testRun.result?.exitCode ?? (testRun.accepted ? 0 : 1);
     testsOk = Boolean(testRun.accepted && exitCode === 0);
     tests = {
