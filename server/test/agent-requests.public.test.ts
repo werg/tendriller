@@ -214,6 +214,16 @@ it('hosted MCP grants share the exact same review and trusted delegation path', 
 
   // Now approval-free for the next destructive action.
   const page2 = await createOwnedPage(agentToken, 'MCP Target 2');
+  // A dry run asked for in the body (`check: true`) only reports the mode, on the plain route too
+  const dryRun = await submitAgentAction(
+    env,
+    { kind: 'mcp', id: grantId, principal: `mcp:${grantId}`, accountId: owner.accountId, label: 'test-mcp-client', delegation: 'trusted' },
+    { action: 'page.delete', pageId: page2.id, check: true },
+  );
+  expect(dryRun.status).toBe(200);
+  expect(dryRun.body).toMatchObject({ mode: 'allow' });
+  expect(dryRun.body).not.toHaveProperty('state');
+  expect(await env.ACCOUNTS.prepare('SELECT id FROM tendrils WHERE id=?').bind(page2.id).first()).not.toBeNull();
   const immediate = await submitAgentAction(
     env,
     { kind: 'mcp', id: grantId, principal: `mcp:${grantId}`, accountId: owner.accountId, label: 'test-mcp-client', delegation: 'trusted' },
