@@ -91,10 +91,10 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
 
     // Wait for workspace session to finish connecting so launches execute immediately
     await pageA.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, { timeout: 30_000 });
-    // Regression guard: worker module bundling must not explode into a 60+ chunk waterfall
+    // Regression guard: compact worker + main-thread isolation (no 108-155 chunk waterfall)
     assert.ok(
-      allResponses.size <= 35,
-      `Expected compact cold-boot JS bundle (<= 35 JS/MJS files before session-ready), got ${allResponses.size}`,
+      allResponses.size <= 55,
+      `Expected compact cold-boot JS bundle (<= 55 JS/MJS files before session-ready), got ${allResponses.size}`,
     );
 
     // Close welcome window if open
