@@ -206,7 +206,7 @@ function style() {
 }
 
 /**
- * Mount the panel: a "Who can do what" button in the People popover. `ctx` gives the live page:
+ * Mount the panel: a "Who can do what" button in the session popover's People section. `ctx` gives the live page:
  * `{ session, people(), wm(), procs(), onChanged() }`. The dialog reads the page's rules when it
  * opens (nothing runs while it is closed) and again after each action.
  */
@@ -216,7 +216,8 @@ export function mountModeration(ctx) {
   style();
   const open = button('Who can do what', { variant: 'ghost', size: 'sm', title: 'What you can do here, and why', onClick: () => void openPanel(ctx) });
   open.id = 'who-can';
-  host.append(open);
+  // With the session popover's people and invite actions (shared only) when it has them
+  (document.getElementById('session-invite-actions') ?? host).append(open);
 }
 
 async function read(ctx) {

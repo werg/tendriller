@@ -64,7 +64,7 @@ export async function checkOnboard(a, openVisitor, { launch }) {
 
   // The tour: with Bob here, "Bring a second screen" is already done; the terminal step runs a
   // real command, which Bob sees
-  await a.locator('#sb-people').click();
+  await a.locator('#sb-session').click();
   await a.locator('#people-pop [data-together="tour"]').click();
   const card = a.locator('.tour-card');
   await expect(card).toHaveAttribute('data-step', 'invite');

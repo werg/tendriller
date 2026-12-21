@@ -29,7 +29,6 @@ const PREVIEW_BYTES = 16 * 1024;
 const SCREEN_CHARS = 4000;
 
 const STYLE = `
-#tt-toggle[aria-pressed="true"]{background:var(--os-warn-soft);color:var(--os-ink)}
 #tt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-2) max(var(--os-space-3), var(--tray-reserve, 12px)) var(--os-space-2) var(--os-space-3);
   background:var(--os-surface);border-top:1px solid var(--os-line);color:var(--os-ink);font:var(--os-text-sm)/1.3 var(--os-font-sans)}
 #tt-bar[hidden]{display:none}
@@ -82,15 +81,6 @@ const el = (doc, tag, props = {}, ...children) => {
   }
   node.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
   return node;
-};
-const clockIcon = doc => {
-  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2');
-  svg.append(path);
-  return svg;
 };
 // Why the files at a moment cannot show, in plain words (Chronolog's TIME_TRAVEL_* refusals)
 const PAST_REFUSED = {
@@ -239,12 +229,8 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     const layout = doc.getElementById('shell-layout') ?? chassis;
     const desktop = doc.getElementById('desktop');
     const taskbar = doc.getElementById('taskbar');
-    const toggle = button('History', { variant: 'ghost', size: 'sm', icon: clockIcon(doc), title: 'Scrub the whole computer back in time (Alt+Shift+[)',
-      onClick: () => (bar.hidden ? void open() : (timeline?.backToNow(), showBar(false))) });
-    toggle.id = 'tt-toggle';
-    toggle.setAttribute('aria-pressed', 'false');
-    toggle.setAttribute('aria-controls', 'tt-bar');
-    (doc.querySelector('#taskbar .tb-tray') ?? taskbar ?? chassis).prepend(toggle);
+    // No always-on History button: the bar opens from the command palette ("Time travel"), the
+    // agent chip's "Review & rewind", the Welcome checklist and Alt+Shift+[ (`open()`).
 
     const range = el(doc, 'input', { type: 'range', min: '0', max: '0', value: '0', className: 'tt-range', 'aria-label': 'Moment to show' });
     const output = el(doc, 'output', { 'aria-live': 'off' }, 'Now');
@@ -276,7 +262,6 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
     function showBar(shown) {
       bar.hidden = !shown;
-      toggle.setAttribute('aria-pressed', String(shown));
       if (shown) range.focus({ preventScroll: true });
     }
 
@@ -779,7 +764,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   function registerRewindStep() {
     registerTourStep({
       id: 'rewind', order: 50, title: 'Rewind the whole computer',
-      body: 'The shared terminal makes ~/project. Delete it with rm -rf ~/project, then open History, drag back to before the delete, and choose Restore this folder or Fork from here.',
+      body: 'The shared terminal makes ~/project. Delete it with rm -rf ~/project, then open Time travel (the history bar above the taskbar), drag back to before the delete, and choose Restore this folder or Fork from here.',
       available: ctx => ctx.state?.().canWrite !== false && ctx.has?.('terminal') !== false,
       run: async ctx => {
         await ctx.runShared?.('mkdir -p ~/project && echo "hello from the past" > ~/project/notes.txt && ls ~/project');

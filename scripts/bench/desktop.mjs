@@ -1,5 +1,5 @@
-// Measure a published Desktop in a fresh guest context. Choose Private first so
-// the Terminal launcher opens a private terminal even where guests may write.
+// Measure a published Desktop in a fresh guest context. The terminal opens privately: a guest's
+// VM is private, and in a Shared VM (guests may write) the launcher's "Open privately" is used.
 import { chromium } from '@playwright/test';
 
 const url = new URL(process.argv[2]);
@@ -18,8 +18,10 @@ try {
   await page.goto(url.href, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => typeof document.querySelector('#open-local-shell')?.onclick === 'function');
   await page.evaluate(() => {
-    document.querySelector('#scope-btn-private')?.click();
-    document.querySelector('#open-local-shell').click();
+    const shell = document.querySelector('#open-local-shell');
+    if (document.documentElement.dataset.osMode !== 'shared') return shell.click();
+    shell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    document.querySelector('.wm-menu [data-item="open-private"]').click();
   });
   const terminal = page.locator('.wm-window.local[data-win-kind="terminal"]:visible')
     .first();

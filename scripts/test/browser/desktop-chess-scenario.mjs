@@ -16,7 +16,13 @@ export async function checkChess(a, b, { launch }) {
   const original = page => pid ? windows(page).and(page.locator(`[data-pid="${pid}"]`)) : windows(page).first();
   const forked = page => page.locator(`.wm-window.shared[data-app-name="chess"]:not([data-pid="${pid}"])`).first();
   const game = window => window.frameLocator('iframe[title="Chess"]:not([inert])').first();
-  const seen = (window, text) => window.locator('.local-history output').filter({ hasText: text }).waitFor({ timeout: 45_000 });
+  // The history bar is hidden until the window's ⋯ menu opens History; its counter counts all the same
+  const seen = (window, text) => window.locator('.local-history output').filter({ hasText: text }).waitFor({ state: 'attached', timeout: 45_000 });
+  const openHistory = async window => {
+    await window.locator('.wm-titlebar [data-action="window-menu"]').click();
+    await window.page().locator('.wm-menu [data-item="history"]').click();
+    await window.locator('.local-history [data-step="back"]').waitFor();
+  };
   const described = (window, text) => window.locator('.local-detail').filter({ hasText: text }).waitFor({ timeout: 45_000 });
   const last = window => game(window).locator('#moves .m.last');
   const move = async (window, from, to) => {
@@ -117,12 +123,14 @@ export async function checkChess(a, b, { launch }) {
   // The Desktop took Ada's signed checkpoint; its own check replays the recorded input on request.
   const engineLine = verdict => original(b).locator(`.action-journal .journal-line[data-verdict="${verdict}"]`).filter({ hasText: 'Engine: ' });
   await expect(engineLine('attested')).toHaveCount(1, { timeout: 60_000 });
+  await openHistory(original(b));
   await original(b).locator('[data-step=history]').click();
   await original(b).locator('.action-journal .journal-verify').click();
   await expect(engineLine('matched')).toHaveCount(1, { timeout: 60_000 });
 
   // One position, two futures: Ada forks the opening position, where the seats start free; Bob
   // sits as Black and plays 4…Bc5 there, and the engine answers in both windows.
+  await openHistory(original(a));
   await original(a).locator('[data-step="back"]').click();
   await original(a).locator('[data-step="back"]').click();
   await expect(original(a).locator('.wm-titlebar [data-action="fork"]')).toHaveText(/Fork step/);

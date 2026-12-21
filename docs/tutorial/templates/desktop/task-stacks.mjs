@@ -101,6 +101,20 @@ export function renderTasks(tabBar, all, {reconnecting, focused, visibleIds, min
         menu.hidePopover();
         createTerminal(shared);
       };
+      // In a Shared VM a terminal may still open privately: the scope is chosen per window, at launch
+      if (shared) {
+        const privately = document.createElement('button');
+        privately.type = 'button';
+        privately.dataset.newPrivateTerminal = '';
+        privately.textContent = '+ New private terminal';
+        privately.onclick = () => {
+          menu.hidePopover();
+          createTerminal(false);
+        };
+        const both = document.createDocumentFragment();
+        both.append(create, privately);
+        create = both;
+      }
     }
     showStack(anchor, terminal ? 'Switch terminal' : 'Switch window', rows, create);
   };

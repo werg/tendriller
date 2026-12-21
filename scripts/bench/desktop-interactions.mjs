@@ -38,13 +38,18 @@ export function tools(page, url) {
 }
 
 export async function newTerminal(page, shared = false) {
-  const scope = shared ? 'shared' : 'private';
   if (await page.locator('#welcome-close').isVisible()) await page.locator('#welcome-close').click();
-  await page.locator('#scope-btn-' + scope).click();
+  if (shared) await page.waitForFunction(() => document.documentElement.dataset.osMode === 'shared');
   const windows = page.locator('.wm-window[data-win-kind=terminal]');
   const old = await windows.evaluateAll(els => els.map(el => el.dataset.winId));
   if (!await page.locator('#sidebar').isVisible()) await page.locator('#dock-toggle').click();
-  await page.locator('#open-local-shell').click();
+  // Each window has its own scope. In a Shared VM the launcher opens shared, and its context menu
+  // opens it privately; in a private VM every window is private.
+  const sharedVm = await page.evaluate(() => document.documentElement.dataset.osMode === 'shared');
+  if (!shared && sharedVm) {
+    await page.locator('#open-local-shell').click({ button: 'right' });
+    await page.locator('.wm-menu [data-item="open-private"]').click();
+  } else await page.locator('#open-local-shell').click();
   const handle = await page.waitForFunction(({ old, shared }) => {
     const el = document.querySelector('.wm-window.focused[data-win-kind=terminal]');
     if (!el || !el.classList.contains(shared ? 'shared' : 'local') || old.includes(el.dataset.winId)) return false;
@@ -219,12 +224,7 @@ export async function runBench({ url, scenario = 'startup', runs = 1, out, works
       page.setDefaultTimeout(90000);
       const sample = { run: i + 1 };
       try {
-        if (!key.startsWith('shared-') && key !== 'game') {
-          // Choose Private before demoMode considers its automatic first scene.
-          await page.addInitScript(() => new PerformanceObserver(list => {
-            if (list.getEntriesByName('desktop.interactive').length) document.querySelector('#scope-btn-private')?.click();
-          }).observe({ type: 'mark' }));
-        }
+        // A demoMode page starts every visitor in a private VM; a Shared VM opens shared windows. There is no global switch.
         sample.measurements = await registry[key]({
           ...tools(page, dest.href), id, observer,
           progress: data => { sample.partial = data; },

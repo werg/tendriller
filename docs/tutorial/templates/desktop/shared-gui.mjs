@@ -549,6 +549,8 @@ export function sharedGui({
       controller = mountLocalApp(
         body,
         { app, saves, branch, refresh() {}, fork, setFork, shared: true, canWrite, previewUntilDone:previewMode, recovery:() => recovery, demand, link,
+          // History and Undo my edit go in this window's ⋯ menu (window-menu.mjs)
+          windowId: latest.id,
           tour: !head && opening?.tour, seed: !head && opening?.seed,
           // White and Black in a turn-based window (Chess): auto-claimed seamlessly for writers, still switchable
           ...(latest.seats && !latest.sim && {

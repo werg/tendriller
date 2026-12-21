@@ -62,8 +62,8 @@ try {
     await wait('app-cached');
     if (await page.evaluate(()=>!!document.body.moveBefore)) await wait('app-prepared');
     await page.evaluate(()=>{
-      document.querySelector('#scope-btn-private').click();
-      if (document.querySelector('#app-scope').value!=='private') throw Error('Expected private launch');
+      // Before the workspace connects the VM is private, so Fifteen opens in this browser
+      if (document.documentElement.dataset.osMode==='shared') throw Error('Expected private launch');
       document.querySelector('#try-history').click();
     });
     await wait('app-ready');

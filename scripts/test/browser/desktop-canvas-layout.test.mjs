@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 
 test('desktop canvases leave the history scrubber accessible', async () => {
   const html = await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
@@ -31,7 +31,7 @@ test('desktop canvases leave the history scrubber accessible', async () => {
   } finally { await browser.close(); }
 });
 
-test('phone taskbar keeps both scopes clear of chat and the status buttons reachable',async t=>{
+test('phone taskbar keeps its one row (no scope switch: each window has its own) clear of chat and the status buttons reachable',async t=>{
   const html=await readFile(new URL('../../../docs/tutorial/templates/desktop/index.html',import.meta.url),'utf8');
   const browser=await chromium.launch();
   t.after(()=>browser.close());
@@ -41,13 +41,11 @@ test('phone taskbar keeps both scopes clear of chat and the status buttons reach
     document.documentElement.style.setProperty('--ds-font','system-ui');
     document.documentElement.style.setProperty('--tendril-utility-width','146px');
     document.querySelector('#sb-refused').hidden=false;
-    document.querySelector('#scope-btn-shared').disabled=false;
-    document.querySelector('#sb-people').insertAdjacentHTML('beforebegin',
-      '<button class="sb-icon" id="net-pill"><span class="os-badge">Direct to 0 of 3</span></button>');
+    // The session chip (people, invite, connection), the agent chip and the trust shield share the bar
+    document.querySelector('#sb-agent').hidden=false;
+    document.querySelector('#sb-session').dataset.net='warn';
     document.querySelector('#sb-settings').insertAdjacentHTML('beforebegin',
-      '<button class="os-btn ghost sm" id="sb-browser-work">What my browser did</button>');
-    document.querySelector('.tb-tray').insertAdjacentHTML('afterbegin',
-      '<button id="tt-toggle" class="os-btn ghost sm"><svg></svg>History</button>');
+      '<button class="os-btn ghost sm" id="sb-browser-work" aria-label="Verified locally"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/></svg></button>');
     document.querySelector('#window-tabs').innerHTML='<button class="wtab"><span class="app-icon"></span><span>Terminal</span></button>';
     document.body.insertAdjacentHTML('beforeend',
       '<div id="chat" style="position:fixed;bottom:12px;right:12px;width:var(--tendril-utility-width);height:54px;z-index:2147483647"></div>');
@@ -56,8 +54,8 @@ test('phone taskbar keeps both scopes clear of chat and the status buttons reach
     await page.setViewportSize({width,height:844});
     const covered=await page.evaluate(()=>{
       const chat=document.querySelector('#chat').getBoundingClientRect();
-      return ['#scope-btn-shared','#scope-btn-private','#dock-toggle','#tt-toggle','#window-tabs .wtab',
-        '#sb-browser-work','#sb-refused','#sb-people','#net-pill','#sb-settings'].filter(selector=>{
+      return ['#dock-toggle','#window-tabs .wtab',
+        '#sb-browser-work','#sb-refused','#sb-session','#sb-agent','#sb-settings'].filter(selector=>{
         const el=document.querySelector(selector);
         const r=el.getBoundingClientRect();
         return r.left<0 || r.right>innerWidth || r.width<24 || r.height<24 ||
@@ -144,7 +142,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
     window.draw = reconnecting => renderTasks(document.querySelector('#window-tabs'),windows,{
       reconnecting, focused:window.choice, visibleIds:new Set(), minimized:new Set(),
       running:()=>false, bindDrag:el=>{el.draggable=true;}, select:id=>{window.choice=id;},
-      sharedScope:()=>true, createTerminal:()=>{window.created=true;},
+      sharedScope:()=>true, createTerminal:shared=>{window.created=shared;},
     });
     window.draw(true);
   },moduleUrl(tasks.replace('./desktop-icons.mjs',icons)));
@@ -169,6 +167,58 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   await page.locator('.tb-pinned [data-launch=open-local-shell]').click();
   await page.locator('[data-new-terminal]').click();
   assert.equal(await page.evaluate(()=>window.created),true);
+  // In a Shared VM the terminal stack also opens a private terminal: scope is chosen per window
+  await page.locator('.tb-pinned [data-launch=open-local-shell]').click();
+  await expect(page.locator('[data-new-private-terminal]')).toHaveText('+ New private terminal');
+  await page.locator('[data-new-private-terminal]').click();
+  assert.equal(await page.evaluate(()=>window.created),false);
+});
+
+test('a window\'s ⋯ menu shows once an item applies, runs items from the keyboard and returns focus', async t => {
+  const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
+  const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+  const design = moduleUrl(await readFile(new URL('desktop-design.mjs',dir),'utf8'));
+  const menu = moduleUrl((await readFile(new URL('window-menu.mjs',dir),'utf8')).replace('./desktop-design.mjs',design));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<div id="bar"></div>');
+  await page.evaluate(async url => {
+    const m = await import(url);
+    window.ran = [];
+    window.applies = false;
+    m.addWindowMenuItem(win => win.id === 'a' ? { id: 'history', text: 'History', run: () => window.ran.push('history') } : null);
+    m.addWindowMenuItem(win => win.id === 'a' && window.applies ? { id: 'undo-edit', text: 'Undo my edit',
+      shortcut: { label: 'Ctrl+Z', aria: 'Control+Z Meta+Z' }, run: () => window.ran.push('undo') } : null);
+    window.offShare = null;
+    window.addShare = () => { window.offShare = m.addWindowMenuItem(win => win.id === 'b' ? { id: 'share-copy', text: 'Share a copy', run: () => window.ran.push('share') } : null); };
+    window.refresh = m.refreshWindowMenus;
+    for (const id of ['a', 'b']) { const b = m.windowMenuButton({ id }); b.id = 'menu-' + id; document.querySelector('#bar').append(b); }
+  }, menu);
+  // A window with no item has no ⋯ until one applies to it, and loses it when that item goes
+  assert.equal(await page.locator('#menu-a').isVisible(), true);
+  assert.equal(await page.locator('#menu-b').isVisible(), false);
+  await page.evaluate(() => window.addShare());
+  assert.equal(await page.locator('#menu-b').isVisible(), true);
+  await page.evaluate(() => window.offShare());
+  assert.equal(await page.locator('#menu-b').isVisible(), false);
+  // The items are read when the menu opens: Undo my edit appears once it applies, with its shortcut
+  await page.locator('#menu-a').click();
+  await expect(page.locator('.wm-menu [role=menuitem]')).toHaveText(['History']);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.wm-menu')).toHaveCount(0);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'menu-a');
+  await page.evaluate(() => { window.applies = true; });
+  await page.locator('#menu-a').click();
+  await expect(page.locator('.wm-menu [role=menuitem]')).toHaveText(['History', 'Undo my editCtrl+Z']);
+  await expect(page.locator('.wm-menu [data-item="undo-edit"]')).toHaveAttribute('aria-keyshortcuts', 'Control+Z Meta+Z');
+  assert.equal(await page.locator('#menu-a').getAttribute('aria-expanded'), 'true');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.wm-menu')).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => window.ran), ['undo']);
+  assert.equal(await page.locator('#menu-a').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'menu-a');
 });
 
 test('Nano can cancel a local question before a worker reply and never answers an unrelated prompt', async t => {

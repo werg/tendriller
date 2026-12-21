@@ -12,12 +12,25 @@ import { button } from './desktop-design.mjs';
 
 const items = new Map();
 let seq = 0;
+// Each mounted ⋯ button and its window: shown while an item applies (refreshWindowMenus)
+const triggers = new Set();
 
-/** Add `fn(win) → { id, text, run } | null` to every window's menu, in order of adding. Returns its removal. */
+/** Add `fn(win) → { id, text, run, shortcut?: { label, aria } } | null` to every window's menu, in order of adding. Returns its removal. */
 export function addWindowMenuItem(fn) {
   const key = ++seq;
   items.set(key, fn);
-  return () => items.delete(key);
+  refreshWindowMenus();
+  return () => { items.delete(key); refreshWindowMenus(); };
+}
+
+/** Show or hide each window's ⋯ button for the items that apply to it now (call when an item's availability changes). */
+export function refreshWindowMenus() {
+  for (const entry of triggers) {
+    if (!entry.trigger.isConnected && entry.mounted) { triggers.delete(entry); continue; }
+    if (entry.trigger.isConnected) entry.mounted = true;
+    const hidden = windowMenuItems(entry.win).length === 0;
+    if (entry.trigger.hidden !== hidden) entry.trigger.hidden = hidden;
+  }
 }
 
 /** The items `win`'s menu shows now. */
@@ -32,71 +45,95 @@ export function windowMenuItems(win) {
 const STYLE = `.wm-menu{position:fixed;z-index:var(--os-z-popover,1000);min-width:12rem;display:grid;padding:var(--os-space-1);border-radius:var(--os-r-sm);
   background:var(--os-surface);color:var(--os-ink);border:1px solid var(--os-line);box-shadow:var(--os-shadow-2)}
 .wm-menu [role=menuitem]{all:unset;box-sizing:border-box;padding:var(--os-space-2) var(--os-space-3);border-radius:var(--os-r-xs);cursor:pointer;font:var(--os-text-sm)/1.3 var(--os-font-sans)}
-.wm-menu [role=menuitem]:hover,.wm-menu [role=menuitem]:focus-visible{background:var(--os-hover);outline:2px solid var(--os-focus);outline-offset:-2px}`;
+.wm-menu [role=menuitem]:hover,.wm-menu [role=menuitem]:focus-visible{background:var(--os-hover);outline:2px solid var(--os-focus);outline-offset:-2px}
+.wm-menu [role=menuitem]{display:flex;justify-content:space-between;gap:var(--os-space-4)}
+.wm-menu kbd{font:var(--os-text-xs)/1.3 var(--os-font-sans);color:var(--os-muted)}`;
+
+function installStyle(doc) {
+  if (doc.getElementById('wm-menu-style')) return;
+  const style = doc.createElement('style');
+  style.id = 'wm-menu-style';
+  style.textContent = STYLE;
+  doc.head.append(style);
+}
+
+/**
+ * A popup menu of `items` ({ id?, text, run, shortcut? }) at `anchor` (a DOMRect: below it, right
+ * edges aligned; or { x, y }: at that point). Arrow keys move, Enter runs, Escape or a click outside
+ * closes, and focus returns to `returnFocus`. Returns `close({ refocus })`.
+ */
+export function openMenu(items, { anchor, label = 'Menu', returnFocus = null, onClose = () => {}, doc = globalThis.document } = {}) {
+  installStyle(doc);
+  const menu = doc.createElement('div');
+  menu.className = 'wm-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', label);
+  let open = true;
+  const close = ({ refocus = true } = {}) => {
+    if (!open) return;
+    open = false;
+    menu.remove();
+    doc.removeEventListener('pointerdown', outside, true);
+    onClose();
+    if (refocus) returnFocus?.focus({ preventScroll: true });
+  };
+  const outside = event => { if (!menu.contains(event.target) && event.target !== returnFocus) close({ refocus: false }); };
+  for (const item of items) {
+    const entry = doc.createElement('button');
+    entry.type = 'button';
+    entry.setAttribute('role', 'menuitem');
+    entry.tabIndex = -1;
+    entry.textContent = item.text;
+    // An optional shortcut, shown at the end of the row and given to assistive technology
+    if (item.shortcut) {
+      const kbd = doc.createElement('kbd');
+      kbd.textContent = item.shortcut.label;
+      entry.append(kbd);
+      entry.setAttribute('aria-keyshortcuts', item.shortcut.aria);
+    }
+    if (item.id) entry.dataset.item = item.id;
+    entry.addEventListener('click', () => { close(); void Promise.resolve().then(() => item.run()); });
+    menu.append(entry);
+  }
+  menu.addEventListener('keydown', event => {
+    const entries = [...menu.querySelectorAll('[role=menuitem]')];
+    const at = entries.indexOf(doc.activeElement);
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      entries[(at + (event.key === 'ArrowDown' ? 1 : entries.length - 1)) % entries.length]?.focus();
+    } else if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); entries[event.key === 'Home' ? 0 : entries.length - 1]?.focus(); }
+    else if (event.key === 'Tab') close({ refocus: false });
+  });
+  (doc.fullscreenElement ?? doc.body).append(menu);
+  const width = menu.offsetWidth, height = menu.offsetHeight;
+  const view = doc.documentElement.clientWidth, viewHeight = doc.documentElement.clientHeight;
+  const point = 'bottom' in anchor ? { x: anchor.right - width, y: anchor.bottom + 4 } : anchor;
+  menu.style.top = `${Math.round(Math.max(4, Math.min(point.y, viewHeight - height - 4)))}px`;
+  menu.style.left = `${Math.round(Math.max(4, Math.min(point.x, view - width - 4)))}px`;
+  doc.addEventListener('pointerdown', outside, true);
+  menu.querySelector('[role=menuitem]')?.focus();
+  return close;
+}
 
 /** The ⋯ button for `win`'s title bar; hidden while no item applies to the window. */
 export function windowMenuButton(win, { doc = globalThis.document } = {}) {
-  if (!doc.getElementById('wm-menu-style')) {
-    const style = doc.createElement('style');
-    style.id = 'wm-menu-style';
-    style.textContent = STYLE;
-    doc.head.append(style);
-  }
+  installStyle(doc);
   const trigger = button('⋯', { variant: 'ghost', size: 'sm', label: 'Window menu', title: 'More for this window', doc });
   trigger.dataset.action = 'window-menu';
   trigger.setAttribute('aria-haspopup', 'menu');
   trigger.setAttribute('aria-expanded', 'false');
   trigger.hidden = windowMenuItems(win).length === 0;
-  let menu = null;
-
-  const close = ({ refocus = true } = {}) => {
-    if (!menu) return;
-    menu.remove();
-    menu = null;
-    trigger.setAttribute('aria-expanded', 'false');
-    doc.removeEventListener('pointerdown', outside, true);
-    if (refocus) trigger.focus({ preventScroll: true });
-  };
-  const outside = event => { if (menu && !menu.contains(event.target) && event.target !== trigger) close({ refocus: false }); };
-
+  triggers.add({ trigger, win, mounted: false });
+  let close = null;
   trigger.addEventListener('click', event => {
     event.stopPropagation();
-    if (menu) { close(); return; }
+    if (close) { close(); return; }
     const list = windowMenuItems(win);
     if (!list.length) { trigger.hidden = true; return; }
-    menu = doc.createElement('div');
-    menu.className = 'wm-menu';
-    menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', 'Window menu');
-    for (const item of list) {
-      const entry = doc.createElement('button');
-      entry.type = 'button';
-      entry.setAttribute('role', 'menuitem');
-      entry.tabIndex = -1;
-      entry.textContent = item.text;
-      if (item.id) entry.dataset.item = item.id;
-      entry.addEventListener('click', () => { close(); void Promise.resolve().then(() => item.run()); });
-      menu.append(entry);
-    }
-    menu.addEventListener('keydown', event => {
-      const entries = [...menu.querySelectorAll('[role=menuitem]')];
-      const at = entries.indexOf(doc.activeElement);
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
-      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        entries[(at + (event.key === 'ArrowDown' ? 1 : entries.length - 1)) % entries.length]?.focus();
-      } else if (event.key === 'Home' || event.key === 'End') { event.preventDefault(); entries[event.key === 'Home' ? 0 : entries.length - 1]?.focus(); }
-      else if (event.key === 'Tab') close({ refocus: false });
-    });
-    (doc.fullscreenElement ?? doc.body).append(menu);
-    const box = trigger.getBoundingClientRect();
-    const width = menu.offsetWidth;
-    const view = doc.documentElement.clientWidth;
-    menu.style.top = `${Math.round(box.bottom + 4)}px`;
-    menu.style.left = `${Math.round(Math.max(4, Math.min(box.right - width, view - width - 4)))}px`;
     trigger.setAttribute('aria-expanded', 'true');
-    doc.addEventListener('pointerdown', outside, true);
-    menu.querySelector('[role=menuitem]')?.focus();
+    close = openMenu(list, { anchor: trigger.getBoundingClientRect(), label: 'Window menu', returnFocus: trigger, doc,
+      onClose: () => { close = null; trigger.setAttribute('aria-expanded', 'false'); } });
   });
   return trigger;
 }

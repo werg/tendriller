@@ -83,7 +83,7 @@ test('200% zoom and forced colours: the palette fits, narrow title bars keep Clo
   assert.match(css, /\.wm-titlebar \{ container: wm-bar \/ inline-size; \}/u);
   assert.match(css, /@container wm-bar \(max-width: 380px\)/u);
   // Only buttons with an icon lose their words; the others shorten
-  assert.match(css, /\.wm-titlebar button:is\(\[data-action=share\], \[data-action=fork\]\) \{ font-size: 0;/u);
+  assert.match(css, /\.wm-titlebar button:is\(\[data-action=invite\], \[data-action=fork\]\) \{ font-size: 0;/u);
   assert.doesNotMatch(css, /button\[data-action\]:not\(\.wm-sync-pill\) \{ font-size: 0/u);
   const forced = css.slice(css.indexOf('@media (forced-colors: active)'));
   assert.match(forced, /\[aria-pressed=true\][^{]*\{ outline: 2px solid Highlight;/u);

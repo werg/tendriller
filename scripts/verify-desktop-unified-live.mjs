@@ -28,6 +28,30 @@ async function launchBrowser() {
   });
 }
 
+// The status bar keeps one session chip; its popover holds Share / Switch Shared VM and the connection.
+async function openSharedVms(page) {
+  await page.locator('#sb-session').click();
+  const share = page.locator('#session-share');
+  if (await share.isVisible().catch(() => false)) await share.click();
+  else await page.locator('#session-switch-vm').click();
+}
+
+async function openConnection(page) {
+  const chip = page.locator('#sb-session');
+  await chip.waitFor({ state: 'visible', timeout: 25_000 });
+  if (!await page.locator('#people-pop').evaluate(el => el.matches(':popover-open'))) await chip.click();
+  const pill = page.locator('#net-pill');
+  await pill.waitFor({ state: 'visible', timeout: 25_000 });
+  if (await pill.getAttribute('aria-expanded') !== 'true') await pill.click();
+}
+
+// Actions the status bar no longer shows as buttons run from the command palette
+async function runCommand(page, text) {
+  await page.locator('#open-palette').click();
+  await page.locator('#palette-input').fill(text);
+  await page.locator('#palette-list .palette-item', { hasText: text }).first().click();
+}
+
 async function launchApp(page, id) {
   const pinned = page.locator(`.tb-pinned [data-launch="${id}"]`).first();
   if (await pinned.isVisible().catch(() => false)) {
@@ -75,7 +99,7 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
 
     // 1. Cold boot & initial document JS transfer check
     await pageA.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-    await pageA.locator('#open-connect-agent-top').waitFor({ state: 'visible', timeout: 30_000 });
+    await pageA.locator('#sb-session').waitFor({ state: 'visible', timeout: 30_000 });
     interactiveReached = true;
     const preloadedHrefs = await pageA.evaluate(() =>
       [...document.querySelectorAll('link[rel="modulepreload"]')].map(l => l.getAttribute('href')?.replace(/^\.\//u, '').replace(/^.*\//u, '')).filter(Boolean),
@@ -142,17 +166,21 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
     const srcToggle = pageA.locator('.lp-wrap button', { hasText: '/src' }).first();
     assert.equal(await srcToggle.isVisible(), true, 'Expected /src toggle in Live Preview');
 
-    // 4. Connect your Agent modal (Claude Code / Antigravity / Codex / Cursor)
-    await pageA.locator('#open-connect-agent-top').click();
+    // 4. Connect an agent dialog: one prompt for any agent and its one copy button (no per-agent
+    //    picker), or, on a private desktop, the one step that moves it to a Shared VM
+    await runCommand(pageA, 'Connect an agent');
     const connectPane = pageA.locator('.connect-pane');
     await connectPane.waitFor({ state: 'visible', timeout: 20_000 });
     const connectText = await connectPane.innerText();
-    assert.match(connectText, /Claude Code/u);
-    assert.match(connectText, /Antigravity/u);
-    assert.match(connectText, /Codex/u);
+    assert.match(connectText, /Connect an agent/u);
+    if (!/Move to a Shared VM/u.test(connectText)) {
+      assert.equal(await connectPane.getByRole('radio').count(), 0, 'Expected no per-agent picker');
+      assert.equal(await connectPane.getByRole('button', { name: 'Copy prompt', exact: true }).isVisible(), true);
+    }
 
     // 5. Private Persisted survival across full reload (customize VM name in Private mode -> reload)
-    await pageA.locator('#sb-customize').click();
+    await pageA.locator('#sb-settings').click();
+    await pageA.locator('#tab-customize').click();
     const nameInput = pageA.locator('#settings-pop input[type="text"]').first();
     if (await nameInput.isVisible().catch(() => false)) {
       await nameInput.fill('My Persisted Sandbox');
@@ -160,7 +188,7 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
       await pageA.waitForTimeout(500);
     }
     await pageA.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 });
-    await pageA.locator('#open-connect-agent-top').waitFor({ state: 'visible', timeout: 30_000 });
+    await pageA.locator('#sb-session').waitFor({ state: 'visible', timeout: 30_000 });
     assert.equal(errorsA.length, 0, `Unexpected page errors on Private reload: ${errorsA.join('; ')}`);
 
     // 6. Second independent browser context (Peer B) — verify #clrtc1= Direct P2P invite link opens
@@ -186,7 +214,7 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
     await pageB.keyboard.press('Escape');
     const closeWelcomeB = pageB.locator('#welcome-close');
     if (await closeWelcomeB.isVisible().catch(() => false)) await closeWelcomeB.click();
-    await pageB.locator('#open-shared-rooms').click();
+    await openSharedVms(pageB);
     const roomsDialog = pageB.locator('#shared-rooms-dialog');
     await roomsDialog.waitFor({ state: 'visible', timeout: 15_000 });
     await pageB.keyboard.press('Escape');
@@ -229,7 +257,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
     const closeWelcomeA = pageA.locator('#welcome-close');
     if (await closeWelcomeA.isVisible().catch(() => false)) await closeWelcomeA.click();
 
-    await pageA.locator('#open-shared-rooms').click();
+    await openSharedVms(pageA);
     await pageA.locator('#shared-rooms-dialog').waitFor({ state: 'visible', timeout: 15_000 });
     const popupPromise = ctxA.waitForEvent('page', { timeout: 30_000 });
     await pageA.locator('#sr-instant-start').click();
@@ -272,9 +300,7 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
     // 4. Browser-to-Browser Zero-Server Direct P2P handshake (explicit 2-step Invite / Join with #clrtc1= link).
     // The Network popover's button opens the page's one Direct P2P card, the runtime's (Sync & connections)
     const openManualP2p = async page => {
-      const pill = page.locator('#net-pill');
-      await pill.waitFor({ state: 'visible', timeout: 25_000 });
-      await pill.click();
+      await openConnection(page);
       const opener = page.locator('#net-pop button[data-net="manual-p2p"]');
       await opener.waitFor({ state: 'visible', timeout: 10_000 });
       await opener.click();
@@ -315,10 +341,10 @@ test('Chronolog Desktop 2-peer live Shared VM sync & browser-to-browser zero-ser
       const wire = document.querySelector('#net-pop [data-net="wire"]')?.textContent || '';
       return /zero-server P2P/u.test(wire);
     }, { timeout: 25_000 });
-    // Back to the Network popover for the next step
+    // Back to the connection details for the next step
     for (const page of [sharedA, pageB]) {
       await page.keyboard.press('Escape');
-      await page.locator('#net-pill').click();
+      await openConnection(page);
     }
 
     // 5. Pause host sync ("Go offline") on both browsers and verify zero errors

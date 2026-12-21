@@ -321,7 +321,6 @@ async function waitTermText(peer, winId, regex, { timeout = 30_000, fromOffset =
 }
 
 async function ensureSharedTerminal(peerA, peerB, { forceNew = false } = {}) {
-  await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
   const prevIds = await peerA.page.locator('.wm-window.shared[data-win-kind="terminal"]').evaluateAll(els => els.map(e => e.dataset.winId));
   if (!forceNew && prevIds.length > 0) {
     const id = prevIds.at(-1);
@@ -479,7 +478,8 @@ try {
 
     if (want('room')) {
       await measure('room.2_private_customize_and_reload', peerA, null, async t0 => {
-        await peerA.page.locator('#sb-customize').click();
+        await peerA.page.locator('#sb-settings').click();
+        await peerA.page.locator('#tab-customize').click();
         await peerA.page.locator('#instance-name').fill(`Private Lab ${tag}`);
         await peerA.page.locator('#instance-description').fill(`Persisted notes ${tag}`);
         await peerA.page.locator('.swatch-btn[data-wallpaper="nebula"]').click();
@@ -510,7 +510,7 @@ try {
     }
 
     await measure('room.4_create_shared_room_fork', peerA, null, async t0 => {
-      await peerA.page.locator('#open-shared-rooms').click();
+      await peerA.page.evaluate(() => document.getElementById('open-shared-rooms-drawer').click());
       const dlg = peerA.page.locator('#shared-rooms-dialog');
       await dlg.waitFor({ state: 'visible', timeout: 10_000 });
       await dlg.locator('input[type="text"]').nth(0).fill(`Deep Test Room ${tag}`);
@@ -549,7 +549,8 @@ try {
 
   if (want('room')) {
     await measure('room.6_shared_customization_syncs_peerB', peerA, peerB, async t0 => {
-      await peerA.page.locator('#sb-customize').click();
+      await peerA.page.locator('#sb-settings').click();
+      await peerA.page.locator('#tab-customize').click();
       await peerA.page.locator('.swatch-btn[data-wallpaper="dusk"]').click();
       await peerA.page.locator('.accent-dot[data-accent="sky"]').click();
       const actorMs = Math.round(performance.now() - t0);
@@ -844,7 +845,6 @@ try {
     console.log('\n=== GROUP 8: Python Notebook (6 Stacked Peer A <-> Peer B Interactions) ===');
     let nbId = null;
     await measure('notebook.1_open_shared', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-notebook');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="notebook"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
@@ -921,7 +921,6 @@ try {
     console.log('\n=== GROUP 9: Excalidraw (6 Stacked Peer A <-> Peer B Interactions) ===');
     let exId = null;
     await measure('excalidraw.1_open_shared', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-excalidraw');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="excalidraw"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
@@ -998,7 +997,6 @@ try {
     console.log('\n=== GROUP 10: Game of Life (6 Stacked Peer A <-> Peer B Interactions) ===');
     let lifeId = null;
     await measure('life.1_open_shared_no_lobby', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-life');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="life"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
@@ -1071,7 +1069,6 @@ try {
     console.log('\n=== GROUP 11: Chess (6 Stacked Peer A <-> Peer B Auto-Seat & Moves) ===');
     let chessId = null;
     await measure('chess.1_open_and_auto_seats', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-chess');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="chess"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
@@ -1121,7 +1118,6 @@ try {
     console.log('\n=== GROUP 12: Freedoom (6 Stacked Peer A <-> Peer B Auto-Seat & Gameplay) ===');
     let doomId = null;
     await measure('freedoom.1_open_and_start_overlay', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-freedoom');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="freedoom"]').last();
       await winA.waitFor({ state: 'attached', timeout: 35_000 });
@@ -1165,7 +1161,6 @@ try {
     console.log('\n=== GROUP 13: Puzzles (6 Stacked Peer A <-> Peer B Interactions) ===');
     let puzId = null;
     await measure('puzzles.1_picker_and_fifteen_open', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-puzzles');
       const picker = peerA.page.locator('.wm-window').filter({ has: peerA.page.locator('.puzzle-picker') }).last();
       await picker.waitFor({ state: 'visible', timeout: 15_000 });
@@ -1231,7 +1226,6 @@ try {
     console.log('\n=== GROUP 14: NetHack (6 Stacked Peer A <-> Peer B Turns) ===');
     let nhId = null;
     await measure('nethack.1_open_shared', peerA, peerB, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDock(peerA, '#open-nethack');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="nethack"]').last();
       await winA.waitFor({ state: 'attached', timeout: 30_000 });
@@ -1466,7 +1460,6 @@ try {
     // 16d. Concurrent Excalidraw drawing bursts (only when Excalidraw is enabled in catalog)
     const exEnabled = await peerA.page.evaluate(() => !document.querySelector('#open-excalidraw')?.hidden);
     if (exEnabled) {
-    await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
     await clickDock(peerA, '#open-excalidraw');
     const exWinA = peerA.page.locator('.wm-window.shared[data-app-name="excalidraw"]').last();
     await exWinA.waitFor({ state: 'attached', timeout: 25_000 });

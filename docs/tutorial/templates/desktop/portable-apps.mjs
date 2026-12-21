@@ -144,7 +144,7 @@ export function packageShelf({ os, session, launch, command, admin, shared, pack
     picker.value = '';
     if (!selected) return;
     void run(async () => {
-      if (!admin() || !shared()) throw Error('Select Shared as a page administrator.');
+      if (!admin() || !shared()) throw Error('Only an administrator of this Shared VM can install apps.');
       if (selected.size > limit) throw Error('Package exceeds 1 MiB.');
       const bytes = new Uint8Array(await selected.arrayBuffer());
       const app = await inspectPackage(bytes);

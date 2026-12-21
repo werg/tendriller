@@ -483,7 +483,6 @@ async function ensureSharedTerminal(peer, { forceNew = false } = {}) {
   if (await page.locator('#welcome-close').isVisible().catch(() => false)) {
     await page.locator('#welcome-close').click().catch(() => {});
   }
-  await page.locator('#scope-btn-shared').click().catch(() => {});
   const prevIds = await page.locator('.wm-window.shared[data-win-kind="terminal"]').evaluateAll(els => els.map(e => e.dataset.winId));
   if (!forceNew && prevIds.length > 0) {
     const id = prevIds.at(-1);
@@ -871,7 +870,6 @@ try {
     const piDisabled = await peerA.page.locator('#open-pi').isDisabled().catch(() => true);
     if (!piDisabled) {
       await runStage('termapp.pi_open', () => measureAction(peerA, [], async t0 => {
-        await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
         await clickDockButton(peerA, '#open-pi');
         const piWin = peerA.page.locator('.wm-window').filter({ hasText: /Pi/i }).last();
         await piWin.waitFor({ state: 'visible', timeout: 25_000 });
@@ -887,7 +885,6 @@ try {
   if (want('notebook')) {
     let nbId = null;
     await runStage('app.notebook_open', () => measureAction(peerA, observers, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       const prev = await peerA.page.locator('.wm-window.shared[data-app-name="notebook"]').evaluateAll(els => els.map(e => e.dataset.winId));
       await clickDockButton(peerA, '#open-notebook');
       nbId = await peerA.page.waitForFunction(old => {
@@ -935,7 +932,6 @@ try {
   if (want('life')) {
     let lifeId = null;
     await runStage('app.life_open', () => measureAction(peerA, observers, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       let winA = peerA.page.locator('.wm-window.shared[data-app-name="life"]').first();
       if ((await winA.count()) === 0) {
         await clickDockButton(peerA, '#open-life');
@@ -1074,7 +1070,6 @@ try {
     const runPuzzle = async (slug, label, { pressKeys = [], clickCanvas = false } = {}) => {
       let winId = null;
       await runStage(`app.puzzle_${slug}_open`, () => measureAction(peerA, observers, async t0 => {
-        await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
         const picker = peerA.page.locator('.wm-window').filter({ hasText: /Fifteen/i }).last();
         if (!(await picker.isVisible().catch(() => false))) {
           await clickDockButton(peerA, '#open-puzzles');
@@ -1151,7 +1146,6 @@ try {
   if (want('chess')) {
     let chessId = null;
     await runStage('app.chess_open', () => measureAction(peerA, observers, async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDockButton(peerA, '#open-chess');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="chess"]').last();
       await winA.waitFor({ state: 'attached', timeout: 25_000 });
@@ -1175,7 +1169,6 @@ try {
   if (want('nethack')) {
     let nhId = null;
     await runStage('app.nethack_open', () => measureAction(peerA, [], async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDockButton(peerA, '#open-nethack');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="nethack"]').last();
       await winA.waitFor({ state: 'attached', timeout: 30_000 });
@@ -1198,7 +1191,6 @@ try {
   // 11. Freedoom (cold external asset integrity + render)
   if (want('freedoom')) {
     await runStage('app.freedoom_open', () => measureAction(peerA, [], async t0 => {
-      await peerA.page.locator('#scope-btn-shared').click().catch(() => {});
       await clickDockButton(peerA, '#open-freedoom');
       const winA = peerA.page.locator('.wm-window.shared[data-app-name="freedoom"]').last();
       await winA.waitFor({ state: 'attached', timeout: 35_000 });

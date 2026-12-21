@@ -254,18 +254,7 @@ function mountDrawer() {
 }
 
 function mountStatusBar() {
-  // The focused window's name, as on a classic menu bar.
-  const desktop = $('desktop');
-  const focus = $('sb-focus');
-  const syncFocus = () => {
-    const title = !$('welcome').hidden
-      ? ($('welcome-title')?.textContent ?? 'Welcome')
-      : (desktop.querySelector('.wm-window.focused:not([hidden]) .wm-title')?.textContent ?? '');
-    if (focus.textContent !== title) focus.textContent = title;
-  };
-  new MutationObserver(syncFocus).observe(desktop, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'], childList: true, characterData: true });
-  $('welcome').addEventListener('welcomechange', syncFocus);
-  syncFocus();
+  // Window titles name the focused window; the status bar keeps the session, agent and trust chips.
   const people = () => {
     // `#presence-list` renders remote peers only; total participants includes this tab.
     const remote = $('presence-list').querySelectorAll('.presence-pill').length;
@@ -273,13 +262,13 @@ function mountStatusBar() {
   };
   new MutationObserver(people).observe($('presence-list'), { childList: true, subtree: true });
   people();
-  // Popovers open under their status bar button.
+  // Popovers open under their status bar button (or at the right edge when it is hidden).
   for (const pop of document.querySelectorAll('.sb-pop')) {
     pop.addEventListener('beforetoggle', event => {
       if (event.newState !== 'open') return;
       const button = document.querySelector(`[popovertarget="${pop.id}"]`);
-      const rect = button.getBoundingClientRect();
-      pop.style.right = Math.max(8, innerWidth - rect.right - 8) + 'px';
+      const rect = button?.getBoundingClientRect();
+      pop.style.right = rect?.width ? Math.max(8, innerWidth - rect.right - 8) + 'px' : '8px';
       closeDrawer();
     });
   }

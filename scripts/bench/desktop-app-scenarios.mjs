@@ -20,7 +20,8 @@ async function replay({ page, url, navigate, mark, time }) {
   });
   const forkMs = await time(async () => {
     await fork.click();
-    await page.locator('.wm-window.local:has(.local-history) [data-step=save]:enabled:visible').nth(1).waitFor();
+    // The fork opens as a second private window with its own history (its Save shows only when needed)
+    await page.locator('.wm-window.local .local-history').nth(1).waitFor({ state: 'attached' });
   });
   return { readyMs, playableMs, rewindMs, forkMs };
 }

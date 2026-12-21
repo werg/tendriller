@@ -127,7 +127,10 @@ test('private-windows storage round-trip and clear remove empty keys cleanly', (
 test('desktop template includes customize trigger, standby quick-start card, context menu, and minimize button', () => {
   const html = readFileSync(new URL('../../docs/tutorial/templates/desktop/index.html', import.meta.url), 'utf8');
   const page = readFileSync(new URL('../../docs/tutorial/templates/desktop/page.mjs', import.meta.url), 'utf8');
-  assert.match(html, /id="sb-customize"/u);
+  // Customize lives in the one settings popover: the desktop name and the gear open it (no separate palette button)
+  assert.doesNotMatch(html, /id="sb-customize"/u);
+  assert.match(html, /id="sb-desktop-name"/u);
+  assert.match(html, /id="sb-settings" popovertarget="settings-pop"/u);
   assert.match(html, /id="desk-context-menu"/u);
   assert.match(html, /id="widget-customize"/u);
   assert.match(html, /id="widget-shared-rooms"/u);
@@ -258,7 +261,7 @@ test('desktop UX polish regressions: minimize glyph, topbar pill specificity, mo
 
   assert.match(html, /id="welcome-minimize"[^>]*data-ctl="minimize"/u, 'welcome minimize uses data-ctl=minimize SVG glyph');
   assert.match(html, /\.wm-ctl\[data-ctl=minimize\]\s*\{[^}]*--glyph:/u, 'minimize glyph rule is defined');
-  assert.match(html, /#topbar #open-shared-rooms\s*\{/u, 'Shared Rooms button beats #topbar button specificity');
+  assert.match(html, /#topbar \.sb-chip, #topbar \.sb-chip:hover:not\(:disabled\)\s*\{/u, 'status bar chips beat #topbar button specificity');
   assert.match(html, /data-kbd="mod-k"/u, 'OS-aware keyboard hint markers present');
   const widgetGridIdx = html.lastIndexOf('.desk-widget { display: grid;');
   const mobileHideIdx = html.lastIndexOf('@media (max-width: 860px) { .desk-widget { display: none; } }');
@@ -273,16 +276,17 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   const roomsSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/shared-rooms.mjs', import.meta.url), 'utf8');
   const simSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/simulation-view.mjs', import.meta.url), 'utf8');
 
-  // 1. Tight 2-CTA Welcome hero (Enter Private Desktop primary + Try a Shared VM featured CTA) + fork demo link & cards preserved
+  // 1. Tight 2-CTA Welcome hero (Enter Private Desktop primary, Try a Shared VM secondary) + a "Things to try" checklist
   const heroActions = html.slice(html.indexOf('<div class="tour-actions">'), html.indexOf('</div>', html.indexOf('<div class="tour-actions">')));
   assert.equal((heroActions.match(/<button\b/gu) ?? []).length, 2, 'hero has exactly 2 primary CTAs');
   assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
-  assert.match(heroActions, /id="hero-try-shared-vm"[^>]*btn-hero-shared/u);
-  assert.match(html, /id="launch-demo"[^>]*btn-hero-link/u);
-  assert.match(html, /class="widget-shared-callout"[^>]*data-private-only/u, 'Standby desktop card has a prominent Shared VM callout in Private mode');
-  assert.match(html, /id="welcome-shared-vm-callout"[^>]*data-private-only/u, 'Welcome window includes a prominent Shared VM callout with live stats');
-  assert.match(html, /id="tb-vm-switcher"/u, 'Taskbar includes VM switcher with live online stats');
-  assert.match(html, /:root\[data-os-mode=private\] #topbar #open-shared-rooms\s*\{/u, 'Topbar Shared VM CTA stands out strongly in Private mode');
+  assert.match(heroActions, /id="hero-try-shared-vm" class="btn-hero-sec"/u, 'green is reserved for the one primary action');
+  const tryList = html.slice(html.indexOf('<section id="welcome-try"'), html.indexOf('</section>', html.indexOf('<section id="welcome-try"')));
+  assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['rewind', 'fork', 'invite', 'agent', 'verify'], 'Things to try: Rewind, Fork, Invite, Connect an agent, Verify');
+  assert.match(tryList, /id="launch-demo" data-try="fork"/u);
+  assert.match(html, /class="widget-shared-callout"[^>]*data-private-only/u, 'Standby desktop card has one Shared VM callout in Private mode');
+  assert.doesNotMatch(html, /id="welcome-shared-vm-callout"|id="tb-vm-switcher"|id="open-shared-rooms"|id="room-pill"|id="copy-room-invite"/u, 'Shared VM CTAs are not duplicated in the chrome');
+  assert.match(html, /id="sb-session" popovertarget="people-pop"/u, 'the one session chip opens people, invite, chat and connection');
   assert.doesNotMatch(html, /\.wm-titlebar button,\s*\.wm-titlebar button:hover:not\(:disabled\)\s*\{[^}]*font-size:\s*12px/u, 'Hover rule on .wm-titlebar button must not override icon-only font-size: 0');
   assert.match(pageSrc, /closeBtn\.textContent = '';/u, 'Window close button uses SVG mask glyph without duplicate text ×');
   assert.match(pageSrc, /if \(!hadProcWin \|\| idleProcTrimTimer !== null/u, 'scheduleProcIdleTrim does not kill run-lane worker before a process window opens');
@@ -297,7 +301,7 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(tasksSrc, /resolvedWelcome === 'open' \|\| resolvedWelcome === 'minimized'/u, 'Taskbar keeps minimized Welcome tab visible');
   assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
   assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
-  assert.match(html, /id="hero-shared-rooms"/u);
+  assert.doesNotMatch(html, /id="hero-shared-rooms"/u);
   assert.match(html, /id="hero-agent"/u);
   assert.match(html, /data-quick-exp="pi"/u);
 
@@ -316,7 +320,7 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(nbHostSrc, /waitForProcessCatchup/u, 'notebook-host waits briefly when proc-tree lags behind wm checkpoint');
 
   // 2. Private/Shared splits & Customize vs Settings tabs
-  assert.match(html, /id="welcome-start-shared"[^>]*data-private-only/u);
+  assert.doesNotMatch(html, /id="welcome-start-shared"/u);
   assert.match(html, /id="welcome-second-tab"[^>]*data-shared-only/u);
   assert.match(html, /id="welcome-copy-link"[^>]*data-shared-only/u);
   assert.match(html, /data-pop-tab="customize"/u);

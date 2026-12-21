@@ -44,7 +44,7 @@ test('the drawer registers flagship launchers by id and drops removed apps', asy
   const html = await readFile(new URL('index.html', desktop), 'utf8');
   const drawer = html.slice(html.indexOf('<aside id="sidebar"'), html.indexOf('</aside>'));
   const headings = [...drawer.matchAll(/<h3 id="cat-[a-z]+">([^<]+)/gu)].map(match => match[1].trim());
-  assert.deepEqual(headings, ['Start here', 'Games', 'Workspace apps', 'System']);
+  assert.deepEqual(headings, ['Start here', 'Games', 'Shared VM apps', 'System']);
   for (const id of ['excalidraw', 'chess', 'freedoom', 'life', 'nethack']) {
     assert.match(drawer, new RegExp(`<button type="button" id="open-${id}" data-app="${id}" hidden>`, 'u'), id);
   }

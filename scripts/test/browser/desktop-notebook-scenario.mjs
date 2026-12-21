@@ -3,8 +3,8 @@
 // process, whoever runs them, and both peers see the recorded outputs; a fork
 // of the window forks the kernel with its variables, and the two kernels
 // diverge. Each run cell names who ran it; a missing library names its %pip
-// command; "As of 5 min ago" shows a fork's run beside the present without
-// touching it; Publish page downloads a page that runs nothing.
+// command; "Run as of 5 min ago" (the notebook's ⋯ menu) shows a fork's run beside the present
+// without touching it; Publish page (also in ⋯) downloads a page that runs nothing.
 // Needs the `python-kernel` program registered in the machine's apps.
 // Wired into desktop-wm-e2e.test.mjs as checkNotebook(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
@@ -49,7 +49,8 @@ export async function checkNotebook(a, b, { launch }) {
   for (const page of [a, b]) {
     await ensureOpen(original(page));
     await expect(book(original(page)).locator('h1')).toHaveText('Explore the sales log', { timeout: 60_000 });
-    await expect(book(original(page)).locator('#kernel')).toContainText('none yet');
+    await expect(book(original(page)).locator('#kernel')).toContainText('No kernel yet');
+    await expect(book(original(page)).locator('#kernel')).not.toHaveAttribute('data-pid', /./);
   }
 
   // Different cells, edited at the same time, merge.
@@ -65,7 +66,11 @@ export async function checkNotebook(a, b, { launch }) {
   // Ada starts the kernel; Bob runs the next cell on the same kernel state.
   await run(original(a), 'load');
   await expect(output(original(a), 'load')).toHaveText('6', { timeout: 120_000 });
-  await expect(book(original(a)).locator('#kernel')).toContainText('process nb-');
+  // The kernel line is a few words; the process, its state and fork source are its details (ⓘ)
+  await expect(book(original(a)).locator('#kernel')).toHaveAttribute('data-pid', /^nb-/);
+  await expect(book(original(a)).locator('#kernel')).toContainText(/^Python( \d+\.\d+)? · /);
+  await book(original(a)).getByRole('button', { name: 'Kernel details' }).click();
+  await expect(book(original(a)).locator('#kernel-more')).toContainText(/process nb-\S+ · state \d+/);
   await described(original(a), 'Ran cell 2');
   await expect(output(original(b), 'load')).toHaveText('6', { timeout: 45_000 });
   await run(original(b), 'regions');
@@ -87,6 +92,9 @@ export async function checkNotebook(a, b, { launch }) {
   await expect(cell(original(a), 'walk').locator('.ran')).toContainText('Ran by', { timeout: 45_000 });
   // The badge is the Desktop's (trustBadge): Bob's browser ran it; Ada's says who signed it and what it checked.
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', 'ran-here', { timeout: 45_000 });
+  // Ran here is the ordinary case: a quiet mark whose tooltip and screen-reader text keep the words
+  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveClass(/\bquiet\b/);
+  await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('title', /ran in your browser/i);
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toContainText(/ran in your browser/i);
   await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(signed|checked|proved|pending|unknown)$/, { timeout: 45_000 });
 
@@ -102,7 +110,8 @@ export async function checkNotebook(a, b, { launch }) {
 
   // As of 5 minutes ago: a fork of the kernel beside the present, which stays as it is.
   await cell(original(b), 'walk').locator('.cm-content').click();
-  await book(original(b)).getByRole('button', { name: 'As of 5 min ago' }).click();
+  await book(original(b)).getByRole('button', { name: 'More notebook actions' }).click();
+  await book(original(b)).getByRole('menuitem', { name: 'Run as of 5 min ago' }).click();
   await expect(cell(original(b), 'walk').locator('.compare')).toContainText(
     /kept no state from that long ago|a fork\)[\s\S]*steps/, { timeout: 180_000 });
   await expect(cell(original(b), 'walk').locator('.compare h4').first()).toHaveText('Now');
@@ -114,7 +123,8 @@ export async function checkNotebook(a, b, { launch }) {
   for (const page of [a, b]) await expect(output(original(page), 'walk')).toContainText('50 steps');
 
   // Publish page: one HTML file of the cells and outputs that loads and runs nothing.
-  const [file] = await Promise.all([a.waitForEvent('download'), book(original(a)).getByRole('button', { name: 'Publish page' }).click()]);
+  await book(original(a)).getByRole('button', { name: 'More notebook actions' }).click();
+  const [file] = await Promise.all([a.waitForEvent('download'), book(original(a)).getByRole('menuitem', { name: 'Publish page' }).click()]);
   expect(file.suggestedFilename()).toBe('explore.html');
   const page = await (await import('node:fs/promises')).readFile(await file.path(), 'utf8');
   expect(page).toContain("default-src 'none'");
@@ -132,7 +142,7 @@ export async function checkNotebook(a, b, { launch }) {
   await book(forked(a)).getByRole('button', { name: '+ Code' }).click();
   await book(forked(a)).locator('.cell.selected .cm-content').pressSequentially('drift = 0.4');
   await book(forked(a)).locator('.cell.selected .cm-content').press('Shift+Enter');
-  await expect(book(forked(a)).locator('#kernel')).toContainText('forked from', { timeout: 120_000 });
+  await expect(book(forked(a)).locator('#kernel')).toHaveAttribute('data-forked-from', /\S/, { timeout: 120_000 });
   await run(forked(a), 'walk');
   await expect(output(forked(a), 'walk')).toContainText('75 steps', { timeout: 120_000 });
   await run(original(b), 'walk');
@@ -146,6 +156,7 @@ export async function checkNotebook(a, b, { launch }) {
   }
   const line = async window => (await output(window, 'walk').locator('pre').first().innerText()).trim();
   expect(await line(forked(b))).not.toBe(await line(original(b)));
-  const kernelOf = async window => (await book(window).locator('#kernel').innerText()).match(/process (\S+)/)?.[1];
+  const kernelOf = window => book(window).locator('#kernel').getAttribute('data-pid');
+  expect(await kernelOf(forked(a))).toMatch(/^nb-/);
   expect(await kernelOf(forked(a))).not.toBe(await kernelOf(original(a)));
 }

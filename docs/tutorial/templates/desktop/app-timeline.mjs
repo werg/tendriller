@@ -3,6 +3,8 @@ import { mountJournal } from './app-journal.mjs';
 import { createAppFrame } from './app-frame.mjs';
 import { frameHistory } from './frame-history.mjs';
 import { keyName } from './trust-ui.mjs';
+import { addWindowMenuItem } from './window-menu.mjs';
+import { keyLabel } from './desktop-keys.mjs';
 import { guiReplayPlan, replayGuiCommand, guiFingerprint, guiRestoreReply } from '@tendriller/kit/helpers/gui-runtime';
 import { policyPicks, verifyPolicy } from '@tendriller/kit/helpers/demand';
 import { validPreview } from '@tendriller/kit/helpers/previews';
@@ -30,15 +32,15 @@ export function mountLocalApp(body, win, focus) {
     <div class="local-main"><div class="local-viewport">
       <div class="local-notice" role="status">Opening…</div>
     </div></div>
-    <div class="local-history">
-      <button data-step="history" title="Inspect and replay interactions">History</button>
-      <button data-step="save" title="Save a checkpoint in this browser">Save</button>
+    <div class="local-history" hidden>
       <button data-step="back" aria-label="Previous checkpoint">↶</button>
       <input type="range" min="0" max="0" value="0" aria-label="Local history">
       <output></output>
-      <button data-step="latest">Latest</button>
-      <button data-step="undo" hidden>Undo my edit</button>
+      <button data-step="latest" hidden title="Return to the latest checkpoint">Back to now</button>
+      <button data-step="history" title="Show each step, replay it or verify it">Steps</button>
+      <button data-step="save" hidden title="Save a checkpoint in this browser">Save</button>
       <button data-step="recover" hidden>Open recovered copy</button>
+      <button data-step="close-history" title="Hide history" aria-label="Hide history">×</button>
     </div>
     <div class="local-detail" role="status"></div>`;
   body.replaceChildren(panel);
@@ -62,6 +64,11 @@ export function mountLocalApp(body, win, focus) {
   // Steps recorded on open (desktop-scenes.mjs `seed`): performed and saved one by one after the
   // first point, while the frame takes no input
   let seed = Array.isArray(win.seed) && win.seed.length ? win.seed : null, seeding = false;
+  // Edits save on their own, so the history bar stays out of the way until the window's ⋯ menu
+  // opens it (History), the window shows an earlier point, or something needs a hand: a recovered
+  // copy, or a save only a click makes (a local preview's Done, a private app that saves by hand).
+  // Fifteen and recorded demos are about rewinding, so they open with it.
+  let historyOpen = app.id === 'fifteen' || tour || !!seed;
   const queue = [];
   const validations = new Set();
   const journal = mountJournal(panel, app, index => seek(branch, index), play, index => verifyAt(index));
@@ -118,9 +125,15 @@ export function mountLocalApp(body, win, focus) {
     // A shared app hears who signed each step up to the point it shows (frame-history.mjs)
     if (win.shared) current?.history?.(frameHistory(branch.entries.slice(0, position + 1), keyName));
     tellSeats();
-    bar.hidden = !ready && !count;
     const readOnly = win.shared && !win.canWrite();
     if (current && !candidate && !playing && win.shared) current.frame.inert = readOnly || (busy && !staging && !background);
+    const past = position < count - 1;
+    const historyShown = historyOpen || past || playing;
+    // Autosave covers ordinary edits; a click is needed only to share a local preview or save a manual private app
+    const needsSave = previewMode || (manual && !win.shared);
+    for (const part of [action('back'), range, counter, action('history'), action('close-history')]) part.hidden = !historyShown;
+    action('latest').hidden = !past;
+    action('save').hidden = !needsSave;
     action('save').disabled = blocked || !ready || readOnly;
     action('back').textContent = playing ? 'Stop' : '↶';
     action('back').setAttribute('aria-label', playing ? 'Stop playback' : 'Previous checkpoint');
@@ -153,8 +166,7 @@ export function mountLocalApp(body, win, focus) {
     }
     const recovery = win.recovery?.();
     action('recover').hidden = !recovery;
-    action('undo').hidden = !saves.undoTarget?.(branch);
-    action('undo').disabled = locked || readOnly || selected !== count - 1;
+    bar.hidden = (!ready && !count) || !(historyShown || needsSave || recovery);
     action('back').disabled = !playing && (locked || selected <= 0);
     action('latest').disabled = locked || selected === count - 1;
     range.disabled = locked || count < 2;
@@ -530,7 +542,24 @@ export function mountLocalApp(body, win, focus) {
   action('latest').onclick = () => void seek(branch, branch.entries.length - 1);
   action('save').onclick = () => void capture(true, undefined, true);
   action('recover').onclick = () => win.recovery?.()?.open().catch(error => { warning = error.message; render(); });
-  action('undo').onclick = async () => {
+  function setHistory(open) {
+    historyOpen = open;
+    render();
+    // The step list (Steps) closes with the bar
+    const steps = action('history');
+    if (!open && steps.getAttribute('aria-expanded') === 'true') steps.click();
+    if (open) (range.disabled ? action('close-history') : range).focus({ preventScroll: true });
+  }
+  // Hiding history while an earlier point shows returns to the latest one first
+  action('close-history').onclick = () => {
+    if (selected < branch.entries.length - 1 && !playing) void seek(branch, branch.entries.length - 1);
+    setHistory(false);
+  };
+  // Undo my edit: in the window's ⋯ menu, and Ctrl/⌘+Z while focus is on the window's own chrome.
+  // Inside the app's frame (an editor, CodeMirror, a canvas) the app keeps Ctrl/⌘+Z for itself.
+  const canUndo = () => Boolean(saves.undo && saves.undoTarget?.(branch)) && !(win.shared && !win.canWrite())
+    && ready && selected === branch.entries.length - 1;
+  async function undoMyEdit() {
     if (!saves.undo || busy || !ready || !win.canWrite() || selected !== branch.entries.length - 1) return;
     busy = true;
     warning = advice = '';
@@ -538,7 +567,23 @@ export function mountLocalApp(body, win, focus) {
     try { await applySave(await saves.undo(branch)); }
     catch (error) { warning = error.message; }
     finally { busy = false; if (!disposed) render(); }
+  }
+  const windowId = win.windowId ?? win.id ?? null;
+  const menuItems = windowId ? [
+    addWindowMenuItem(w => w?.id !== windowId || disposed ? null : {
+      id: 'history', text: historyOpen ? 'Hide history' : 'History', run: () => setHistory(!historyOpen) }),
+    addWindowMenuItem(w => w?.id !== windowId || disposed || !canUndo() ? null : {
+      id: 'undo-edit', text: 'Undo my edit', run: undoMyEdit,
+      shortcut: { label: keyLabel('Mod+z'), aria: 'Control+Z Meta+Z' } }),
+  ] : [];
+  const keyHost = body.closest?.('.wm-window') ?? panel;
+  const onUndoKey = event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key?.toLowerCase() !== 'z') return;
+    if (event.target?.closest?.('input, textarea, select, [contenteditable], .cm-editor, .xterm') || !canUndo()) return;
+    event.preventDefault();
+    void undoMyEdit();
   };
+  keyHost.addEventListener('keydown', onUndoKey);
   if (source) void seek(source.branch, source.index);
   else if (selected >= 0) void seek(branch, selected);
   else start(null, null, null);
@@ -726,6 +771,8 @@ export function mountLocalApp(body, win, focus) {
     },
     destroy() {
       disposed = true;
+      for (const off of menuItems) off();
+      keyHost.removeEventListener('keydown', onUndoKey);
       wantCell?.resolve(false);
       wantCell = null;
       for (const cancel of validations) cancel();
