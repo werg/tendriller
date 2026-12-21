@@ -88,6 +88,52 @@ export function kernelRequest(request) {
   };
 }
 
+// What a result's trust badge reads of this browser's work (`trustBadge`): steps it ran, ran again, checked
+// a proof of, found different, or still waits for. A step it merely trusts names no check of its own, and a
+// fact folded or a step claimed changes no badge, so neither counts here.
+const CHECK_COUNTERS = ['executedSteps', 'verifiedSteps', 'provenSteps', 'overturnedSteps', 'pendingSteps'];
+
+/**
+ * Tells `onChange` when what this browser checked may have changed. `poke()` says the log changed: the
+ * counters (`costs()`: `session.costs()`) are read once it has been quiet for `delayMs`, and a change in
+ * any of `CHECK_COUNTERS` calls `onChange`. `checked()` says a Verify or proof check ended, which calls
+ * `onChange` whatever it found. The first reading only sets what later ones are compared with.
+ * @param {{ costs: () => any, onChange: () => void, delayMs?: number, setTimer?: (fn: () => void, ms: number) => any, clearTimer?: (timer: any) => void }} options
+ * @returns {{ poke(): void, checked(): void, stop(): void }}
+ */
+export function createTrustWatch({ costs, onChange, delayMs = 1500, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let mark = null, timer = null, stopped = false;
+  const read = async () => {
+    const now = await costs();
+    return CHECK_COUNTERS.map(name => (Number.isFinite(now?.[name]) ? now[name] : '-')).join('|');
+  };
+  const look = async () => {
+    timer = null;
+    if (stopped) return;
+    let now;
+    try { now = await read(); } catch { return; }
+    const was = mark;
+    mark = now;
+    if (was !== null && was !== now && !stopped) onChange();
+  };
+  const cancel = () => { if (timer !== null) clearTimer(timer); timer = null; };
+  return {
+    poke() {
+      if (stopped) return;
+      cancel();
+      timer = setTimer(() => { void look(); }, delayMs);
+    },
+    checked() {
+      if (stopped) return;
+      cancel();
+      onChange();
+      // What the check changed is not news again at the next look
+      void read().then(now => { mark = now; }, () => {});
+    },
+    stop() { stopped = true; cancel(); },
+  };
+}
+
 /**
  * kernelFor(win, mode) returns the window's kernel callback.
  *   programs()                     the machine's registered programs (wm.apps)
@@ -102,6 +148,8 @@ export function kernelRequest(request) {
  *                                  The run is the process tree's record of it (kernel-runs.mjs), never the notebook's
  *                                  word; `output` compares the cell with the run's reply: matches, earlier, differs,
  *                                  unchecked (a plot is not on the drive) or pending (no reply yet)
+ *   checks                         { costs(), onChecked(fn), delayMs? }: what this browser has checked (`demand.costs`) and when a Verify or
+ *                                  proof check ends; the notebook is told to ask for its trust badges again when that changes
  *   now()                          the time, for "as of" (Date.now)
  *   list(mode)                     every process, { [pid]: proc } (to find comparisons left running)
  *   deviceKey(mode)                this device's signing key, as forks record it in `ownerKey`
@@ -109,11 +157,14 @@ export function kernelRequest(request) {
  */
 const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: null, failed: [] });
 export function notebookKernels({ programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs', topicFor = () => topic, onTree = () => {},
-  writeFiles = null, readFile = null, who = () => null, trust = null, now = () => Date.now(), list = null, deviceKey = null,
+  writeFiles = null, readFile = null, who = () => null, trust = null, checks = null, now = () => Date.now(), list = null, deviceKey = null,
   onError = (error, operation) => console.warn(operation, error),
   onContentProgress = null, signals = null, rootPidFor = pid => pid, autoCoprocess = false, leaseMs = 2500 }) {
   // The operations this tab signed: its device ran them.
   const signedHere = new Set();
+  // Counts the changes of what this browser checked (`kernelFor.trustChanged`): the status it pushes carries
+  // it, and a notebook that sees it move asks for the trust badges it holds again
+  let trustEpoch = 0;
   // Active local runs and ephemeral peer runs received over session.signals (Freedoom-style presence).
   const activeRuns = new Map(); // `${mode}:${pid}` or `${mode}:win:${winId}` -> { by, cell, at, starting }
   const remoteRuns = new Map(); // pid or `win:${winId}` -> { peerId, by, cell, at, starting }
@@ -199,7 +250,7 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
         ? await liveStatus(mode, entry.pid, winId).catch(error => { onError(error, 'Reading notebook status'); return null; })
         : {
           state: 'missing', pid: null, step: null, checkpointRoot: null, incarnation: null, ownerKey: null,
-          canContinue: false, waitingForOtherOwner: false, waiting: null, running: currentRunner(mode, null, winId),
+          canContinue: false, waitingForOtherOwner: false, waiting: null, running: currentRunner(mode, null, winId), trustEpoch,
         };
       if (!status) continue;
       try { entry.fn(status); } catch (error) { onError(error, 'Updating notebook status'); }
@@ -418,6 +469,10 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
   }
 
   async function liveStatus(mode, pid, winId = null) {
+    return { ...(await kernelStatus(mode, pid, winId)), trustEpoch };
+  }
+
+  async function kernelStatus(mode, pid, winId = null) {
     const proc = pid ? ((await read(mode, pid)).proc ?? null) : null;
     if (mode === 'shared' && pid && (statusListeners.has(`shared:${pid}`) || [...winStatusListeners.values()].some(set => [...set].some(e => e.pid === pid)))) {
       // `read()` may have discovered the warm template's `proc-tree/tpl-*` topic for a forked kernel.
@@ -811,6 +866,8 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
     return () => { for (const fn of cleanups) fn(); };
   };
   kernelFor.notifyProcessChange = (pid = null) => {
+    // The log changed: what this browser checked may have too (looked at once it is quiet)
+    trustWatch?.poke();
     const pushedPids = new Set();
     for (const key of statusListeners.keys()) {
       const idx = key.indexOf(':');
@@ -833,6 +890,16 @@ export function notebookKernels({ programs, read, simulate, submit, permissions 
       void pushWindowStatus(mode, winId);
     }
   };
+  /**
+   * What this browser checked changed: the notebooks showing a trust badge are told (the status they
+   * hold gains a higher `trustEpoch`) and ask the Desktop for their badges again.
+   */
+  kernelFor.trustChanged = () => {
+    trustEpoch++;
+    kernelFor.notifyProcessChange();
+  };
+  const trustWatch = checks ? createTrustWatch({ costs: checks.costs, onChange: () => kernelFor.trustChanged(), delayMs: checks.delayMs }) : null;
+  checks?.onChecked?.(() => trustWatch?.checked());
   const warming = new Map();
   kernelFor.warmTemplate = (mode = 'shared') => {
     const key = mode + ':' + programs()?.[KERNEL_PROGRAM]?.descriptorRef;

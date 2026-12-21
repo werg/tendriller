@@ -537,6 +537,38 @@ export const sites = [
     'docs/tutorial/templates/desktop/page.mjs', [
       ['windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,', '', 'the page names the log window list as the look-up'],
     ]],
+  // A notebook asks for its trust badges again when what this browser checked changes (notebook-host.mjs trustEpoch, createTrustWatch; demand.mjs onChecked)
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'what this browser checked changing reaches a notebook window as a higher trustEpoch in the status it holds',
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      ['    trustEpoch++;\n    kernelFor.notifyProcessChange();', '    kernelFor.notifyProcessChange();', 'a window is told what this browser checked has changed'],
+      ['return { ...(await kernelStatus(mode, pid, winId)), trustEpoch };', 'return await kernelStatus(mode, pid, winId);', 'a window with no kernel yet is told the epoch too'],
+      ['running: currentRunner(mode, null, winId), trustEpoch,', 'running: currentRunner(mode, null, winId),', 'a window with no kernel yet is told the epoch too'],
+    ]],
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'a Verify or proof check ending, or a folded step this browser ran or checked, tells the notebook; a claimed step does not',
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      ['    trustWatch?.poke();\n', '', 'a step this browser ran again changes the badges that read it'],
+      ['checks?.onChecked?.(() => trustWatch?.checked());', 'checks?.onChecked?.(() => {});', 'a Verify that ends tells the notebook, found or not'],
+    ]],
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'a Verify or proof check ending, or a folded step this browser ran or checked, tells the notebook; a claimed step does not',
+    'docs/tutorial/templates/desktop/page.mjs', [
+      ['      checks: { costs: () => demand.costs(), onChecked: fn => demand.onChecked(fn) },\n', '', 'the page hands the notebook host its checks'],
+    ]],
+  ['scripts/test/notebook-trust-refresh.test.mjs', 'the watch looks once the log has been quiet, only at what a badge reads, and never before it has a baseline',
+    'docs/tutorial/templates/desktop/notebook-host.mjs', [
+      ["const CHECK_COUNTERS = ['executedSteps', 'verifiedSteps',", "const CHECK_COUNTERS = ['executedSteps',", 'verifiedSteps: a badge reads it'],
+      ["'overturnedSteps', 'pendingSteps'];", "'overturnedSteps', 'pendingSteps', 'trustedSteps'];", 'trustedSteps: no badge reads it'],
+      ['if (was !== null && was !== now && !stopped) onChange();', 'if (was !== now && !stopped) onChange();', 'pokes while the log changes are one look, and the first look is a baseline'],
+      ['      onChange();\n      // What the check changed', '      // What the check changed', 'a check that ended tells at once'],
+      ['void read().then(now => { mark = now; }, () => {});', 'void 0;', 'what the check changed is read once, not told again'],
+    ]],
+  ['scripts/test/demand.test.mjs', 'a Verify or proof check ending tells onChecked, found or failed, from a view or without one; the answer is passed on',
+    'docs/tutorial/shared/helpers/demand.mjs', [
+      ['verify: target => afterCheck(() => backend().verify(target)),', 'verify: target => backend().verify(target),', 'a Verify without a view ended'],
+      ['target ? afterCheck(() => backend().verify(target)) : null', 'target ? backend().verify(target) : null', "a view's Verify ended"],
+      ['checkProof: target => afterCheck(() => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true })),',
+        'checkProof: target => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true }),', 'a proof check ended'],
+      ['Promise.resolve(work()).finally(() => {', 'Promise.resolve(work()).then(() => {', "Verify's answer is passed on"],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',

@@ -127,6 +127,13 @@ export function createDemand({
   const views = new Map();
   const watchers = new Set();
   const notify = view => { for (const fn of watchers) fn(view); };
+  // A Verify or proof check is done, whatever it found: what this browser has checked may have changed
+  const checkedWatchers = new Set();
+  const afterCheck = work => Promise.resolve(work()).finally(() => {
+    for (const fn of [...checkedWatchers]) {
+      try { fn(); } catch (error) { reportError(error); }
+    }
+  });
   const onPage = () => { for (const view of views.values()) view.refresh(); };
   document?.addEventListener?.('visibilitychange', onPage);
 
@@ -204,7 +211,7 @@ export function createDemand({
       onVerify(fn) { verifiers.add(fn); return () => verifiers.delete(fn); },
       /** The user pressed Verify: the session re-runs the claimed steps behind the target, and the app its own. */
       async verify() {
-        const [checked, ...apps] = await Promise.all([target ? backend().verify(target) : null, ...[...verifiers].map(fn => fn())]);
+        const [checked, ...apps] = await Promise.all([target ? afterCheck(() => backend().verify(target)) : null, ...[...verifiers].map(fn => fn())]);
         return { session: checked, apps };
       },
       /** How the target's value was obtained (`{ claimed, verified, claimers, … }`), or null if unknown. May be a promise. */
@@ -263,7 +270,7 @@ export function createDemand({
     /** How a target's value was obtained, without a view (no lease: a badge or panel reads it). May be a promise. */
     attestation: target => backend().attestation(target),
     /** The user's Verify on a target with no view of its own (a terminal result, a file, `{ factId }`). */
-    verify: target => backend().verify(target),
+    verify: target => afterCheck(() => backend().verify(target)),
     /**
      * One result's badge: what its fact's fold rests on, as the counts `trustBadge` reads, with its
      * `basis`, `claimers` and any `proofRef`. Null when this session did not fold the fact (it lies
@@ -271,15 +278,18 @@ export function createDemand({
      */
     factAttestation: async factId => (typeof factId === 'string' && factId ? factCounts(await backend().attestation({ factId })) : null),
     /** The user's "check the proof": adopt every proof behind the target again here. */
-    checkProof: target => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true }),
+    checkProof: target => afterCheck(() => backend().checkProof?.(target) ?? Promise.resolve({ checked: 0, failed: 0, unavailable: true })),
     /** Overturns and disputes the session saw: what differed when a check failed. */
     evidence: async () => (await backend().evidence?.()) ?? [],
     /** `fn(view)` when any view changes. Returns `stop()`. */
     onChange(fn) { watchers.add(fn); return () => watchers.delete(fn); },
+    /** `fn()` when a Verify or proof check ends (a view's too), whether it found anything or failed. Returns `stop()`. */
+    onChecked(fn) { checkedWatchers.add(fn); return () => checkedWatchers.delete(fn); },
     close() {
       document?.removeEventListener?.('visibilitychange', onPage);
       for (const v of [...views.values()]) v.close();
       watchers.clear();
+      checkedWatchers.clear();
     },
   };
 }
