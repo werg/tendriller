@@ -202,24 +202,14 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   assert.equal(resolveDesktopDomain({ genesis: { domains } }), 'app');
   assert.equal(resolveDesktopDomain({ genesis: { domains: [{ domain: 'app', topics: ['source'] }, { domain: 'os', topics: ['wm', 'vfs'] }] } }), 'os');
 
-  // 2. Parallel writeGitTree latency & determinism benchmark (48 files x 25ms simulated RTT)
-  let inFlight = 0;
-  let peakInFlight = 0;
+  // 2. A commit's trees and files reach the page's owner in batches (`source.put`): the 48 files in
+  // one call and the trees in one call per level, never a request per object (25 ms simulated RTT)
   const store = new Map();
-  let putCount = 0;
+  let putCount = 0, putCalls = 0;
   const mockSession = {
     identity: { publicKey: 'test-pk' },
     content: {
-      put: async (bytes) => {
-        inFlight += 1;
-        if (inFlight > peakInFlight) peakInFlight = inFlight;
-        await new Promise(r => setTimeout(r, 25));
-        inFlight -= 1;
-        putCount += 1;
-        const hash = computeBlobDagHash(bytes);
-        store.set(hash, bytes);
-        return { visibility: 'public', hash, bytes: bytes.byteLength };
-      },
+      put: async () => { throw new Error('a commit stores its objects through source.put, never one content.put each'); },
       get: async (ref) => store.get(typeof ref === 'string' ? ref : ref.hash) ?? null,
     },
     query: async (_topic, input) => {
@@ -228,8 +218,18 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
       return null;
     },
     extensions: {
-      call: async (name) => {
+      call: async (name, args) => {
         if (name === 'source.meta') return { log: true, privateLog: false, bound: true };
+        if (name === 'source.put') {
+          putCalls += 1;
+          await new Promise(r => setTimeout(r, 25));
+          return args[1].map(({ bytes, mediaType }) => {
+            putCount += 1;
+            const hash = computeBlobDagHash(bytes);
+            store.set(hash, bytes);
+            return { profile: 'chronolog-blob-v2', visibility: 'public', hash, bytes: bytes.byteLength, mediaType };
+          });
+        }
         return { bound: true };
       },
     },
@@ -246,8 +246,9 @@ test('Desktop collapses into one unified app domain and parallel writeGitTree up
   const committed = await repo.commit({ message: 'parallel 48-file commit', files });
   const elapsedMs = performance.now() - t0;
   assert.match(committed.commitSha, /^[0-9a-f]{40}$/u);
-  assert.ok(peakInFlight >= 8, `expected parallel blob uploads (peakInFlight=${peakInFlight})`);
-  assert.ok(elapsedMs < 600, `expected 48 x 25ms uploads in < 600ms via concurrency=16, got ${elapsedMs.toFixed(0)}ms`);
+  assert.equal(putCount, 48 + 7, '48 files, 6 directories and the root tree, each stored once');
+  assert.equal(putCalls, 3, 'one owner call for the files, one per tree level: never one per object');
+  assert.ok(elapsedMs < 600, `expected a 48-file commit in < 600ms, got ${elapsedMs.toFixed(0)}ms`);
   assert.ok(typeof wasiProcV3BuildKey === 'function' && typeof prebuildWasiToolBuilds === 'function');
 
   // 3. Base-tree dedup on full `files` commit (editing 2 of 48 files uploads only 2 blobs, not 48)

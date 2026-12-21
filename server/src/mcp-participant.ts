@@ -29,6 +29,7 @@ import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHos
 import { computerRoute, computerRoutes, hostedComputerTools, rawAccessAllowed, validComputerInput } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
+import { putContentBatch, type ContentBatchItem } from '../../contract/content-batch.mjs';
 import {
   discoverLogTools,
   encodeBase64Bytes,
@@ -203,8 +204,14 @@ function hostedSourceSession(app: LogApplicationSession) {
     query: (topic: string, input: unknown) => app.query(topic, input),
     submit: (params: Parameters<LogApplicationSession['submit']>[0]) => app.submit(params),
     extensions: {
-      call: async (name: string) => {
+      call: async (name: string, args: unknown[] = []) => {
         if (name === 'source.meta') return meta();
+        if (name === 'source.put') {
+          // The page owner's `source.put` (session/log-source.mjs): the repository's trees and files, put on the host together
+          const domain = app.genesis.domains.find(d => d.topics.includes('source')) ?? app.genesis.domains.find(d => d.isDefaultDomain);
+          const label = domain ? domainLabel(domain) : 'public';
+          return putContentBatch(app, args[1] as ContentBatchItem[], label === 'public' ? { visibility: 'public' } : { visibility: 'private', group: label, deduplicate: true });
+        }
         if (name === 'branches.list') return branches();
         if (name === 'source.init') {
           throw new HttpError(409, 'source_uninitialized', 'This page has no source repository yet: its owner or agent program pushes first (tendril source push, git push).');

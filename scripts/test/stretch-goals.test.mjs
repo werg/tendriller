@@ -126,6 +126,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, proposeUiBranch, publishSandboxBuild, verifyReleaseBuild },
     { openPrivateRelease, privateReleaseExtensions, readPrivateReleases },
     { createSourceRepo },
+    { putSourceObjects },
   ] = await Promise.all([
     import('@chronolog/peer-session'),
     import('@chronolog/peer-session/kernel'),
@@ -133,6 +134,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     import('../../session/sandbox-build.mjs'),
     import('../../contract/private-publication.mjs'),
     import('../../contract/source.mjs'),
+    import('../../session/log-source.mjs'),
   ]);
 
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
@@ -174,6 +176,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     app.extensions = {
       async call(name, args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+        if (name === 'source.put') return putSourceObjects(app, ...args);
         if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
         if (Object.hasOwn(privExt.methods, name)) return privExt.methods[name](...(args ?? []));
         throw new Error(`Unexpected extension call: ${name}`);
