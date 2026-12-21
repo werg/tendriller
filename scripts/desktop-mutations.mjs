@@ -232,6 +232,11 @@ export const sites = [
     arrivals, [
       ['  if (own || followed || id === focused) return', '  if (own || id === focused) return', 'a followed link'],
     ]],
+  [arrivalsTest, 'windows already in the room when this person is admitted are not news: free places, then the taskbar without a notice',
+    arrivals, [
+      ['  if (caughtUp && !own && !followed) return { stage: false, notice: false };\n', '',
+        'catching up: no notice and no place taken from another window'],
+    ]],
   [arrivalsTest, 'a window is in use while this person plays in it, or focused it in the last 2 minutes, or typed into it in the last 30 s',
     arrivals, [
       ['  return Boolean(playing) || now - focusedAt < RECENT_FOCUS_MS || now - inputAt < RECENT_INPUT_MS;',
