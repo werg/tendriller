@@ -290,8 +290,47 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
   };
 }
 
-/** A browser's private persisted workspace branches (stored locally in IndexedDB, never synced). */
-export function localSandboxExtensions({ app, names, persistId = 'private-os' }) {
+// What a traced sandbox call reports of Chronolog's work counters (`perfCounters`), as the change
+// over the call: content faults and read-ahead, bytes hashed and decoded, and Wasm compiles.
+const TRACED_WORK = Object.freeze(['cas.fault', 'cas.prefetch.nodes', 'sha256Sync.bytes', 'sha256Many.bytes',
+  'cbor.decode.bytes', 'wasm.compile.async', 'wasm.compile.sync', 'wasi-proc-v3.compile-restart']);
+const commandsOf = updates => (Array.isArray(updates) ? updates : []).slice(0, 8)
+  .map(u => `${u?.topic}:${u?.command ?? u?.input?.command}`).join(' ');
+
+/**
+ * Time `run` as the timeline span `name` (`trace`: `{ now, measure }` from the session's timeline,
+ * `counters`: Chronolog's `perfCounters`), with the commands it ran, whether they were accepted and
+ * the work counters that changed. No trace: just `run()`.
+ */
+async function traced(trace, name, updates, run) {
+  if (!trace) return run();
+  const startedAt = trace.now();
+  const before = trace.counters?.();
+  const end = detail => {
+    const after = trace.counters?.();
+    const work = {};
+    for (const key of before && after ? TRACED_WORK : []) {
+      const delta = (after[key] ?? 0) - (before[key] ?? 0);
+      if (delta) work[key] = delta;
+    }
+    trace.measure(name, startedAt, { ...(updates ? { commands: commandsOf(updates) } : {}), ...detail,
+      ...(Object.keys(work).length ? { work } : {}) });
+  };
+  try {
+    const result = await run();
+    end(updates ? { accepted: result?.accepted ?? (result?.outcomes?.every?.(o => o?.outcome === 'accepted') ?? null) } : {});
+    return result;
+  } catch (error) {
+    end({ error: String(error?.code ?? error?.name ?? 'error').slice(0, 80) });
+    throw error;
+  }
+}
+
+/**
+ * A browser's private persisted workspace branches (stored locally in IndexedDB, never synced).
+ * `trace` (optional) times each branch open, submit and simulation on the session's timeline.
+ */
+export function localSandboxExtensions({ app, names, persistId = 'private-os', trace = null }) {
   const sandboxes = new Map();
   const processBases = new WeakMap();
   const aborts = new Map();
@@ -315,10 +354,11 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
     let pending = sandboxes.get(resolved);
     if (!pending) {
       const branchId = resolved === 'os' || resolved === defaultDomain() ? persistId : `${persistId}-${resolved}`;
-      pending = (async () => {
+      const open = async () => {
         try { await app.session?.getEngine?.(resolved)?.hydrateTopics?.(); } catch {}
         return app.branch({ domain: resolved, follow: false, persist: branchId });
-      })().catch(error => {
+      };
+      pending = traced(trace, 'sandbox:open', null, open).catch(error => {
         if (sandboxes.get(resolved) === pending) sandboxes.delete(resolved);
         throw error;
       });
@@ -371,7 +411,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
       return { ok: true };
     },
     'sandbox.submit': async ({ domain = null, updates = [], authorTimeMs, assumes, processBase, abortToken } = {}) => {
-      return withAbort(abortToken, async signal => {
+      return traced(trace, 'sandbox:submit', updates, () => withAbort(abortToken, async signal => {
         const branch = await get(domain);
         const result = await branch.submit({
           updates: scratchpadUpdates(updates),
@@ -390,10 +430,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         const token = crypto.randomUUID();
         processBases.set(branch, { token, procs });
         return { ...receipt, processRows: rows, processToken: token };
-      });
+      }));
     },
     'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, authorTimeMs, assumes, selectProcess, processBase, abortToken } = {}) => {
-      return withAbort(abortToken, async signal => {
+      return traced(trace, 'sandbox:simulate', updates, () => withAbort(abortToken, async signal => {
         // The process planner checks every outcome and any staged drive effects.
         // Other processes and topic states can stay in the worker.
         const reply = (result, { slimHistory = false } = {}) => {
@@ -433,7 +473,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os' })
         } finally {
           await probe.close();
         }
-      });
+      }));
     },
     /**
      * Evaluate one or more ephemeral provisional batches against either the live shared domain

@@ -1625,3 +1625,26 @@ test('private previews retain independent edits and skip dependents after a refu
   assert.deepEqual(result.batchResults.map(row => row.reason), [null, 'denied', 'proc:predecessor_refused', null]);
   assert.deepEqual(result.proc, { step: 4 });
 });
+
+test('a traced private sandbox times its branch open, each submit and simulation, with the work Chronolog did', async () => {
+  const entries = [];
+  let clock = 0;
+  let counters = { 'cas.fault': 2, 'sha256Sync.bytes': 1000, 'cbor.decode': 7 };
+  const branch = {
+    submit: async () => { counters = { ...counters, 'cas.fault': 5, 'sha256Sync.bytes': 4000 }; return { accepted: true, states: {} }; },
+    simulate: async () => ({ outcomes: [{ outcome: 'accepted' }], states: {} }),
+  };
+  const trace = { now: () => (clock += 10), measure: (name, startedAt, detail) => entries.push({ name, ms: (clock += 10) - startedAt, detail }), counters: () => counters };
+  const { methods } = localSandboxExtensions({ app: { branch: async () => branch }, trace });
+  const exec = [{ topic: 'os/desktop', command: 'exec' }, { topic: 'proc-tree/a', input: { command: 'applyFrom' } }];
+  await methods['sandbox.submit']({ updates: exec });
+  await methods['sandbox.simulate']({ updates: exec.slice(0, 1) });
+  assert.deepEqual(entries.map(e => e.name), ['sandbox:open', 'sandbox:submit', 'sandbox:simulate']);
+  assert.deepEqual(entries[1].detail, { commands: 'os/desktop:exec proc-tree/a:applyFrom', accepted: true,
+    work: { 'cas.fault': 3, 'sha256Sync.bytes': 3000 } });
+  assert.deepEqual(entries[2].detail, { commands: 'os/desktop:exec', accepted: true });
+  assert.ok(entries.every(e => e.ms > 0));
+  branch.submit = async () => { throw Object.assign(new Error('gone'), { code: 'BRANCH_CLOSED' }); };
+  await assert.rejects(methods['sandbox.submit']({ updates: exec }), /gone/);
+  assert.equal(entries.at(-1).detail.error, 'BRANCH_CLOSED');
+});

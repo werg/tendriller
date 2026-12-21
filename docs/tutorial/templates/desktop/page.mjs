@@ -1947,11 +1947,17 @@ const boot = async () => {
 
   // "Two answers to one prompt": a terminal runs a program that stops at a question; forking
   // the waiting program gives two copies that each take their own answer
+  // Its phases are `desktop.scene.fork.*` measures on the Performance timeline (the program's own
+  // start and first output are the terminal's `desktop.job.*` entries).
   async function startForkScene() {
     const shared = sharedScope();
+    const script = performance.now();
     await ensureReportScript(shared);
+    performance.measure('desktop.scene.fork.script', { start: script, detail: { shared } });
+    const opening = performance.now();
     const id = await openTerminal({ shared });
     const terminal = await untilMounted(id);
+    performance.measure('desktop.scene.fork.terminal', { start: opening, detail: { shared } });
     terminal.note?.(FORK_HINT);
     terminal.runCommand(REPORT_COMMAND);
   }
@@ -1968,6 +1974,7 @@ const boot = async () => {
   function runScene(id, button = null) {
     if (sceneRunning) return;
     sceneRunning = true;
+    performance.mark('desktop.scene.start', { detail: { id } });
     button?.setAttribute('aria-busy', 'true');
     void startScene(id).catch(reportError).finally(() => {
       sceneRunning = false;
