@@ -55,7 +55,7 @@ async function buildBrowserLogBundle(): Promise<string> {
             creator: owner,
             domains: [
               { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-              { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] },
+              { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, topics: ['notes'] },
             ],
             initialGroups: [groupEpoch(group, k1, 1, [aliceP1.publicKey, bobP1.publicKey])],
           });
