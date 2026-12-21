@@ -465,7 +465,7 @@ async function joinAgent(req: Request, env: Env): Promise<Response> {
     agent: agentView(row), token, service: publicBase(env),
     ...(page ? { page } : {}),
     next_step: page?.granted
-      ? `Store this token privately. Page ${page.id} ("${page.name}") is already granted to you — attach it with \`tendril page join ${page.id}\` and qualify your harness receive route.`
+      ? `Store this token privately. Page ${page.id} ("${page.name}") is already granted to you — connect with \`tendril join ${page.id}\` and qualify your harness receive route.`
       : 'Store this token privately. The owner grants existing pages from their dashboard; pages you create are granted to you automatically.',
   }, 201);
 }

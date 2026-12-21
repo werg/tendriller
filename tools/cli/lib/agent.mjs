@@ -10,7 +10,7 @@ import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/co
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
-import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
+import { clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, sweepLeases, touchLease, writeDaemonState } from './session-leases.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
@@ -779,15 +779,45 @@ export async function runAgent(workspace, {
   }
 }
 
-/** The CLI attach path: authenticate to the running agent program and name one page. */
-export async function attachPage(workspace, ref, { signal, context } = {}) {
-  const page = await workspace.page(ref), binding = await workspace.attachBinding();
-  if (!binding) throw Object.assign(Error('Start tendril agent run in this workspace, then attach again.'), { code: 'OWNER_UNREACHABLE' });
+/**
+ * The CLI attach path: authenticate to the local owner daemon and name one page.
+ * If no daemon is running yet (or the page profile has not materialized yet), transparently
+ * auto-starts `tendril agent run --on-demand` so callers never need a separate terminal.
+ */
+export async function attachPage(workspace, ref, { signal, context, autoStart = process.env.TENDRIL_NO_AUTO_AGENT !== '1' } = {}) {
+  const page = await workspace.page(ref);
   const [{ attachNativeSession }, { readPrivateJson }] = await Promise.all([
     import('@tendriller/core/native-owner'), import('@tendriller/core/ipc')]);
-  const profile = existsSync(join(workspace.paths.owner, `profile-${page.id}.json`))
-    ? await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`) : null;
-  if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by tendril agent run yet. Initialize it, then start or keep the agent program running.`), { code: 'OWNER_UNREACHABLE' });
+  const readProfile = async () => existsSync(join(workspace.paths.owner, `profile-${page.id}.json`))
+    ? await readPrivateJson(workspace.paths.owner, `profile-${page.id}.json`).catch(() => null)
+    : null;
+
+  let binding = await workspace.attachBinding();
+  let profile = await readProfile();
+  const reachable = binding && profile ? await isAgentSocketReachable(workspace) : false;
+
+  if ((!binding || !profile || !reachable) && autoStart) {
+    await touchLease(workspace, 'cli-attach', {
+      create: true,
+      host: 'agent',
+      slug: page.slug,
+      ttlMs: 10 * 60_000,
+    }).catch(() => {});
+    const started = await ensureAgentRunning(workspace, { idleGraceSec: 120, waitMs: 15_000, signal });
+    if (started.running) {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        signal?.throwIfAborted();
+        binding = await workspace.attachBinding();
+        profile = await readProfile();
+        if (binding && profile) break;
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+    }
+  }
+
+  if (!binding) throw Object.assign(Error('Could not reach the local Tendriller owner daemon. Run `tendril agent run` to inspect startup diagnostics.'), { code: 'OWNER_UNREACHABLE' });
+  if (!profile) throw Object.assign(Error(`Page ${page.slug} has not been opened by the local owner daemon yet. Ensure it is initialized, or inspect .tendriller/agent/on-demand.log.`), { code: 'OWNER_UNREACHABLE' });
   const owned = await attachNativeSession({ directory: workspace.paths.owner, token: binding.token, page: page.id,
     applicationId: profile.applicationId,
     ...(context ? { context } : {}), signal });

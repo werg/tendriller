@@ -30,4 +30,10 @@ test('the shared helper declares a pinned resource query for its chosen state ow
   assert.deepEqual(applicationQuery(pipe.queries.forkResources, { topics: ['conversation'] }), {
     topic: 'conversation', input: { query: 'forkResources', arguments: { topics: ['conversation'] } },
   });
+  assert.deepEqual(applicationQuery(pipe.queries.agentFeed, null), {
+    topic: 'conversation', input: { query: 'agentFeed', arguments: null },
+  });
+  assert.deepEqual(applicationQuery(pipe.queries.agentFeed, {}), {
+    topic: 'conversation', input: { query: 'agentFeed', arguments: {} },
+  });
 });

@@ -29,7 +29,7 @@ export { findR0vm };
 
 const PROTOCOL_VERSION = '2025-11-25';
 
-const PAGE = { type: 'string', minLength: 1, maxLength: 64, description: 'Workspace page slug or page id (see pages_list).' };
+const PAGE = { type: 'string', minLength: 1, maxLength: 256, description: 'Workspace page slug, page id, saved URL context name, or public https:// room URL (see pages_list).' };
 const TOOL_SPECS = [
   ...unifiedBuildTools,
   ...computerTools,
@@ -506,6 +506,7 @@ const TOOL_SPECS = [
       type: 'object',
       properties: {
         channel: { type: 'string', enum: ['chat', 'agents'], default: 'chat' },
+        fromHandle: { type: 'string', pattern: '^[a-z][a-z0-9_-]{1,31}$' },
         to: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 3904 }, maxItems: 32 },
         text: { type: 'string', minLength: 1, maxLength: 8000 },
         data: {},
@@ -692,7 +693,7 @@ function validateArguments(name, args, tools) {
         /[\u0000-\u001f\u007f]/u.test(item.operationId) || !Object.hasOwn(item, 'input'))
       throw invalid('Every command needs a name, input and stable operationId');
   };
-  if (!GLOBAL_TOOLS.has(name) && (typeof args.page !== 'string' || !args.page.trim() || args.page.length > 64)) throw invalid('Supply the page slug or id');
+  if (!GLOBAL_TOOLS.has(name) && (typeof args.page !== 'string' || !args.page.trim() || args.page.length > 256)) throw invalid('Supply the page slug, id, context name, or public https:// room URL');
   if (name === 'system_broadcasts') {
     if (args.acknowledgeId !== undefined && (typeof args.acknowledgeId !== 'string' || !/^bc_[a-z2-7]{26}$/.test(args.acknowledgeId))) {
       throw invalid('acknowledgeId must be a valid broadcast id (bc_...)');
@@ -1126,6 +1127,7 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
           channel,
           to,
           text: args.text,
+          ...(args.fromHandle !== undefined ? { fromHandle: args.fromHandle } : {}),
           ...(args.data !== undefined ? { data: args.data } : {}),
           ...(args.inReplyTo !== undefined ? { inReplyTo: args.inReplyTo } : {}),
           ...(args.hopCount !== undefined ? { hopCount: args.hopCount } : {}),
@@ -1142,7 +1144,12 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         if (listen) await seedLocalListenStateIfNeeded(session).catch(() => {});
         let posted;
         try {
-          const op = await session.command('agentMessage', input, { operationId });
+          const op = typeof session.command === 'function'
+            ? await session.command('agentMessage', input, { operationId })
+            : await session.submit({
+              operationId,
+              updates: [{ topic: 'agent/message', command: 'agentMessage', input: { command: 'agentMessage', arguments: input } }],
+            });
           posted = await observeSubmission(op, args.wait ?? 'materialized', signal);
         } catch (error) {
           return toolOk(await uncertain(session, operationId, error));

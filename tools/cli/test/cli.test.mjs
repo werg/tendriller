@@ -66,10 +66,36 @@ test('feedback, os and source --repo are registered: the executable accepts the 
     ['os', 'env', 'inspect', '--page', 'desktop'],
     ['os', 'pkg', 'add', 'tool.wasm', '--page', 'desktop', '--cargo', '--install', '--preview', '--force', '--kind', 'gui', '--name', 'tool'],
     ['os', 'app', 'open', 'chess', '--page', 'desktop', '--id', 'w1', '--seed', 'x'],
+    ['os', 'snapshot', '--context', 'vm'],
+    ['os', 'chat', 'send', 'Hello!', '--page', 'desktop', '--handle', 'antigravity', '--channel', 'chat', '--reply-to', `${'a'.repeat(3904)}:op-1`],
+    ['os', 'chat', 'receipt', '--page', 'desktop', '--reply-to', `${'a'.repeat(3904)}:op-1`, '--state', 'thinking'],
+    ['os', 'chat', 'wait', '--page', 'desktop', '--label', 'Antigravity', '--handle', 'antigravity', '--after', '0', '--timeout', '5'],
+    ['os', 'presence', 'announce', '--page', 'desktop', '--label', 'Antigravity', '--phase', 'inspecting', '--summary', 'Connected'],
+    ['os', 'fs', 'list', '/shared', '--page', 'desktop'],
     ['source', 'status', 'pages/notes', '--repo', 'repo.docs'],
   ]) await assert.rejects(run(process.execPath, [cli, ...argv], { env, cwd: dir }), error => !refusals.test(error.stderr), argv.join(' '));
   assert.deepEqual(parseArgs(['os', 'pkg', 'build-nix', '.', '--install', '--page', 'desktop']),
     { cmd: 'os', args: ['pkg', 'build-nix', '.'], flags: { install: true, page: 'desktop' } });
+  assert.deepEqual(parseArgs(['os', 'snapshot', '--url', 'https://demo.tendriller.site/']),
+    { cmd: 'os', args: ['snapshot'], flags: { url: 'https://demo.tendriller.site/' } });
+  assert.deepEqual(parseArgs(['context', 'add', 'vm', '--url', 'https://demo.tendriller.site/', '--use', '--force']),
+    { cmd: 'context', args: ['add', 'vm'], flags: { url: 'https://demo.tendriller.site/', use: true, force: true } });
+  assert.deepEqual(parseArgs(['query', 'desktopSnapshot', '--url', 'https://demo.tendriller.site/']),
+    { cmd: 'query', args: ['desktopSnapshot'], flags: { url: 'https://demo.tendriller.site/' } });
+  assert.deepEqual(parseArgs(['watch', '--events', '--topics', '["agent/message"]', '--context', 'vm']),
+    { cmd: 'watch', args: [], flags: { events: true, topics: '["agent/message"]', context: 'vm' } });
+  const osHelp = (await run(process.execPath, [cli, 'os', '--help'], { env, cwd: dir })).stdout;
+  assert.match(osHelp, /tendril os chat wait/u);
+
+  // Unified `tendril join <public-url>` works with zero workspace setup and selects the room immediately
+  const joined = JSON.parse((await run(process.execPath, [cli, 'join', 'https://demo.tendriller.site/', '--handle', 'antigravity'], {
+    env: { ...env, TENDRIL_DESKTOP_HOME: join(dir, 'desktop-home') },
+    cwd: dir,
+  })).stdout);
+  assert.equal(joined.mode, 'public-url');
+  assert.equal(joined.name, 'demo');
+  assert.equal(joined.current, 'demo');
+  assert.equal(joined.url, 'https://demo.tendriller.site/');
 });
 
 test('removed ordering commands are not accepted as aliases', async () => {

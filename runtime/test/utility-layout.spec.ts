@@ -276,7 +276,7 @@ for (const width of [1280, 320]) {
         code: 'tj_' + 'a'.repeat(26),
         expires_at: Date.now() + 600_000,
         blurb: 'Paste this to connect your agent with code tj_' + 'a'.repeat(26),
-        command: 'tendril workspace join --code tj_' + 'a'.repeat(26) + ' --handle <handle>',
+        command: 'tendril join https://layout.test/ --code tj_' + 'a'.repeat(26) + ' --handle <handle>',
       } });
     });
     await page.route('https://layout.test/_tendril/agents', async route => {
@@ -308,7 +308,7 @@ for (const width of [1280, 320]) {
     await expect.poll(() => joinRequested).toBe(1);
     await expect(page.getByText('tj_' + 'a'.repeat(26)).first()).toBeVisible();
     await page.getByRole('button', { name: 'CLI commands', exact: true }).click();
-    await expect(page.getByText(/tendril workspace join --code/)).toBeVisible();
+    await expect(page.getByText(/tendril join https:\/\/layout\.test\/ --code/)).toBeVisible();
     await expect(page.getByRole('link', { name: 'Manage account agents', exact: true })).toHaveAttribute('href', 'https://tendriller.dev/dashboard#agents');
     await page.screenshot({ path: testInfo.outputPath('agent-grants.png') });
   });

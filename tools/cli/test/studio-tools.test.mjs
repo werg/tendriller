@@ -143,11 +143,32 @@ test('studioTools exports and validates VFS and presence tools', async () => {
   });
   assert.equal(pres.sent, true);
   assert.equal(pres.durable, false);
-  // Both sections coalesce into one signed state
-  assert.deepEqual(published, [{
-    activity: { phase: 'editing', path: '/shared/app/page.tsx', summary: 'Updating widget' },
-    who: { label: 'Claude Code', kind: 'agent' },
-  }]);
+  // All sections (who, activity, agent) coalesce into one signed state
+  assert.equal(published.length, 1);
+  assert.deepEqual(published[0].activity, { phase: 'editing', path: '/shared/app/page.tsx', summary: 'Updating widget' });
+  assert.deepEqual(published[0].who, { label: 'Claude Code', kind: 'agent' });
+  assert.equal(published[0].agent.handle, 'claude-code');
+
+  // Documented desktop phases (inspecting, running, drawing) and direct openLogPage presence (1-arg set(state)) also work
+  for (const phase of ['inspecting', 'running', 'drawing']) {
+    let started = false;
+    let lastState = null;
+    const directSession = {
+      presence: {
+        start() { started = true; },
+        list() { return []; },
+        async set(state) { lastState = state; },
+      },
+    };
+    const directRes = await runStudioTool(directSession, 'page_presence_announce', {
+      phase, label: 'Antigravity', summary: `Phase ${phase}`,
+    });
+    assert.equal(directRes.sent, true);
+    assert.equal(started, true);
+    assert.deepEqual(lastState.who, { label: 'Antigravity', kind: 'agent' });
+    assert.deepEqual(lastState.activity, { phase, summary: `Phase ${phase}` });
+    assert.equal(lastState.agent.handle, 'antigravity');
+  }
 });
 
 test('a large live write is chunked under the wire limit, in guarded batches that land in order', async () => {
@@ -202,6 +223,40 @@ test('MCP stdio server lists and dispatches studio tools over JSON-RPC', async (
   const parsed = JSON.parse(res.result.content[0].text);
   assert.equal(parsed.page, 'desktop');
   assert.match(parsed.text, /"entry":"page\.tsx"/);
+
+  // Public URL rooms work directly in mcp-stdio (both https:// URLs and submit-only guest sessions)
+  const publicUrl = 'https://cvtzptfgehxv.tendriller.site/';
+  const submitted = [];
+  const publicPages = {
+    async list() { return [{ slug: 'cvtzptfgehxv', id: 'cvtzptfgehxv', url: publicUrl, publicUrlRoom: true }]; },
+    async open(ref) {
+      assert.equal(ref, publicUrl);
+      return {
+        session: {
+          identity: { publicKey: 'b'.repeat(3904) },
+          presence: session.presence,
+          async submit(payload) {
+            submitted.push(payload);
+            return {
+              operationId: payload.operationId,
+              async materialized() { return { outcome: 'accepted' }; },
+              async inspect() { return { outcome: 'accepted' }; },
+            };
+          },
+        },
+      };
+    },
+  };
+  const chatRes = await handleStdioMcpMessage(publicPages, {
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'agent_message', arguments: { page: publicUrl, channel: 'chat', fromHandle: 'antigravity', text: 'Hello public room!', operationId: 'op-pub-1' } },
+  });
+  assert.equal(chatRes.result.isError, undefined);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].updates[0].topic, 'agent/message');
+  assert.equal(submitted[0].updates[0].input.arguments.fromHandle, 'antigravity');
 });
 
 test('studioTools reads, lists, and writes against a real chronolog/vfs reducer', async () => {

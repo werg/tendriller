@@ -172,7 +172,7 @@ it('lets the page owner grant and remove account agents, pick primary, and propa
   // Owner can create a page-scoped one-time invite directly from the page; redeeming it auto-grants this page.
   const joinRes = await req(h.page_url + '_tendril/agents/join', { method: 'POST', headers: json, body: JSON.stringify({ role: 'collaborator' }) });
   expect(joinRes.status).toBe(201);
-  const joinData = await joinRes.json() as { code: string; expires_at: number; blurb: string; command: string; existing_command: string; page_id: string; page_url: string; role: string };
+  const joinData = await joinRes.json() as { code: string; expires_at: number; blurb: string; command: string; page_id: string; page_url: string; role: string };
   expect(joinData.code).toMatch(/^tj_[a-z2-7]{26}$/);
   expect(joinData.blurb).toContain(joinData.code);
   expect(joinData.blurb).toContain(h.id);
@@ -182,8 +182,7 @@ it('lets the page owner grant and remove account agents, pick primary, and propa
   expect(joinData.blurb).toContain('Hosted MCP');
   expect(joinData.blurb).toContain('CONVERSATION_DELIVERY.md');
   expect(joinData.blurb).not.toContain('/s/');
-  expect(joinData.command).toContain(joinData.code);
-  expect(joinData.existing_command).toContain(`tendril page join --code ${joinData.code} ${h.id}`);
+  expect(joinData.command).toContain(`tendril join ${joinData.page_url} --code ${joinData.code}`);
   expect(joinData.page_id).toBe(h.id);
   expect(joinData.role).toBe('collaborator');
   const joined = await req('/api/agents/join', { method: 'POST', anonymous: true, headers: json, body: JSON.stringify({

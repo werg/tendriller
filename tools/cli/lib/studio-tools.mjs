@@ -8,6 +8,7 @@
  */
 
 const loadOsBridge = () => import('@tendriller/core/os-bridge').then(m => m.createOsBridge);
+import { pagePresence } from '@tendriller/core/presence';
 
 const invalid = message => Object.assign(Error(message), { code: 'invalid_arguments' });
 const fail = (code, message) => Object.assign(Error(message), { code });
@@ -46,7 +47,7 @@ export const studioTools = [
     'page_presence_announce',
     'Show what this agent is doing in the page\'s presence (the people list of every open browser); signed, republished while the agent is connected, 0 log facts.',
     {
-      phase: oneOf('idle', 'reading', 'editing', 'compiling', 'ready', 'accepted', 'rejected', 'focused'),
+      phase: oneOf('idle', 'inspecting', 'reading', 'editing', 'running', 'drawing', 'compiling', 'ready', 'accepted', 'rejected', 'focused'),
       label: str(64),
       summary: str(128),
       targetPath: vfsPath,
@@ -135,10 +136,27 @@ async function listVfsTree(session, rootPath = '/shared', { vfsTopic = 'vfs', ma
 
 /** Set this agent device's `who` and `activity` presence sections (the page session's one presence). */
 async function sendPresence(session, { phase, label = 'MCP Agent', summary = '', targetPath = null }) {
-  if (session.presence?.available !== true || typeof session.presence.section !== 'function') return false;
+  if (!session.presence || session.presence.available === false || typeof session.presence.set !== 'function') return false;
+  if (typeof session.presence.start === 'function') {
+    await Promise.resolve(session.presence.start()).catch(() => {});
+  }
+  const presence = typeof session.presence.section === 'function' ? session.presence : pagePresence(session);
+  if (!presence.available) return false;
+  const cleanLabel = String(label).slice(0, 64);
+  const slugHandle = cleanLabel.trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32);
+  const validHandle = /^[a-z][a-z0-9_-]{1,31}$/u.test(slugHandle) ? slugHandle : null;
   await Promise.all([
-    session.presence.set('who', { label: String(label).slice(0, 64), kind: 'agent' }),
-    session.presence.set('activity', { phase, ...(targetPath ? { path: targetPath } : {}), ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }),
+    presence.set('who', { label: cleanLabel, kind: 'agent' }),
+    presence.set('activity', { phase, ...(targetPath ? { path: targetPath } : {}), ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }),
+    ...(validHandle && !presence.section('agent') ? [presence.set('agent', {
+      handle: validHandle,
+      bio: `${cleanLabel} agent`.slice(0, 160),
+      capabilities: ['chat', 'shell', 'vfs', 'apps'],
+      wake: 'live',
+      route: validHandle,
+      routeReachable: true,
+      workers: [{ consumerId: `agent-${validHandle}`, role: 'agent', topics: ['agent/message', 'os/desktop', 'wm'], state: 'listening', startedAtMs: Date.now() }],
+    })] : []),
   ]).catch(() => {});
   return true;
 }

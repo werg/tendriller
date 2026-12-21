@@ -16,8 +16,10 @@ const output = (stream,text) => { if (text) stream.write(stream.isTTY ? clean(te
 
 export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
   const base = new URL(desktopUrl(url));
-  const [{openLogPage},{MemoryBytesStore,createBuiltinRuntime,sqliteProvider,machineProvider}] = await Promise.all([
-    import('@tendriller/core/log-page'),import('@chronolog/peer-session/log-service')]);
+  const [{openLogPage},{pageSession},{MemoryBytesStore,createBuiltinRuntime,sqliteProvider,machineProvider}] = await Promise.all([
+    import('@tendriller/core/log-page'),
+    import('@tendriller/core/page-session'),
+    import('@chronolog/peer-session/log-service')]);
   const options = {signals:globalThis.WebSocket};
   let dispatcher;
   if (local) {
@@ -43,8 +45,12 @@ export async function openDesktopUrl(url,{signal,local,readOnly}={}) {
       topicAffinity:{mode:'focused',always:['wm','vfs','os/desktop','os/journals','agent/message','agent/chat']},
       derive:'submitters',prefetch:false,peers:false,...options}));
     await app.caughtUp();
+    if (!readOnly && typeof app.presence?.start === 'function') {
+      await Promise.resolve(app.presence.start()).catch(() => {});
+    }
   } catch (error) { await close(); throw error; }
-  return {session:app,detach:async()=>{try {if (!readOnly) await app.sync();} finally {await close();}}};
+  const wrapped = pageSession(app);
+  return {session:wrapped,app,url:base.href,detach:async()=>{try {if (!readOnly) await app.sync();} finally {await close();}}};
 }
 
 // Qualify PIDs in per-tree listings so logs and inspect never guess which

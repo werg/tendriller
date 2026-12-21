@@ -42,11 +42,12 @@ export async function contextCommand([action='list',name],flags) {
   }))};
   if (action !== 'clear') nameOf(name);
   if (action === 'add') {
-    if (targets.has(name)) throw Error('Context already exists.');
+    if (targets.has(name) && !flags.force) throw Error('Context already exists. Pass --force to replace it.');
     if ([flags.url,flags.workspace,flags.project].filter(Boolean).length !== 1 ||
         (flags.page && !flags.workspace)) throw Error('Supply --url, --project or --workspace with optional --page.');
     targets.set(name,flags.url ? {url:desktopUrl(flags.url)} : flags.project
       ? {project:nameOf(flags.project)} : {workspace:resolve(flags.workspace),page:flags.page});
+    if (flags.use) config.current = name;
   } else if (action === 'clear') config.current=null;
   else if (!targets.has(name)) throw Error('Unknown Desktop context. Run tendril context list.');
   else if (action === 'use') config.current=name;
@@ -56,6 +57,31 @@ export async function contextCommand([action='list',name],flags) {
   } else throw Error('Use context add, list, use, clear or remove.');
   await save(file,{...config,targets:Object.fromEntries(targets)});
   return {current:config.current,action,name};
+}
+
+export async function listDesktopContexts() {
+  const config = await read(contextFile()) ?? { current: null, targets: {} };
+  return {
+    current: config.current ?? null,
+    targets: Object.entries(config.targets ?? {}).map(([name, target]) => ({ name, ...target })),
+  };
+}
+
+/** Resolve either a direct HTTPS room URL or a saved URL-backed Desktop context name, or null. */
+export async function resolvePublicUrlTarget(ref) {
+  if (typeof ref !== 'string') return null;
+  const trimmed = ref.trim();
+  if (!trimmed) return null;
+  if (/^https:\/\//iu.test(trimmed)) {
+    const url = desktopUrl(trimmed);
+    return { key: url, name: new URL(url).hostname.split('.')[0] || url, url };
+  }
+  const config = await read(contextFile());
+  if (config?.targets && Object.hasOwn(config.targets, trimmed) && typeof config.targets[trimmed]?.url === 'string') {
+    const url = desktopUrl(config.targets[trimmed].url);
+    return { key: trimmed, name: trimmed, url };
+  }
+  return null;
 }
 
 export async function desktopTarget(flags) {

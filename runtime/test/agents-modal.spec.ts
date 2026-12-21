@@ -103,8 +103,7 @@ test.beforeAll(async () => {
               page_name: 'Notes',
               page_url: 'https://notes.pages.test/',
               origin: 'https://service.test',
-              command: 'tendril workspace join --service https://service.test --code ' + code + ' --handle <distinct-handle>',
-              existing_command: 'tendril page join --code ' + code + ' pg_multi_test',
+              command: 'tendril join https://notes.pages.test/ --code ' + code + ' --handle <distinct-handle>',
               blurb: 'Please join my running Tendriller page: "Notes"\\n- Role: ' + role + '\\n- Code: ' + code,
             }, { status: 201 });
           }
@@ -248,7 +247,7 @@ test('owner chooses access tier, generates and auto-copies pasteable agent invit
 
   // Existing granted agent has one-click Copy prompt handoff button
   await page.getByRole('button', { name: 'Copy setup prompt for @reviewer' }).click();
-  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tendril page join pg_multi_test');
+  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tendril join ');
 
   // When the invited agent joins, live roster update automatically confirms arrival in the modal
   await page.evaluate(async () => {

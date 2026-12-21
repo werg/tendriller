@@ -172,7 +172,7 @@ export function readAgentFeed(view, { topic = 'agent/message' } = {}) {
 export const agentRequestQueries = Object.freeze({
   agentFeed: defineQuery({
     description: 'Read materialized chat messages, named rooms, agent backchannel activity, and receipts.',
-    input: { type: 'null' },
+    input: { anyOf: [{ type: 'null' }, { type: 'object', properties: {}, additionalProperties: false }] },
     topic: 'agent/message', query: 'agentFeed',
   }),
 });

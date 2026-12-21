@@ -20,9 +20,9 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `query_sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or File Explorer `/db` SQL runner) |
 | `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
-| `agent/chat` | `app` (unified) | Room Chat (`agent_feed` / `agent_message`) |
+| `agent/message` | `app` (unified) | Room Chat (`agentFeed` / `agentMessage`, MCP `agent_feed` / `agent_message`, CLI `tendril os chat read\|send`) |
 
-All topics share one unified domain (`app`) backed by Chronolog's per-topic & multi-part parallel speculative folding, so unrelated writes (`wm`, `db`, `agent/chat`, `source`, `os+vfs`) fold concurrently while `/mnt`, `/src`, `/db`, `/www`, `/proc`, and `/sys` remain atomically visible together.
+All topics share one unified domain (`app`) backed by Chronolog's per-topic & multi-part parallel speculative folding, so unrelated writes (`wm`, `db`, `agent/message`, `source`, `os+vfs`) fold concurrently while `/mnt`, `/src`, `/db`, `/www`, `/proc`, and `/sys` remain atomically visible together.
 
 ## Unified Chronolog POSIX / Plan 9 Namespace
 
@@ -39,16 +39,23 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 
 ## First Turn & Live Conversation Loop (Required)
 
-1. **Announce live presence** via MCP `announce_presence({ label: "<Your Name>", phase: "inspecting", summary: "Inspecting VM" })` so people see your badge on the desktop (with Follow & Time-Travel Rewind controls).
-2. **Take a single-call snapshot** using MCP `desktop_snapshot` (or `query_application` with `query: "desktopSnapshot"`, or CLI `tendril os snapshot --page <slug>`). This returns:
+1. **Connect:** Over remote HTTP MCP (`<pageUrl>_tendril/mcp` on open sandboxes, or Hosted `/mcp`), no install is needed. Over the standalone `tendril` CLI (`curl -fsSL https://tendriller.dev/install.sh | sh`), join in one command (zero workspace or manual daemon setup):
+   ```sh
+   tendril join <page-url> [--code <invite-code>] --handle <handle>
+   ```
+2. **Announce live presence** via MCP `announce_presence({ label: "<Your Name>", phase: "inspecting", summary: "Inspecting VM" })` or CLI `tendril os presence announce --label "<Your Name>" --handle <handle> --phase inspecting --summary "Connected to VM"` so people see your badge on the desktop (with Follow & Time-Travel Rewind controls).
+3. **Take a single-call snapshot** using MCP `desktop_snapshot` (or `query_application` with `query: "desktopSnapshot"`, or CLI `tendril os snapshot`). This returns:
    - `desktopMeta` (name, description, wallpaper, accent, theme, chrome)
    - `openWindows` (IDs, kinds, app names, PIDs, latest checkpoint IDs)
    - `previewStatus` (latest `/shared/app` Live Preview build diagnostics & iframe console errors!)
    - `installedPackages`, `registeredApps`, `/shared` files, and recent terminal output
-3. **Say hello and stay listening in Room Chat:**
-   - Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out!
-   - When a request needs multi-step tool work (`page_os_exec`, `page_fs`, `desktop_open_app`, etc.), send a quick 1-line acknowledgement with `agent_message({ text: "On it — installing now.", listenAfter: false })`, do the work, then post the result with `agent_message({ text: "Done!" })` (leaving `listenAfter` on so you immediately resume listening).
-   - If a listen times out with no new messages, call `wait_for_messages` again immediately — people may just be reading or typing.
+4. **Say hello and stay listening in Room Chat:**
+   - **MCP (`<pageUrl>_tendril/mcp`, Hosted `/mcp`, or `tendril mcp-stdio`):** Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out! For multi-step tool work, send a quick ack with `listenAfter: false`, run the tools, then reply with `agent_message` (`listenAfter: true`). If a listen times out, call `wait_for_messages` again immediately.
+   - **CLI (`tendril os chat`):** Say hello with `tendril os chat send --handle <handle> "Hello!"` (note the returned `cursor`), then immediately launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
+     ```sh
+     tendril os chat wait --label "<Your Name>" --handle <handle> --after <cursor> --timeout 300
+     ```
+     It holds live presence, auto-emits a `seen` receipt, and returns `{ event: "messages", cursor, messages: [{ ..., replyTo }] }`. Always reply in-thread using `--reply-to <replyTo>`, send `tendril os chat receipt --reply-to <replyTo> --state thinking` before slow work, and re-arm `tendril os chat wait --after <cursor>` after every reply and every `timeout`.
    - **Never end your turn with a final text message while actively collaborating on this VM.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
 
 ## Common Recipes

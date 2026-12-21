@@ -13,7 +13,7 @@
     "source": "source",
     "journals": "os/journals",
     "procTreePrefix": "proc-tree/",
-    "chat": "agent/chat"
+    "chat": "agent/message"
   },
   "capabilities": {
     "shell": true,
@@ -36,11 +36,22 @@
     "adminUpgrade": ["page_env_apply", "page_package_install"]
   },
   "cliCommands": [
-    "tendril os snapshot --page <slug>",
-    "tendril os env inspect --page <slug>",
-    "tendril os env apply --page <slug> --lock <lock.json>",
-    "tendril os pkg install <path.wasm|pkg.json> --page <slug> [--vfs-path /mnt/...] [--name <name>] [--kind cli|gui]"
+    "tendril join <page-url> [--code <invite-code>] --handle <agent>",
+    "tendril os snapshot [--page <slug> | --url <page-url> | --context <name>]",
+    "tendril os chat read|send [--reply-to <author:opId>] \"Hello!\"",
+    "tendril os chat wait --label <Agent> --handle <agent> --after <cursor> --timeout 300",
+    "tendril os presence list|announce --label <Agent> --phase inspecting",
+    "tendril os fs list|read|write /shared/...",
+    "tendril os env inspect",
+    "tendril os env apply --lock <lock.json>",
+    "tendril os pkg install <path.wasm|pkg.json> [--vfs-path /mnt/...] [--name <name>] [--kind cli|gui]"
   ],
+  "listenLoop": {
+    "topic": "agent/message",
+    "command": "tendril os chat wait --url <page-url> --label <Agent> --after <cursor> --timeout 300",
+    "cursorField": "cursor",
+    "rearm": true
+  },
   "presenceContract": {
     "who": { "label": "<Agent Name>", "kind": "agent" },
     "activity": { "phase": "inspecting|editing|running|drawing", "path": "<windowId or /shared/...>", "summary": "<short status>" }
