@@ -81,3 +81,36 @@ test('taskbar groups terminals across scopes and foreground jobs while keeping d
   assert.deepEqual(taskStacks(windows.slice(0,1)), [[windows[0]]]);
   assert.deepEqual(taskStacks([]), []);
 });
+
+test('a phone swipe may start on a title-bar button: it switches windows and the button is not pressed', async () => {
+  // Regression: a phone's title bar is mostly buttons (Share, ⋯, maximise, close) and a swipe that
+  // began on one was ignored
+  const { mountTouchWm } = await import('../../docs/tutorial/templates/desktop/touch-wm.mjs');
+  const doc = new EventTarget();
+  const desktop = new EventTarget();
+  desktop.querySelectorAll = () => [];
+  const pressed = [];
+  const tab = (id, active) => ({ hidden: false, disabled: false, dataset: { tabWinId: id }, classList: { contains: c => c === 'active' && active },
+    click() { const e = new Event('click', { cancelable: true }); doc.dispatchEvent(e); if (!e.defaultPrevented) pressed.push(id); } });
+  const tabs = [tab('welcome', false), tab('terminal', true), tab('agent', false)];
+  doc.querySelectorAll = () => tabs;
+  const win = { matchMedia: () => ({ matches: true }) };
+  const source = { dataset: { winId: 'terminal' }, classList: { add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } };
+  const bar = { closest: s => (s === '.wm-window' ? source : null), setPointerCapture() {} };
+  const maximise = { closest: s => (s === '.wm-titlebar' ? bar : s.includes('button') ? maximise : null) };
+  mountTouchWm({ desktop, swap() {}, doc, win });
+  const pointer = (type, x) => Object.defineProperties(Object.assign(new Event(type), { pointerType: 'touch', isPrimary: true, pointerId: 1, clientX: x, clientY: 100 }),
+    { target: { value: maximise } });
+  desktop.dispatchEvent(pointer('pointerdown', 300));
+  desktop.dispatchEvent(pointer('pointermove', 200));
+  desktop.dispatchEvent(pointer('pointerup', 100));
+  assert.deepEqual(pressed, ['agent'], 'the swipe went to the next window, never to Welcome');
+  // The click the browser sends after the swipe, to the button it started on, is swallowed
+  const late = new Event('click', { cancelable: true });
+  doc.dispatchEvent(late);
+  assert.equal(late.defaultPrevented, true, 'maximise is not pressed by a swipe');
+  await new Promise(resolve => setTimeout(resolve, 350));
+  const tap = new Event('click', { cancelable: true });
+  doc.dispatchEvent(tap);
+  assert.equal(tap.defaultPrevented, false, 'a later tap presses buttons again');
+});

@@ -52,7 +52,9 @@ export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
   on(desktop, 'pointerdown', event => {
     if (event.pointerType === 'mouse' || !event.isPrimary) return;
     const bar = event.target.closest?.('.wm-titlebar');
-    if (!bar || event.target.closest('button, input, select, a')) return;
+    // A swipe may start on a title-bar button (on a phone they fill most of the bar): a tap still
+    // presses it, a swipe does not (the click after it is swallowed)
+    if (!bar || event.target.closest('input, select, textarea, a')) return;
     const source = bar.closest('.wm-window');
     if (!source) return;
     drag = { id: source.dataset.winId, source, x: event.clientX, y: event.clientY, moving: false, target: null, pointerId: event.pointerId, bar };
@@ -85,10 +87,17 @@ export function mountTouchWm({ desktop, swap, doc = document, win = window }) {
     if (narrow()) {
       const way = swipeDirection(event.clientX - x, event.clientY - y);
       if (way) switchWindow(way);
-      return;
-    }
-    if (target?.dataset.winId && id) swap(id, target.dataset.winId);
+    } else if (target?.dataset.winId && id) swap(id, target.dataset.winId);
+    // After the switch's own taskbar click, which must go through
+    swallowClick();
   };
+  // The click a finished drag would send to the button it started on
+  function swallowClick() {
+    const swallow = event => { event.preventDefault(); event.stopPropagation(); };
+    doc.addEventListener('click', swallow, { capture: true, once: true });
+    // A touch click follows its pointerup within a frame or two; a later tap is a new one
+    setTimeout(() => doc.removeEventListener('click', swallow, { capture: true }), 300);
+  }
   on(desktop, 'pointerup', finish);
   on(desktop, 'pointercancel', finish);
 
