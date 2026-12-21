@@ -1976,7 +1976,7 @@ async function checkAnonymous(browser, w, contexts, logs) {
   // 3. Both are in the window's group: each sees the other, and B's command reaches A
   for (const tab of [a, b]) await tab.locator(shell + ' .wm-viewers[data-count="1"]').waitFor({ timeout: 60_000 });
   await b.locator(shell + ' .xterm:visible').click();
-  await b.keyboard.type('echo anon-b-42');
+  await b.keyboard.type('print("anon-b-" + str(6 * 7))');
   await b.keyboard.press('Enter');
   await a.locator(shell + ' .cterm-screen', { hasText: /\nanon-b-42\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
 
