@@ -174,7 +174,9 @@ export async function checkChess(a, b, { launch }) {
   await expect(last(original(b))).toHaveAttribute('data-by', /\S/, { timeout: 30_000 });
   await expect(game(original(b)).locator('#seats .seat[data-slot="0"]')).toContainText('White: ');
   await expect(game(original(b)).locator('#proof')).toHaveAttribute('data-trust', 'signed');
-  await expect(game(original(b)).locator('#proof .analysis')).toHaveText(await game(original(a)).locator('#proof .analysis').innerText());
+  // The same analysis as rendered (innerText on both sides: the line break is layout, not text)
+  const analysis = await game(original(a)).locator('#proof .analysis').innerText();
+  await expect.poll(() => game(original(b)).locator('#proof .analysis').innerText()).toBe(analysis);
   await verified(original(b));
   // The Desktop took Ada's signed checkpoint; its own check replays the recorded input on request.
   const engineLine = verdict => original(b).locator(`.action-journal .journal-line[data-verdict="${verdict}"]`).filter({ hasText: 'Engine: ' });
