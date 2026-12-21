@@ -354,11 +354,21 @@ export const sites = [
     ["...(typeof row.factId === 'string' ? {factId:row.factId} : {})", "...(typeof row.opId === 'string' ? {factId:row.opId} : {})",
       'a journal line keeps the fact id of its run'],
   ]],
+  // The session chip's name contains the words the chip shows (WCAG 2.5.3 Label in Name; axe's label-content-name-mismatch)
+  ['scripts/test/desktop-keys.test.mjs', 'the session chip is named with the words it shows, in a Shared and a Private VM, and its avatars add no words',
+    'docs/tutorial/templates/desktop/desktop-a11y.mjs', [
+      ['shared ? `${sessionChipLabel(true)} · ${here}`', 'shared ? `${here} · ${sessionChipLabel(true)}`', "a Shared VM chip's name starts with the words it shows"],
+      ['`${sessionChipLabel(false)} · Share · saved in this browser`', '`${sessionChipLabel(false)} · saved in this browser · Share`', "a Private VM chip's name carries Private VM and Share together"],
+    ]],
+  ['scripts/test/desktop-keys.test.mjs', 'the session chip is named with the words it shows, in a Shared and a Private VM, and its avatars add no words',
+    'docs/tutorial/templates/desktop/page.mjs', [
+      ['          dot.dataset.initial = initial;', '          dot.dataset.initial = initial; dot.textContent = initial;', 'an avatar has no text of its own'],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 105;
+const EXPECTED = 109;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

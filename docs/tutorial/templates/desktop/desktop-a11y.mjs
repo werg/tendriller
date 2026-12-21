@@ -123,6 +123,23 @@ export function popoverRight({ viewport, triggerRight, width, margin = 8 }) {
   return Math.round(Math.max(margin, Math.min(under, most)));
 }
 
+/** The words the session chip shows for its mode (the chip's label span). */
+export const sessionChipLabel = shared => (shared ? 'Shared VM' : 'Private VM');
+
+/**
+ * The session chip's accessible name. WCAG 2.5.3 (Label in Name): it contains the words the chip
+ * shows, in their order, so a person who says what they see ("Shared VM", "Share") reaches it
+ * and a screen reader says what the eye reads first. A Private VM chip also shows its Share cue,
+ * so the name carries "Private VM · Share"; the detail the dot and avatars carry follows: how many
+ * are here, and a degraded connection. The avatars' initials are drawn by CSS (they are not words
+ * of the label, and a checker that counts hidden decoration would find them missing here).
+ */
+export function sessionChipName({ shared, online = 1, cap = null, degraded = '' } = {}) {
+  const here = `${online}${cap ? ` of ${cap}` : ''} ${online === 1 && !cap ? 'person' : 'people'} here`;
+  return [shared ? `${sessionChipLabel(true)} · ${here}` : `${sessionChipLabel(false)} · Share · saved in this browser`,
+    degraded ? `connection: ${degraded}` : ''].filter(Boolean).join(' · ');
+}
+
 // What a popover focuses when it opens: its first button or link, never a text field (a phone
 // would raise its keyboard over the popover). Its [autofocus] element, if any, comes first.
 const FIRST_FOCUS = '[autofocus], button, [href], select, summary, [role=tab][aria-selected=true], [tabindex="0"]';

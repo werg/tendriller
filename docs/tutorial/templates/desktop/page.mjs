@@ -12,7 +12,7 @@ import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
-import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
+import { animateMinimize, mountDesktopA11y, removeWindowAnimated, sessionChipLabel, sessionChipName } from './desktop-a11y.mjs';
 import { reopenWindowArgs, windowClosePlan } from './window-close.mjs';
 import { deliveryProblem, slowConfirmation } from './saving-status.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
@@ -1880,13 +1880,13 @@ const boot = async () => {
     const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
     const mode = shared ? 'shared' : 'private';
     if (chip.dataset.mode !== mode) chip.dataset.mode = mode;
-    const label = shared ? 'Shared VM' : 'Private VM';
+    const label = sessionChipLabel(shared);
     if ($('sb-session-label').textContent !== label) $('sb-session-label').textContent = label;
     const net = networkDegraded ? 'warn' : '';
     if ((chip.dataset.net ?? '') !== net) { if (net) chip.dataset.net = net; else delete chip.dataset.net; }
     const here = shared ? `${online}${cap ? ` of ${cap}` : ''} here` : '';
-    chip.setAttribute('aria-label', [shared ? `Shared VM, ${here}` : 'Private VM, saved in this browser. Share',
-      networkDegraded ? `connection: ${networkDegraded.label}` : ''].filter(Boolean).join(' · '));
+    // The name starts with the words the chip shows (Label in Name, WCAG 2.5.3): see sessionChipName
+    chip.setAttribute('aria-label', sessionChipName({ shared, online, cap, degraded: networkDegraded?.label ?? '' }));
     chip.title = shared
       ? `Shared VM · ${here}${networkDegraded ? ` · ${networkDegraded.label}` : ''}`
       : 'Private VM · saved in this browser. Choose Share to launch or join a Shared VM.';
@@ -1896,13 +1896,18 @@ const boot = async () => {
       const key = humans.map(p => `${p.device}:${p.label ?? ''}`).join('|');
       if (avatars.dataset.key !== key) {
         avatars.dataset.key = key;
-        avatars.replaceChildren(...humans.slice(0, 3).map(p => {
+        // The initial is drawn by CSS (data-initial): it is decoration, not a word of the chip's label
+        const avatar = (initial, className = 'sb-avatar') => {
           const dot = document.createElement('span');
-          dot.className = 'sb-avatar';
-          dot.style.setProperty('--who', `hsl(${avatarHue(p.device)} 52% 42%)`);
-          dot.textContent = (String(p.label ?? '?').trim()[0] ?? '?').toUpperCase();
+          dot.className = className;
+          dot.dataset.initial = initial;
           return dot;
-        }), ...(humans.length > 3 ? [Object.assign(document.createElement('span'), { className: 'sb-avatar more', textContent: `+${humans.length - 3}` })] : []));
+        };
+        avatars.replaceChildren(...humans.slice(0, 3).map(p => {
+          const dot = avatar((String(p.label ?? '?').trim()[0] ?? '?').toUpperCase());
+          dot.style.setProperty('--who', `hsl(${avatarHue(p.device)} 52% 42%)`);
+          return dot;
+        }), ...(humans.length > 3 ? [avatar(`+${humans.length - 3}`, 'sb-avatar more')] : []));
       }
     }
     const popName = $('session-pop-name');
