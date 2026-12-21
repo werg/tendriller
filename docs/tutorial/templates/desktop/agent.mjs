@@ -8,6 +8,7 @@ import { roomTemplatePermissions } from '@tendriller/kit/helpers/provisional-pro
 import { importWasmOs, upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import { definition, imports, resolveDesktopDomain, topics } from './domain.mjs';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.mjs';
+import { vfsGuardedApp } from './vfs-guarded-app.mjs';
 export { definition, imports, topics };
 
 function reportFailure(context, code, error) {
@@ -66,30 +67,14 @@ export const openPage = async context => {
           if (kernel?.skipped || kernel?.ready === false) context.report?.({ state: 'notebook_kernel_warm_skipped', message: kernel.skipped ?? 'Kernel did not reach its prompt.' });
           else if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
         } catch (error) { reportFailure(context, 'notebook_kernel_warm_failed', error); }
-        // Guard background template prewarm writes with `assumes` on `vfs` so a concurrent
-        // `/shared` write cleanly refuses the stale prewarm (`ASSUMPTION_FAILED`) before any
-        // passive visitor would have to re-execute CPython locally, then retry once on fresh `vfs`.
+        // Prewarm writes assume `vfs` as it stands (vfs-guarded-app.mjs); a stale one is refused and
+        // retried once on fresh `vfs`.
         const desktopDomain = resolveDesktopDomain(owner.app.session);
-        const vfsGuardedApp = new Proxy(owner.app, {
-          get(target, prop, receiver) {
-            if (prop !== 'submit') return Reflect.get(target, prop, receiver);
-            return async (request, ...rest) => {
-              if (request && !request.assumes && request.domain === desktopDomain && typeof target.readView === 'function') {
-                const view = await target.readView().catch(() => null);
-                try {
-                  if (view && typeof view.topicLastOpId === 'function' && view.topics?.includes?.('vfs')) {
-                    return target.submit({ ...request, assumes: [{ topic: 'vfs', lastOpId: view.topicLastOpId('vfs') ?? null }] }, ...rest);
-                  }
-                } finally { view?.release?.(); }
-              }
-              return target.submit(request, ...rest);
-            };
-          },
-        });
+        const guardedApp = vfsGuardedApp(owner.app, desktopDomain);
         let warmed = {};
         for (let attempt = 0; attempt < 2; attempt++) {
           let assumptionFailed = false;
-          warmed = await ensureWarmProgramTemplates(vfsGuardedApp, {
+          warmed = await ensureWarmProgramTemplates(guardedApp, {
             jobs: ['python3'],
             permissions: tplPerms,
             onError: (name, error) => {
