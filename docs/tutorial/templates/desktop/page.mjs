@@ -2295,6 +2295,9 @@ const boot = async () => {
         openPopover('people-pop');
         queueMicrotask(() => $('session-name-line')?.querySelector('[data-action="edit"]')?.click());
       }) : null,
+      cmd('remix', 'Build your own · Remix this page or make an app with Tendriller', 'Learn', () => openWelcomeAt('build-your-own')),
+      cmd('link', 'Chronolog OS on GitHub', 'Learn', () => window.open('https://github.com/werg/chronolog-os', '_blank', 'noopener')),
+      cmd('link', 'Chronolog on GitHub', 'Learn', () => window.open('https://github.com/werg/chronolog', '_blank', 'noopener')),
       globalThis.tendril?.hostUi ? cmd('palette', 'Page options · Share, agents, voice, sync, offline, diagnostics', 'Settings', () => globalThis.tendril.hostUi.openPageOptions()) : null,
     ];
   }
@@ -2418,8 +2421,17 @@ const boot = async () => {
       if (btn.dataset.try === 'rewind') openTimeTravel();
       else if (btn.dataset.try === 'invite') { if (sharedScope() && together) together.invite(); else openSharedVms(); }
       else if (btn.dataset.try === 'verify') $('sb-browser-work')?.click();
+      else if (btn.dataset.try === 'build') $('build-your-own')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     });
   }
+  // Welcome, scrolled to one of its sections (the palette's Build your own)
+  const openWelcomeAt = id => {
+    if ($('welcome')?.hidden) $('open-tour')?.click();
+    requestAnimationFrame(() => $(id)?.scrollIntoView({ block: 'start' }));
+  };
+  // Build your own: Remix opens this page's fork flow; the other actions are links
+  for (const btn of document.querySelectorAll('[data-build="remix"]')) btn.addEventListener('click', () => { markTried('build'); $('open-forks')?.click(); });
+  for (const link of document.querySelectorAll('#build-your-own a[href^="http"]')) link.addEventListener('click', () => markTried('build'));
   const ctxMenu = $('desk-context-menu');
   const closeCtxMenu = () => { if (ctxMenu && !ctxMenu.hidden) ctxMenu.hidden = true; };
   if (ctxMenu) {

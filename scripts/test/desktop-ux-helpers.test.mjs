@@ -282,7 +282,13 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(heroActions, /id="hero-enter-desktop"[^>]*btn-hero-primary/u);
   assert.match(heroActions, /id="hero-try-shared-vm" class="btn-hero-sec"/u, 'green is reserved for the one primary action');
   const tryList = html.slice(html.indexOf('<section id="welcome-try"'), html.indexOf('</section>', html.indexOf('<section id="welcome-try"')));
-  assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['rewind', 'fork', 'invite', 'agent', 'verify'], 'Things to try: Rewind, Fork, Invite, Connect an agent, Verify');
+  assert.deepEqual([...tryList.matchAll(/data-try="([a-z]+)"/gu)].map(m => m[1]), ['rewind', 'fork', 'invite', 'agent', 'verify', 'build'], 'Things to try: Rewind, Fork, Invite, Connect an agent, Verify, Make your own');
+  // Make your own leads to Build your own: Remix, Tendriller's guide and both repositories, opening in a new tab
+  const own = html.slice(html.indexOf('<section id="build-your-own"'), html.indexOf('</section>', html.indexOf('<section id="build-your-own"')));
+  assert.match(own, /data-build="remix"/u);
+  for (const href of ['https://github.com/werg/tendriller/blob/main/docs/BUILD_AN_APP.md', 'https://github.com/werg/chronolog-os', 'https://github.com/werg/chronolog'])
+    assert.match(own, new RegExp(`href="${href.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&')}" target="_blank" rel="noopener"`, 'u'));
+  assert.doesNotMatch(own, /class="btn-hero"/u, 'green stays the hero\'s one primary action');
   assert.match(tryList, /id="launch-demo" data-try="fork"/u);
   assert.match(html, /class="widget-shared-callout"[^>]*data-private-only/u, 'Standby desktop card has one Shared VM callout in Private mode');
   assert.doesNotMatch(html, /id="welcome-shared-vm-callout"|id="tb-vm-switcher"|id="open-shared-rooms"|id="room-pill"|id="copy-room-invite"/u, 'Shared VM CTAs are not duplicated in the chrome');
