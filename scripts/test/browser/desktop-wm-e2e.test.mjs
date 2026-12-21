@@ -47,7 +47,7 @@ import {
   writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { staleDist } from './dist-provenance.mjs';
-import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
+import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, traceBrowser, within, writeStepTrace } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
@@ -400,6 +400,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await step(`launch ${DESKTOP_BROWSER}`, 120_000, async () => {
       launched = await launchDesktopBrowser({ port: PORT, chromiumOptions: fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }) });
       ({ browser, contextOptions } = launched);
+      traceBrowser(browser);
     });
 
     const openUser = async (name, token, url) => {
@@ -987,6 +988,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     console.error('browser logs:', [...errors, ...rest].join('\n'));
     throw error;
   } finally {
+    await writeStepTrace().catch(() => {});
     await within(Promise.all(contexts.map(c => c.close().catch(() => {}))), 10_000, 'contexts close');
     await within(agent?.stop(), 25_000, 'agent stop');
     await within(launched ? launched.close() : browser?.close(), 15_000, 'browser close');
