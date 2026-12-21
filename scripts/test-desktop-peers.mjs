@@ -2,8 +2,9 @@
 // host, agent, Wasm runtimes and browser processes have predictable memory.
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {mkdir, mkdtemp, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {declaredTests, parseTap, verdict} from './desktop-e2e-ci.mjs';
 
 const root = fileURLToPath(new URL('../',import.meta.url));
 const scenarios = {
@@ -33,7 +34,8 @@ for (const name of names) {
   await mkdir(env.DESKTOP_EVIDENCE);
   const started = Date.now();
   console.log('Running',name);
-  const child = spawn(process.execPath,['--test','--test-reporter=tap',name==='layout'?'scripts/test/browser/desktop-canvas-layout.test.mjs':'scripts/test/browser/desktop-wm-e2e.test.mjs'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
+  const file = name==='layout'?'scripts/test/browser/desktop-canvas-layout.test.mjs':'scripts/test/browser/desktop-wm-e2e.test.mjs';
+  const child = spawn(process.execPath,['--test','--test-reporter=tap',file],{cwd:root,env,stdio:['ignore','pipe','pipe']});
   let tap = '';
   for (const stream of [child.stdout,child.stderr]) stream.on('data',data=>{
     tap+=data.toString();
@@ -41,8 +43,9 @@ for (const name of names) {
   });
   const code = await new Promise((resolve,reject)=>child.on('error',reject).on('close',resolve));
   await writeFile(join(output,name+'.tap'),tap);
-  const passed = code===0 && /^# pass 1$/m.test(tap) && /^# skipped 0$/m.test(tap) && /^# todo 0$/m.test(tap);
-  results.push({name,passed,code,ms:Date.now()-started});
+  // The same verdict as the nightly matrix: every test the file declares passed, none skipped or left todo
+  const { ok: passed, reason } = verdict({exit:code,tap:parseTap(tap),declared:declaredTests(await readFile(join(root,file),'utf8'))});
+  results.push({name,passed,reason,code,ms:Date.now()-started});
   await writeFile(join(output,'results.json'),JSON.stringify(results,null,2)+'\n');
 }
 console.table(results);
