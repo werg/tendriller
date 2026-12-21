@@ -18,7 +18,6 @@ import {
 import { runSandboxTestSuite } from './sandbox-test-runner.mjs';
 import { runSpeculativeMachineForks } from './machine-fork-compare.mjs';
 import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.mjs';
-import { classifyComputeTarget } from './burst-compute.mjs';
 
 export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_tool_run',
@@ -36,7 +35,6 @@ export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_test',
   'page_machine_fork',
   'page_proc_debug',
-  'page_burst_classify',
 ]);
 
 export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
@@ -143,18 +141,6 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze([
     },
     required: ['pid'],
   },
-  {
-    name: 'page_burst_classify',
-    description: 'Classify whether a shell workload should execute instantaneously inside the browser Wasm Dev Box or burst to an attached native tendril daemon/cloud runner.',
-    scope: 'applications:read',
-    readOnly: true,
-    properties: {
-      cmd: { type: 'string', minLength: 1, maxLength: 4096 },
-      mode: { type: 'string', enum: ['auto', 'wasm-only', 'burst-only'] },
-      extraBurstPrefixes: { type: 'array', items: { type: 'string', maxLength: 128 } },
-    },
-    required: ['cmd'],
-  },
 ]);
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -178,7 +164,7 @@ export function sandboxMcpToolAccess(name, params = {}) {
     const op = typeof p.op === 'string' ? p.op : 'status';
     return (op === 'status' || op === 'outputs') ? 'read' : 'write';
   }
-  if (name === 'desktop_snapshot' || name === 'source_check' || name === 'page_machine_fork' || name === 'page_proc_debug' || name === 'page_burst_classify') return 'read';
+  if (name === 'desktop_snapshot' || name === 'source_check' || name === 'page_machine_fork' || name === 'page_proc_debug') return 'read';
   if (name === 'page_test') return p.preview !== false ? 'read' : 'write';
   if (name === 'desktop_open_app' || name === 'desktop_draw_excalidraw' || name === 'desktop_notebook_run') return 'write';
   if (name === 'page_env_apply' || name === 'page_package_install') return p.preview !== false ? 'read' : 'write';
@@ -403,13 +389,6 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
     }
     const snapshots = Array.isArray(p.snapshots) ? p.snapshots : (proc ? [proc] : []);
     return buildProcExecutionTimeline(snapshots);
-  }
-
-  if (name === 'page_burst_classify') {
-    return classifyComputeTarget(typeof p.cmd === 'string' ? p.cmd : '', {
-      ...(typeof p.mode === 'string' ? { mode: p.mode } : {}),
-      ...(Array.isArray(p.extraBurstPrefixes) ? { extraBurstPrefixes: p.extraBurstPrefixes } : {}),
-    });
   }
 
   throw Object.assign(new Error(`Unknown sandbox MCP tool: ${name}`), { code: 'unknown_tool' });

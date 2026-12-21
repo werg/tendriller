@@ -8,7 +8,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watch
 import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
-import { attachNativeBurstRunner } from '@tendriller/core/burst-runner';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
 import { clearDaemonState, leasesDirectory, sweepLeases, writeDaemonState } from './session-leases.mjs';
@@ -179,7 +178,6 @@ export async function runAgent(workspace, {
   onDemand = false,
   idleGraceMs = 60_000,
   leaseSweepMs = 10_000,
-  allowBurst = false,
 } = {}) {
   callerSignal?.throwIfAborted();
   const idleAbort = onDemand ? new AbortController() : null;
@@ -599,12 +597,6 @@ export async function runAgent(workspace, {
         slug: entry.slug,
         handle: entry.handle,
         report,
-        signal: pageSignal,
-      });
-      // Opt-in native Burst Compute executor (`TENDRIL_ALLOW_BURST=1` or `allowBurst === true`).
-      entry.burstRunner = attachNativeBurstRunner(owner.session, {
-        enabled: process.env.TENDRIL_ALLOW_BURST === '1' || allowBurst === true,
-        report: value => report({ page: id, slug: entry.slug, ...value }),
         signal: pageSignal,
       });
       reportChanges(entry, id, owner.session, pageSignal);

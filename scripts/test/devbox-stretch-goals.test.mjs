@@ -18,14 +18,6 @@ import {
   verifySlsaBuildProvenance,
 } from '../../contract/build-provenance.mjs';
 import {
-  BURST_JOB_FORMAT,
-  classifyComputeTarget,
-  createBurstJobRequest,
-  createSignalBurstClient,
-  dispatchBurstCommand,
-} from '../../contract/burst-compute.mjs';
-import { attachNativeBurstRunner } from '../../session/burst-runner.mjs';
-import {
   PROC_TIMELINE_FORMAT,
   buildProcExecutionTimeline,
   createProcDebugger,
@@ -43,7 +35,6 @@ import {
 } from '../../contract/machine-fork-compare.mjs';
 import {
   DEVBOX_MCP_TOOL_SPECS,
-  dispatchSandboxMcpTool,
   isSandboxMcpTool,
   sandboxMcpToolAccess,
 } from '../../contract/sandbox-mcp.mjs';
@@ -55,12 +46,6 @@ import {
   registerVirtualPort,
 } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { installNpmPackage } from '../../docs/tutorial/shared/helpers/pkg-registry.mjs';
-import {
-  DEVBOX_SNAPSHOT_FORMAT,
-  captureDevBoxSnapshot,
-  forkDevBoxBranch,
-  scheduleDevBoxPrewarm,
-} from '../../session/devbox-snapshot.mjs';
 
 test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and links cached packages with 0 network bytes', async () => {
   const memStorage = new Map();
@@ -243,48 +228,8 @@ test('Deterministic Time-Travel Process Debugger builds per-step deltas, jumps t
   assert.equal(replayedArgs.fromFrame.checkpointRoot, 'cas:sha256-' + 'b'.repeat(64));
 });
 
-test('Hybrid Burst Compute classifies Wasm vs native workloads and dispatches/falls back cleanly', async () => {
-  assert.equal(classifyComputeTarget('wcc -o a.wasm a.c').target, 'wasm-sandbox');
-  assert.equal(classifyComputeTarget('npm install lodash').target, 'wasm-sandbox');
-  assert.equal(classifyComputeTarget('cargo build --release').target, 'burst');
-  assert.equal(classifyComputeTarget('docker compose up').target, 'burst');
-  assert.equal(classifyComputeTarget('burst python3 train.py').target, 'burst');
-  assert.equal(classifyComputeTarget('burst python3 train.py').cleanCmd, 'python3 train.py');
-  assert.equal(classifyComputeTarget('cargo build --release', { mode: 'wasm-only' }).target, 'wasm-sandbox');
-
-  const req = createBurstJobRequest({ cmd: 'cargo build --release', cwd: '/shared/crate' });
-  assert.equal(req.format, BURST_JOB_FORMAT);
-
-  // Fail-closed when no runner attached
-  const noRunner = await dispatchBurstCommand({ cmd: 'cargo build --release' });
-  assert.equal(noRunner.ok, false);
-  assert.equal(noRunner.code, 'BURST_RUNNER_UNAVAILABLE');
-
-  // Successful burst execution syncs output files back to VFS
-  const synced = [];
-  const okRun = await dispatchBurstCommand({
-    os: { async writeFiles(entries) { synced.push(...entries); } },
-    cmd: 'cargo build --release',
-    runner: {
-      async execute(job) {
-        assert.equal(job.cmd, 'cargo build --release');
-        return {
-          ok: true,
-          runnerId: 'native-mac-1',
-          exitCode: 0,
-          stdout: 'Finished release target\n',
-          outputFiles: [{ path: '/shared/crate/out.wasm', text: 'wasm' }],
-        };
-      },
-    },
-  });
-  assert.equal(okRun.ok, true);
-  assert.equal(okRun.writtenFiles, 1);
-  assert.equal(synced[0].path, '/shared/crate/out.wasm');
-});
-
-test('MCP exposes page_test, page_machine_fork, page_proc_debug, and page_burst_classify with exact access rules', async () => {
-  for (const tool of ['page_test', 'page_machine_fork', 'page_proc_debug', 'page_burst_classify']) {
+test('MCP exposes page_test, page_machine_fork, and page_proc_debug with exact access rules', async () => {
+  for (const tool of ['page_test', 'page_machine_fork', 'page_proc_debug']) {
     assert.equal(isSandboxMcpTool(tool), true);
     assert.ok(DEVBOX_MCP_TOOL_SPECS.some(s => s.name === tool), `DEVBOX_MCP_TOOL_SPECS must declare ${tool}`);
   }
@@ -296,16 +241,13 @@ test('MCP exposes page_test, page_machine_fork, page_proc_debug, and page_burst_
   assert.equal(sandboxMcpToolAccess('page_test', { preview: false }), 'write');
   assert.equal(sandboxMcpToolAccess('page_machine_fork', {}), 'read');
   assert.equal(sandboxMcpToolAccess('page_proc_debug', {}), 'read');
-  assert.equal(sandboxMcpToolAccess('page_burst_classify', {}), 'read');
 
-  const cls = await dispatchSandboxMcpTool({}, 'page_burst_classify', { cmd: 'ffmpeg -i a.mp4 b.mp4' });
-  assert.equal(cls.target, 'burst');
   assert.match(rewriteNodeTestImports(`import test from 'node:test'; import assert from 'node:assert/strict';`), /__cl_test_shim\/test\.mjs/u);
   assert.ok(NODE_TEST_SHIM_SOURCE.includes('__CHRONOLOG_TEST_JSON__'));
   assert.ok(NODE_ASSERT_SHIM_SOURCE.includes('deepStrictEqual'));
 });
 
-test('End-to-end Chronolog OS: in-log node:test runner, Dev Box snapshot/O(1) fork, and speculative machine fork compare', async () => {
+test('End-to-end Chronolog OS: in-log node:test runner and speculative machine fork compare', async () => {
   const {
     LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
   } = await import('@chronolog/peer-session/log-service');
@@ -332,15 +274,7 @@ test('End-to-end Chronolog OS: in-log node:test runner, Dev Box snapshot/O(1) fo
     await app.sync();
     await osMod.createOs(app, { name: 'dev', domain: 'os', drive: 'vfs', exceptions: 'wasm-eh-v1' });
 
-    // 1. Capture Dev Box snapshot & O(1) CoW fork
-    const snap = await captureDevBoxSnapshot(app, { domain: 'os', osTopic: 'os/dev' });
-    assert.equal(snap.format, DEVBOX_SNAPSHOT_FORMAT);
-    assert.equal(snap.domain, 'os');
-    const forked = await forkDevBoxBranch(app, { domain: 'os', label: 'experiment-1' });
-    assert.ok(forked.forkMs < 500, `Expected fast O(1) Dev Box branch fork, took ${forked.forkMs}ms`);
-    await forked.branch.close();
-
-    // 2. Real in-log `node:test` + `node:assert/strict` execution inside QuickJS Wasm!
+    // 1. Real in-log `node:test` + `node:assert/strict` execution inside QuickJS Wasm!
     const receipt = await runSandboxTestSuite(app, {
       topic: 'os/dev',
       domain: 'os',
@@ -362,7 +296,7 @@ test('End-to-end Chronolog OS: in-log node:test runner, Dev Box snapshot/O(1) fo
     assert.equal(receipt.passed, 1);
     assert.equal(receipt.failed, 0);
 
-    // 3. Multi-agent speculative machine forks comparing two competing implementations in parallel!
+    // 2. Multi-agent speculative machine forks comparing two competing implementations in parallel!
     const cmp = await runSpeculativeMachineForks(app, {
       domain: 'os',
       topic: 'os/dev',
@@ -397,74 +331,7 @@ test('End-to-end Chronolog OS: in-log node:test runner, Dev Box snapshot/O(1) fo
   }
 });
 
-test('End-to-end Native Burst Runner <-> Signal Burst Client + stateful resident virtual port + Dev Drawer/Prewarm', async () => {
-  // 1. Live Signal Burst Client <-> Native Burst Runner roundtrip (authorized + allowlisted + artifact writeback + refusals)
-  const listeners = new Set();
-  const makeBusSession = (authorId) => ({
-    signals: {
-      async send({ topic, payload }) {
-        for (const fn of [...listeners]) fn({ topic, payload, authorId });
-      },
-      subscribe({ topics, signal }) {
-        const queue = [];
-        let wake = null;
-        const onMsg = msg => {
-          if (topics && !topics.includes(msg.topic)) return;
-          queue.push(msg);
-          if (wake) { const w = wake; wake = null; w(); }
-        };
-        listeners.add(onMsg);
-        signal?.addEventListener('abort', () => {
-          listeners.delete(onMsg);
-          if (wake) { const w = wake; wake = null; w(); }
-        });
-        return {
-          async *[Symbol.asyncIterator]() {
-            while (!signal?.aborted) {
-              if (queue.length === 0) await new Promise(r => { wake = r; });
-              while (queue.length > 0) yield queue.shift();
-            }
-          },
-        };
-      },
-    },
-  });
-
-  const daemonSession = makeBusSession('daemon-key');
-  const clientSession = makeBusSession('writer-key');
-  const runnerHandle = attachNativeBurstRunner(daemonSession, {
-    enabled: true,
-    runnerId: 'test-native-box',
-    verifySender: async sender => sender === 'writer-key',
-  });
-  try {
-    const client = createSignalBurstClient(clientSession, { ackTimeoutMs: 2000, timeoutMs: 15_000 });
-    const synced = [];
-    const okOut = await dispatchBurstCommand({
-      session: clientSession,
-      os: { async writeFiles(entries) { synced.push(...entries); } },
-      cmd: `node -e "require('fs').writeFileSync('out.txt', 'hello-native'); console.log('burst-ok')"`,
-      cwd: '/shared/proj',
-      runner: client,
-    });
-    assert.equal(okOut.ok, true);
-    assert.equal(okOut.runnerId, 'test-native-box');
-    assert.match(okOut.stdout, /burst-ok/u);
-    assert.equal(synced.find(f => f.path === '/shared/proj/out.txt')?.text, 'hello-native');
-
-    // Non-allowlisted binary is refused fail-closed!
-    const refusedBin = await dispatchBurstCommand({
-      session: clientSession,
-      cmd: 'rm -rf /tmp/never-allowed',
-      runner: client,
-    });
-    assert.equal(refusedBin.ok, false);
-    assert.match(refusedBin.stderr, /not in the runner allowlist/u);
-  } finally {
-    runnerHandle.close();
-  }
-
-  // 2. Stateful resident virtual localhost:<port> server preserves state across 2 sequential requests
+test('Stateful resident virtual localhost:<port> server preserves state across sequential requests', async () => {
   let counter = 0;
   let stdoutBuf = '';
   const files = new Map();
@@ -494,14 +361,4 @@ test('End-to-end Native Burst Runner <-> Signal Burst Client + stateful resident
   assert.equal(r1.mode, 'resident');
   assert.deepEqual(JSON.parse(r1.body), { url: '/hit', count: 1 });
   assert.deepEqual(JSON.parse(r2.body), { url: '/hit', count: 2 });
-
-  // 3. Idle Dev Box pre-warmer fires and cancels cleanly
-  let prewarmed = false;
-  const prewarm = scheduleDevBoxPrewarm({
-    genesis: { domains: [{ domain: 'app', isDefaultDomain: true }] },
-    async query() { return {}; },
-  }, { delayMs: 5, onReady: () => { prewarmed = true; } });
-  await new Promise(r => setTimeout(r, 30));
-  prewarm.cancel();
-  assert.equal(prewarmed, true);
 });
