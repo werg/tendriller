@@ -9,7 +9,7 @@
 //   keepChoice(state)          the `name.choose` argument that keeps what the hint showed
 //   mountNameHome({ ... })     the popover's name line and the hint; returns { update(state), ask(state), close() }
 import { mountNameLine, nameLineText } from '@tendriller/kit/helpers/name-line';
-import { button } from './desktop-design.mjs';
+import { announce, button } from './desktop-design.mjs';
 
 /** How long the hint stays when nobody touches it. */
 export const NAME_HINT_MS = 9000;
@@ -36,14 +36,18 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
   let asked = false;
   let state = null;
   const changed = next => { state = next ?? state; render(); onChange(state); };
+  // The line reads the state this home already holds (every `update` and choice brings a fresh
+  // one), so refreshing it asks the page owner nothing again
+  const lineCall = (name, ...args) => name === 'name.state' && state ? Promise.resolve(state) : call(name, ...args);
   const render = () => {
     // Visitors without an account are anonymous and cannot pick a name: nothing to show
     const show = Boolean(state && state.mode !== 'agent' && (state.signedIn || state.mode === 'member'));
     section.hidden = !show;
-    if (show && !nameLine) nameLine = mountNameLine(line, { call, onChange: next => { closeHint(false); changed(next); } });
+    if (show && !nameLine) nameLine = mountNameLine(line, { call: lineCall, onChange: next => { closeHint(false); changed(next); } });
+    else void nameLine?.refresh();
   };
   const choose = async choice => {
-    try { changed(await call('name.choose', choice)); await nameLine?.refresh(); }
+    try { changed(await call('name.choose', choice)); }
     catch (error) { console.warn('Keeping your name failed:', error); }
   };
   // `answered`: the person chose already (or Change opens the editor, which records its own choice)
@@ -53,7 +57,10 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     hint = null;
     clearTimeout(node.timer);
     doc.removeEventListener('keydown', node.escape, true);
+    // Focus inside the hint (its buttons, Escape) goes back to the chip it pointed at
+    const hadFocus = node.contains(doc.activeElement);
     node.remove();
+    if (hadFocus) chip?.focus?.({ preventScroll: true });
     if (keep && state && asksName(state)) void choose(keepChoice(state));
   }
   function showHint() {
@@ -66,7 +73,8 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     const node = doc.createElement('div');
     node.className = 'sb-coach name-hint';
     node.id = 'name-hint';
-    node.setAttribute('role', 'status');
+    // A group of buttons, said once as it shows (a live region inserted with its text may stay silent)
+    node.setAttribute('role', 'group');
     node.setAttribute('aria-label', 'Your name in this Shared VM');
     const text = doc.createElement('p');
     const who = doc.createElement('b');
@@ -105,6 +113,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     node.escape = event => { if (event.key === 'Escape' && hint === node) closeHint(true); };
     doc.addEventListener('keydown', node.escape, true);
     (doc.getElementById('computer-chassis') ?? doc.body).append(node);
+    announce(`Others see you as ${name}.`, { doc });
     arm();
     return node;
   }
@@ -113,7 +122,6 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     update(next) {
       state = next ?? null;
       render();
-      void nameLine?.refresh();
       if (asked || !asksName(state)) { if (hint && !asksName(state)) closeHint(false); return; }
       hint = showHint();
       asked = Boolean(hint);
