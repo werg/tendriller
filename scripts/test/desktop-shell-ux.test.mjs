@@ -269,6 +269,45 @@ test('the name home reads the state it holds: no second name.state per update, a
   });
 });
 
+test('the name hint answers Escape from its buttons and its chip only, not from the windows the person is using', async () => {
+  // Regression: the hint caught Escape anywhere on the page while it showed, so pressing Escape in
+  // a terminal or a dialog also dismissed the hint and recorded the name as kept
+  await withDocument(miniDocument(), async doc => {
+    const { mountNameHome } = await import('../../docs/tutorial/templates/desktop/name-prompt.mjs');
+    const chosen = [];
+    const known = { mode: 'member', signedIn: true, acknowledged: false, name: 'Ada', choice: null };
+    const call = async (name, ...args) => { if (name === 'name.choose') chosen.push(args[0]?.choice); return { ...known, acknowledged: name === 'name.choose' }; };
+    const section = doc.createElement('section'), line = doc.createElement('div'), chip = doc.createElement('button');
+    const terminal = doc.createElement('textarea');
+    doc.body.append(section, line, chip, terminal);
+    const escape = () => Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' });
+    const home = mountNameHome({ section, line, chip, call, doc, hint: true });
+    home.update(known);
+    const hint = home.hint;
+    terminal.focus();
+    // Escape in another window, as the page delivers it (capture through the document, then the target)
+    doc.dispatchEvent(escape());
+    terminal.dispatchEvent(escape());
+    assert.equal(home.hint, hint, 'still showing');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(chosen, [], 'nothing answered for the person');
+    // Escape on its own buttons dismisses it and keeps the name; so does Escape on the chip
+    const keep = hint.querySelector('[data-action="keep"]');
+    keep.focus();
+    hint.dispatchEvent(escape());
+    assert.equal(home.hint, null);
+    assert.equal(doc.activeElement, chip);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(chosen, ['account']);
+    home.close();
+    const again = mountNameHome({ section, line, chip, call, doc, hint: true });
+    again.update(known);
+    chip.dispatchEvent(escape());
+    assert.equal(again.hint, null, 'Escape on the chip it points at');
+    again.close();
+  });
+});
+
 // The taskbar as index.html has it: pins inside #window-tabs, the stack menu, the launchers
 function taskbarDocument() {
   const doc = miniDocument();

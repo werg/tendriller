@@ -56,7 +56,7 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     const node = hint;
     hint = null;
     clearTimeout(node.timer);
-    doc.removeEventListener('keydown', node.escape, true);
+    chip?.removeEventListener?.('keydown', node.escape);
     // Focus inside the hint (its buttons, Escape) goes back to the chip it pointed at
     const hadFocus = node.contains(doc.activeElement);
     node.remove();
@@ -110,8 +110,15 @@ export function mountNameHome({ section, line, chip, call, openPopover, onChange
     node.addEventListener('focusin', () => clearTimeout(node.timer));
     node.addEventListener('pointerleave', arm);
     node.addEventListener('focusout', arm);
-    node.escape = event => { if (event.key === 'Escape' && hint === node) closeHint(true); };
-    doc.addEventListener('keydown', node.escape, true);
+    // Escape dismisses it from its own buttons or the chip it points at; elsewhere Escape is the
+    // focused window's or dialog's, and does not answer the question for the person
+    node.escape = event => {
+      if (event.key !== 'Escape' || hint !== node) return;
+      event.stopPropagation();
+      closeHint(true);
+    };
+    node.addEventListener('keydown', node.escape);
+    chip?.addEventListener?.('keydown', node.escape);
     (doc.getElementById('computer-chassis') ?? doc.body).append(node);
     announce(`Others see you as ${name}.`, { doc });
     arm();
