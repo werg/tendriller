@@ -54,7 +54,7 @@ export function buildAgentPrompt(publicBase: string): string {
 
 const LANDING_CSS = `
 .brand-mark{width:1.18rem;height:1.18rem;flex:none;display:block}
-h1{font-size:clamp(2.05rem,3.15vw,2.9rem);line-height:1.06;letter-spacing:-.042em;font-weight:820;margin:0 0 1rem;white-space:nowrap}
+h1{font-size:clamp(2.05rem,3.15vw,2.9rem);line-height:1.08;letter-spacing:-.042em;font-weight:820;margin:0 0 1rem;text-wrap:balance}
 h2{font-size:clamp(1.6rem,2.9vw,2.3rem);line-height:1.12;letter-spacing:-.032em;font-weight:780;margin:0 0 .6rem;text-wrap:balance}
 h3{font-size:1.06rem;line-height:1.28;letter-spacing:-.015em;font-weight:730;margin:0 0 .35rem}
 p{margin:0 0 1rem}
@@ -538,7 +538,7 @@ ${darkCss(`.home-welcome-cta{color:#081b12}`)}
 @media(max-width:620px){
   .hero{border-radius:1.25rem}
   .hero-grid{padding:1.25rem 1.2rem 1.5rem}
-  .hero-copy h1{font-size:clamp(1.85rem,7.8vw,2.5rem);white-space:normal}
+  .hero-copy h1{font-size:clamp(1.85rem,7.8vw,2.5rem)}
   .hero-ribbon{padding:.8rem 1.2rem}
   .prompt-card{padding:.9rem}
   .ideas,.trust-grid,.agent-links,.pricing-grid{grid-template-columns:1fr}
