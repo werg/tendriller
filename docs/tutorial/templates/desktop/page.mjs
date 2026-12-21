@@ -45,7 +45,6 @@ import { createDemand, savesData } from '@tendriller/kit/helpers/demand';
 import { sessionBuilds } from '@tendriller/kit/helpers/builds-session';
 import { sessionPreviews } from '@tendriller/kit/helpers/previews';
 import { createDesktopTrust, keyName } from './trust-ui.mjs';
-import { trustBadge } from '@tendriller/kit/helpers/trust';
 import { guestName } from './guest-name.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
@@ -2802,10 +2801,11 @@ const boot = async () => {
       onContentProgress: (mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       signals: session.signals ?? null,
       autoCoprocess: () => canWrite(),
-      // A cell's badge, as the terminal's: who signed it, whether this tab ran it, what was checked.
+      // A cell's badge, as the terminal's: who signed it, whether this tab ran it, and what was
+      // checked of that run. The run is one fact in its kernel's process tree: no topic's counts
+      // speak for it (trust-ui.mjs `runBadge`); a private kernel runs here.
       async trust(mode, { by, mine }) {
-        const attestation = mode === 'shared' ? await Promise.resolve(demand.attestation({ topic: PROCS_TOPIC })).catch(error => { backgroundError(error, 'Reading process attestation'); return null; }) : null;
-        const b = trustBadge({ signer: by, mine: mine || mode === 'private', attestation }, { name: desktopTrust.name });
+        const b = await desktopTrust.runBadge({ signer: by, mine: mine || mode === 'private' });
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail };
       },
       async read(mode, pid) {

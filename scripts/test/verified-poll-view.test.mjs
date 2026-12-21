@@ -7,7 +7,7 @@ import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandle
 import { bindApplicationSession } from '@chronolog/peer-session';
 import { openLogPage } from '../../session/log-page.mjs';
 import * as poll from '../../docs/tutorial/templates/verified-poll/domain.mjs';
-import { readBallotCount, readPoll, readVoterCount, tallyLine } from '../../docs/tutorial/templates/verified-poll/view.mjs';
+import { readBallotCount, readPoll, readVoterCount, tallyLine, verifiedCounts } from '../../docs/tutorial/templates/verified-poll/view.mjs';
 import { observationStatusLabel } from '../../docs/tutorial/shared/helpers/verified-observations.mjs';
 
 test('the verified-poll page reads the asked question and the ballot count through its definition session', { timeout: 120_000 }, async () => {
@@ -62,4 +62,20 @@ test('the page says by which evidence this device verified the tally, or what it
   assert.equal(observationStatusLabel(state('attested', { consent: { quorum: 1 } })), 'Attested by 1 member');
   assert.equal(observationStatusLabel(state('page-proof')), 'Verified by proof');
   assert.equal(observationStatusLabel(state('replay')), 'Verified by replay');
+});
+
+test('a tally is shown as verified only from a verified state, by the evidence it names, and an attested one is never called verified by replay', () => {
+  const state = (status, evidence, extra = {}) => ({ status, evidence, result: { present: true, value: { Pizza: 2, Soup: 1 } }, coverage: { count: 3 }, consent: { quorum: 2 }, ...extra });
+  const none = tallyLine(null, 2);
+  assert.equal(tallyLine(state('conflict', 'attested'), 2), 'Conflicting tallies: do not rely on any of them.', 'a conflicting result is no tally');
+  assert.equal(verifiedCounts(state('conflict', 'attested')), null, 'a conflicting result is no tally to show');
+  assert.equal(tallyLine(state('pending', 'attested'), 2), none, 'a pending result is no verified tally');
+  assert.equal(tallyLine(state('verified', undefined), 2), none, 'a result of no named evidence is not called proved');
+  assert.equal(tallyLine(state('verified', 'something-else'), 2), none);
+  assert.deepEqual(verifiedCounts(state('verified', 'page-proof')), { Pizza: 2, Soup: 1 });
+  assert.equal(tallyLine(state('behind', 'attested'), 2), 'Attested by 2 members, older than what this device has seen: 3 ballots counted (3 signed ballots covered)');
+  assert.equal(observationStatusLabel(state('behind', 'attested')), 'Attested by 2 members, but older than what this device has seen',
+    'an attested result is attested, never verified by replay');
+  assert.equal(observationStatusLabel(state('incomparable', 'page-proof')), 'Verified by proof, but covers different facts than others seen');
+  assert.equal(observationStatusLabel(state('verified', undefined)), 'Verified', 'unnamed evidence is not called a replay');
 });

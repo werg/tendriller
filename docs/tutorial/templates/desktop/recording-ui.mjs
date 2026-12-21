@@ -7,10 +7,10 @@ import { simulationProfile } from '@tendriller/kit/helpers/simulation-runtime';
 import { simulationData } from './app-assets.mjs';
 import { announce, badge, button, openDialog, toast } from './desktop-design.mjs';
 import { simulations } from './simulation-catalog.mjs';
-import { adoptRecording, recordMatch, simTape } from './sim-tape.mjs';
+import { adoptRecording, recordMatch, sealedFinals, simTape } from './sim-tape.mjs';
 import { releaseUrl } from './release-url.mjs';
 import {
-  MAX_RECORDING_BYTES, RECORDINGS_DIR, readRecording, recordingClock, recordingTitle, workerPlayback,
+  MAX_RECORDING_BYTES, RECORDINGS_DIR, digestCheckText, readRecording, recordingClock, recordingTitle, workerPlayback,
 } from './sim-recording.mjs';
 
 const profiles = Object.fromEntries(simulations.map(spec => [spec.id, simulationProfile(spec)]));
@@ -81,9 +81,11 @@ export async function loadRecording(os, path) {
 
 /**
  * Play `recording` (of catalog entry `app`) in a dialog. `takeOver(tick)` continues the match from
- * a sealed moment in a new shared window when this device may (null: not offered).
+ * a sealed moment in a new shared window when this device may (null: not offered). `match` is the
+ * recording's window while it is in the log: the copy is then checked against what its players
+ * sealed, not only against the digests saved in it.
  */
-export function openRecordingPlayer({ os, session = null, app, recording, takeOver = null }) {
+export function openRecordingPlayer({ os, session = null, app, recording, takeOver = null, match = null }) {
   const profile = profiles[app.id];
   const S = profile.segment;
   const doc = document;
@@ -122,13 +124,13 @@ export function openRecordingPlayer({ os, session = null, app, recording, takeOv
   dialog.classList.add('rec-player');
 
   const showCheck = () => {
-    const { checked, total, mismatch } = playback.check();
-    if (mismatch) {
-      status.textContent = `This copy differs from the match at ${recordingClock(profile, mismatch.tick)}: it was changed after the match sealed it. What follows is not what was played.`;
+    const result = playback.check();
+    status.textContent = digestCheckText(result, tick => recordingClock(profile, tick));
+    status.dataset.check = result.against;
+    if (result.mismatch) {
       status.dataset.tone = 'danger';
       if (playing) toggle();
-    } else if (total) status.textContent = `Matches the match's sealed state at ${checked} of ${total} checkpoints so far.`;
-    else status.textContent = 'This copy has no sealed checkpoints to compare against.';
+    }
   };
   const setClock = tick => {
     shown = tick;
@@ -197,7 +199,7 @@ export function openRecordingPlayer({ os, session = null, app, recording, takeOv
       const { bytes } = await simulationData(app, text => { if (!closed) status.textContent = text; });
       const state = recording.base.point ? await simTape(os, S, session).snapshotBytes(recording.base.point) : null;
       if (closed) return;
-      playback = workerPlayback({ call, spec, bytes, recording, state });
+      playback = workerPlayback({ call, spec, bytes, recording, state, sealed: match?.sim ? sealedFinals(match.sim) : null });
       await seek(recording.base.tick + 1);
       announce(`Playing a recording: ${recording.title}. Space plays and pauses.`);
     } catch (error) {
@@ -221,12 +223,15 @@ export function recordingButtons({ os, session = null, app, current, fork, adopt
     try {
       const { path, recording } = await saveRecording({ os, session, app, win: current(), people: people(), savedBy: savedBy() });
       toast(`Saved ${recordingClock(profiles[app.id], recording.until - recording.base.tick)} of this match as a recording`, {
-        tone: 'ok', action: { text: 'Play', onClick: () => openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording) }) },
+        tone: 'ok', action: { text: 'Play', onClick: () => openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording), match: matchOf(recording) }) },
       });
       announce('Recording saved to ' + path);
     } catch (error) { toast(error.message, { tone: 'warn' }); }
     finally { save.disabled = !canWrite(); }
   });
+  // A recording of this window is checked against its match's ledger; another window's is held
+  // only to the digests saved in it
+  const matchOf = recording => (recording.windowId === current()?.id ? current() : null);
   // Taking over a recording of this window forks its match; any other recording's match continues
   // in a new window from the recording's own inputs, staged on the drive
   const takeOverFor = recording => {
@@ -246,7 +251,7 @@ export function recordingButtons({ os, session = null, app, current, fork, adopt
           try {
             const recording = await loadRecording(os, file.path);
             dialog.close('open');
-            openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording) });
+            openRecordingPlayer({ os, session, app, recording, takeOver: takeOverFor(recording), match: matchOf(recording) });
           } catch (error) { toast(error.message, { tone: 'warn' }); }
         } });
         li.append(open);

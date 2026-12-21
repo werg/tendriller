@@ -172,8 +172,7 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
   if (record?.source === 'command' || (record?.command && !record?.path)) {
     fact('Made by', record.command, true);
     fact('In', record.cwd, true);
-  } else if (record?.source === 'direct') fact('Made by', 'a direct save (the Files app or an app), not a shell command');
-  else if (record) fact('Made by', 'unknown: this browser has not been told which command');
+  } else if (record) fact('Made by', madeByText(record));
   fact('Who', record?.user ?? (record?.author ? name(record.author) : null));
   fact('When', record?.atMs ? whenText(record.atMs) : null);
   if (Number.isInteger(record?.exitCode)) fact('Ended', record.exitCode === 0 ? 'successfully' : `with exit code ${record.exitCode}`);
@@ -242,6 +241,17 @@ export function openProvenance({ title = 'Where this came from', record, badgeOf
   const { dialog, closed } = openDialog({ title, body: [facts, badgeHost, detail, actions, ...(progressEl ? [progressEl] : []), ...(proof ? [proof.progress] : []), historyHost], doc });
   dialog.dataset.trustDialog = 'provenance';
   return { dialog, closed };
+}
+
+/**
+ * "Made by" for a result that names no command. A drive entry whose last write is not a kept OS run
+ * (provenance.mjs `source: 'direct'`) was a direct save, or a command older than the results the OS
+ * keeps: the entry cannot tell which, so neither is claimed.
+ */
+export function madeByText(record) {
+  return record?.source === 'direct'
+    ? 'a direct save (the Files app or an app), or a command older than the runs the OS keeps'
+    : 'unknown: this browser has not been told which command';
 }
 
 /** A file's writes, newest first: command, who, when. */
@@ -357,6 +367,11 @@ const OS_TOPIC = 'os/desktop';
  * `createDemand`, `windows()` the open shared windows as `[{ id, title, target }]`.
  */
 const COACH_SEEN = 'chronolog-desktop.trust-coach-seen';
+/**
+ * The shield's coach mark. It says what the panel shows, and no more: not everything here ran in
+ * this browser (signed steps from others are trusted until Verify runs them).
+ */
+export const COACH_TEXT = 'See what your browser ran, trusted and checked — open to see how each result is known.';
 
 export function createDesktopTrust({ session, demand, windows = () => [], doc = document }) {
   const me = () => session()?.publicKeyHex ?? null;
@@ -375,9 +390,12 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   const backend = { costs: () => demand.costs(), evidence: () => demand.evidence(), name, doc };
   const isFact = id => typeof id === 'string' && /^[0-9a-f]{64}$/u.test(id);
   // A result's own fact (`resultFact`: its factId) when it names one and the session answers per fact;
-  // else its topic's counts. Callers pass the fact id, never the write's opId.
+  // else no evidence: it reads "Signed by …, not checked". A topic's counts are every step in the
+  // topic, so they would mark a result by others' steps ("ran in your browser" for a run this
+  // browser took from a checkpoint). Verify still runs the topic's checks (`targetOf`).
+  // Callers pass the fact id, never the write's opId.
   const perFact = id => isFact(id) && typeof demand.factAttestation === 'function';
-  const evidenceOf = id => Promise.resolve(perFact(id) ? demand.factAttestation(id) : demand.attestation(osTarget)).catch(() => null);
+  const evidenceOf = id => (perFact(id) ? Promise.resolve().then(() => demand.factAttestation(id)).catch(() => null) : Promise.resolve(null));
   const targetOf = id => (perFact(id) ? { factId: id } : osTarget);
   const verifyOf = id => () => demand.verify(targetOf(id));
   const checkProofOf = id => (typeof demand.checkProof === 'function' ? () => demand.checkProof(targetOf(id)) : null);
@@ -405,6 +423,12 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
 
   return {
     name,
+    /**
+     * A run's badge (a Notebook cell's): who signed it, whether this tab ran it (`mine`), and its own
+     * fact's evidence when it names one (`factId`). Never another run's: a topic's counts are not.
+     */
+    runBadge: async ({ signer = null, mine = false, factId = null } = {}) =>
+      trustBadge({ signer, mine, attestation: await evidenceOf(factId) }, { name }),
     /** This tab submitted `operationId` (its device ran it). */
     submitted: operationId => { submitted.add(operationId); },
     /** The strip under a shared terminal; `rows()` its journal rows. Returns `{ update }`. */
@@ -426,8 +450,8 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       const byCommand = record.source === 'command';
       const badgeOf = async checking => trustBadge({ signer: record.user ?? (record.author ? name(record.author) : null), signerKey: record.author, mine, checking,
         // A direct save is a signed write every replica folds (its fact has no step: "Signed by");
-        // only a command's run has steps to check, and the topic's counts speak only for those.
-        attestation: byCommand || perFact(resultFact(record)) ? await evidenceOf(resultFact(record)) : null }, { name });
+        // a command's run reads its own fact's evidence
+        attestation: await evidenceOf(resultFact(record)) }, { name });
       return openProvenance({ title: 'Where this file came from', record, badgeOf, verify: byCommand && !mine ? verifyOf(resultFact(record)) : null,
         checkProof: byCommand && !mine ? checkProofOf(resultFact(record)) : null,
         history: () => fileHistory(query, path, { os: OS_TOPIC }),
@@ -478,8 +502,7 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       return tray;
     },
     /**
-     * Once per browser: a coach mark under the shield, "Everything here ran in your browser — open
-     * to see the proof". Dismissed by Got it, Escape, or opening the shield; remembered in localStorage.
+     * Once per browser: a coach mark under the shield (`COACH_TEXT`). Dismissed by Got it, Escape, or opening the shield; remembered in localStorage.
      */
     coachTray() {
       // Automated browsers (navigator.webdriver) get no onboarding overlay over the windows they drive
@@ -489,7 +512,7 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
       coach = el(doc, 'div', { className: 'sb-coach' });
       coach.setAttribute('role', 'dialog');
       coach.setAttribute('aria-label', 'Verified locally');
-      const text = el(doc, 'p', { textContent: 'Everything here ran in your browser — open to see the proof.' });
+      const text = el(doc, 'p', { textContent: COACH_TEXT });
       const actions = el(doc, 'div', { className: 'sb-coach-actions' }, [
         button('Show me', { variant: 'ghost', size: 'sm', doc, onClick: () => tray.click() }),
         button('Got it', { size: 'sm', doc, onClick: () => closeCoach(true) }),

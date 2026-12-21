@@ -159,12 +159,18 @@ export function recordingClock(profile, tick) {
 }
 
 /**
- * The boundary digests seen while playing, against those sealed with the recording.
- * `add(finals)` takes [[tick, digest]]; `result()` is { checked, total, mismatch } where mismatch
- * is the first { tick, expected, got }, else null.
+ * The boundary digests seen while playing, against the match's sealed ones. `sealed` is the match's
+ * own ledger (sim-tape.mjs `sealedFinals` of its window, while the window is in the log): the copy
+ * is held to what the players sealed. Without it the copy can only be held to the digests saved in
+ * it, which whoever rewrote its inputs could have rewritten too: `against` says which (`match` or
+ * `recording`). `add(finals)` takes [[tick, digest]]; `result()` is { checked, total, mismatch,
+ * against } where mismatch is the first { tick, expected, got }, else null.
  */
-export function createDigestCheck(recording) {
-  const expected = new Map(recording.finals);
+export function createDigestCheck(recording, { sealed = null } = {}) {
+  const ledger = Array.isArray(sealed)
+    ? new Map(sealed.filter(([t]) => t > recording.base.tick && t <= recording.until)) : null;
+  const expected = ledger ?? new Map(recording.finals);
+  const against = ledger ? 'match' : 'recording';
   const seen = new Map();
   return {
     add(finals) { for (const [t, d] of finals ?? []) if (expected.has(t)) seen.set(t, d); },
@@ -173,9 +179,25 @@ export function createDigestCheck(recording) {
       for (const [t, got] of [...seen].sort((a, b) => a[0] - b[0])) {
         if (expected.get(t) !== got) { mismatch = Object.freeze({ tick: t, expected: expected.get(t), got }); break; }
       }
-      return Object.freeze({ checked: seen.size, total: expected.size, mismatch });
+      return Object.freeze({ checked: seen.size, total: expected.size, mismatch, against });
     },
   };
+}
+
+/**
+ * The player's words for a digest check (`createDigestCheck`'s result), `clock(tick)` a moment as
+ * m:ss: "the match's sealed state" only when held to the match's own ledger.
+ */
+export function digestCheckText({ checked, total, mismatch, against }, clock) {
+  if (mismatch) {
+    return against === 'match'
+      ? `This copy differs from the match at ${clock(mismatch.tick)}: it was changed after the match sealed it. What follows is not what was played.`
+      : `This copy contradicts itself at ${clock(mismatch.tick)}: its inputs do not reach the state saved with it. What follows is not what was played.`;
+  }
+  if (!total) return 'This copy has no sealed checkpoints to compare against.';
+  return against === 'match'
+    ? `Matches the match's sealed state at ${checked} of ${total} checkpoints so far.`
+    : `Agrees with the digests saved in this copy at ${checked} of ${total} checkpoints so far. Its match is not in the log here, so nothing holds the copy to what was played.`;
 }
 
 function needsState(recording, state) {
@@ -190,13 +212,14 @@ const clampTick = (recording, target) => Math.max(recording.base.tick, Math.min(
  * with simulation profile `profile`. `state` is the start snapshot's bytes when it starts at one.
  *   seek(t)   the state at tick t (from the start again when t is behind): { tick }
  *   frame()   the engine's frame now; digest() its state digest
- *   check()   createDigestCheck's result for the boundaries played so far
+ *   check()   createDigestCheck's result for the boundaries played so far (held to `sealed`, the
+ *             match's ledger digests, when given)
  * `live` is false: a playback has no seat and takes no input.
  */
-export function createPlayback({ profile, engine, recording, state = null }) {
+export function createPlayback({ profile, engine, recording, state = null, sealed = null }) {
   needsState(recording, state);
   const fresh = engine.save();
-  const check = createDigestCheck(recording);
+  const check = createDigestCheck(recording, { sealed });
   let rb = null;
   function restart() {
     engine.restore(recording.base.point ? state : fresh);
@@ -233,9 +256,9 @@ export function createPlayback({ profile, engine, recording, state = null }) {
  * its data. `seek(t)` resolves to { tick, frame }: forward steps continue the match, a step back
  * rebuilds from the start. Seeks are serialized; the newest wins.
  */
-export function workerPlayback({ call, spec, bytes, recording, state = null }) {
+export function workerPlayback({ call, spec, bytes, recording, state = null, sealed = null }) {
   needsState(recording, state);
-  const check = createDigestCheck(recording);
+  const check = createDigestCheck(recording, { sealed });
   const durable = { sealed: recording.until, segments: recording.segments };
   const start = { state: recording.base.point ? state : null, digest: recording.base.digest ?? undefined, tick: recording.base.tick };
   let tick = null, chain = Promise.resolve(), wanted = null;

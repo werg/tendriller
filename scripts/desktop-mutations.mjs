@@ -30,6 +30,8 @@ const sandbox = 'docs/tutorial/shared/helpers/local-sandbox.mjs', domainTest = '
 const logPage = 'session/log-page.mjs', logPageTest = 'scripts/test/log-page.test.mjs';
 const refusals = 'docs/tutorial/templates/desktop/refused-writes.mjs', refusalsTest = 'scripts/test/refused-writes.test.mjs';
 const arrivals = 'docs/tutorial/templates/desktop/stage-arrivals.mjs', arrivalsTest = 'scripts/test/stage-arrivals.test.mjs';
+const formatLens = 'docs/tutorial/shared/helpers/format-lens.mjs', ipynbLens = 'docs/tutorial/shared/helpers/ipynb-lens.mjs';
+const ipynbTest = 'scripts/test/ipynb-lens.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
@@ -378,6 +380,44 @@ export const sites = [
       ['mine.bytes,theirs,{ordered:!!ordered}', 'bytes,theirs,{ordered:!!ordered}', 'the merge keeps the typing after the stale save'],
       ["'Merged · ')+mine.label;", "'Merged · ')+label;", 'the merge is named for the newer snapshot'],
     ]],
+  // A trust claim is backed by a check of exactly what it labels: a result's badge reads its own fact,
+  // never its topic's counts (trust-ui.mjs), and the words claim no more than the evidence
+  ['scripts/test/desktop-trust-ui.test.mjs', "a result's badge reads its own fact, never its topic's counts: a run that names no fact is signed, not checked",
+    'docs/tutorial/templates/desktop/trust-ui.mjs', [
+      [': Promise.resolve(null));', ': Promise.resolve(demand.attestation(osTarget)));', "a run that names no fact is not marked by its topic's other steps"],
+    ]],
+  ['scripts/test/desktop-trust-ui.test.mjs', 'the trust words say only what is known: a direct drive entry may be an old command, and not everything ran here',
+    'docs/tutorial/templates/desktop/trust-ui.mjs', [
+      ["'a direct save (the Files app or an app), or a command older than the runs the OS keeps'", "'a direct save (the Files app or an app), not a shell command'",
+        'a direct entry may be a command older than the kept runs'],
+    ]],
+  // A Verify that got no answer is not "nothing to check" (trust.mjs runVerify)
+  ['scripts/test/trust.test.mjs', 'a Verify that got no answer is unavailable, never "nothing to check"', 'docs/tutorial/shared/helpers/trust.mjs', [
+    ['  const unavailable = !answered && apps', '  const unavailable = session?.unavailable === true && apps', 'no answer is no evidence that nothing needed checking'],
+  ]],
+  // A recording is held to its match's ledger while the match is in the log, and says when it is not
+  ['scripts/test/sim-recording.test.mjs', "a copy rewritten with its own digests agrees only with itself: it is held to the match's ledger while the match is in the log",
+    'docs/tutorial/templates/desktop/sim-recording.mjs', [
+      ['  const expected = ledger ?? new Map(recording.finals);', '  const expected = new Map(recording.finals);', "held to the match's ledger, the rewritten segment is caught"],
+      ["  return against === 'match'\n    ? `Matches", "  return true\n    ? `Matches", 'agreeing with itself is not matching the match'],
+    ]],
+  // A simulation's Verify that compared no sealed digest verified nothing (sim-tape.mjs stretchCheck)
+  ['scripts/test/sim-recording.test.mjs', "a simulation's Verify is verified only when a sealed digest was compared and all agreed",
+    'docs/tutorial/templates/desktop/sim-tape.mjs', [
+      ["outcome: wrong ? 'mismatch' : compared.length ? 'verified' : 'nothing'", "outcome: wrong ? 'mismatch' : 'verified'", 'a stretch where nothing was compared is not verified'],
+    ]],
+  // An observed tally reads verified only from a verified state, by the evidence it names
+  ['scripts/test/verified-poll-view.test.mjs', 'a tally is shown as verified only from a verified state, by the evidence it names, and an attested one is never called verified by replay',
+    'docs/tutorial/templates/verified-poll/view.mjs', [
+      ["  if (!Object.hasOwn(VERIFIED, verified?.status ?? '') || !verified.result?.present) return null;", '  if (!verified?.status || !verified.result?.present) return null;',
+        'a conflicting result is no tally to show'],
+      ["  if (!['attested', 'replay', 'page-proof'].includes(verified.evidence)) return null;", '', 'a result of no named evidence is not called proved'],
+    ]],
+  ['scripts/test/verified-poll-view.test.mjs', 'a tally is shown as verified only from a verified state, by the evidence it names, and an attested one is never called verified by replay',
+    'docs/tutorial/shared/helpers/verified-observations.mjs', [
+      ["    case 'behind': return `${verifiedBy(state)}, but older", "    case 'behind': return `Verified, but older", 'an attested result is attested, never verified by replay'],
+      ["      : state.evidence === 'replay' ? 'Verified by replay' : 'Verified';", "      : 'Verified by replay';", 'unnamed evidence is not called a replay'],
+    ]],
   // The ledger that replaces a hand-kept mutation count (scripts/lib/mutation-ledger.mjs)
   ['scripts/test/mutation-ledger.test.mjs', 'a list that lost a mutation or a site fails its inventory; one that gained entries passes and says so', 'scripts/lib/mutation-ledger.mjs', [
     ['.filter(([key, count]) => (have[key] ?? 0) < count)', '.filter(([key, count]) => (have[key] ?? 0) === 0 && count > 0)', 'a mutation dropped from a site is refused'],
@@ -390,8 +430,48 @@ export const sites = [
     ["      if (outcome !== 'detected') throw new Error(`Mutation ", "      if (false) throw new Error(`Mutation ", 'a check that gives no detected verdict'],
     ['mutations.length === 0 ||', '', 'a site with no mutation runs only its baseline'],
   ]],
+  // The Notebook merges concurrent edits cell by cell (format-lens.mjs `keep`, `text`, `derived` and `merge`; ipynb-lens.mjs)
+  [ipynbTest, 'merge: two edits to the same place in one cell keep both versions, the other one beside it and marked', formatLens, [
+    ['  const refuse = spec.keep ? () => {} : reject;', '  const refuse = reject;', 'nothing goes to recovery'],
+    ['      if (!merged && spec.keep) beside.push(keptBeside(id, m, spec));', '      if (false) beside.push(keptBeside(id, m, spec));', 'my version sits beside it, marked'],
+  ]],
+  [ipynbTest, 'merge: two edits to different lines of one cell merge line by line, and within a line character by character', formatLens, [
+    ["    else if (text.has(field) && [bv, mv, tv].every(item => typeof item === 'string')) {", '    else if (false) {', 'a line merge, not a second version'],
+    ['    while (k < B.length && (toMine[k] < 0 || toTheirs[k] < 0)) k++;', '    k = B.length;', 'edits on separate lines merge however they interleave'],
+    ['  if (!b) return { value: ordered ? t + m : bothInserted(m, t), conflict: false };', '  if (!b) return { value: t, conflict: !ordered };', 'lines added at one place both stay'],
+    ['  if (first.end > second.start || first.start === second.start || (first.end === second.start && second.start === second.end))', '  if (true)',
+      'a line edited in two places merges by character'],
+  ]],
+  [ipynbTest, 'merge: runs follow their outputs; a run of a source changed meanwhile is kept and stale, concurrent runs keep the later', formatLens, [
+    ['  if (fresh(gm) !== fresh(gt)) return fresh(gm) ? gm : gt;\n', '', 'a run of the merged source beats a later run of the old one'],
+    ["  if (typeof x === 'number' && typeof y === 'number' && x !== y) return x > y ? a : b;", "  if (typeof x === 'number' && typeof y === 'number' && x !== y) return x < y ? a : b;", 'the later run'],
+    ["  if (rule !== 'keys') return { value: larger(m, t, rule.latest) };", "  if (rule !== 'keys') return null;", 'the merge refuses nothing'],
+  ]],
+  [ipynbTest, 'merge: a cell added beside one deleted, and an edit or run against a delete', formatLens, [
+    ['          if (spec.keep) result.set(id, m);\n', '', 'either argument order gives the same bytes'],
+    ['      if (spec.keep) for (const field of spec.derived?.fields ?? []) delete copy[field];\n', '', 'a run alone does not outlive a delete'],
+  ]],
+  [ipynbTest, 'merge: a move and an edit of the same cell both apply; two moves of one cell settle the same way on every peer', formatLens, [
+    ['value = ordered || mv > tv ? mv : tv;', 'value = ordered || mv < tv ? mv : tv;', 'the larger order key wins'],
+  ]],
+  [ipynbTest, 'merge: edits, runs and adds in different cells always merge, the same for either argument order', formatLens, [
+    ['  const shared = item => spec.keep || T.get(item[key]) === item ? 0 : 1;', '  const shared = item => T.get(item[key]) === item ? 0 : 1;', 'either argument order gives the same bytes'],
+  ]],
+  [ipynbTest, 'a notebook has one canonical spelling, keyed by cell id', ipynbLens, [
+    ['    for (let k = i; k < j; k++) out.push({ ...cells[k], order: fresh[k - i] });', '    for (let k = i; k < j; k++) out.push(cells[k]);', 'a file without order keys is placed in page order'],
+  ]],
+  [ipynbTest, 'export writes nbformat 4.5 with the kernel record under metadata.chronolog', ipynbLens, [
+    ['      const ran = cell.run ?? run;', '      const ran = cell.run;', 'an exported file reads back as the same document'],
+  ]],
+  [ipynbTest, 'history labels name cells by position: ran, edited, added, deleted, moved', ipynbLens, [
+    ['    if (!changed.size) continue;\n', '', 'a new order key alone is a move'],
+  ]],
+  ['scripts/test/shared-gui-stale-merge.test.mjs', 'a stale notebook save that changed the same line of a cell keeps both versions in the notebook, not in recovery',
+    'docs/tutorial/templates/desktop/shared-gui.mjs', [
+      [":mergedNotice(merged)};", ":'Independent edits merged.'};", 'the notice says both versions are kept'],
+    ]],
 ];
-export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
+export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
 // The committed counts the list above must still satisfy (scripts/lib/mutation-ledger.mjs):

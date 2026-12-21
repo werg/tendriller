@@ -9,11 +9,11 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { test } from 'node:test';
 import { encodeRuns, ledgerProfile, namedInputs, simulationLedger, simulationProfile } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
-import { adoptRecording, recordMatch, sealedFinals } from '../../docs/tutorial/templates/desktop/sim-tape.mjs';
+import { adoptRecording, recordMatch, sealedFinals, stretchCheck } from '../../docs/tutorial/templates/desktop/sim-tape.mjs';
 import { createEngine } from '../../docs/tutorial/templates/desktop/life-engine.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
 import {
-  RECORDING_KIND, captureRecording, createPlayback, readRecording, recordingTitle, workerPlayback,
+  RECORDING_KIND, captureRecording, createPlayback, digestCheckText, readRecording, recordingTitle, workerPlayback,
 } from '../../docs/tutorial/templates/desktop/sim-recording.mjs';
 
 const spec = simulations.find(app => app.id === 'life');
@@ -91,7 +91,7 @@ test('a recording plays the frames the players saw, tick for tick, and every sea
     playback.seek(t);
     assert.equal(hash(playback.frame()), match.frames[t], `frame at tick ${t}`);
   }
-  assert.deepEqual(playback.check(), { checked: 6, total: 6, mismatch: null });
+  assert.deepEqual(playback.check(), { checked: 6, total: 6, mismatch: null, against: 'recording' });
   // Seeking back replays from the start; forward again lands on the same frames
   playback.seek(2 * S + 5);
   assert.equal(hash(playback.frame()), match.frames[2 * S + 5]);
@@ -114,7 +114,7 @@ test('a recording that starts at a mid-match snapshot plays the same frames from
     playback.seek(t);
     assert.equal(hash(playback.frame()), match.frames[t], `frame at tick ${t}`);
   }
-  assert.deepEqual(playback.check(), { checked: 3, total: 3, mismatch: null });
+  assert.deepEqual(playback.check(), { checked: 3, total: 3, mismatch: null, against: 'recording' });
 });
 
 test('the simulation worker plays a recording to the same frames, forward and back, and never takes a seat', async () => {
@@ -129,7 +129,7 @@ test('the simulation worker plays a recording to the same frames, forward and ba
     assert.equal(tick, t);
     if (t > S) assert.equal(hash(frame), match.frames[t], `frame at tick ${t}`);
   }
-  assert.deepEqual(playback.check(), { checked: 4, total: 4, mismatch: null });
+  assert.deepEqual(playback.check(), { checked: 4, total: 4, mismatch: null, against: 'recording' });
   // A burst of seeks (a dragged slider) ends on the newest
   const burst = [S + 3, 2 * S, 3 * S + 1].map(t => playback.seek(t));
   const results = await Promise.all(burst);
@@ -175,6 +175,50 @@ test('an altered recording is caught: changed inputs differ from the sealed dige
   for (const value of bad) assert.throws(() => readRecording(JSON.parse(JSON.stringify(value)), { profiles }), error => error.code === 'recording:invalid');
   assert.throws(() => captureRecording({ app, profile, windowId: null, base: { ...fresh, tick: 1 }, segments: [], until: S, savedBy: 'x' }),
     /segment boundary/u);
+});
+
+test("a copy rewritten with its own digests agrees only with itself: it is held to the match's ledger while the match is in the log", async () => {
+  const match = await originalMatch(5);
+  const honest = captureRecording({ app, profile, windowId: 'w1', base: fresh,
+    segments: match.sealed, until: 5 * S, finals: match.finals, savedBy: 'Ada', savedAtMs: 1 });
+  // Seat 0's inputs in segment 2 rewritten, and the digests saved with the copy rewritten to fit
+  const altered = JSON.parse(JSON.stringify(honest));
+  altered.segments[2][1][0] = encodeRuns(Array.from({ length: S }, () => [9, 50, 30, 0, 0]));
+  const replay = createPlayback({ profile, engine: await engineOf(), recording: readRecording(altered, { profiles }) });
+  altered.finals = [];
+  for (let t = S; t <= 5 * S; t += S) { replay.seek(t); altered.finals.push([t, replay.digest()]); }
+  const forged = readRecording(altered, { profiles });
+  const clock = t => String(t);
+
+  const alone = createPlayback({ profile, engine: await engineOf(), recording: forged });
+  alone.seek(5 * S);
+  const self = alone.check();
+  assert.deepEqual([self.mismatch, self.against, self.checked], [null, 'recording', 5], 'the copy agrees with the digests saved in it');
+  assert.doesNotMatch(digestCheckText(self, clock), /match's sealed state/u, 'agreeing with itself is not matching the match');
+
+  const held = createPlayback({ profile, engine: await engineOf(), recording: forged, sealed: match.finals });
+  held.seek(5 * S);
+  const checked = held.check();
+  assert.equal(checked.against, 'match');
+  assert.equal(checked.mismatch?.tick, 3 * S, "held to the match's ledger, the rewritten segment is caught");
+  assert.equal(checked.mismatch.expected, match.digestAt(3 * S));
+  assert.match(digestCheckText(checked, clock), new RegExp(`differs from the match at ${3 * S}:`, "u"));
+
+  const honestHeld = createPlayback({ profile, engine: await engineOf(), recording: stored(honest), sealed: [...match.finals, [6 * S, 'ab']] });
+  honestHeld.seek(5 * S);
+  const ok = honestHeld.check();
+  assert.deepEqual([ok.mismatch, ok.checked, ok.total, ok.against], [null, 5, 5, 'match'], 'the honest copy matches the ledger within its range');
+  assert.equal(digestCheckText(ok, clock), "Matches the match's sealed state at 5 of 5 checkpoints so far.");
+});
+
+test("a simulation's Verify is verified only when a sealed digest was compared and all agreed", () => {
+  const replayed = [[10, 'a1'], [20, 'a2'], [30, 'a3']];
+  const ok = stretchCheck(replayed, [[10, 'a1', 'snapshot'], [20, 'a2', 'this replica'], [40, 'zz', 'snapshot']]);
+  assert.deepEqual([ok.outcome, ok.compared, ok.wrong], ['verified', 2, null], 'ticks the replay did not reach are not compared');
+  const bad = stretchCheck(replayed, [[10, 'a1', 'snapshot'], [20, 'b2', 'the red player'], [30, 'b3', 'this replica']]);
+  assert.deepEqual([bad.outcome, bad.wrong], ['mismatch', [20, 'b2', 'the red player']], 'the first difference is named');
+  assert.equal(stretchCheck(replayed, [[40, 'a4', 'snapshot']]).outcome, 'nothing', 'a stretch where nothing was compared is not verified');
+  assert.equal(stretchCheck([], []).outcome, 'nothing', 'an empty replay verified nothing');
 });
 
 test('a match saved from the log (inline segments, a compacted tape file, the players\' marks) plays as it was played', async () => {
@@ -223,7 +267,7 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
     playback.seek(t);
     assert.equal(hash(playback.frame()), match.frames[t], `frame at tick ${t}`);
   }
-  assert.deepEqual(playback.check(), { checked: 6, total: 6, mismatch: null });
+  assert.deepEqual(playback.check(), { checked: 6, total: 6, mismatch: null, against: 'recording' });
 
   // Where the players' digests disagree, the recording stops before it
   const split = { ...w, sim: { ...w.sim, split: 3 * S, marks: [...w.sim.marks, [3 * S, 'ffff', 1]] } };

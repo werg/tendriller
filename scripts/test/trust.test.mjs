@@ -186,6 +186,17 @@ test('an overturned check says what differed and who signed it; a failed or unav
   assert.equal((await appOnly.run).outcome, 'matched', "an app's own replay counts when the session has no Verify");
 });
 
+test('a Verify that got no answer is unavailable, never "nothing to check"', async () => {
+  for (const answer of [undefined, null, { session: null, apps: [] }, { session: undefined, apps: [{ verified: 0 }] }]) {
+    const run = fakeRun({ answer });
+    run.finish();
+    assert.equal((await run.run).outcome, 'unavailable', 'no answer is no evidence that nothing needed checking: ' + JSON.stringify(answer));
+  }
+  const none = fakeRun({ answer: { verified: 0, overturned: 0 } });
+  none.finish();
+  assert.equal((await none.run).outcome, 'nothing', 'a session that answered with nothing to run again says so');
+});
+
 test('the costs panel adds downloads and names steps by how they were known', () => {
   const { figures, sentence } = explainCosts({ bytes: 1_000_000, checkpointBytes: 258_291, fetches: 7, nodes: 40, instantiations: 2,
     executedSteps: 0, trustedSteps: 14, provenSteps: 0, verifiedSteps: 1, overturnedSteps: 0, pendingSteps: 3 });
