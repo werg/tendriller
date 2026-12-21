@@ -109,7 +109,7 @@ export default {
 
 /** Bundle `source` as the engine Worker is bundled and serve it from workerd. */
 async function serveInWorkerd(t, name, source) {
-  const directory = await tempDir(t, 'workerd-sql-');
+  const directory = tempDir(t, 'workerd-sql-');
   const entry = join(root, `.workerd-${name}-entry-${process.pid}.mjs`), out = join(directory, 'out');
   // The entry sits in the repository so its bare imports resolve from this install.
   await writeFile(entry, source);

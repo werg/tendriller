@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { ContentAddressedStore, MemoryBytesStore, compressedCasBodyPlainLength, decodeCasBody, decodeCasNode, hashCasNode } from '@chronolog/peer-session/kernel';
 import { sharedOsImage, uploadSharedImage } from '../../docs/tutorial/shared/helpers/shared-os-image.mjs';
 import { putOsImageRoot, readOsImageRoot } from '@chronolog/wasm-os/browser';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const utf8 = text => new TextEncoder().encode(text);
 /** A sent node body's canonical bytes, as the host inflates it (`decodeCasBody`): they must hash to the node's name. */
@@ -380,10 +381,9 @@ test('acceptance waits until the host holds every admitted image root whole, and
   await assert.rejects(waitForHostImages('https://host.test', { fetch: async () => Response.json({ images: [] }), boundMs: 30_000, ...timing }),
     error => error.code === 'SHARED_IMAGES_INCOMPLETE' && /SHARED_IMAGES_EMPTY/.test(error.last.error) && clock === 30_000);
   // The duration goes to the log and, in CI, to the step summary
-  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { readFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const { tmpdir } = await import('node:os');
-  const directory = mkdtempSync(join(tmpdir(), 'fill-summary-'));
+  const directory = ownedTempDir('fill-summary-');
   try {
     const lines = [];
     await reportDuration('Shared OS images: took 12 s', { log: line => lines.push(line), summary: join(directory, 'summary.md') });

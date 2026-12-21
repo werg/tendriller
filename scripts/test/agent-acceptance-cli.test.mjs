@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, openSync, closeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, openSync, closeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { control, observeInController, prerequisiteFailure } from '../agent-acceptance/cli.mjs';
 import { externalReport, innocentPrompt, Evidence } from '../agent-acceptance/evidence.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 // Linux sockaddr_un limits paths to 107 bytes. Keep the socket in the same
 // private scratch directory using its open-directory alias, not a global /tmp path.
@@ -25,7 +25,7 @@ test('omitted owner-access record names the exact missing prerequisite without p
 });
 
 test('bounded CLI subprocess starts isolated app-server thread, reports model, and cleans copied auth without invoking a model', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-cli-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-cli-');
   const bin = join(directory, 'bin'), auth = join(directory, 'auth'), output = join(directory, 'run');
   mkdirSync(bin); mkdirSync(auth);
   writeFileSync(join(auth, 'auth.json'), '{"fixture":"PRIVATE_MODEL_AUTH"}', { mode: 0o600 });
@@ -53,7 +53,7 @@ createInterface({input:process.stdin}).on('line',line=>{
 });
 
 test('filesystem-private controller uses the actual request protocol', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-control-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-control-');
   const socket = privateSocket(directory, t), requests = [];
   const server = createServer(async (req, res) => {
     let body = ''; for await (const chunk of req) body += chunk;
@@ -66,7 +66,7 @@ test('filesystem-private controller uses the actual request protocol', async t =
 });
 
 test('external ChatGPT observations remain separate attestation with omissions blocked', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-external-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-external-');
   const envelope = { protocol: 'tendriller-external-host-v1', host: 'chatgpt-web', mode: 'domain', origin: 'https://selected.example',
     environment: { browser: 'External browser', private: 'PRIVATE_ENVIRONMENT' }, initialPrompt: innocentPrompt('https://selected.example', 'domain'),
     sessionEvidence: { reference: 'PRIVATE_SESSION' }, interventions: [], observations: [] };
@@ -77,7 +77,7 @@ test('external ChatGPT observations remain separate attestation with omissions b
 });
 
 test('observe IPC and subsequent model updates share the controller Evidence without filesystem merging', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-writer-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-writer-');
   const evidence = new Evidence(directory, {}), socket = privateSocket(directory, t);
   const server = createServer(async (req, res) => {
     let body = ''; for await (const chunk of req) body += chunk;

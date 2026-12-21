@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, rm, writeFile } from 'node:fs/promises';
 import { closeSync, openSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { QUALIFICATION_SOCKET_ENV, connectQualificationPeer, qualificationPageSource } from '../first-app-peer.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const browser = 'a'.repeat(3904);
 const native = browser.slice(0, -2) + 'bb';
@@ -54,8 +54,8 @@ const files = {
 };
 
 async function fixture(t, { sources = [], failOpen = false, networkQualification = false } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), 'qualification-page-'));
-  const privateSockets = await mkdtemp(join(tmpdir(), 'qsock-'));
+  const directory = ownedTempDir('qualification-page-');
+  const privateSockets = ownedTempDir('qsock-');
   // Unix socket paths are limited to ~107 bytes and a scratch TMPDIR can exceed that. Address the same private
   // directory through its open descriptor (Linux), which keeps the filesystem permissions and stays short.
   const directoryFd = process.platform === 'linux' ? openSync(privateSockets) : null;
@@ -170,7 +170,7 @@ test('a failed open leaves no socket and no half-open owner', async t => {
 });
 
 test('the harness request reports a closed participant instead of waiting', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'qsock-'));
+  const directory = ownedTempDir('qsock-');
   const directoryFd = process.platform === 'linux' ? openSync(directory) : null;
   t.after(async () => { if (directoryFd !== null) closeSync(directoryFd); await rm(directory, { recursive: true, force: true }); });
   const alias = directoryFd === null ? directory : `/proc/self/fd/${directoryFd}`;

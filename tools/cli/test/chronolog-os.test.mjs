@@ -9,6 +9,7 @@ import { bindProcTree } from '@chronolog/wasm-os/proc-tree';
 import { runComputerTool } from '../lib/computer-tools.mjs';
 import { bindingExtensions } from '../../../session/log-bindings.mjs';
 import { creatorOptions } from '../../../contract/log-creator.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 // The page tools against a real owner session and the Chronolog OS this checkout installs
 // (@chronolog/wasm-os, the one the CLI resolves without TENDRIL_SANDBOX_ROOT).
@@ -125,13 +126,11 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
   assert.match(first.compilerRef, /^cas:sha256-/);
   assert.match(Buffer.from(output.get('worker.mjs')).toString(), /\.\/runtime\/worker\.mjs/);
   assert.match(Buffer.from(output.get('sub/greet.mjs')).toString(), /\.\.\/runtime\/kit\.mjs/);
-  const [{ createRuntimePageRunner }, { evaluateDerivation }, { ContentAddressedStore, NativeBytesStore },
-    { mkdtemp, rm }, { tmpdir }] = await Promise.all([
+  const [{ createRuntimePageRunner }, { evaluateDerivation }, { ContentAddressedStore, NativeBytesStore }] = await Promise.all([
     import('../lib/runtime-bundle.mjs'), import('@chronolog/peer-session/kernel'),
-    import('@chronolog/peer-session/native'), import('node:fs/promises'), import('node:os'),
+    import('@chronolog/peer-session/native'),
   ]);
-  const directory = await mkdtemp(resolve(tmpdir(), 'tendril-drv-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendril-drv-');
   const path = resolve(directory, 'public.sqlite');
   const previous = process.env.TENDRIL_BUILD_STORE;
   process.env.TENDRIL_BUILD_STORE = path;
@@ -159,11 +158,10 @@ test('Oxc builds a fresh TypeScript page and generated Worker per fork with the 
 
 test('pin verification survives a CAS round-trip and rejects changed SDK mirror bytes', async t => {
   const [{ buildRuntimeBundle, readRuntimeBundle, exportRuntimeBundle, loadRuntimeDirectory },
-    { mkdtemp, rm, writeFile }, { tmpdir }, { ContentAddressedStore }] = await Promise.all([
-      import('../lib/runtime-bundle.mjs'), import('node:fs/promises'), import('node:os'), import('@chronolog/peer-session/kernel'),
+    { writeFile }, { ContentAddressedStore }] = await Promise.all([
+      import('../lib/runtime-bundle.mjs'), import('node:fs/promises'), import('@chronolog/peer-session/kernel'),
     ]);
-  const directory = await mkdtemp(resolve(tmpdir(), 'tendril-runtime-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendril-runtime-');
   const mirror = resolve(directory, 'sdk');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const sdk = await buildRuntimeBundle({

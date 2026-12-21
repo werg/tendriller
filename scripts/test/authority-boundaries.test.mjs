@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import test from 'node:test';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'tendriller-boundary-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendriller-boundary-');
   const write = (name, value) => {
     const path = join(root, name); mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));

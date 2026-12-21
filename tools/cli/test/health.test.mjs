@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { classifyAgentReport, createAgentHealthTracker, peerLinkReporter } from '../lib/health.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('classifyAgentReport detects critical and warning faults across hub, grants, admission, pages, and peer links', () => {
   assert.equal(classifyAgentReport({ state: 'agent_revoked', next: 'reenroll' }).severity, 'critical');
@@ -21,7 +21,7 @@ test('classifyAgentReport detects critical and warning faults across hub, grants
 });
 
 test('createAgentHealthTracker alerts immediately on critical faults, debounces transient warnings, persists health.json, and recovers', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-health-'));
+  const dir = ownedTempDir('tendril-health-');
   const healthFile = join(dir, 'health.json');
   let clock = 5_000_000;
   const alerts = [];
@@ -114,7 +114,7 @@ test('hub health and another page\'s recovery do not clear a fault on a page', (
 });
 
 test('createAgentHealthTracker refreshes health.json updatedAt on healthy heartbeats after 60s', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-health-hb-'));
+  const dir = ownedTempDir('tendril-health-hb-');
   const healthFile = join(dir, 'health.json');
   let clock = 1_700_000_000_000;
   const tracker = createAgentHealthTracker({ healthFilePath: healthFile, now: () => clock });

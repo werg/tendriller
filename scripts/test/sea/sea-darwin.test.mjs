@@ -4,19 +4,18 @@
 // the check is the structural one the loader performs first (scripts/macho-signature.mjs, also run by the release verifiers).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { unpackTarGz } from '../../../contract/archive.mjs';
 import { verifyAdhocMachoSignature } from '../../macho-signature.mjs';
 import { readCodesignPin } from '../../sea-codesign.mjs';
 import { buildSeaAssets, localSeaComponents } from '../../sea.mjs';
+import { tempDir } from '../helpers/temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../../..');
 
 test('the darwin-arm64 and darwin-x64 executables carry a valid ad-hoc signature after the SEA injection', { timeout: 1_800_000 }, async t => {
-  const work = mkdtempSync(join(tmpdir(), 'sea-darwin-'));
-  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const work = tempDir(t, 'sea-darwin-');
   const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, identifier = readCodesignPin().identifier;
   const built = await buildSeaAssets({ root, output: join(work, 'out'), version, components: localSeaComponents(root), only: ['darwin-arm64', 'darwin-x64'] });
   assert.equal(built.platforms.length, 2);

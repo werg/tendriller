@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { loadReseal, main, parseArgs, readKeyFile } from '../reseal-oauth-secrets.mjs';
-import { tempDirSync } from './helpers/temp-dir.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const KEY = 'worker-oauth-config-key-0123456789abcdef';
 
@@ -29,7 +29,7 @@ function d1(beforeUpdate) {
 }
 
 function files(t) {
-  const dir = tempDirSync(t, 'reseal-test-');
+  const dir = tempDir(t, 'reseal-test-');
   const config = join(dir, 'wrangler.jsonc');
   writeFileSync(config, `{\n  // an ACCOUNTS database\n "vars": { "CLOUDFLARE_ACCOUNT_ID": "acct" },\n "d1_databases": [{ "binding": "ACCOUNTS", "database_name": "accounts", "database_id": "db-id" }] }`);
   const key = (name, value, mode = 0o600) => { const path = join(dir, name); writeFileSync(path, value); chmodSync(path, mode); return path; };

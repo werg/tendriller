@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   PAGE_EXPORT_FORMAT,
@@ -12,6 +11,7 @@ import {
   summarizeExportValue,
 } from '../lib/page-export.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('defaultQueryInput and summarizeExportValue classify query schemas and shapes without leaking text', () => {
   assert.equal(defaultQueryInput({ type: 'null' }), null);
@@ -36,8 +36,7 @@ test('defaultQueryInput and summarizeExportValue classify query schemas and shap
 });
 
 test('exportPageData writes 0600 JSON snapshot, skips parameterized & unreadable queries, and returns counts only', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-page-export-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-page-export-');
 
   const fakeSession = {
     applicationId: 'app-test-1',

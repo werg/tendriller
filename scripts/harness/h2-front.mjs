@@ -12,13 +12,13 @@
 // Native clients (the agent program, the CLI) keep talking to the host directly.
 import { execFile } from 'node:child_process';
 import { X509Certificate, createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import http2 from 'node:http2';
 import https from 'node:https';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tls from 'node:tls';
 import { promisify } from 'node:util';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const run = promisify(execFile);
 // Connection-specific headers (RFC 9113 §8.2.2) never cross the hop.
@@ -26,7 +26,7 @@ const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-e
 
 /** A self-signed P-384 certificate for localhost, *.localhost and *.pages.localhost (2 days). */
 export async function localhostCertificate() {
-  const directory = await mkdtemp(join(tmpdir(), 'h2-front-'));
+  const directory = ownedTempDir('h2-front-');
   try {
     const key = join(directory, 'key.pem'), cert = join(directory, 'cert.pem');
     await run('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:secp384r1', '-nodes', '-days', '2',

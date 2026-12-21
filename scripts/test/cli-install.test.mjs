@@ -6,8 +6,7 @@ import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { packTarGz } from '../../contract/archive.mjs';
@@ -16,6 +15,7 @@ import { onboardingDescriptor } from '../../contract/onboarding.mjs';
 import { CORE_RELEASE } from '../../contract/index.mjs';
 import { SEA_PLATFORMS } from '../sea-node-pin.mjs';
 import { seaFile } from '../sea.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -75,8 +75,7 @@ async function releaseServer(t, { sums } = {}) {
 }
 
 async function install(t, releaseBase) {
-  const work = mkdtempSync(join(tmpdir(), 'tendril-install-'));
-  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const work = tempDir(t, 'tendril-install-');
   const script = join(work, 'install.sh'), bin = join(work, 'bin');
   writeFileSync(script, cliInstallShell({ releaseBase, version: '9.9.9', origin: 'https://service.example' }));
   const result = await run('sh', [script], { env: { ...process.env, TENDRIL_INSTALL_DIR: bin, HOME: work } }).then(

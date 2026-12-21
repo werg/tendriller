@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { addNixOrWasiPackage, scaffoldNixWasiPackage, validateWasmBinary, sanitizeToolName } from '../../tools/cli/lib/nix-wasi.mjs';
 import { branchExtensions, preparePublication } from '../../session/publication.mjs';
@@ -9,9 +8,10 @@ import { defaultRuntimeImportmap } from '../../session/sandbox-build.mjs';
 import { buildPreviewDocument } from '../../docs/tutorial/shared/helpers/source-preview.mjs';
 import { releaseUrl } from '../../session/release-url.mjs';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 test('scaffoldNixWasiPackage creates a complete Nix + Rust wasm32-wasip1 starter and validateWasmBinary enforces magic bytes', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-nix-wasi-'));
+  const dir = ownedTempDir('tendril-nix-wasi-');
   try {
     const res = await scaffoldNixWasiPackage(dir, { name: 'Hello Tool!' });
     assert.equal(res.name, 'hello-tool');
@@ -212,7 +212,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
 });
 
 test('addNixOrWasiPackage validates .wasm, skips already-installed matching SHA-256, and honors force', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-pkg-add-'));
+  const dir = ownedTempDir('tendril-pkg-add-');
   try {
     const wasmFile = join(dir, 'demo-tool.wasm');
     const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);

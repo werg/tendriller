@@ -13,9 +13,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { mkdir, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
@@ -31,6 +30,7 @@ import {
 } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmArtifact } from '../../../tools/cli/lib/wasm-os-runtime.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 const { createOs } = await importWasmOsModule('os.mjs');
 import {
   buildPageOnSandbox,
@@ -57,7 +57,7 @@ const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 setGlobalDispatcher(createLocalDispatcher());
 
 test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and boots against served /_tendril/sdk/*', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendriller-sandbox-e2e-'));
+  const dir = ownedTempDir('tendriller-sandbox-e2e-');
   const engine = join(dir, 'engine');
   await mkdir(engine, { recursive: true });
   const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;

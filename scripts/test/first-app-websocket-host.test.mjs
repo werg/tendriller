@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { Agent, WebSocket, buildConnector } from 'undici';
 import { FIRST_APP_WEBSOCKET_PROXY_WORKER, createFirstAppRequestActivity } from '../first-app-websocket-host.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 // No Tendriller or Chronolog code: isolate the native runtime's close boundary.
 const fixture = `
@@ -58,7 +58,7 @@ async function deadline(promise, label) {
 const route = (base, path, id) => { const url = new URL(path, base); url.searchParams.set('id', id); return url; };
 
 test('isolated host forwards WebSocket ownership and finishes the cold hibernatable TCP close', { timeout: 15_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'first-app-websocket-host-'));
+  const directory = ownedTempDir('first-app-websocket-host-');
   const host = new Miniflare({ ...convertV4MiniflareOptions({
     host: '127.0.0.1', port: 0, cf: false,
     workers: [

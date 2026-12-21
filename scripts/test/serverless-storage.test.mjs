@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { createServerlessHostAdapter, createTransactionalBytesStore } from '../../contract/serverless.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 // Private fields make a lost backend receiver fail instead of silently using
 // another store. All compare-and-mutate work is done by the public SQLite store.
@@ -22,7 +22,7 @@ class Backend {
   async list() { return new Map((await this.#store.entries()).map(({key,value}) => [key,value])); }
 }
 async function fixture(t, options) {
-  const directory = await mkdtemp(join(tmpdir(), 'serverless-atomic-'));
+  const directory = ownedTempDir('serverless-atomic-');
   const stores = [], path = join(directory, 'bytes.sqlite');
   t.after(async () => { for (const store of stores) await store.close(); await rm(directory, {recursive:true, force:true}); });
   const open = async () => { const native = await NativeBytesStore.open(path, options); stores.push(native); return {native, backend:new Backend(native)}; };

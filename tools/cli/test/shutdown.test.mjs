@@ -4,16 +4,16 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const cli = fileURLToPath(new URL('./support/run-cli.mjs', import.meta.url));
 
 async function fixture(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'tendril-cli-shutdown-')), sockets = new Set();
+  const directory = ownedTempDir('tendril-cli-shutdown-'), sockets = new Set();
   let closeFrames = 0;
   const server = createServer();
   server.on('upgrade', (request, socket) => {

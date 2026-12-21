@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { build } from '../../lib/esbuild.mjs';
 import { chromium } from '@playwright/test';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 // Real Chromium: a private release is fetched alongside service-worker readiness, and a
 // participant routed to a branch view can open another one.
@@ -227,12 +228,11 @@ test('a private page holds a release switch until its newest private release is 
 });
 
 test('an encrypted page publishes its private release before the public shell that opens it', async () => {
-  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
+  const { writeFile, rm } = await import('node:fs/promises');
   const { pathToFileURL } = await import('node:url');
   const code = (await build({ entryPoints: [root + 'docs/tutorial/shared/publish.mjs'], bundle: true, format: 'esm', platform: 'node', target: 'node22', write: false,
     plugins: [{ name: 'core', setup(builder) { builder.onResolve({ filter: /^@tendriller\/core\// }, args => ({ path: root + 'session/' + args.path.split('/').at(-1) + '.mjs' })); } }] })).outputFiles[0].text;
-  const dir = await mkdtemp(tmpdir() + '/publish-order-');
+  const dir = ownedTempDir('publish-order-');
   try {
     await writeFile(dir + '/publish.mjs', code);
     await writeFile(dir + '/index.html', '<!doctype html><title>shell</title>');

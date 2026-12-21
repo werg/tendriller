@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { parseCasRef } from '@chronolog/peer-session/kernel';
 import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.mjs';
 import { onProgress } from '../lib/progress.mjs';
 import { INSTANCE_FORMAT, copyTemplateToPage, pageSource } from '../lib/template-registry.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 // The pinned esbuild-wasm ships with @chronolog/pack.
 const builder = await loadPageBuilder();
@@ -68,7 +68,7 @@ async function rederive(from, build, commitFiles) {
 }
 
 test('a page build from the same commit is byte-identical in another folder and re-derives from its recorded inputs alone', async () => {
-  const a = mkdtempSync(join(tmpdir(), 'tendril-build-a-')), b = mkdtempSync(join(tmpdir(), 'other-place-'));
+  const a = ownedTempDir('tendril-build-a-'), b = ownedTempDir('other-place-');
   try {
     const first = await buildIn(a);
     const second = await buildIn(join(b, 'nested', 'workspace'));
@@ -96,7 +96,7 @@ function folderFiles(dir, prefix = '', out = new Map()) {
 }
 
 test('a template builds to the same bytes under the same names whether a page follows it (page new --template, the official pages) or copies it (setup.mjs)', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-build-t-'));
+  const root = ownedTempDir('tendril-build-t-');
   try {
     // The fixture page's source as a workspace template
     const fixture = workspace(root), template = join(root, 'templates', 'demo');
@@ -144,7 +144,7 @@ test('a page with no build step is a pinned copy of its committed files', async 
 });
 
 test('a page build that reads an uncommitted page file is refused', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-build-u-'));
+  const root = ownedTempDir('tendril-build-u-');
   try {
     const page = workspace(root);
     const commitFiles = new Map(PAGE_FILES.filter(p => p !== 'lib/label.mjs').map(path => [path, new Uint8Array(readFileSync(join(page, path)))]));
@@ -156,7 +156,7 @@ test('a page build that reads an uncommitted page file is refused', async () => 
 
 
 test('tendril page build (native esbuild) writes the bytes the pinned esbuild-wasm derives', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-build-n-'));
+  const root = ownedTempDir('tendril-build-n-');
   try {
     const page = workspace(root);
     // The workspace installs the pinned esbuild version natively, as `npm ci` does.
@@ -175,7 +175,7 @@ test('tendril page build (native esbuild) writes the bytes the pinned esbuild-wa
 });
 
 test('declared standalone modules and copied files (the call template\'s facets) are part of the pinned build and re-derive', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-build-m-'));
+  const root = ownedTempDir('tendril-build-m-');
   try {
     const page = workspace(root);
     mkdirSync(join(page, 'facets'));
@@ -195,7 +195,7 @@ test('declared standalone modules and copied files (the call template\'s facets)
 test('prebuilt SDK reopens from CAS and builds a Worker from source bytes alone after SDK removal', async () => {
   const { buildRuntimeBundle, readRuntimeBundle, buildRuntimePage, recordRuntimeBuild,
     createRuntimePageRunner, RUNTIME_PAGE_PROTOCOL } = await import('../lib/runtime-bundle.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'tendril-sdk-'));
+  const root = ownedTempDir('tendril-sdk-');
   try {
     workspace(root);
     const cas = scratchCas(), spec = '@tendriller/kit/helpers/serve';
@@ -266,7 +266,7 @@ test('public SDK builds pin nested HTML, TypeScript and Worker inputs with flat 
 });
 
 test('collecting a page and its Worker resolves each import once per directory, locks both graphs and reports progress', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-build-c-'));
+  const root = ownedTempDir('tendril-build-c-');
   const events = [], stop = onProgress(event => events.push(event));
   try {
     const page = join(root, 'pages', 'shared-graph');

@@ -1,20 +1,20 @@
 // Compare the pinned page compilers on the same public Notes page and Worker.
 // Run after npm run build. No service, signing key or published page is needed.
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { quantile } from './stats.mjs';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { loadPageBuilder, preparePageBuild, putOutputTree, runPreparedBuild } from '../../tools/cli/lib/page-derivation.mjs';
 import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } from '../../tools/cli/lib/runtime-bundle.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const { values } = parseArgs({ options: { runs: { type: 'string', default: '5' } } });
 const runs = Number(values.runs);
 if (!Number.isSafeInteger(runs) || runs < 1) throw Error('--runs must be a positive integer');
 const repo = resolve(import.meta.dirname, '../..');
-const root = await mkdtemp(join(tmpdir(), 'tendril-sdk-bench-'));
+const root = ownedTempDir('tendril-sdk-bench-');
 const pageDir = join(root, 'pages/notes');
 const sharedDir = join(root, 'shared');
 const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });

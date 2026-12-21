@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanupFixturePage, readFixtureHandle, restoreFixtureCreationMode } from '../review/fixture.mjs';
+import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
 
 const origin = 'https://selected.example';
 const id = 'aaaaaaaaaaaa', token = 'ta_' + 'a'.repeat(32);
 const handle = { id, service: origin, api: origin + '/api/agent/pages/' + id, token };
 /** A workspace as the fixture leaves it: one account-level credential and, once created, its one registered page. */
 function project(t, { credential = true, page = true } = {}) {
-  const path = mkdtempSync(join(tmpdir(), 'review-cleanup-'));
-  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const path = tempDir(t, 'review-cleanup-');
   if (credential) {
     mkdirSync(join(path, '.tendriller/agent'), { recursive: true });
     writeFileSync(join(path, '.tendriller/agent/credential.json'), JSON.stringify({ service: origin, token, publicKey: 'ab'.repeat(1952), agent: { id: 'ag_' + 'a'.repeat(26), name: 'review-fixture' } }));
@@ -87,7 +86,7 @@ test('every enumerated fixture source imports only copied sources or public pack
   const { installReviewFixtureSources, REVIEW_FIXTURE_FILES } = await import('../review/fixture.mjs');
   const { readFileSync, existsSync } = await import('node:fs');
   const { dirname, resolve } = await import('node:path');
-  const root = resolve(import.meta.dirname, '../..'), target = mkdtempSync(join(tmpdir(), 'review-imports-'));
+  const root = resolve(import.meta.dirname, '../..'), target = ownedTempDir('review-imports-');
   t.after(() => rmSync(target, { recursive: true, force: true }));
   installReviewFixtureSources(root, target);
   // The reviewer installs session, tools and SDK archives only. No OS checkout

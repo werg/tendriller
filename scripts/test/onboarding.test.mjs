@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -9,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { readSessionPin } from '../session-pin.mjs';
 import { ASSISTANT_GUIDES, onboardingDescriptor } from '../../contract/onboarding.mjs';
 import { buildOnboardingAssets, combinedOnboarding, ONBOARDING_DOCS, ONBOARDING_IMAGES, TUTORIAL_FILES, TUTORIAL_DOWNLOAD, TUTORIAL_SOURCES, tutorialSource } from '../onboarding.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const publicRoot = join(root, 'server/public');
@@ -136,7 +136,7 @@ test('the downloadable starter contains complete parseable source and no local p
 });
 
 test('building a starter excludes nested private state, provider secrets, generated UI and dependencies', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'tendriller-onboarding-'));
+  const directory = ownedTempDir('tendriller-onboarding-');
   const secret = 'NEVER_PUBLISH_THIS_PRIVATE_RECORD';
   const providerKey = process.env.OPENAI_API_KEY;
   try {

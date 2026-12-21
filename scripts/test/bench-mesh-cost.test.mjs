@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { awake, pageCost, reachesObject } from '../bench/cost-model.mjs';
 import { checkDesktop, checkMesh, desktopBudgetsFrom, meshBudgetsFrom, meshMetrics } from '../bench/gate.mjs';
 import { checkFinality, finalityCallSites } from '../bench/finality-guard.mjs';
 import { aggregateRoutes, desktopScenarios } from '../bench/stats.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 test('an object hibernates after 10 s without events; each wake starts a new awake stretch', () => {
   assert.deepEqual(awake([]), { wakeups: 0, awakeMs: 0 });
@@ -109,8 +109,7 @@ test('desktop budgets fail on a failed step or more host requests, and gate time
 });
 
 test('the finality guard fails an unlisted finalized() call and counts listed debt', t => {
-  const root = mkdtempSync(join(tmpdir(), 'finality-guard-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'finality-guard-');
   mkdirSync(join(root, 'session/test'), { recursive: true });
   writeFileSync(join(root, 'session/a.mjs'), 'export async function f(op) {\n  // await op.finalized() in a comment\n  return op.finalized();\n}\nexport const g = op => op.finalized();\nexport const h = op => op.finalized();\n');
   writeFileSync(join(root, 'session/test/a.test.mjs'), 'await op.finalized();\n');
@@ -126,8 +125,7 @@ test('the finality guard fails an unlisted finalized() call and counts listed de
 });
 
 test('the finality guard also sees whenFinal and queryFinal, the other ways a flow reads or waits for finality', t => {
-  const root = mkdtempSync(join(tmpdir(), 'finality-guard-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'finality-guard-');
   mkdirSync(join(root, 'session'), { recursive: true });
   writeFileSync(join(root, 'session/b.mjs'), 'export const a = app => app.whenFinal(opId);\nexport const b = async app => (await app.session.queryFinal(domain, topic, {})).kind;\nexport const c = app => app.session.finality(domain).finalThroughMs;\n');
   const sites = finalityCallSites(root);

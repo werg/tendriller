@@ -1,11 +1,11 @@
 // Explicit local-only headed Chromium qualification. No provider, app, enrollment or deployment calls.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { startBrowser } from './browser.mjs';
-const directory = mkdtempSync(join(tmpdir(), 'tendriller-soak-browser-'));
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
+const directory = ownedTempDir('tendriller-soak-browser-');
 const server = createServer((_req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><title>Synthetic soak qualification</title><main>Local fixture</main>'); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 let browser;

@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, copyFileSync, mkdirSync, rmSync, utimesSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { REVIEW_FIXTURE_FILES } from '../scripts/review/fixture.mjs';
+import { ownedTempDir } from '../scripts/lib/owned-temp-dir.mjs';
 
 export function buildPlugin(root, output = join(root, 'dist/tendriller-chatgpt-plugin.zip')) {
-  const staging = mkdtempSync(join(tmpdir(), 'tendriller-plugin-'));
+  const staging = ownedTempDir('tendriller-plugin-');
   const timestamp = new Date('2000-01-01T00:00:00Z');
   const files = new Map([
     ...REVIEW_FIXTURE_FILES.map(([file, source]) => ['review/' + file, join(root, source)]),

@@ -11,7 +11,7 @@ import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 /** A workspace the test `t` removes when it ends. */
 async function fakeWorkspace(t) {
-  const root = await tempDir(t, 'leases-');
+  const root = tempDir(t, 'leases-');
   const secret = join(root, '.tendriller');
   const agent = join(secret, 'agent');
   const owner = join(agent, 'owner');

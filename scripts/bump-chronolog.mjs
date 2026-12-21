@@ -14,14 +14,14 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { readLockedSessionArchive, readSessionPin, validateSessionProvenance } from './session-pin.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const DEFAULT_PACKAGES = ['peer-session', 'pack'];
 
@@ -208,7 +208,7 @@ export function bumpChronologPins(options) {
   const targetPkgPath = join(resolvedTarget, 'package.json');
   const targetPkg = JSON.parse(readFileSync(targetPkgPath, 'utf8'));
   const artifactAbsDir = join(resolvedTarget, artifactRelDir);
-  const tempDir = fromNpm ? mkdtempSync(join(tmpdir(), 'tendriller-bump-chronolog-')) : null;
+  const tempDir = fromNpm ? ownedTempDir('tendriller-bump-chronolog-') : null;
 
   const results = [];
   try {

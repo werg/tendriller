@@ -8,20 +8,20 @@
 import { test, expect } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, copyFile, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, copyFile, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { TUTORIAL_FILES } from '../../scripts/onboarding.mjs';
 import { startAgentProgram, writeLocalNetworkPreload } from '../../scripts/first-app-fixture.mjs';
 import { claim, localPageUrl, requester, signInFixture, OWNER, OWNER_TOKEN, SERVICE } from './local-helpers';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 const execute = promisify(execFile);
 const SLUG = 'notes', NOTE = 'Kept on the agent through archive, host deletion and restore';
 
 test('an archived page whose host copy was deleted is re-seeded by tendril page restore and the running agent', async ({ browser }) => {
   test.setTimeout(240_000);
-  const directory = await mkdtemp(join(tmpdir(), 'page-restore-')), app = join(directory, 'workspace');
+  const directory = ownedTempDir('page-restore-'), app = join(directory, 'workspace');
   const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
   const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
   const tendril = async (...args: string[]) => {

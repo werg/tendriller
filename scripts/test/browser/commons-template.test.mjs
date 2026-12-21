@@ -17,11 +17,10 @@ import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from '@playwright/test';
@@ -31,6 +30,7 @@ import {
 } from '../../first-app-fixture.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, within } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -150,7 +150,7 @@ function attachDiagnostics(context, label, logs) {
   });
 }
 
-const directory = await mkdtemp(join(tmpdir(), 'tcommons-'));
+const directory = ownedTempDir('tcommons-');
 let w;
 before(async () => { w = await world(directory); }, { timeout: FILL_BOUND_MS + SETUP_BOUND_MS });
 after(async () => {

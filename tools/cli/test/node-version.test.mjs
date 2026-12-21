@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MINIMUM_NODE_MAJOR, nodeVersionProblem } from '../lib/node-version.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const tools = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -27,8 +27,7 @@ test('Node 24 and newer are supported; Node 22 and older are refused with the bi
 });
 
 test('every executable refuses an older Node at startup, before loading the command', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'tendril-node-version-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendril-node-version-');
   // Report Node 22.15.0 to everything that loads after this preload.
   const preload = join(directory, 'node22.mjs');
   writeFileSync(preload, "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.15.0' } });\n");

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { openWorkspace, withWorkspaceConfigLock, workspacePaths } from '../lib/workspace.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const workspaceModule = fileURLToPath(new URL('../lib/workspace.mjs', import.meta.url));
@@ -17,8 +17,7 @@ const pageId = n => 'q' + [10, 5, 0].map(shift => LETTERS[(n >> shift) & 31]).jo
 const pageRecord = (id, slug) => ({ id, name: slug, page_url: `https://${slug}.example/`, application: { id: 'a'.repeat(64) }, scopes: [] });
 
 async function emptyWorkspace(t) {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-config-lock-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-config-lock-');
   await writeFile(join(root, 'tendriller.json'),
     JSON.stringify({ schemaVersion: 1, service: 'https://tendril.example', agent: { id: 'ag_lock', handle: 'locksmith' }, pages: {} }, null, 2) + '\n');
   await mkdir(join(root, '.tendriller'), { recursive: true });

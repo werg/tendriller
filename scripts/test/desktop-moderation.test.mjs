@@ -4,8 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { bindPageTopics, pageLogDomains } from '../../session/log-page.mjs';
@@ -14,6 +13,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSessi
 import { setGrant } from '../../session/log-grants.mjs';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { desktopInitialTopics, imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 let loads = 0;
 async function loadWm(mutate = source => source) {
@@ -354,8 +354,7 @@ async function mutatedAdmission(t, fragment, replacement) {
   const copy = source.replace(fragment, replacement).replace(/from '(\.\.?\/[^']+)'/gu, (_, rel) => `from '${new URL(rel, dir).href}'`)
     // and its packages from this checkout's node_modules (the copy lives outside it)
     .replace(/from '(@chronolog\/[^']+)'/gu, (_, name) => `from '${import.meta.resolve(name)}'`);
-  const folder = mkdtempSync(join(tmpdir(), 'moderation-mutant-'));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const folder = tempDir(t, 'moderation-mutant-');
   const file = join(folder, 'log-admission.mjs');
   writeFileSync(file, copy);
   return (await import(pathToFileURL(file).href)).withdrawSince;

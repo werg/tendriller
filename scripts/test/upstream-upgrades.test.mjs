@@ -6,8 +6,7 @@
 //   and multi-hop template propagation (`Official -> Org Template -> Team Page`)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -37,6 +36,7 @@ import {
 import { connectPageOwner } from '../../session/native.mjs';
 import { branchExtensions, logReleaseHistory } from '../../session/publication.mjs';
 import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.mjs';
+import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
 
 const enc = s => new TextEncoder().encode(s);
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -183,8 +183,7 @@ test('Phase 2: createUpstreamWatcher uses untrusted hints when non-Paranoid and 
 });
 
 test('Phase 3: mergeUpstreamInGit handles clean 3-way merge to upgrade-upstream preview branch AND conflict detection', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-phase3-git-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-phase3-git-');
 
   const upstreamRepo = join(dir, 'upstream.git');
   const originRepo = join(dir, 'origin.git');
@@ -247,8 +246,7 @@ test('Phase 3: mergeUpstreamInGit handles clean 3-way merge to upgrade-upstream 
 });
 
 test('Phase 3: analyzeTemplatePropagation discovers the multi-hop Official -> Org Template -> Team Page graph', async t => {
-  const wsDir = mkdtempSync(join(tmpdir(), 'tendril-phase3-prop-'));
-  t.after(() => rmSync(wsDir, { recursive: true, force: true }));
+  const wsDir = tempDir(t, 'tendril-phase3-prop-');
 
   mkdirSync(join(wsDir, 'pages/official-hub'), { recursive: true });
   mkdirSync(join(wsDir, 'pages/acme-hub-template'), { recursive: true });
@@ -299,7 +297,7 @@ test('the official Desktop is an open page published from the checkout\'s whole 
   const desktop = listOfficialTemplates().find(t => t.id === 'desktop');
   assert.ok(desktop?.exists, 'the official templates include the Desktop');
   assert.equal(officialTemplateCreateArgs(desktop).at(-1), 'read');
-  const dir = mkdtempSync(join(tmpdir(), 'official-desktop-'));
+  const dir = ownedTempDir('official-desktop-');
   try {
     assert.equal(syncWorkspaceTemplate(dir, desktop), true);
     // The checkout's whole Desktop template (with its external asset manifest and template metadata)
@@ -485,7 +483,7 @@ test('official publisher uses supported creation options and canonical workspace
   const parsed=parseArgs(args);
   assert.equal(parsed.cmd,'page');assert.deepEqual(parsed.args,['new','template-home']);
   assert.equal(parsed.flags.access,'read');assert.equal(parsed.flags.authority,undefined);
-  const dir=mkdtempSync(join(tmpdir(),'official-record-'));
+  const dir=ownedTempDir('official-record-');
   try{
     writeFileSync(join(dir,'tendriller.json'),JSON.stringify({pages:{'template-home':{id:'abcdefgh2345'}}}));
     mkdirSync(join(dir,'.tendriller/pages/abcdefgh2345'),{recursive:true});

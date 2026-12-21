@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CORE_RELEASE } from '../../contract/index.mjs';
 import { preflightReviewDeployment, preflightReviewSource, reviewComposition, reviewProvenance, reviewSource } from '../review/preflight.mjs';
 
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'review-composition-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'review-composition-');
   mkdirSync(join(root, 'dist')); mkdirSync(join(root, 'test/artifacts'), { recursive: true });
   const source = { repository: 'werg/tendriller', source: 'a'.repeat(40), sourceTree: 'b'.repeat(40), dirty: false };
   const artifact = (role, file, value) => {

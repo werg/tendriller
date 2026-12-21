@@ -1,11 +1,11 @@
 // CLI & manifest tests for E2EE local webapp tunnels (`tools/cli/lib/tunnel.mjs` + `hub-tools.mjs` + `helpers/tunnel.mjs`).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { discoverRepoTools } from '../lib/hub-tools.mjs';
 import { previewOriginForTunnel } from '@tendriller/core/tunnel';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('previewOriginForTunnel derives isolated preview-* origins across prod subdomains, localhost, and explicit overrides', () => {
   assert.equal(
@@ -27,8 +27,7 @@ test('previewOriginForTunnel derives isolated preview-* origins across prod subd
 });
 
 test('discoverRepoTools validates declarative tunnel definitions and rejects non-loopback hosts', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-tool-tunnel-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-tool-tunnel-');
 
   const validDir = join(dir, '.tendriller/tools/web-preview');
   await mkdir(validDir, { recursive: true });

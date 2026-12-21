@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import test from 'node:test';
-import { tmpdir } from 'node:os';
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
 import { packTarGz } from '../../contract/archive.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
 import { adhocMachO } from './helpers/macho.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const fakeGh = `#!/usr/bin/env node
 import {copyFileSync,existsSync,readFileSync,readdirSync,writeFileSync,appendFileSync} from 'node:fs';
@@ -45,10 +45,7 @@ if(args[0]==='api'){
 `;
 
 function fixture(t) {
-  const scratch = tmpdir();
-  mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(join(scratch, 'release-test-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'release-test-');
   for (const dir of ['bin', 'dist', 'publisher', 'remote/assets']) mkdirSync(join(root, dir), { recursive: true });
   for (const file of ['publish-release.mjs', 'release-composition.mjs', 'onboarding.mjs', 'runtime-manifest.mjs', 'archive-metadata.mjs', 'session-pin.mjs', 'sea.mjs', 'sea-node-pin.mjs', 'sea-node.json', 'sea-codesign.mjs', 'sea-codesign.json', 'macho-signature.mjs'])
     copyFileSync(new URL('../' + file, import.meta.url), join(root, 'publisher', file));

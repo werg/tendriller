@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { prepareRelease, REQUIRED_KIT_EXPORTS, REQUIRED_SDK_EXPORTS, sourceIdentity, verifyReleaseArtifacts } from '../release-composition.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
@@ -14,6 +13,7 @@ import { addSeaArtifacts } from '../release-sea.mjs';
 import { SEA_PLATFORMS, readSeaNodePin } from '../sea-node-pin.mjs';
 import { SEA_SENTINEL, seaFile, seaRole } from '../sea.mjs';
 import { adhocMachO } from './helpers/macho.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const writeJson = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
@@ -21,10 +21,7 @@ const readJson = path => JSON.parse(readFileSync(path, 'utf8'));
 
 function fixture(t, { sessionDirty = false, sqlEngines = [], nativeRtc = true, werift = '0.27.0',
   compiledSource = null, corruptSessionBinding = false, sessionProof = {} } = {}) {
-  const scratch = tmpdir();
-  mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(join(scratch, 'composition-test-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'composition-test-');
   for (const directory of ['dist', '.build', 'server/public/downloads', 'docs/tutorial']) mkdirSync(join(root, directory), { recursive: true });
   const version = '1.2.3', contract = 3;
   writeFileSync(join(root, '.gitignore'), 'node_modules/@tendriller/kit\ndist/\n.build/\nserver/public/\nserver/src/runtime-release.json\n');

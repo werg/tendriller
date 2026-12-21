@@ -2,19 +2,19 @@
 // template, never a replacement page, Worker, domain, session implementation,
 // command bridge or SQL engine.
 import { existsSync } from 'node:fs';
-import { access, cp, mkdtemp, mkdir, copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { access, cp, mkdir, copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect } from '@playwright/test';
 import { Agent, WebSocket, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { TUTORIAL_FILES } from '../../scripts/onboarding.mjs';
 import { SERVICE, OWNER, localPageUrl, type PageHandle } from './local-helpers';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 const SLUG = 'stock';
 
 export async function prepareSqlTutorial(consumer?: string) {
-  const directory = await mkdtemp(join(tmpdir(), 'sql-tutorial-browser-')), workspaceRoot = join(directory, 'workspace');
+  const directory = ownedTempDir('sql-tutorial-browser-'), workspaceRoot = join(directory, 'workspace');
   const previousDispatcher = getGlobalDispatcher(), previousWebSocket = globalThis.WebSocket, previousFetch = globalThis.fetch;
   const dispatcher = new Agent({ connect: { rejectUnauthorized: false, lookup(hostname, options, callback) {
     if (hostname !== 'localhost' && !hostname.endsWith('.localhost')) return callback(Error('Non-loopback SQL test request'), '', 4);

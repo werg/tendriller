@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, openSync, closeSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -18,6 +17,7 @@ import { cleanupFixturePage, installReviewFixtureSources, readFixtureHandle } fr
 import { connectHostedReview, readHostedGrants, reviewGrantId } from './hosted.mjs';
 import { sourceIdentity } from '../release-composition.mjs';
 import { createReviewDiagnostics, reviewError, reviewNativeError } from './diagnostics.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const { values } = parseArgs({ options: { access: { type: 'string' }, config: { type: 'string' }, output: { type: 'string' }, 'artifact-root': { type: 'string' }, 'no-video': { type: 'boolean', default: false } } });
 if (!values.access || !values.config || !values.output) throw Error('Pass --access PRIVATE_JSON --config WRANGLER_CONFIG --output REPORT_DIRECTORY [--no-video] [--artifact-root EXACT_CLEAN_DEPLOYED_CHECKOUT]');
@@ -27,7 +27,7 @@ assert.equal(consumerSource.dirty, false, 'Diagnostic consumer source must be a 
 const { rawConfig } = createRequire(import.meta.url)('wrangler').experimental_readRawConfig({ config });
 assert.equal(rawConfig.vars.PUBLIC_BASE, access.origin, 'Private account must match the selected deployment before any remote mutation');
 const readiness = await preflightReviewDeployment(access.origin, composition);
-const project = mkdtempSync(join(tmpdir(), 'tendriller-review-fixture-'));
+const project = ownedTempDir('tendriller-review-fixture-');
 let installedPackages, child, handle, creationAttempted = false, phase = 'install public packages', diagnostics, fixtureSources, browser, context, page;
 const run = (args, env = {}) => {
   try { return execFileSync(process.execPath, ['review-app.mjs', ...args], { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }); }

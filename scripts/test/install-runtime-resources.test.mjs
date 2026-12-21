@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { installRuntimeResources, ensureLocalRuntimeResources } from '../install-runtime-resources.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 function makeManifestAndRegistry() {
   const files = [
@@ -37,7 +37,7 @@ function makeManifestAndRegistry() {
 }
 
 test('installRuntimeResources caches verified files, re-downloads corrupt cache entries, and rejects hash mismatches', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendriller-res-test-'));
+  const dir = ownedTempDir('tendriller-res-test-');
   try {
     const cacheDir = join(dir, 'cache');
     const { manifest, registry } = makeManifestAndRegistry();
@@ -89,7 +89,7 @@ test('installRuntimeResources caches verified files, re-downloads corrupt cache 
 });
 
 test('ensureLocalRuntimeResources records installed stamp and skips redundant uploads', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendriller-local-res-test-'));
+  const dir = ownedTempDir('tendriller-local-res-test-');
   try {
     const cacheDir = join(dir, 'cache');
     const stateDir = join(dir, 'state');

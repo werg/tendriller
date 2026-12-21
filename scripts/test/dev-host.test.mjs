@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { connect } from 'node:tls';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +14,7 @@ import { getGlobalDispatcher } from 'undici';
 import { packTarGz } from '../../contract/archive.mjs';
 import { prepareDevHostRelease } from '../dev-host-release.mjs';
 import { requiredStorageSchema } from '../storage-schema.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const expectedStorageSchema = await requiredStorageSchema();
 import { localNetworkSource, startDevHost } from '../dev-host.mjs';
@@ -25,8 +25,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 const source = 'a'.repeat(40), tree = 'b'.repeat(40), runtime = 'c'.repeat(64), version = '1.2.3-rc.4';
 async function temporary(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'dev-host-test-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'dev-host-test-');
   return directory;
 }
 async function freePort() {

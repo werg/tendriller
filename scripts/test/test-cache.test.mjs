@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { tempDirSync } from './helpers/temp-dir.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 import { fileDigest, inputContext, validateInputs } from '../test-cache/inputs.mjs';
 import { readTraces, inputsFromTrace } from '../test-cache/traces.mjs';
 import { ResultStore, fileKey, runKey } from '../test-cache/store.mjs';
@@ -22,7 +22,7 @@ const SUITE = { name: 'fixture', cwd: '.', flags: ['--test-concurrency=1'], file
 
 /** A fixture repository and a separate TMPDIR (paths under TMPDIR are not inputs). */
 function fixture(t, files) {
-  const base = tempDirSync(t, 'test-cache-');
+  const base = tempDir(t, 'test-cache-');
   const root = join(base, 'repo'), tmp = join(base, 'tmp'), traces = join(base, 'traces');
   for (const dir of [root, tmp, traces]) mkdirSync(dir);
   for (const [path, text] of Object.entries(files)) {
@@ -211,13 +211,13 @@ test('the reporter counts a crashed or empty file as no pass', () => {
 test('a stored pass with an unreadable date or a non-numeric maximum age is stale, not fresh', t => {
   const now = Date.parse('2026-12-20T00:00:00Z');
   for (const [passedAt, options] of [['not a date', {}], ['2026-12-19T00:00:00Z', { maxAgeDays: Number.NaN }]]) {
-    const store = new ResultStore(tempDirSync(t, 'test-cache-age-'), { now, ...options });
+    const store = new ResultStore(tempDir(t, 'test-cache-age-'), { now, ...options });
     store.byKey = new Map([['k', [{ digest: 'd', passedAt, inputs: {}, commit: 'abcdef0123456789' }]]]);
     const found = store.lookup('k', {});
     assert.equal(found.entry, null, passedAt);
     assert.match(found.why, /older than/);
   }
-  const store = new ResultStore(tempDirSync(t, 'test-cache-age-'), { now });
+  const store = new ResultStore(tempDir(t, 'test-cache-age-'), { now });
   assert.equal(store.fresh({ passedAt: '2026-12-19T00:00:00Z' }), true);
 });
 

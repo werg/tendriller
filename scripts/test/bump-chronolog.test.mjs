@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { bumpChronologPins, canonicalTarballName, validateChronologTarball } from '../bump-chronolog.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 function makeTarGz(entries) {
   const blocks = [];
@@ -83,7 +83,7 @@ function writeChronologFixtures(chronologDir, { source, sourceTree, dirty = fals
 }
 
 test('validateChronologTarball enforces clean provenance unless allowDirty is set', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bump-chronolog-validate-'));
+  const dir = ownedTempDir('bump-chronolog-validate-');
   try {
     const source = '5597b62600000000000000000000000000000000';
     const sourceTree = '1111111111111111111111111111111111111111';
@@ -103,7 +103,7 @@ test('validateChronologTarball enforces clean provenance unless allowDirty is se
 });
 
 test('a clean snapshot build (0.2.3-g<sha>) is no pin to commit: it fails npm ci on wasm-os\'s peer range, so only allowDirty accepts it', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bump-chronolog-snapshot-'));
+  const dir = ownedTempDir('bump-chronolog-snapshot-');
   try {
     const source = '90278d5700000000000000000000000000000000';
     const sourceTree = '3333333333333333333333333333333333333333';
@@ -124,7 +124,7 @@ test('a clean snapshot build (0.2.3-g<sha>) is no pin to commit: it fails npm ci
 });
 
 test('bumpChronologPins updates package.json, prunes old archives and the packages Chronolog no longer ships, supports dry-run, and rejects mismatched sources', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bump-chronolog-pins-'));
+  const dir = ownedTempDir('bump-chronolog-pins-');
   try {
     const source = '5597b626aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const sourceTree = '2222222222222222222222222222222222222222';

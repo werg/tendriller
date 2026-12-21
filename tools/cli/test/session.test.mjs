@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runSessionCommand, withSession } from '../lib/session.mjs';
 import { decodeHistoryEventsCursor, encodeHistoryEventsCursor } from '@tendriller/core/history-events';
 import { pack } from '../lib/pack.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 async function directory(t) {
-  const path = await mkdtemp(join(tmpdir(), 'session-tools-'));
-  t.after(() => rm(path, { recursive: true, force: true }));
+  const path = tempDir(t, 'session-tools-');
   return path;
 }
 

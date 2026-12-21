@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 const execFileAsync = promisify(execFile);
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -141,7 +142,7 @@ test('URL parser and formatter support clean tendril://, tendril::, .git suffix,
 });
 
 test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->A->B re-push, delete/recreate/delete, and conflict auto-fetch', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-git-e2e-'));
+  const root = ownedTempDir('tendril-git-e2e-');
   const binDir = join(root, 'bin');
   const stateDir = join(root, 'state');
   mkdirSync(stateDir, { recursive: true });
@@ -232,7 +233,7 @@ test('real git clone, push --dry-run, --force-with-lease, annotated tags, A->B->
 });
 
 test('a page URL outside every workspace is read anonymously: an unreachable service fails the clone', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-public-clone-'));
+  const root = ownedTempDir('tendril-public-clone-');
   const binDir = join(root, 'bin');
   mkdirSync(binDir, { recursive: true });
   // Put the real `git-remote-tendril.mjs` on PATH as `git-remote-tendril`.
@@ -284,7 +285,7 @@ test('a pinned public source reads its log by ID and refuses a substituted genes
 });
 
 test('checkout creates clean tracking repo and mirror handles --all and divergence cleanly', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-mirror-e2e-'));
+  const root = ownedTempDir('tendril-mirror-e2e-');
   const session = await sourcePage();
   try {
     const repo = createSourceRepo(session);

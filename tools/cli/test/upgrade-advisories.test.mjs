@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from '../lib/upgrade-advisories.mjs';
 import { describeWorkspace } from '../lib/workspace.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 async function makeWorkspaceFixture(prefix = 'tendriller-advisories-') {
-  const root = await mkdtemp(join(tmpdir(), prefix));
+  const root = ownedTempDir(prefix);
   const agentDir = join(root, '.tendriller/agent');
   const ownerDir = join(agentDir, 'owner');
   const pagesDataDir = join(root, '.tendriller/pages');

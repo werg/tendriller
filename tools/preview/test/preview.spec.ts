@@ -1,15 +1,15 @@
 import { test, expect } from '@playwright/test';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startServer } from '../lib/preview.mjs';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL } from '../../cli/lib/runtime-bundle.mjs';
 import { MockServer } from '../../../runtime/test/mock-server';
 import { savedForOffline } from '../../../runtime/test/publication';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('authored pages keep their own interaction and relative assets without a protocol emulator', async ({ page }) => {
-  const root = await mkdtemp(join(tmpdir(), 'authored-browser-preview-'));
+  const root = ownedTempDir('authored-browser-preview-');
   await writeFile(join(root, 'index.html'), '<!doctype html><head><title>Authored preview</title><script type="module" src="page.mjs"></script></head><body><button>Record click</button><output>0</output></body>');
   await writeFile(join(root, 'page.mjs'), 'let value=0;document.querySelector("button").onclick=()=>document.querySelector("output").textContent=String(++value);');
   const server = await startServer(root), requests: string[] = [];

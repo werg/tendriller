@@ -1,15 +1,15 @@
 // Verify that only public release artifacts are needed in a clean consumer.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { CORE_RELEASE } from '../contract/index.mjs';
 import { createHash } from 'node:crypto';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 const root = resolve(import.meta.dirname, '..');
 // A sibling of the source tree cannot silently resolve undeclared dependencies
 // through the checkout's node_modules. All consumer inputs are packed artifacts.
-const directory = mkdtempSync(join(tmpdir(), 'tendriller-consumer-'));
+const directory = ownedTempDir('tendriller-consumer-');
 const run = (command, args) => execFileSync(command, args, {cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000});
 try {
   writeFileSync(join(directory, 'package.json'), JSON.stringify({private: true, type: 'module'}));

@@ -2,14 +2,13 @@
 // (scripts/first-app-fixture.mjs applyMigrations): 0.5 s instead of 4-5 s statement by statement.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { applyMigrations, migrationStatements } from '../first-app-fixture.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 test('the engine migrations go to the accounts database as one ordered batch', async t => {
-  const engine = await mkdtemp(join(tmpdir(), 'fixture-migrations-'));
-  t.after(() => rm(engine, { recursive: true, force: true }));
+  const engine = tempDir(t, 'fixture-migrations-');
   const dir = join(engine, 'package/migrations');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, '0002_second.sql'), 'CREATE TABLE c (z INTEGER);\n');

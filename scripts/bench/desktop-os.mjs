@@ -18,8 +18,8 @@
 //
 //   node scripts/bench/desktop-os.mjs [--root DIR] [--runs 3] [--commands 5] [--block REGEX] [--out FILE]
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { cpus, freemem, loadavg, tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { cpus, freemem, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
@@ -28,6 +28,7 @@ import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, newProfile } from './browser.mjs';
 import { aggregateRoutes, flattenPerf, perfCounters, summarize, table } from './stats.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const { values } = parseArgs({ options: {
@@ -61,7 +62,7 @@ const result = {
   runs: [],
 };
 const checkpoint = async () => { await mkdir(resolve(outPath, '..'), { recursive: true }); await writeFile(outPath, JSON.stringify(result, null, 2) + '\n'); };
-const directory = await mkdtemp(join(tmpdir(), 'tbd-'));
+const directory = ownedTempDir('tbd-', { keep: values.keep });
 let world, browser, front, agent;
 const contexts = [];
 try {

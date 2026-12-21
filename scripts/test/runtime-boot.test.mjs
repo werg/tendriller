@@ -2,15 +2,14 @@
 // (scripts/lib/runtime-boot.mjs): the Service Worker saves exactly them before a page switches.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from '../lib/esbuild.mjs';
 import { addRuntimeOutputs, runtimeBootClosure } from '../lib/runtime-boot.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 test('the boot closure is the roots and what they import statically, not what loads on demand', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'runtime-boot-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'runtime-boot-');
   const assets = join(directory, 'assets');
   await writeFile(join(directory, 'shared.mjs'), 'export const shared = () => "shared";\n');
   await writeFile(join(directory, 'later.mjs'), 'export const later = () => "later";\n');

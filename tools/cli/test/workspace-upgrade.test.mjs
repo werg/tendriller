@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describeWorkspace, upgradeWorkspace, verifyWorkspaceComposition } from '../lib/workspace.mjs';
+import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function makeFakeTarball(dir, filename, pkgJson, extraFiles = {}) {
-  const stage = await mkdtemp(join(tmpdir(), 'tgz-stage-'));
+  const stage = ownedTempDir('tgz-stage-');
   try {
     const pkgDir = join(stage, 'package');
     await mkdir(pkgDir, { recursive: true });
@@ -70,9 +70,9 @@ async function buildFakeKit(dir, { version = '0.3.0-rc.17', sourceCommit, runtim
 }
 
 test('upgradeWorkspace catches stale same-version lockfiles, cleanly regenerates package-lock.json, and preserves private state', async t => {
-  const work = await mkdtemp(join(tmpdir(), 'ws-upgrade-'));
-  const kitOldDir = await mkdtemp(join(tmpdir(), 'kit-old-'));
-  const kitNewDir = await mkdtemp(join(tmpdir(), 'kit-new-'));
+  const work = ownedTempDir('ws-upgrade-');
+  const kitOldDir = ownedTempDir('kit-old-');
+  const kitNewDir = ownedTempDir('kit-new-');
   t.after(async () => {
     await rm(work, { recursive: true, force: true });
     await rm(kitOldDir, { recursive: true, force: true });
@@ -137,8 +137,7 @@ test('upgradeWorkspace catches stale same-version lockfiles, cleanly regenerates
 });
 
 test('describeWorkspace compares immutable compositionId even when semver core_release is identical (0.3.0-rc.17)', async t => {
-  const work = await mkdtemp(join(tmpdir(), 'ws-comp-catchup-'));
-  t.after(() => rm(work, { recursive: true, force: true }));
+  const work = tempDir(t, 'ws-comp-catchup-');
   const oldCommit = '3'.repeat(40);
   const hostCommit = '4'.repeat(40);
   const oldComp = await buildFakeKit(work, { version: '0.3.0-rc.17', sourceCommit: oldCommit, runtimeId: 'c'.repeat(64), marker: 'old' });
@@ -208,9 +207,9 @@ const KIT_V2 = {
 const exists = path => access(path).then(() => true, () => false);
 
 async function oldWorkspace(t, { manifest = true } = {}) {
-  const work = await mkdtemp(join(tmpdir(), 'ws-owned-'));
-  const oldKit = await mkdtemp(join(tmpdir(), 'kit-v1-'));
-  const newKit = await mkdtemp(join(tmpdir(), 'kit-v2-'));
+  const work = ownedTempDir('ws-owned-');
+  const oldKit = ownedTempDir('kit-v1-');
+  const newKit = ownedTempDir('kit-v2-');
   t.after(() => Promise.all([work, oldKit, newKit].map(dir => rm(dir, { recursive: true, force: true }))));
   await buildFakeKit(oldKit, { sourceCommit: '5'.repeat(40), runtimeId: 'e'.repeat(64), marker: 'v1', files: KIT_V1, manifest });
   const next = await buildFakeKit(newKit, { sourceCommit: '6'.repeat(40), runtimeId: 'f'.repeat(64), marker: 'v2', files: KIT_V2, manifest: true });
@@ -292,8 +291,7 @@ test('a workspace from a release without kit-files.json upgrades with --previous
     assert.ok(error.plan.conflicts.every(item => item.reason === 'unverified'));
     return true;
   });
-  const wrong = await mkdtemp(join(tmpdir(), 'kit-wrong-'));
-  t.after(() => rm(wrong, { recursive: true, force: true }));
+  const wrong = tempDir(t, 'kit-wrong-');
   await buildFakeKit(wrong, { sourceCommit: '7'.repeat(40), runtimeId: 'a'.repeat(64), marker: 'other', files: KIT_V1 });
   await assert.rejects(upgradeWorkspace(work, { kit: newKit, previousKit: wrong }), { code: 'upgrade_previous_kit_mismatch' });
 
@@ -321,8 +319,8 @@ test('upgrade refuses a kit whose files do not match its kit-files.json', async 
 });
 
 test('describeWorkspace flags composition_missing and upgradeWorkspace prunes stale managed tarballs', async t => {
-  const work = await mkdtemp(join(tmpdir(), 'ws-missing-comp-'));
-  const kitNewDir = await mkdtemp(join(tmpdir(), 'kit-missing-new-'));
+  const work = ownedTempDir('ws-missing-comp-');
+  const kitNewDir = ownedTempDir('kit-missing-new-');
   t.after(() => Promise.all([work, kitNewDir].map(d => rm(d, { recursive: true, force: true }))));
 
   const newCommit = '9'.repeat(40);
@@ -376,9 +374,9 @@ test('describeWorkspace flags composition_missing and upgradeWorkspace prunes st
 });
 
 test('a package the new kit no longer ships leaves packages/ and the workspace dependencies', async t => {
-  const work = await mkdtemp(join(tmpdir(), 'ws-retired-'));
-  const kitOldDir = await mkdtemp(join(tmpdir(), 'kit-retired-old-'));
-  const kitNewDir = await mkdtemp(join(tmpdir(), 'kit-retired-new-'));
+  const work = ownedTempDir('ws-retired-');
+  const kitOldDir = ownedTempDir('kit-retired-old-');
+  const kitNewDir = ownedTempDir('kit-retired-new-');
   t.after(() => Promise.all([work, kitOldDir, kitNewDir].map(d => rm(d, { recursive: true, force: true }))));
   const retired = 'chronolog-authority-1111111.tgz';
   await buildFakeKit(kitOldDir, { sourceCommit: '5'.repeat(40), runtimeId: '5'.repeat(64), marker: 'old',
@@ -400,9 +398,9 @@ test('a package the new kit no longer ships leaves packages/ and the workspace d
 });
 
 test('online workspace upgrades require a current signed kit and a matching composition', async t => {
-  const work = await mkdtemp(join(tmpdir(), 'ws-autofetch-'));
-  const kitDir = await mkdtemp(join(tmpdir(), 'kit-autofetch-'));
-  const archiveDir = await mkdtemp(join(tmpdir(), 'kit-autofetch-tgz-'));
+  const work = ownedTempDir('ws-autofetch-');
+  const kitDir = ownedTempDir('kit-autofetch-');
+  const archiveDir = ownedTempDir('kit-autofetch-tgz-');
   t.after(() => Promise.all([work, kitDir, archiveDir].map(d => rm(d, { recursive: true, force: true }))));
 
   const comp = await buildFakeKit(kitDir, { version: '0.3.0-rc.17', sourceCommit: '8'.repeat(40), runtimeId: '8'.repeat(64), marker: 'host-release', files: KIT_V2, manifest: true });
@@ -454,8 +452,7 @@ test('online workspace upgrades require a current signed kit and a matching comp
 });
 
 test('kit upgrades move the legacy Node 22 floor to Node 24 and preserve stricter app requirements', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'ws-node-floor-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'ws-node-floor-');
   const kit = join(dir, 'kit');
   await buildFakeKit(kit, { sourceCommit: 'e'.repeat(40), runtimeId: '4'.repeat(64), marker: 'node24',
     files: { 'package.json': JSON.stringify({ engines: { node: '>=24' } }) }, manifest: true });

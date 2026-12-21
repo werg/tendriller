@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, open, rm } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { openCodexRpc } from '../../docs/tutorial/shared/helpers/codex-rpc.mjs';
 import { checkCodexQueueSupport, consumeCodexRequests, runCodexQueueBridge } from '../../docs/tutorial/consumers/codex-queue.mjs';
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { feedQuery } from './helpers/feed-view.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952), author = '22'.repeat(1952);
@@ -75,7 +75,7 @@ function sessionFor(events, { answers = [], wait = false } = {}) {
 }
 
 async function durable(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'codex-queue-'));
+  const directory = ownedTempDir('codex-queue-');
   const path = join(directory, 'checkpoint.json'), scope = { threadId, cwd: options.cwd, page: page.id };
   let current = await openConsumerCheckpoint(path, { scope });
   t.after(async () => { await current.close(); await rm(directory, { recursive: true, force: true }); });
@@ -384,7 +384,7 @@ test('selected workspace mismatch stops before any mutation and keeps prepared i
 });
 
 test('Unix RPC performs a real WebSocket handshake on the selected socket with read-only daemon discovery', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'codex-rpc-'));
+  const directory = ownedTempDir('codex-rpc-');
   // Keep the Unix socket under this scratch directory without exceeding sockaddr_un.
   const directoryHandle = process.platform === 'linux' ? await open(directory, 'r') : undefined;
   const socketDirectory = directoryHandle ? `/proc/${process.pid}/fd/${directoryHandle.fd}` : directory;

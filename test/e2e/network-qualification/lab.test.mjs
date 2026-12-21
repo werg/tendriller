@@ -9,9 +9,9 @@ import { currentOperationApplied } from './first-app.mjs';
 import { awaitLogSync, logSyncSnapshot } from '../../../scripts/first-app-peer.mjs';
 import { prepareMountTargets } from './mounts.mjs';
 import { createBrowserNetworkControls } from './browser-controls.mjs';
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const baseline = () => ({ instance: 'private-epoch', hostRequests: 10 });
 
@@ -227,8 +227,7 @@ test('settle waits out tail requests until the host is quiet, and reports them',
 });
 
 test('release anchor rejects changed bytes and traversal without launching the application', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'network-anchor-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'network-anchor-');
   await mkdir(join(root, 'dist'));
   const bytes = Buffer.from('fixture-package');
   const manifest = { source_commit: 'a'.repeat(40), runtime: 'b'.repeat(64), composition: { id: 'c'.repeat(64) },
@@ -243,8 +242,7 @@ test('release anchor rejects changed bytes and traversal without launching the a
 });
 
 test('fresh harness has nested read-only mount targets without building or replacing bytes', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'network-mounts-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'network-mounts-');
   await prepareMountTargets(root);
   assert.deepEqual(await readdir(join(root, 'dist')), []);
   assert.deepEqual(await readdir(join(root, 'server/public')), []);
@@ -254,8 +252,7 @@ test('fresh harness has nested read-only mount targets without building or repla
 });
 
 test('manual qualification selects product metadata without replacing the newer harness', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'network-version-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'network-version-');
   await mkdir(join(root, 'dist'));
   await writeFile(join(root, 'package.json'), JSON.stringify({ version: '2.0.0' }));
   await writeFile(join(root, 'dist/manifest.json'), JSON.stringify({ version: '1.0.0' }));
@@ -343,7 +340,7 @@ test('profile observer registrations and failed setup all dispose without accumu
 // Docker runs as root for isolated NET_ADMIN, while Actions uploads as the host
 // user. Report permissions must permit that read without exposing the directory.
 test('redacted atomic progress remains readable by the host evidence uploader', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'network-progress-permissions-'));
+  const dir = ownedTempDir('network-progress-permissions-');
   try {
     const path = join(dir, 'progress.json');
     await progressWriter(path)({ state: 'idle-observation-open', elapsedMs: 5, modelTurns: null });
@@ -355,8 +352,7 @@ test('redacted atomic progress remains readable by the host evidence uploader', 
 });
 
 test('release anchor rejects symlink artifacts even when external bytes match the manifest', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'network-anchor-symlink-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'network-anchor-symlink-');
   await mkdir(join(root, 'dist'));
   const content = Buffer.from('matching external package bytes');
   await writeFile(join(root, 'external.tgz'), content);

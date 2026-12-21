@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { packTarGz } from '../../contract/archive.mjs';
 import { RELEASE_DOWNLOAD_LIMITS, createReleaseDownloader, isExecutableAsset } from '../../contract/release-verify.mjs';
 import { SEA_PLATFORMS, SEA_NODE_PIN_FILE, fetchPinnedNode, pinnedNodeBinary, readSeaNodePin, sha256Hex } from '../sea-node-pin.mjs';
 import { SEA_INPUT_PACKAGES, seaFile, seaPlatforms, seaRole, stageSeaRuntime } from '../sea.mjs';
 import { verifySignature } from '../pin-sea-node.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
-const scratch = t => { const directory = mkdtempSync(join(tmpdir(), 'sea-test-')); t.after(() => rmSync(directory, { recursive: true, force: true })); return directory; };
+const scratch = t => { const directory = tempDir(t, 'sea-test-'); return directory; };
 const sha512 = bytes => createHash('sha512').update(bytes).digest('hex');
 const srI = bytes => 'sha512-' + Buffer.from(sha512(bytes), 'hex').toString('base64');
 

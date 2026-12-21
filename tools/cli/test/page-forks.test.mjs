@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { copyForkSource } from '../lib/page-forks.mjs';
 import { parseArgs } from '../lib/args.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('fork flags are boolean', () => {
   const parsed = parseArgs(['page', 'fork', 'notes', 'experiment', '--clean', '--no-publish']);
@@ -13,7 +13,7 @@ test('fork flags are boolean', () => {
 });
 
 test('source copying excludes private stores/builds, retries exact files and refuses to overwrite edited code', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-fork-source-'));
+  const root = ownedTempDir('tendril-fork-source-');
   try {
     const source = join(root, 'pages', 'notes');
     await mkdir(join(source, 'dist'), { recursive: true });
@@ -36,7 +36,7 @@ test('source copying excludes private stores/builds, retries exact files and ref
 });
 
 test('source copying refuses symlinks instead of following them into another workspace or private file', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-fork-link-'));
+  const root = ownedTempDir('tendril-fork-link-');
   try {
     await mkdir(join(root, 'pages', 'notes'), { recursive: true });
     await writeFile(join(root, 'private.json'), 'secret');

@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, writeFileSync, statSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, writeFileSync, statSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { HOUR, validateConfig, newState, beginSegment, endSegment, record, boundedActive, report, save, privateJSON } from '../idle-soak/state.mjs';
@@ -10,6 +9,7 @@ import { planQueries, measure, graphql } from '../idle-soak/cloudflare.mjs';
 import { startBrowser } from '../idle-soak/browser.mjs';
 import { waitUntil } from '../idle-soak/run.mjs';
 import { watchApplicationSetup } from '../../contract/setup-watch.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const config = { hours:48, isolated:true, account:'a'.repeat(32), worker:'isolated-soak', namespaces:['b'.repeat(32)], pageUrl:'https://isolated.example/t/test', provenance:{sourceCommit:'c'.repeat(40),compositionId:'d'.repeat(64)},native:{argv:['/node','/private/start.mjs'],cwd:'/private'},browserProfile:'/private/profile',adapter:'/private/adapter.mjs',wrangler:'/node_modules/wrangler/bin/wrangler.js' };
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -56,7 +56,7 @@ test('every unsolicited idle request/frame/model dispatch is an explicit zero-bu
   assert.deepEqual(s.segments[0].overruns.map(x=>x.counter),['framesSent','modelTurns']);assert.equal(report(s).status,'incomplete-or-over-budget');
 });
 test('private checkpoint roundtrips atomically and rejects world-readable credentials',()=>{
-  const dir=mkdtempSync(join(tmpdir(),'soak-unit-'));try{const file=join(dir,'state.json');save(file,{count:1});save(file,{count:2});assert.equal(statSync(file).mode&0o777,0o600);assert.equal(privateJSON(file).count,2);const unsafe=join(dir,'unsafe');writeFileSync(unsafe,'{}');chmodSync(unsafe,0o644);assert.throws(()=>privateJSON(unsafe));}finally{rmSync(dir,{recursive:true,force:true});}
+  const dir=ownedTempDir('soak-unit-');try{const file=join(dir,'state.json');save(file,{count:1});save(file,{count:2});assert.equal(statSync(file).mode&0o777,0o600);assert.equal(privateJSON(file).count,2);const unsafe=join(dir,'unsafe');writeFileSync(unsafe,'{}');chmodSync(unsafe,0o644);assert.throws(()=>privateJSON(unsafe));}finally{rmSync(dir,{recursive:true,force:true});}
 });
 function schema() {
   const input={name:'Filters',inputFields:['scriptName','namespaceId','datetime_geq','datetime_lt'].map(name=>({name}))};
@@ -92,7 +92,7 @@ test('real provider numbers retain units, expose overrun and chunk windows hourl
   assert.equal(reads,8);assert.equal(r[0].values['sum.duration'],2);assert.equal(r[0].fields.find(x=>x.name==='duration').description,'GB*s');assert(r[0].overruns.some(x=>x.counter==='sum.duration'));assert.equal(r[3].values['max.storedBytes'],42);
 });
 test('residency changes are observed; reconnect requires adapter proof and records elapsed wall time',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'soak-browser-'));let visibility='visible',offline=[],proofs=0;const created=[];
+  const dir=ownedTempDir('soak-browser-');let visibility='visible',offline=[],proofs=0;const created=[];
   class Page extends EventEmitter{async close(){} async goto(){} async bringToFront(){visibility=this.cover?'hidden':'visible';}async waitForFunction(_fn,value){assert.equal(visibility,value);}async evaluate(){return visibility;}}
   const ctx=new EventEmitter();ctx.pages=()=>[];ctx.newPage=async()=>{const p=new Page();p.cover=created.length===0;created.push(p);ctx.emit('page',p);return p;};ctx.setOffline=async value=>offline.push(value);ctx.close=async()=>{};
   const adapter=join(dir,'adapter.mjs');writeFileSync(adapter,`export const settled=[]; export async function ready(){}; export async function settle({page}){const state=await page.evaluate(()=>document.visibilityState);settled.push(state);if(state!=='visible')throw Error('hidden interaction');} export async function reconnect(){return true;}`);
@@ -125,7 +125,7 @@ test('native observer bounds fetch, emits numeric counters only and does not ext
 });
 
 test('worker completion keeps all request counts and clears only the exact proven script before hiding',async()=>{
- const dir=mkdtempSync(join(tmpdir(),'soak-worker-correlation-')),events=[],order=[],created=[];let complete,visibility='visible';
+ const dir=ownedTempDir('soak-worker-correlation-'),events=[],order=[],created=[];let complete,visibility='visible';
  class Page extends EventEmitter {async goto(){} async close(){} async bringToFront(){visibility=this.cover?'hidden':'visible';order.push(visibility);}async waitForFunction(_f,wanted){assert.equal(visibility,wanted);}async evaluate(){return visibility;}}
  const ctx=new EventEmitter();ctx.pages=()=>[];ctx.newPage=async()=>{const p=new Page();p.cover=!created.length;created.push(p);ctx.emit('page',p);return p;};
  const script={url:()=> 'https://fixture.invalid/worker.mjs',resourceType:()=> 'script'},other={url:()=> 'https://fixture.invalid/data',resourceType:()=> 'fetch'};

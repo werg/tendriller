@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { parseArgs } from '../lib/args.mjs';
 import { terminalCommand, runLine } from '../lib/terminal.mjs';
 import { displayBytes } from '../lib/terminal-job.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 function fixture() {
   const submitted=[], lookedUp=[];
@@ -99,7 +100,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 async function tempHome(t) {
-  const dir=await mkdtemp(join(tmpdir(),'desktop-cli-test-'));
+  const dir=ownedTempDir('desktop-cli-test-');
   const prev=process.env.TENDRIL_DESKTOP_HOME;
   process.env.TENDRIL_DESKTOP_HOME=dir;
   t.after(async()=>{

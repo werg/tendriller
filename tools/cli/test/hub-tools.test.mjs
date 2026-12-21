@@ -2,12 +2,12 @@
 // and `.tendriller/tools/copy-editor/actions.mjs` deterministic site-copy patching.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { bundleToolView, discoverRepoTools } from '../lib/hub-tools.mjs';
 import { applyEditsToSiteCopy } from '../../../.tendriller/tools/copy-editor/actions.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
@@ -32,8 +32,7 @@ test('discoverRepoTools finds this repository’s native copy-editor tool and bu
 });
 
 test('discoverRepoTools rejects escaping relative paths and invalid manifests', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-tool-invalid-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-tool-invalid-');
 
   const escapeTool = join(dir, '.tendriller/tools/bad-path');
   await mkdir(escapeTool, { recursive: true });
@@ -53,8 +52,7 @@ test('discoverRepoTools rejects escaping relative paths and invalid manifests', 
 });
 
 test('applyEditsToSiteCopy patches nested keys & array indices on site-copy.json deterministically and rejects unknown paths', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-copy-patch-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-copy-patch-');
 
   const copyPath = join(dir, 'site-copy.json');
   const realCopy = JSON.parse(await readFile(join(REPO_ROOT, 'server/src/site-copy.json'), 'utf8'));

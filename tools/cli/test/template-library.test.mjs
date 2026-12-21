@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packTarGz } from '@tendriller/core/archive';
 import {
@@ -22,6 +21,7 @@ import {
   writeInstalledTemplate,
 } from '../lib/template-library.mjs';
 import { loadTemplate } from '../lib/page-publish.mjs';
+import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -68,8 +68,7 @@ function makeFakeSourceRepo() {
 }
 
 test('HTTP template catalog downloads, verifies SHA-256, installs with lockfile, and protects local edits', async t => {
-  const ws = await mkdtemp(join(tmpdir(), 'tpl-lib-http-'));
-  t.after(() => rm(ws, { recursive: true, force: true }));
+  const ws = tempDir(t, 'tpl-lib-http-');
 
   const v1Files = sampleTemplateFiles('decision-log', '1.0.0', 'v1');
   const v1Archive = Buffer.from(packTarGz(Object.entries(v1Files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))));
@@ -160,8 +159,8 @@ test('HTTP template catalog downloads, verifies SHA-256, installs with lockfile,
 });
 
 test('Tendril source library publishes, lists, searches, and installs E2EE templates across workspaces', async t => {
-  const wsA = await mkdtemp(join(tmpdir(), 'tpl-lib-a-'));
-  const wsB = await mkdtemp(join(tmpdir(), 'tpl-lib-b-'));
+  const wsA = ownedTempDir('tpl-lib-a-');
+  const wsB = ownedTempDir('tpl-lib-b-');
   t.after(() => Promise.all([rm(wsA, { recursive: true, force: true }), rm(wsB, { recursive: true, force: true })]));
 
   // Seed a local template in workspace A.
@@ -206,8 +205,7 @@ test('Tendril source library publishes, lists, searches, and installs E2EE templ
 });
 
 test('an interrupted replacement leaves the previous template discoverable and updatable', async t => {
-  const ws = await mkdtemp(join(tmpdir(), 'template-recovery-'));
-  t.after(() => rm(ws, { recursive: true, force: true }));
+  const ws = tempDir(t, 'template-recovery-');
   const files = new Map(Object.entries(sampleTemplateFiles('decision-log', '1.0.0', 'v1')).map(([path, value]) => [path, Buffer.from(value)]));
   const origin = { version: '1.0.0', source: 'global' };
   await writeInstalledTemplate(ws, 'decision-log', files, origin);
@@ -238,8 +236,7 @@ test('source library follows cursors and reads each file at the listed commit', 
 
 test('template update stays on its enrolled source page when the account Home changes', async t => {
   const { templateLibraryCommand } = await import('../lib/home.mjs');
-  const root = await mkdtemp(join(tmpdir(), 'template-origin-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'template-origin-');
   const files = sampleTemplateFiles();
   const repo = makeFakeSourceRepo();
   const patch = Object.fromEntries(Object.entries(files).map(([path, value]) => ['templates/decision-log/' + path, value]));

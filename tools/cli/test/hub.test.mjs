@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { collectMachineMetrics, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest } from '../lib/hub.mjs';
 import { createWorkspacePage } from '../lib/page-creation.mjs';
 import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hub-launch.mjs';
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.mjs';
 import { acquireLease, sweepLeases } from '../lib/session-leases.mjs';
+import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('scanRepoWorktrees detects primary checkout, owned worktrees, and dirty orphaned worktrees', async t => {
-  const base = await mkdtemp(join(tmpdir(), 'tendril-hub-wt-'));
+  const base = ownedTempDir('tendril-hub-wt-');
   const repo = join(base, 'repo');
   const wtOwned = join(base, 'wt-owned');
   const wtOrphan = join(base, 'wt-orphan');
@@ -64,8 +64,7 @@ test('scanRepoWorktrees detects primary checkout, owned worktrees, and dirty orp
 });
 
 test('one local runner identity and one launch reservation survive concurrent opens', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'tendril-hub-runner-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendril-hub-runner-');
   const runners = await Promise.all(Array.from({ length: 5 }, () => localHubRunner('a'.repeat(3904), directory)));
   assert.equal(new Set(runners.map(runner => runner.id)).size, 1);
   const claimed = await Promise.all(runners.map(runner => reserveHostAction(runner, 'page', 'action')));
@@ -82,8 +81,7 @@ test('collectMachineMetrics returns bounded host telemetry and findHubConfig dis
   assert.ok(Array.isArray(m.harnesses));
   assert.ok(Array.isArray(m.processes));
 
-  const base = await mkdtemp(join(tmpdir(), 'tendril-hub-cfg-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  const base = tempDir(t, 'tendril-hub-cfg-');
   await mkdir(join(base, '.tendriller'), { recursive: true });
   await mkdir(join(base, 'packages', 'sub'), { recursive: true });
   await writeFile(join(base, '.tendriller', 'hub.json'), JSON.stringify({ slug: 'demo-hub', name: 'Demo' }));
@@ -108,7 +106,7 @@ test('worktreesDigest and machineTopologyDigest gate unchanged runner ticks', ()
 });
 
 test('session-end hook cleans up hub-only sessions (marks ended and releases hub lease without a standalone page instance)', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-hub-hook-'));
+  const root = ownedTempDir('tendril-hub-hook-');
   const secret = join(root, '.tendriller');
   await mkdir(secret, { recursive: true });
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -136,7 +134,7 @@ test('session-end hook cleans up hub-only sessions (marks ended and releases hub
 });
 
 test('hub connect writes git-excluded .tendriller/hub.local.json with highest precedence and auto-registers granted pages', async t => {
-  const base = await mkdtemp(join(tmpdir(), 'tendril-hub-connect-'));
+  const base = ownedTempDir('tendril-hub-connect-');
   const repo = join(base, 'myrepo');
   t.after(() => rm(base, { recursive: true, force: true }));
 
@@ -218,8 +216,7 @@ test('createWorkspacePage sends the page handle once and retains it in the works
 });
 
 test('Hub auto-discovery requires an exact project match and a Git-excluded pointer', async t => {
-  const base = await mkdtemp(join(tmpdir(), 'tendril-hub-match-'));
-  t.after(() => rm(base, { recursive: true, force: true }));
+  const base = tempDir(t, 'tendril-hub-match-');
   const repo = join(base, 'api');
   await mkdir(repo);
   const related = { slug: 'payments-api-hub', name: 'Payments API Command Center', id: 'priv22222222' };

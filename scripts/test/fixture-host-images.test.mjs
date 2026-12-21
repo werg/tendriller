@@ -3,10 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { foreignKeys, hostImagesKey, provideHostImages, restoreHostImages, saveHostImages } from '../lib/fixture-host-images.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const A = 'a'.repeat(64), B = 'b'.repeat(64), C = 'c'.repeat(64);
 const STAMP = 'files.desktop-assets.json';
@@ -18,8 +18,7 @@ const snapshot = dir => {
   return out;
 };
 async function scratch(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'fixture-host-images-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'fixture-host-images-');
   return { stateDir: join(dir, 'state'), cache: join(dir, 'cache') };
 }
 

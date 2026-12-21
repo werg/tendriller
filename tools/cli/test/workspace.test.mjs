@@ -4,10 +4,10 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile, access } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, stat, symlink, writeFile, access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const run = promisify(execFile), cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -68,8 +68,7 @@ async function host(t, { mode = 'open' } = {}) {
 }
 
 async function workspaceDir(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'tendril-workspace-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendril-workspace-');
   for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });
     await symlink(resolve(root, source), join(directory, 'node_modules', scope, name));
@@ -380,13 +379,11 @@ export async function openPage(context) {
 });
 
 test('account-linked MCP route: workspace key prints register_agent arguments and adopt retains only a verified credential', { timeout: 30_000 }, async t => {
-  const { mkdtemp: temp, writeFile: write, rm: remove, readFile: read } = await import('node:fs/promises');
-  const { tmpdir: tmp } = await import('node:os');
+  const { writeFile: write, readFile: read } = await import('node:fs/promises');
   const { join: joinPath } = await import('node:path');
   const { createServer: serve } = await import('node:http');
   const { workspaceKey, adoptWorkspace } = await import('../lib/workspace.mjs');
-  const dir = await temp(joinPath(tmp(), 'ws-adopt-'));
-  t.after(() => remove(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'ws-adopt-');
   const token = 'ta_' + 'd'.repeat(32), seen = [];
   const server = serve((request, response) => {
     seen.push([request.url, request.headers.authorization]);

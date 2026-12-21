@@ -4,13 +4,13 @@
 // `tendril agent run` against the local E2E Worker.
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { TUTORIAL_FILES } from '../../scripts/onboarding.mjs';
 import { startAgentProgram, writeLocalNetworkPreload } from '../../scripts/first-app-fixture.mjs';
 import { localPageUrl, requester, SERVICE } from './local-helpers';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 const execute = promisify(execFile);
 
@@ -31,7 +31,7 @@ export interface AgentWorkspace {
 
 /** Assemble a real Tendriller workspace using the exact built public packages. */
 export async function createAgentWorkspace(prefix = 'tendriller-e2e-ws-'): Promise<AgentWorkspace> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const dir = ownedTempDir(prefix);
   const app = join(dir, 'workspace');
   const preload = await writeLocalNetworkPreload(join(dir, 'local-network.mjs'));
   const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');

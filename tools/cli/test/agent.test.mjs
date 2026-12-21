@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runAgent } from '../lib/agent.mjs';
+import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const PAGE = 'aaaaaaaaaaaa';
 
@@ -51,7 +51,7 @@ test('when the supervisor already removed the failed page it owns the close, so 
 // initialization marker (`npm run init`) must be discovered by the running agent program without a restart, and
 // nothing is opened (no device, page context or module) until the page is initialized.
 test('the agent discovers a newly registered page and its later initialization marker without a restart, then disposes its watch', async t => {
-  const secret = await mkdtemp(join(tmpdir(), 'agent-watch-')), sessionStop = new AbortController();
+  const secret = ownedTempDir('agent-watch-'), sessionStop = new AbortController();
   t.after(() => rm(secret, { recursive: true, force: true }));
   const registered = [], reports = [], opened = [], calls = { pages: 0, contexts: 0, modules: 0, addPage: [] }, stop = new AbortController();
   const pageDirectory = id => join(secret, 'pages', id);
@@ -104,8 +104,7 @@ test('the agent discovers a newly registered page and its later initialization m
 test('two pages start (and restart) under one agent program without a busy shared signer or page store', async t => {
   const { openWorkspace, openSharedSigner, openAgentWrapKeys } = await import('../lib/workspace.mjs');
   const { NativeBytesStore } = await import('@chronolog/peer-session/native');
-  const root = await mkdtemp(join(tmpdir(), 'agent-two-pages-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'agent-two-pages-');
   const agentDir = join(root, '.tendriller/agent');
   await mkdir(agentDir, { recursive: true });
   const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });
@@ -153,8 +152,7 @@ test('two pages start (and restart) under one agent program without a busy share
 
 test('runAgent deduplicates identical page status ticks while reporting real state transitions', async t => {
   const { openWorkspace, openSharedSigner, openAgentWrapKeys } = await import('../lib/workspace.mjs');
-  const root = await mkdtemp(join(tmpdir(), 'tendril-agent-dedup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-agent-dedup-');
   const agentDir = join(root, '.tendriller/agent');
   await mkdir(agentDir, { recursive: true });
   const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });

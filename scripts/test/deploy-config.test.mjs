@@ -1,19 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { releasePins } from '../release-pins.mjs';
 import { deployConfigPath, builtIdentity, writeDeployConfig } from '../deploy-config.mjs';
 import { assetRouting } from '../deployment-defaults.mjs';
 import { deploymentConfig } from '../provision.mjs';
 import { durableObjectClasses, requiredStorageSchema } from '../storage-schema.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 test('checked-in Wrangler configs carry no runtime ID; the generated deploy config routes the built one statically', t => {
   for (const name of ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc'])
     assert.doesNotMatch(readFileSync(new URL(`../../server/${name}`, import.meta.url), 'utf8'), /_tendril\/runtime\/[a-f0-9]{64}/, name);
-  const directory = mkdtempSync(join(tmpdir(), 'deploy-config-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'deploy-config-');
   const source = join(directory, 'wrangler.staging.jsonc');
   writeFileSync(source, `{
     // comments and trailing commas are accepted
@@ -135,8 +134,7 @@ test('Team Home public configuration selects the distinct signed host channel', 
 });
 
 test('builtIdentity refuses a stale dist/manifest.json whose runtime does not match the built runtime', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'stale-manifest-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'stale-manifest-');
   const distDir = join(dir, 'dist');
   writeFileSync(join(dir, 'package.json'), '{}\n');
   mkdirSync(distDir, { recursive: true });

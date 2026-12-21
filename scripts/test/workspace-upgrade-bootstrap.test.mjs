@@ -5,12 +5,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { copyTutorialSources } from '../onboarding.mjs';
 import { KIT_FILES, kitFilesManifest } from '../release-composition.mjs';
+import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -19,7 +19,7 @@ const tools = JSON.parse(readFileSync(join(root, 'dist/tools/package.json'), 'ut
 const toolsArchive = join(root, 'dist', `tendriller-tools-${tools.version}.tgz`);
 
 function packageArchive(dir, file, pkg, files = {}) {
-  const stage = mkdtempSync(join(tmpdir(), 'pkg-stage-'));
+  const stage = ownedTempDir('pkg-stage-');
   try {
     writeJson(join(stage, 'package.json'), pkg);
     for (const [path, content] of Object.entries(files)) {
@@ -54,8 +54,7 @@ const sdkArchive = (source, marker) => ({ role: 'sdk', file: `tendriller-sdk-${t
   { 'index.mjs': `export const release = ${JSON.stringify(marker)};\n` }) });
 
 test('previous-release workspace with a pre-upgrade CLI upgrades through the new kit\'s own tools archive', { skip: !existsSync(toolsArchive) && 'run npm run build:tools first' }, t => {
-  const scratch = mkdtempSync(join(tmpdir(), 'upgrade-bootstrap-'));
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const scratch = tempDir(t, 'upgrade-bootstrap-');
   const work = join(scratch, 'workspace'), oldKitDir = join(scratch, 'old-kit'), newKitDir = join(scratch, 'new-kit');
   mkdirSync(work); mkdirSync(oldKitDir); mkdirSync(newKitDir);
 

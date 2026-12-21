@@ -16,7 +16,7 @@ import test, { after, before } from 'node:test';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,7 @@ import {
 import { staleDist } from './dist-provenance.mjs';
 import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, traceBrowser, within, writeStepTrace } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
 const directTest = process.env.DESKTOP_DIRECT === '1';
@@ -376,7 +377,7 @@ const scenarioName = [
   [true, 'Desktop WM E2E private shell, Shared Terminal, Game of Life, forks and promotion'],
 ].find(([enabled]) => enabled)[1];
 
-const directory = await mkdtemp(join(tmpdir(), 'tdesktop-'));
+const directory = ownedTempDir('tdesktop-');
 let w;
 before(async () => { w = await world(directory); }, { timeout: FILL_BOUND_MS + SETUP_BOUND_MS });
 after(async () => {

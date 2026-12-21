@@ -3,11 +3,11 @@
 // roots; an unchanged install reuses them.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const { releaseSharedRoots } = await import('../lib/os-images.mjs');
 
@@ -35,7 +35,7 @@ async function withSandboxRoot(dir, fn) {
 }
 
 test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, and an unchanged install reuses them', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'os-images-cache-'));
+  const directory = ownedTempDir('os-images-cache-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
   try {
     const chronolog = workspace(directory);
@@ -87,7 +87,7 @@ test('a nixpkgs tarball swapped under an unchanged lockfile computes new roots, 
 });
 
 test('a build whose installed wasm-os cannot compute the image roots, or that has no tools or apps, fails naming the cause and caches nothing', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'os-images-stale-'));
+  const directory = ownedTempDir('os-images-stale-');
   try {
     // A stale install: a wasm-os older than the release's, without osImageRoot
     const stale = join(directory, 'stale');
@@ -123,7 +123,7 @@ export async function osImageRoot(cas, { exceptions } = {}) { return { ref: 'cas
 // Image preparation pins the coding tools' and Clang's prebuilt builds without storing them
 // (wasm-os storeOsImageBuilds): a host image must store them, or the fill step has nothing to send
 test('a host image stores the prebuilt tool builds its root pins, so the fill step can send them', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'os-images-builds-'));
+  const directory = ownedTempDir('os-images-builds-');
   try {
     const chronolog = workspace(directory, ['peer-session']);
     writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
@@ -150,7 +150,7 @@ export async function storeOsImageBuilds(cas, { exceptions } = {}) {
 // so resolving that left it null, a Chronolog pin bump kept the key, and a build baked the old pin's
 // image roots while a fresh computation gave others (the Desktop e2e's fill could not provide them)
 test('a Chronolog pin bump changes the key', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'os-images-pin-'));
+  const directory = ownedTempDir('os-images-pin-');
   try {
     const chronolog = workspace(directory, ['wasm-os-tools', 'wasm-os-apps']);
     const peerSession = join(chronolog, 'peer-session');
@@ -178,7 +178,7 @@ test('a Chronolog pin bump changes the key', async () => {
 });
 
 test('a peer-session found nowhere is never keyed as absent: the roots are computed each time and not cached', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'os-images-unkeyed-'));
+  const directory = ownedTempDir('os-images-unkeyed-');
   try {
     let computed = 0;
     const compute = async () => { computed++; return { osImages: ['a'.repeat(64), 'b'.repeat(64)], kitContent: ['c'.repeat(64)] }; };

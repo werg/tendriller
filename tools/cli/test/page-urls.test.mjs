@@ -4,14 +4,14 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bareUrlForPage, isPublicAccess, publicUrlGuidance } from '../lib/page-urls.mjs';
 import { createPageFromTemplate } from '../lib/page-publish.mjs';
 import { pageAdmission } from '../lib/cli.mjs';
 import { forkWorkspacePage } from '../lib/page-forks.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
@@ -38,8 +38,7 @@ test('bareUrlForPage prefers explicit bare_url and otherwise derives clean origi
 });
 
 async function templateFixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-page-urls-tpl-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-page-urls-tpl-');
   const tiny = join(root, 'templates', 'tiny');
   await mkdir(tiny, { recursive: true });
   await writeFile(join(tiny, 'template.json'), JSON.stringify({
@@ -220,8 +219,7 @@ test('CLI page new (without template) and page info expose bare_url and clear pu
   const origin = `http://127.0.0.1:${server.address().port}`;
   t.after(() => new Promise(resolveClose => { server.closeAllConnections(); server.close(resolveClose); }));
 
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-cli-urls-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-cli-urls-');
   for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session']]) {
     await mkdir(join(dir, 'node_modules', scope), { recursive: true });
     await symlink(resolve(repoRoot, source), join(dir, 'node_modules', scope, name));
@@ -280,8 +278,7 @@ test('CLI page new (without template) and page info expose bare_url and clear pu
 });
 
 test('forkWorkspacePage returns bare_url and distinguishes public vs private next guidance', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-fork-urls-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-fork-urls-');
   await mkdir(join(root, 'pages', 'src'), { recursive: true });
   await writeFile(join(root, 'pages', 'src', 'agent.mjs'), 'export const openPage = () => ({});\n');
   await writeFile(join(root, 'pages', 'src', 'setup.mjs'), 'export async function initializePage(_ctx, opts) { return { creator: "agent", ...(opts.access ? { access: opts.access } : {}) }; }\n');

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import {join,resolve} from 'node:path';
 import {gzipSync} from 'node:zlib';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readLockedSessionArchive, readSessionPin} from '../session-pin.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 const root=resolve(import.meta.dirname,'../..');
 function tar(entries){
  const buffers=[];
@@ -14,7 +14,7 @@ function tar(entries){
  return Buffer.concat([...buffers,Buffer.alloc(1024)]);
 }
 function fixture(t,{proof={},source='a'.repeat(40),pin='file:archives/session.tgz',native=true,duplicate=false,version='0.2.5',transform=x=>x}={}){
- const dir=mkdtempSync(join(tmpdir(),'session-pin-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));mkdirSync(join(dir,'archives'));
+ const dir = tempDir(t, 'session-pin-');mkdirSync(join(dir,'archives'));
  writeFileSync(join(dir,'package.json'),JSON.stringify({devDependencies:{'@chronolog/peer-session':pin}}));
  const provenance={format:'chronolog-peer-session-package/v3',repository:'werg/chronolog',source,sourceTree:'b'.repeat(40),dirty:false,profile:'chronolog-interpretation-v1',zeroNativeBuild:true,...proof};
  const entries=[['package/package.json',JSON.stringify({name:'@chronolog/peer-session',version,exports:{'./webrtc-native':{types:'./native.d.ts',import:'./native.mjs'}}})],['package/provenance.json',JSON.stringify(provenance)]];
@@ -45,7 +45,7 @@ test('requires a local in-checkout tarball pin',t=>{
  for(const pin of ['https://example.invalid/session.tgz','^1.0.0','file:../outside.tgz','file:/tmp/outside.tgz','file:archives/session.zip'])assert.throws(()=>readSessionPin(fixture(t,{pin})));
 });
 test('CLI appends only the exact safe source GitHub output before installation with no external commands',t=>{
- const dir=mkdtempSync(join(tmpdir(),'session-pin-output-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const output=join(dir,'output');writeFileSync(output,'existing=value\n');
+ const dir = tempDir(t, 'session-pin-output-');const output=join(dir,'output');writeFileSync(output,'existing=value\n');
  const result=spawnSync(process.execPath,[join(root,'scripts/session-pin.mjs')],{cwd:dir,env:{...process.env,PATH:'',GITHUB_OUTPUT:output},encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,'');
  const pin=readSessionPin(root);assert.equal(readFileSync(output,'utf8'),`existing=value\nsource=${pin.source}\n`);
 });
@@ -53,8 +53,7 @@ test('CLI appends only the exact safe source GitHub output before installation w
 const sri = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 test('the locked session archive derives from the one peer-session pin and rejects outside or changed archives', t => {
-  const root = mkdtempSync(join(tmpdir(), 'locked-session-pin-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'locked-session-pin-');
   mkdirSync(join(root, 'artifacts'));
   const bytes = Buffer.from('exact session archive'), archive = 'artifacts/session.tgz';
   writeFileSync(join(root, archive), bytes);

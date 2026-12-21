@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildAndPublishWorkspacePage, buildWorkspacePage, inspectPageBuildPlan } from '../lib/page-publish.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const require = createRequire(import.meta.url);
 const esbuildPkgDir = dirname(require.resolve('esbuild/package.json'));
 const repoRoot = join(dirname(new URL(import.meta.url).pathname), '../../..');
 
 function makeWorkspace(t, slug, files) {
-  const root = mkdtempSync(join(tmpdir(), `tendril-build-modes-${slug}-`));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, `tendril-build-modes-${slug}-`);
   const pageDir = join(root, 'pages', slug);
   mkdirSync(pageDir, { recursive: true });
   mkdirSync(join(root, 'node_modules'), { recursive: true });

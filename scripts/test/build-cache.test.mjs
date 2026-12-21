@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tempDirSync } from './helpers/temp-dir.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 import { createBuildCache } from '../lib/build-cache.mjs';
 import { compareDigests } from '../build-output.mjs';
 
 function fixture(t) {
-  const root = tempDirSync(t, 'build-cache-');
+  const root = tempDir(t, 'build-cache-');
   mkdirSync(join(root, 'src'));
   writeFileSync(join(root, 'src/entry.ts'), "import { b } from './b';\nexport const a: number = b + 1;\n");
   writeFileSync(join(root, 'src/b.ts'), 'export const b = 1;\n');

@@ -6,14 +6,14 @@
 // parsing, option validation, attachment, checkpoints and Codex delivery are the shipped code.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import { generateBroadcastKeyPair, signBroadcastPayload } from '../../contract/broadcasts.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const bridge = join(root, 'docs/tutorial/consumers/codex-queue.mjs');
@@ -63,7 +63,7 @@ export async function readBroadcastState() { return { acknowledged: [], items: [
 `;
 
 test('the codex-queue CLI accepts valid options, attaches every page and wakes the selected conversation for requests and broadcasts (#161)', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'cq-cli-'));
+  const dir = ownedTempDir('cq-cli-');
   const workspace = join(dir, 'ws');
   await mkdir(join(dir, 'bin'), { recursive: true }); await mkdir(workspace);
   // Fake Codex daemon: a WebSocket JSON-RPC app-server on the discovered Unix socket.

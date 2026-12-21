@@ -1,9 +1,9 @@
 import { ARCHIVE_METADATA } from './archive-metadata.mjs';
 // Package public onboarding from the same maintained sources used in the repo.
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 export const ONBOARDING_DOCS = Object.freeze([
   'agent.md', 'docs/MCP_AGENT_GUIDE.md', 'docs/CAPABILITIES.md', 'docs/SENSORS.md', 'docs/OBSERVATION_REFERENCE.md', 'docs/AGENT_DELIVERY.md',
@@ -115,7 +115,7 @@ export function buildOnboardingAssets(root, out) {
   mkdirSync(join(out, 'downloads'), { recursive: true });
   // Explicit inputs prevent accidental publication of local devices, handles,
   // keys, node_modules or generated UI from a developer's tutorial checkout.
-  const staged = mkdtempSync(join(tmpdir(), 'tendriller-starter-'));
+  const staged = ownedTempDir('tendriller-starter-');
   try {
     copyTutorialSources(root, staged);
     execFileSync('tar', [...ARCHIVE_METADATA,

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as p from '@chronolog/peer-session';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 const VALUE_REDUCER = `
 export default {
   reduce(state, tx) {
@@ -61,8 +61,7 @@ test('pure-JS tar.gz packs, lists, reads, and rejects path traversal cleanly', (
 });
 
 test('shared release verifier enforces hashes, redirect allowlists, and nondestructive extraction', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-release-verify-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-release-verify-');
   const archive = packTarGz([
     { path: 'index.mjs', bytes: 'export const v = 2;\n' },
     { path: '.tendriller/device.sqlite', bytes: 'should-not-overwrite' },
@@ -96,8 +95,7 @@ test('shared release verifier enforces hashes, redirect allowlists, and nondestr
 });
 
 test('capability probe reports structured runtime, storage, IPC, proxy, and unknown network fields', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-probe-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-probe-');
   const report = await probeCapabilities({ projectPath: dir, checkNetwork: false });
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.runtime.wasm, true);
@@ -114,8 +112,7 @@ test('capability probe reports structured runtime, storage, IPC, proxy, and unkn
 });
 
 test('standalone zero-dependency bootstrapper probes, extracts nondestructively, and refuses tampered hashes', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-boot-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-boot-');
   const bootstrap = join(root, 'scripts/tendriller-bootstrap.mjs');
   const probeOut = JSON.parse(execFileSync(process.execPath, [bootstrap, '--probe-only'], { encoding: 'utf8' }));
   assert.equal(probeOut.ok, true);
@@ -146,8 +143,7 @@ test('standalone zero-dependency bootstrapper probes, extracts nondestructively,
 });
 
 test('the bootstrapper (the npm kit route) refuses a Node older than 24 before touching the project', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-boot-node-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-boot-node-');
   const preload = join(dir, 'node22.mjs'), projectDir = join(dir, 'project'), kitPath = join(dir, 'kit.tgz');
   writeFileSync(preload, "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.15.0' } });\n");
   const bytes = packTarGz([{ path: 'README.md', bytes: 'starter' }]);
@@ -165,8 +161,7 @@ test('the bootstrapper (the npm kit route) refuses a Node older than 24 before t
 });
 
 test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-ipc-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-ipc-');
   assert.match(resolveWindowsPipePath(dir), /^\\\\\.\\pipe\\tendriller-[a-f0-9]{32}$/);
   const longDir = join(dir, 'a'.repeat(60), 'b'.repeat(60));
   assert.ok(Buffer.byteLength(resolveUnixSocketPath(longDir)) <= 100);
@@ -180,8 +175,7 @@ test('cross-platform IPC naming and exclusive SQLite owner fence', async t => {
 });
 
 test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent shared startup convergence over loopback TCP', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-cos-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-cos-');
   // The page's log, and one identity every owner of this profile reopens (a fresh device store each)
   const log = await import('@chronolog/peer-session/log-service');
   const { pageOwnerExtensions } = await import('../../session/log-admission.mjs');
@@ -246,8 +240,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
 });
 
 test('source handoff blocks secrets and excludes device state', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-handoff-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-handoff-');
   const proj = join(dir, 'app');
   mkdirSync(join(proj, '.tendriller'), { recursive: true });
   writeFileSync(join(proj, 'index.html'), '<h1>Hi</h1>');

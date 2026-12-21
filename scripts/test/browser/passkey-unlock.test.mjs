@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 // Passkey self-admission end to end: the packed host under Miniflare, the downloaded first-app
 // starter (notes template) published browser-first, and Chromium with CDP virtual authenticators
@@ -91,7 +92,7 @@ const canAuthor = page => page.waitForFunction(() => document.getElementById('su
 
 let directory, w, browser, agent;
 test.before(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'tpk-'));
+  directory = ownedTempDir('tpk-');
   w = await world(directory);
   browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
   await mkdir(shots, { recursive: true });
