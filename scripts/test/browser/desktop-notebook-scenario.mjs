@@ -26,7 +26,8 @@ export async function checkNotebook(a, b, { launch }) {
   };
   const book = window => window.frameLocator('iframe[title="Notebook"]:not([inert])').first();
   const cell = (window, id) => book(window).locator(`.cell[data-id="${id}"]`);
-  const described = (window, text) => window.locator('.local-detail').filter({ hasText: text }).waitFor({ timeout: 60_000 });
+  // The history bar stays hidden until asked for; its entry is recorded either way
+  const described = (window, text) => window.locator('.local-detail').filter({ hasText: text }).waitFor({ state: 'attached', timeout: 60_000 });
   // Replace a cell's source as a person would, then leave the cell to share it.
   const edit = async (window, id, from, to) => {
     const editor = cell(window, id).locator('.cm-content');
