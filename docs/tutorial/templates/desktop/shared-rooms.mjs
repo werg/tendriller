@@ -93,7 +93,7 @@ export function mountSharedRooms({
       const titleEl = document.createElement('strong');
       titleEl.textContent = 'You are in a live Shared VM';
       const hintEl = document.createElement('small');
-      hintEl.textContent = 'Invite friends or open a 2nd browser tab to test real-time P2P sync & co-op.';
+      hintEl.textContent = 'Invite friends or open a 2nd browser tab to test real-time P2P sync & multiplayer.';
       copy.append(titleEl, hintEl);
       const btns = document.createElement('div');
       btns.className = 'sr-current-btns';
@@ -151,7 +151,7 @@ export function mountSharedRooms({
     const instantTitle = document.createElement('strong');
     instantTitle.textContent = '⚡ Instant Shared VM';
     const instantSub = document.createElement('small');
-    instantSub.textContent = 'Spin up a live multiplayer VM in one click — share a POSIX terminal, Python, Excalidraw, or Freedoom co-op right away.';
+    instantSub.textContent = 'Spin up a live multiplayer VM in one click — share a POSIX terminal, Python, Excalidraw, or Doom Clone right away.';
     instantCopy.append(instantTitle, instantSub);
     const instantBtn = document.createElement('button');
     instantBtn.type = 'button';

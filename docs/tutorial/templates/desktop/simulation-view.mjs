@@ -288,8 +288,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   el('.sim-bar strong').textContent = app.title;
   el('.sim-intro b').textContent = app.title;
   el('.sim-intro p').textContent = 'Loading Wasm engine…';
-  el('.sim-overlay-kicker').textContent = `${app.seats}-PLAYER P2P CO-OP · ZERO SERVER`;
-  el('.sim-overlay-title').textContent = app.id === 'freedoom' ? 'Freedoom' : app.title;
+  el('.sim-overlay-kicker').textContent = `${app.seats}-PLAYER P2P MULTIPLAYER · ZERO SERVER`;
+  el('.sim-overlay-title').textContent = app.title;
   el('.sim-overlay-sub').textContent = app.intro || 'Peer-to-peer real-time multiplayer running directly in your browser.';
   const controlsMarkup = controlsHintHtml(app);
   el('.sim-overlay-keys').innerHTML = controlsMarkup;
@@ -625,7 +625,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       showInvite({
         url: seatLinkUrl(null),
         title: app.title,
-        note: 'Share this link to play co-op together in real time — each friend automatically gets a free seat.',
+        note: 'Share this link to play together in real time — each friend automatically gets a free seat.',
       });
     };
     overlay.addEventListener('click', e => {
@@ -654,11 +654,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         playBtn.textContent = joining
           ? 'Joining…'
           : !watching
-            ? (view.started ? '▶ Enter Co-op' : '▶ Play')
+            ? (view.started ? '▶ Enter Game' : '▶ Play')
             : previous
               ? '▶ Resume Game'
               : slot >= 0
-                ? (view.started ? '▶ Join Co-op' : '▶ Play')
+                ? (view.started ? '▶ Join Game' : '▶ Play')
                 : '▶ Watch Live';
         btn('overlay-invite').hidden = !canWrite() && view.free === 0;
         const seatsStrip = el('.sim-overlay-seats');
@@ -1334,7 +1334,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       <output class="sim-hud"></output>
       <button data-sim="touch" hidden aria-pressed="false" title="Show on-screen controls for a touch screen">Touch</button>
       <button data-sim="sound" hidden aria-pressed="false"></button>
-      <button data-sim="coop" hidden title="Launch or join a Shared VM for real-time P2P multiplayer">Co-op ↗</button>
+      <button data-sim="coop" hidden title="Launch or join a Shared VM for real-time P2P multiplayer">Multiplayer ↗</button>
       <button data-sim="restart" title="Restart from the beginning">↺ Restart</button>
     </div>
     <div class="sim-tools" hidden><span class="sim-tool-list"></span>
@@ -1353,7 +1353,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
           <p class="sim-overlay-sub"></p>
           <div class="sim-overlay-actions">
             <button type="button" class="os-btn primary sim-overlay-play" data-sim="play">▶ Play Solo</button>
-            <button type="button" class="os-btn" data-sim="overlay-coop" hidden>Play 4-player co-op →</button>
+            <button type="button" class="os-btn" data-sim="overlay-coop" hidden>Play multiplayer →</button>
           </div>
           <div class="sim-overlay-keys"></div>
         </div>
@@ -1367,11 +1367,11 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
   const el = s => root.querySelector(s), btn = name => el('[data-sim="' + name + '"]');
   const canvas = el('.sim-live'), ghost = el('.sim-ghost'), intro = el('.sim-intro'), overlay = el('.sim-overlay');
   const status = el('.sim-readout [role=status]'), readoutRow = el('.sim-readout');
-  el('.sim-intro b').textContent = isFreedoom ? 'Freedoom' : app.title;
+  el('.sim-intro b').textContent = app.title;
   el('.sim-intro p').textContent = 'Loading Wasm engine…';
-  el('.sim-overlay-title').textContent = isFreedoom ? 'Freedoom' : app.title;
+  el('.sim-overlay-title').textContent = app.title;
   el('.sim-overlay-sub').textContent = isFreedoom
-    ? 'Play Freedoom solo right now in WebAssembly — or launch a Shared VM for 4-player P2P co-op.'
+    ? 'Play Doom Clone solo right now in WebAssembly — or launch a Shared VM for 4-player P2P multiplayer.'
     : (app.intro || 'Running locally in WebAssembly in your browser.');
   const localControlsMarkup = controlsHintHtml(app);
   el('.sim-overlay-keys').innerHTML = localControlsMarkup;
@@ -1380,11 +1380,11 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
   if (onStartCoop && (app.seats ?? 1) > 1) {
     const barCoop = btn('coop');
     barCoop.hidden = false;
-    barCoop.textContent = isLife ? 'Multiplayer ↗' : 'Co-op ↗';
+    barCoop.textContent = 'Multiplayer ↗';
     barCoop.onclick = () => onStartCoop();
     const overlayCoop = btn('overlay-coop');
     overlayCoop.hidden = false;
-    overlayCoop.textContent = isFreedoom ? 'Play 4-player co-op →' : 'Play together in a Shared VM →';
+    overlayCoop.textContent = isFreedoom ? 'Play 4-player multiplayer →' : 'Play together in a Shared VM →';
     overlayCoop.onclick = () => onStartCoop();
   }
   canvas.setAttribute('aria-label', app.title + ' · ' + app.help);

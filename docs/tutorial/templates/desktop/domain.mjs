@@ -730,7 +730,7 @@ export const definition = defineApplication({
         type: 'object',
         properties: {
           id: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$', description: 'Unique window ID (e.g. win-excalidraw-1, win-term-1).' },
-          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Freedoom/Puzzles; "terminal" for POSIX shell/Python).' },
+          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Doom Clone/Puzzles; "terminal" for POSIX shell/Python).' },
           title: { type: 'string', description: 'Window title shown in titlebar and taskbar.' },
           appName: { type: 'string', description: 'Built-in app id (excalidraw, notebook, life, chess, freedoom, fifteen, net, mines, ...) or installed pkg-* name.' },
           pid: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional process ID for terminal/tui/canvas/view windows.' },
@@ -746,7 +746,7 @@ export const definition = defineApplication({
       command: 'openWindow',
     }),
     setSeat: defineCommand({
-      description: 'Claim, release, or toggle ready on a multiplayer control seat (e.g. Chess white/black or Freedoom player 0-3) at the expected session epoch.',
+      description: 'Claim, release, or toggle ready on a multiplayer control seat (e.g. Chess white/black or Doom Clone player 0-3) at the expected session epoch.',
       input: {
         type: 'object',
         properties: {
@@ -764,7 +764,7 @@ export const definition = defineApplication({
       command: 'setSeat',
     }),
     simInput: defineCommand({
-      description: 'Commit one seat\'s run-length encoded input events for segment k of a shared real-time simulation (Game of Life, Freedoom).',
+      description: 'Commit one seat\'s run-length encoded input events for segment k of a shared real-time simulation (Game of Life, Doom Clone).',
       input: {
         type: 'object',
         properties: {

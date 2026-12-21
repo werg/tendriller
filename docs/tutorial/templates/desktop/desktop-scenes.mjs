@@ -22,41 +22,41 @@ export const FIFTEEN_SEED = Object.freeze([['slide', 9], ['slide', 13], ['slide'
 /** Windows the desktop itself provides, by launcher id. */
 export const BUILTIN_APPS = Object.freeze(['terminal']);
 
-export const REPORT_PATH = '/shared/demo/report.py';
+export const REPORT_PATH = '/shared/demo/repro.py';
 /** Shown in the fork scene's terminal before the program starts. */
-export const FORK_HINT = 'This program runs 50 checks, then waits for one answer. When it asks "Output format [csv/json]?", ' +
-  'choose Fork on the waiting program. Answer csv in one copy and json in the other: both keep the same test results.';
-export const REPORT_COMMAND = 'python /mnt/shared/demo/report.py';
+export const FORK_HINT = 'This script reproduces a stale-cache bug in memory across 48 requests, then pauses at "Try fix [flush/retry]?". ' +
+  'Choose Fork on the paused terminal—test flush in one copy and retry in the other without losing the reproduced state.';
+export const REPORT_COMMAND = 'python /mnt/shared/demo/repro.py';
 
-/** The fork scene's program: 50 quick checks, a summary, then one question. */
-export const REPORT_SCRIPT = `# Runs 50 quick checks, prints a summary, then asks one question.
-# Fork the program while it waits, and answer csv in one copy and json in the other.
-import json
+/** The fork scene's program: reproduces an in-memory cache bug, then pauses before mutating state. */
+export const REPORT_SCRIPT = `# Reproduces an in-memory cache bug across 48 requests, then pauses before mutating RAM.
+# Fork the paused process to test \`flush\` in one copy and \`retry\` in the other without re-running.
 
-def check(n):
-    expected = n * (n + 1) // 2
-    # Checks 17 and 42 expect the wrong total on purpose, so the report has failures to show.
-    if n in (17, 42):
-        expected += 1
-    return sum(range(n + 1)) == expected
+cache = {}
+ledger = {i: round(12.50 + (i % 7) * 5.0, 2) for i in range(1, 51)}
+ledger[48] = 42.00
 
-results = [check(n) for n in range(1, 51)]
-failures = [n for n, ok in enumerate(results, start=1) if not ok]
-passed = len(results) - len(failures)
-print(f"Ran {len(results)} tests")
-print(f"{passed} passed · {len(failures)} failed")
+for req in range(1, 49):
+    # Request #48 simulates a partial write leaving a stale $0.00 entry live in memory.
+    cache[f"order-{req}"] = 0.00 if req == 48 else ledger[req]
+
+stale = [k for k, v in cache.items() if v != ledger[int(k.split("-")[1])]]
+print(f"Replayed {len(cache)} requests · {len(cache) - len(stale)} warm · {len(stale)} corrupted")
+print(f"Bug reproduced at req #48 · stale cache: order-48 (\${cache['order-48']:.2f}, expected \${ledger[48]:.2f})")
 
 while True:
-    answer = input("Output format [csv/json]? ").strip().lower()
-    if answer in ("csv", "json"):
+    fix = input("Try fix [flush/retry]? ").strip().lower()
+    if fix in ("flush", "retry"):
         break
-    print("Please type csv or json.")
+    print("Please type flush or retry.")
 
-if answer == "json":
-    print(json.dumps({"passed": passed, "failed": len(failures), "failures": failures}))
+if fix == "flush":
+    cache.clear()
+    print(f"[flush] order-48 -> \${ledger[48]:.2f} OK · cache: 0 warm (all 48 entries evicted)")
 else:
-    print("passed,failed,failures")
-    print(f"{passed},{len(failures)},{' '.join(map(str, failures))}")
+    preserved = sum(1 for k, v in cache.items() if v == ledger[int(k.split("-")[1])])
+    cache["order-48"] = ledger[48]
+    print(f"[retry] order-48 -> \${cache['order-48']:.2f} OK · cache: {preserved} warm ({round(preserved * 100 / 48)}% hit rate preserved)")
 `;
 
 /**
