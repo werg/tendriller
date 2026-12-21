@@ -50,9 +50,16 @@ export function describeWrite(submission) {
   if (updates.length && updates.every(typedInput)) return 'Typed input';
   const end = updates.find(u => isProcessTreeTopic(u.topic) && commandOf(u) === 'signal');
   if (end && updates.length === 1) return `End ${argsOf(end).pid ?? 'a process'}`;
-  const names = [...new Set(updates.map(commandOf).filter(Boolean))];
-  return names.length ? `Change (${names.join(', ')})` : 'Change';
+  // Plain words for the commands people cause; an unknown one is just "A change"
+  const words = [...new Set(updates.map(u => COMMAND_WORDS[commandOf(u)]).filter(Boolean))];
+  return words.length === 1 ? words[0] : 'A change';
 }
+
+const COMMAND_WORDS = {
+  closeWindow: 'Closing a window', moveWindow: 'Moving a window', resizeWindow: 'Resizing a window',
+  setDesktopMeta: 'Renaming the desktop', saveGui: 'An app edit', reportPreviewStatus: 'A preview update',
+  kick: 'Removing a person', ban: 'Banning a person', unban: 'Unbanning a person', setRole: 'Changing a role',
+};
 
 // Writes reported where they were made, not here: background work (due wake-ups and a shared
 // simulation's clock, which another device may have done first). Typed process input refused at

@@ -28,8 +28,14 @@ export async function checkA11y(a) {
   await a.emulateMedia({ reducedMotion: 'reduce' });
   await a.keyboard.press('Escape');
 
-  // Skip links come first
-  await a.evaluate(() => document.activeElement?.blur());
+  // Skip links come first: Tab from the top of the page (a blur alone keeps Chrome's
+  // sequential-focus starting point where focus was, e.g. on the button Welcome returned it to)
+  await a.evaluate(() => {
+    document.activeElement?.blur();
+    document.body.tabIndex = -1;
+    document.body.focus();
+    document.body.removeAttribute('tabindex');
+  });
   await a.keyboard.press('Tab');
   assert.equal((await focusOf(a)).id, 'os-skip-windows');
   await expect(a.locator('#os-skip-windows')).toBeInViewport();

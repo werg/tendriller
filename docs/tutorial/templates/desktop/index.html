@@ -1339,6 +1339,9 @@
     }
     @media (max-width: 520px) {
       #status, #topbar h1, #sb-session .sb-chip-text { display: none; }
+      /* Sign in stays reachable on a phone: the link alone, without its words around it */
+      #status:has(a) { display: inline-flex; align-items: center; max-width: none; font-size: 0; margin-right: 2px; }
+      #status:has(a) a { font-size: 13px; min-height: 40px; display: inline-flex; align-items: center; padding: 0 4px; }
       /* One row in either VM: each window chooses its own scope, so the taskbar has no scope switch. */
       :root { --tb-h: 60px; }
       #taskbar { display: flex; align-items: center; padding-right: var(--tray-reserve); }

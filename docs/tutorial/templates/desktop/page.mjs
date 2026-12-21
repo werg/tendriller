@@ -1801,6 +1801,19 @@ const boot = async () => {
     const signed = signedIn();
     const sandboxPill = $('sandbox-pill');
     if (sandboxPill) sandboxPill.hidden = canWrite();
+    // The scope first: the status below reads it (a stale 'private' hid Sign in on a Shared VM)
+    const prevScope = vmScope;
+    vmScope = !canWrite()
+      ? 'private'
+      : isTransitoryRoom()
+        ? 'shared'
+        // A private-first demo opens private windows for visitors; its administrators curate the
+        // shared windows and apps, so theirs open shared ("Open privately" is one right-click away).
+        : isPrivateFirstDemo() && !administrator
+          ? 'private'
+          : 'shared';
+    syncScopeButtons();
+    if (vmScope !== prevScope) syncRoomChat();
     if (!canWrite() && !signed && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
@@ -1828,18 +1841,6 @@ const boot = async () => {
     bindAppBtn('open-pi', 'pi');
     for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
 
-    const prevScope = vmScope;
-    vmScope = !canWrite()
-      ? 'private'
-      : isTransitoryRoom()
-        ? 'shared'
-        // A private-first demo opens private windows for visitors; its administrators curate the
-        // shared windows and apps, so theirs open shared ("Open privately" is one right-click away).
-        : isPrivateFirstDemo() && !administrator
-          ? 'private'
-          : 'shared';
-    syncScopeButtons();
-    if (vmScope !== prevScope) syncRoomChat();
     updateRoomPills();
     renderScenes();
   }
