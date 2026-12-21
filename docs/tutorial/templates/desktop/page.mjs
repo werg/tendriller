@@ -1102,8 +1102,12 @@ const boot = async () => {
   // or one focused or typed into lately (stage-arrivals.mjs). Otherwise it waits in the taskbar,
   // minimized until shown, and one notice says who opened what. Windows this person opens, and
   // links they follow (both focus the window), take the stage as before. Arrivals count only once
-  // the room's windows have loaded, and only for windows this page never listed before.
-  let arrivalsLive = false, lastStage = [], lastFocused = null;
+  // the room's windows have loaded, and only for windows this page never listed before. Admission
+  // is a load too: the windows that were in the room before this person could read it are caught
+  // up with, not news. They fill free places and the rest wait in the taskbar without a notice.
+  // Catching up starts when the room becomes readable and ends with the first look at its windows
+  // (in a room with none yet, the first window to come is caught up with too).
+  let arrivalsLive = false, lastStage = [], lastFocused = null, readsRoom = null, catchingUp = false;
   const everListed = new Set(), focusedAt = new Map(), inputAt = new Map(), noticedArrivals = new Set();
   for (const type of ['keydown', 'pointerdown']) {
     desktop?.addEventListener(type, event => {
@@ -1151,6 +1155,10 @@ const boot = async () => {
     const layout = localLayout;
     const narrowViewport = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 860px)')?.matches;
     // Someone else's new windows: a free or idle stage place, else the taskbar with a notice
+    const reads = session?.can?.('read') !== false;
+    if (readsRoom === false && reads) catchingUp = true;
+    readsRoom = reads;
+    const caughtUp = catchingUp || !reads;
     const live = arrivalsLive ? newlyArrived.filter(w => !everListed.has(w.id)) : [];
     const theirs = live.filter(w => !ownWindow(w) && w.id !== localFocusedId);
     let arrivedStage = null;
@@ -1166,8 +1174,13 @@ const boot = async () => {
       const waiting = [];
       for (const win of live) {
         // A link this person follows focuses its window
-        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, stage, places, focused: was, inUse });
-        if (!place.stage) { waiting.push(win); minimized.add(win.id); continue; }
+        const place = arrivalPlace({ id: win.id, own: ownWindow(win), followed: win.id === localFocusedId, caughtUp, stage, places, focused: was, inUse });
+        // Off stage until shown (minimized: the stage's fallback focus passes it by too)
+        if (!place.stage) {
+          minimized.add(win.id);
+          if (place.notice) waiting.push(win);
+          continue;
+        }
         stage = place.replaces ? stage.map(id => id === place.replaces ? win.id : id) : [...stage, win.id];
       }
       noticeArrivals(waiting);
@@ -1177,6 +1190,7 @@ const boot = async () => {
       everListed.add(w.id);
       if (!minimized.has(w.id)) touchMru(w.id);
     }
+    if (catchingUp && reads && all.some(w => !w.isLocal)) catchingUp = false;
     const focused = activeWindowId(all);
     if (focused) touchMru(focused);
     // When this person last had each window focused (one they chose, not the stage's fallback)

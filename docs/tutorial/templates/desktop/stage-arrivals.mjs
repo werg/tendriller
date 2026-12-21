@@ -4,7 +4,9 @@
 // free, or held by a window this person is not using. A window they are using is the focused
 // one, one they play in, one focused in the last two minutes, or one typed or clicked into in the
 // last 30 seconds. Otherwise the new window waits in the taskbar, and one calm notice says who
-// opened what, with Show. Pure: page.mjs keeps the clocks and the toast.
+// opened what, with Show. Windows that were already in the room when this person got in (catching
+// up on admission, like a cold load) are not news: they fill free places, and the rest sit in the
+// taskbar without a notice. Pure: page.mjs keeps the clocks and the toast.
 
 /** A window focused this recently is still in use. */
 export const RECENT_FOCUS_MS = 2 * 60_000;
@@ -18,17 +20,19 @@ export function windowInUse({ now, playing = false, focusedAt = -Infinity, input
 
 /**
  * Where window `id`, just arrived, goes: `{ stage: true, replaces }` (`replaces` is the stage
- * window it takes the place of, or null for a free place) or `{ stage: false }` (the taskbar,
- * with a notice). `own`: this person opened it. `followed`: they followed a link to it. `stage`:
+ * window it takes the place of, or null for a free place) or `{ stage: false, notice }` (the
+ * taskbar; `notice`: say who opened it). `own`: this person opened it. `followed`: they followed a
+ * link to it. `caughtUp`: it was in the room before this person got in (admission). `stage`:
  * the windows on stage before it came, `places` how many fit (2, or 1 on a phone). `focused`: the
  * window in use now. `inUse(id)`: `windowInUse` for a window on stage.
  */
-export function arrivalPlace({ id, own = false, followed = false, stage = [], places = 2, focused = null, inUse = () => false }) {
+export function arrivalPlace({ id, own = false, followed = false, caughtUp = false, stage = [], places = 2, focused = null, inUse = () => false }) {
   const shown = [...new Set(stage)].filter(x => x && x !== id).slice(0, places);
   if (shown.length < places) return { stage: true, replaces: null };
+  if (caughtUp && !own && !followed) return { stage: false, notice: false };
   if (own || followed || id === focused) return { stage: true, replaces: shown.find(x => x !== focused) ?? shown.at(-1) };
   const idle = shown.find(x => x !== focused && !inUse(x));
-  return idle ? { stage: true, replaces: idle } : { stage: false };
+  return idle ? { stage: true, replaces: idle } : { stage: false, notice: true };
 }
 
 /** The notice for windows that wait in the taskbar: "Ada opened Doom Clone" (and "and 2 more"). */

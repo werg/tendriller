@@ -21,13 +21,13 @@ test('a window this person opens, or a link they follow, takes the stage', () =>
 });
 
 test('someone else\'s window waits in the taskbar while this person uses the stage, never displacing a window in use', () => {
-  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['notes'], places: 1, focused: 'notes', inUse: () => false }), { stage: false },
+  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['notes'], places: 1, focused: 'notes', inUse: () => false }), { stage: false, notice: true },
     'the focused window is never displaced');
-  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'life'], focused: 'life', inUse }), { stage: false },
+  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'life'], focused: 'life', inUse }), { stage: false, notice: true },
     'someone else\'s take-over while you play: taskbar and a notice');
-  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'notes'], focused: 'game', inUse: () => true }), { stage: false },
+  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'notes'], focused: 'game', inUse: () => true }), { stage: false, notice: true },
     'both windows in use');
-  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game'], places: 1, focused: 'game', inUse }), { stage: false },
+  assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game'], places: 1, focused: 'game', inUse }), { stage: false, notice: true },
     'a phone\'s one place is the focused window');
   assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'notes'], focused: 'game', inUse }), { stage: true, replaces: 'notes' },
     'a window this person is not using makes room');
@@ -41,6 +41,16 @@ test('someone else\'s window takes a free place', () => {
   assert.deepEqual(arrivalPlace({ id: 'copy', stage: [], places: 1 }), { stage: true, replaces: null }, 'an empty phone stage');
   assert.deepEqual(arrivalPlace({ id: 'copy', stage: ['game', 'game'], focused: 'game', inUse: () => true }), { stage: true, replaces: null },
     'a window counts once');
+});
+
+test('windows already in the room when this person is admitted are not news: free places, then the taskbar without a notice', () => {
+  assert.deepEqual(arrivalPlace({ id: 'match', caughtUp: true, stage: ['notes'], focused: 'notes' }), { stage: true, replaces: null },
+    'a free place, as on a cold load');
+  assert.deepEqual(arrivalPlace({ id: 'match', caughtUp: true, stage: [], places: 1 }), { stage: true, replaces: null }, 'an empty phone stage');
+  assert.deepEqual(arrivalPlace({ id: 'match', caughtUp: true, stage: ['notes', 'old'], focused: 'notes', inUse: () => false }),
+    { stage: false, notice: false }, 'catching up: no notice and no place taken from another window');
+  assert.deepEqual(arrivalPlace({ id: 'later', stage: ['notes', 'match'], focused: 'notes', inUse: id => id === 'match' }),
+    { stage: false, notice: true }, 'a window opened after admission is news');
 });
 
 test('a window is in use while this person plays in it, or focused it in the last 2 minutes, or typed into it in the last 30 s', () => {
