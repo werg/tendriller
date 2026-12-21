@@ -26,6 +26,8 @@ export const REPORT_PATH = '/shared/demo/session.py';
 /** Shown in the fork scene's terminal before the program starts. */
 export const FORK_HINT = 'Python starts with total = 100 in memory. Choose Fork on the terminal window, then try total += 50; total in one copy and total = 0; total in the other.';
 export const REPORT_COMMAND = 'python /mnt/shared/demo/session.py';
+/** Where a private terminal runs REPORT_COMMAND: the working directory a new terminal starts in. */
+export const REPORT_CWD = '/mnt/shared';
 
 /** The fork scene's program: a live Python REPL with `total = 100` already in memory. */
 export const REPORT_SCRIPT = `# Live Python session with \`total = 100\` in memory.
@@ -37,6 +39,20 @@ print("total = 100  # live in memory")
 print("Click Fork on this terminal, then try: total += 50; total  vs  total = 0; total")
 code.interact(banner="", exitmsg="", local={"total": total})
 `;
+
+/** The update that copies the fork scene's program onto a drive. */
+export const reportScriptUpdate = () => ({ topic: 'vfs', command: 'writeFile',
+  input: { command: 'writeFile', arguments: { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' } } });
+
+/**
+ * The fork scene's start on a private branch as one operation, for its warm (scene-warm.mjs): the
+ * program's copy, then the terminal job that runs REPORT_COMMAND as `pid`. `jobUpdates` and
+ * `argvOf` are the terminal's own (`terminalJobUpdates`, `foregroundArgv`), so the warm runs what
+ * the click runs.
+ */
+export function forkSceneUpdates({ pid, procTopic, osTopic, tty, jobUpdates, argvOf }) {
+  return [reportScriptUpdate(), ...jobUpdates({ topic: osTopic, procTopic, pid, argv: argvOf(REPORT_COMMAND), cwd: REPORT_CWD, tty })];
+}
 
 /**
  * Scenes by id: `app` is the launcher id that must resolve for the card to show, and `run` says

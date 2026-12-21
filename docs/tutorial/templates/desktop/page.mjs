@@ -33,8 +33,10 @@ import { createIcon, displayTitle, iconKey } from './desktop-icons.mjs';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
 import { arrivalPlan, desktopLink, desktopLinkPath } from './desktop-links.mjs';
 import {
-  FIFTEEN_SEED, FORK_HINT, PRIMARY_SCENE, REPORT_COMMAND, REPORT_PATH, REPORT_SCRIPT, availableScene, resolveLauncher,
+  FIFTEEN_SEED, FORK_HINT, PRIMARY_SCENE, REPORT_COMMAND, REPORT_PATH, REPORT_SCRIPT, availableScene, forkSceneUpdates,
+  reportScriptUpdate, resolveLauncher,
 } from './desktop-scenes.mjs';
+import { createSceneWarm } from './scene-warm.mjs';
 import { catalog as guiCatalog } from './gui-catalog.mjs';
 import { INLINE_APP_IDS, appManifestOf } from './app-manifest.mjs';
 import { mountObservedWindow, mountWhenShown, partOfWindow, rememberedOpens } from './observed-window.mjs';
@@ -1933,9 +1935,7 @@ const boot = async () => {
   // The fork scene's program on the drive it runs from: this browser's copy for a private terminal
   async function ensureReportScript(shared) {
     if (!shared) {
-      const result = await ensureLocalSandboxBranch().submit({ updates: [
-        command('vfs', 'writeFile', { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' }),
-      ] });
+      const result = await ensureLocalSandboxBranch().submit({ updates: [reportScriptUpdate()] });
       if (!result.accepted) throw Error('Could not copy the example program into this browser.');
       return;
     }
@@ -1951,6 +1951,7 @@ const boot = async () => {
   // start and first output are the terminal's `desktop.job.*` entries).
   async function startForkScene() {
     const shared = sharedScope();
+    if (!shared) await forkSceneWarm.settled();
     const script = performance.now();
     await ensureReportScript(shared);
     performance.measure('desktop.scene.fork.script', { start: script, detail: { shared } });
@@ -1982,6 +1983,31 @@ const boot = async () => {
     });
   }
   const startPrimaryScene = () => runScene(PRIMARY_SCENE, $('launch-demo'));
+  // The fork scene's first Python start, warmed before its click (scene-warm.mjs): its own
+  // operation, simulated on this browser's private branch, so the click finds Python's program
+  // compiled and its library in this browser. Private mode only: a shared terminal runs elsewhere.
+  const forkSceneWarm = createSceneWarm({
+    ready: () => workspaceReady && isPrivateMode() && typeof terminalJobUpdates === 'function'
+      && Boolean(availableScene('fork', launcherContext())),
+    savesData,
+    isHidden: () => document.hidden,
+    warm: async () => {
+      const pid = `scene-warm-${crypto.randomUUID().slice(0, 8)}`;
+      const procTopic = processTreeTopic(pid);
+      const started = performance.now();
+      const result = await ensureLocalSandboxBranch().simulate({
+        updates: forkSceneUpdates({ pid, procTopic, osTopic: OS_TOPIC, tty: { cols: 80, rows: 24 }, jobUpdates: terminalJobUpdates, argvOf: foregroundArgv }),
+        selectProcess: { topic: procTopic, pid },
+      });
+      const proc = result?.states?.[procTopic]?.procs?.[pid];
+      performance.measure('desktop.scene.fork.warm', { start: started,
+        detail: { accepted: Boolean(result?.outcomes?.every(o => o?.outcome === 'accepted')), status: proc?.status ?? null } });
+    },
+  });
+  // Someone about to start it warms it at once
+  for (const target of [$('launch-demo'), ...document.querySelectorAll('[data-scene="fork"]')]) {
+    for (const type of ['pointerenter', 'focus', 'touchstart']) target?.addEventListener(type, () => forkSceneWarm.now(), { passive: true });
+  }
   // A scene card shows while its app is on this desktop
   function renderScenes() {
     const context = launcherContext();
@@ -2993,6 +3019,8 @@ const boot = async () => {
           }).catch(() => {});
         }
         // Restore a returning visitor's open private workspace windows once after connect.
+        // The primary scene warms once the desktop is idle
+        if (workspaceReady && isPrivateMode()) forkSceneWarm.whenIdle();
         if (workspaceReady && isPrivateMode() && !privateWorkspaceHydrated) {
           privateWorkspaceHydrated = true;
           if (!autoDemoStarted && localWindows.size === 0) {
