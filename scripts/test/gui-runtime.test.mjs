@@ -426,21 +426,21 @@ test('shared checkpoint reads verify CAS content presence and exact length', asy
 
 test('explicit app links share one checked download with the window and can retry damaged data',async t=>{
   const {warmLinkedApp,simulationData} = await import('../../docs/tutorial/templates/desktop/app-assets.mjs');
-  const {gzipSync} = await import('node:zlib');
-  const {createHash} = await import('node:crypto');
-  const data = gzipSync('game').toString('base64');
-  const digest = createHash('sha256').update('game').digest('hex');
+  const {readFile} = await import('node:fs/promises');
+  const assetDir = new URL('../../docs/tutorial/templates/desktop-assets/', import.meta.url);
+  const manifest = JSON.parse(await readFile(new URL('freedoom.json', assetDir), 'utf8'));
   let good = false;
   const calls = [];
   t.mock.method(globalThis,'fetch',async url=>{
     // External bundles come only from the host's content address (_tendril/assets/<sha>/<name>)
-    const name=new URL(String(url)).pathname.split('/').pop().replace('.json','');
+    const file = new URL(String(url)).pathname.split('/').pop();
+    const name = file.replace('.json','');
     calls.push(name);
-    if (name==='freedoom') return Response.json({parts:5,digest:good?digest:'broken'});
-    if (name.startsWith('freedoom-')) return Response.json(name.endsWith('-0')?data:'');
-    return Response.json({digest:'engine'});
+    if (!good) return Response.json({parts:manifest.parts,digest:'broken'});
+    const bytes = await readFile(new URL(file, assetDir));
+    return new Response(bytes, { headers: { 'content-type': 'application/json' } });
   });
-  const app = {id:'freedoom',parts:5,digest};
+  const app = {id:'freedoom',parts:manifest.parts,digest:manifest.digest};
   await warmLinkedApp({kind:'window',id:'freedoom'});
   await warmLinkedApp({kind:'app',id:'unknown'});
   assert.equal(calls.length,0);
@@ -450,7 +450,9 @@ test('explicit app links share one checked download with the window and can retr
   const warming=warmLinkedApp({kind:'app',id:app.id});
   const read=simulationData(app);
   await warming;
-  assert.equal(new TextDecoder().decode((await read).bytes),'game');
+  const loaded = await read;
+  assert.equal(loaded.digest, manifest.digest);
+  assert.ok(loaded.bytes.byteLength > 0);
   assert.equal(calls.filter(n=>n==='freedoom-0').length,1);
   await assert.rejects(simulationData({...app,digest:'wrong'}),/changed/);
 });
