@@ -71,6 +71,8 @@ export function paintIcon(el, key, label = '') {
     el.style.setProperty('--a', spec[1]);
     el.style.setProperty('--b', spec[2]);
     el.innerHTML = `<svg viewBox="0 0 24 24"><path d="${spec[0]}"/></svg>`;
+    // Repainted from a monogram (a reused taskbar button): the letter goes
+    delete el.dataset.mono;
   } else {
     const h = hue(label || '?');
     el.style.setProperty('--a', `hsl(${h} 55% 58%)`);

@@ -9,6 +9,7 @@ import { createLaunchQueue } from '../../docs/tutorial/templates/desktop/launch-
 import { mountPageOptions, pageOptionsLabel } from '../../docs/tutorial/templates/desktop/page-options.mjs';
 import { asksName, keepChoice } from '../../docs/tutorial/templates/desktop/name-prompt.mjs';
 import { mountOsUpdate, OS_UPDATE_COMMAND } from '../../docs/tutorial/templates/desktop/os-update.mjs';
+import { miniDocument, withDocument } from './helpers/mini-dom.mjs';
 
 // Just enough of an element for these modules: attributes, dataset, children, text
 function fakeElement(tag = 'div', props = {}) {
@@ -232,57 +233,10 @@ test('a copy button says Copied for a moment and goes back to its own words, als
   assert.equal(refused.textContent, 'Copy');
 });
 
-// A small DOM for modules that build real nodes: children, attributes, events, focus, and the
-// selectors they use ('#id', '.class', '[data-x="v"]', 'tag')
-function miniDocument() {
-  const doc = new EventTarget();
-  const matches = (node, selector) => {
-    const attr = /^\[data-([a-z-]+)="([^"]*)"\]$/u.exec(selector);
-    if (attr) return node.dataset[attr[1].replace(/-([a-z])/gu, (_, c) => c.toUpperCase())] === attr[2];
-    if (selector.startsWith('#')) return node.id === selector.slice(1);
-    if (selector.startsWith('.')) return node.className.split(/\s+/u).includes(selector.slice(1));
-    return node.tagName === selector.toUpperCase();
-  };
-  class Node extends EventTarget {
-    constructor(tag) {
-      super();
-      Object.assign(this, { tagName: tag.toUpperCase(), id: '', className: '', hidden: false, title: '', value: '', type: '', dataset: {}, children: [], parentNode: null, attrs: new Map() });
-      this.style = { setProperty() {} };
-    }
-    get textContent() { return this.children.map(c => typeof c === 'string' ? c : c.textContent).join(''); }
-    set textContent(text) { this.replaceChildren(String(text)); }
-    append(...kids) { for (const kid of kids) { if (typeof kid !== 'string') { kid.remove(); kid.parentNode = this; } this.children.push(kid); } }
-    prepend(...kids) { this.append(...kids); this.children.unshift(...this.children.splice(this.children.length - kids.length)); }
-    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
-    replaceChildren(...kids) { for (const kid of this.children) if (typeof kid !== 'string') kid.parentNode = null; this.children = []; this.append(...kids); }
-    setAttribute(name, value) { this.attrs.set(name, String(value)); }
-    getAttribute(name) { return this.attrs.get(name) ?? null; }
-    removeAttribute(name) { this.attrs.delete(name); }
-    hasAttribute(name) { return this.attrs.has(name); }
-    contains(node) { for (let at = node; at; at = at.parentNode) if (at === this) return true; return false; }
-    focus() { doc.activeElement = this; }
-    click() { this.dispatchEvent(new Event('click')); }
-    select() {}
-    getBoundingClientRect() { return { left: 120, top: 0, width: 90, height: 28 }; }
-    querySelectorAll(selector) { return this.children.filter(c => typeof c !== 'string').flatMap(c => [...(matches(c, selector) ? [c] : []), ...c.querySelectorAll(selector)]); }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
-  }
-  Object.assign(doc, {
-    head: new Node('head'), body: new Node('body'), documentElement: { clientWidth: 1200 }, activeElement: null,
-    createElement: tag => new Node(tag),
-    getElementById: id => doc.head.querySelector('#' + id) ?? doc.body.querySelector('#' + id),
-  });
-  doc.activeElement = doc.body;
-  return doc;
-}
-
 test('the name home reads the state it holds: no second name.state per update, and the hint hands focus back to the chip', async () => {
   // Regression: every update fetched name.state again (one more after mounting, one per access
   // refresh and per choice), right after the page had fetched it
-  const doc = miniDocument();
-  const previous = globalThis.document;
-  globalThis.document = doc;
-  try {
+  await withDocument(miniDocument(), async doc => {
     const { mountNameHome } = await import('../../docs/tutorial/templates/desktop/name-prompt.mjs');
     const calls = [];
     const known = { mode: 'member', signedIn: true, acknowledged: false, name: 'Ada', choice: null };
@@ -312,7 +266,107 @@ test('the name home reads the state it holds: no second name.state per update, a
     assert.deepEqual(calls, ['name.choose'], 'keeping asks once, and nothing after');
     assert.equal(changes.at(-1)?.acknowledged, true);
     home.close();
-  } finally {
-    globalThis.document = previous;
-  }
+  });
+});
+
+// The taskbar as index.html has it: pins inside #window-tabs, the stack menu, the launchers
+function taskbarDocument() {
+  const doc = miniDocument();
+  const el = (tag, props = {}, dataset = {}) => Object.assign(doc.createElement(tag), props, { dataset: { ...dataset } });
+  const tabBar = el('div', { id: 'window-tabs' });
+  const pinBox = el('div', { className: 'tb-pinned' });
+  const pin = (dataset, title) => {
+    const node = el('button', { title }, dataset);
+    node.setAttribute('aria-label', title);
+    node.append(el('span', { className: 'app-icon' }));
+    return node;
+  };
+  pinBox.append(pin({ toggleWelcome: '' }, 'Welcome'), pin({ launch: 'open-local-shell' }, 'Terminal'),
+    pin({ launch: 'open-files' }, 'Files'), pin({ launch: 'open-pi' }, 'Pi Agent'));
+  tabBar.append(pinBox, el('span', { className: 'wtab-empty', textContent: 'No open windows' }));
+  doc.body.append(el('section', { id: 'window-stack' }), el('footer', { id: 'taskbar' }), tabBar,
+    ...['open-local-shell', 'open-files', 'open-pi'].map(id => el('button', { id })));
+  return doc;
+}
+
+test('the taskbar updates its buttons in place: a focused window button or pin keeps focus as windows come and go', async () => {
+  // Regression: each render rebuilt the other apps' buttons and took the pins out of the page and
+  // back (replaceChildren), so a keyboard user in the taskbar lost focus whenever a window changed
+  await withDocument(taskbarDocument(), async doc => {
+    const { renderTasks } = await import('../../docs/tutorial/templates/desktop/task-stacks.mjs');
+    const tabBar = doc.getElementById('window-tabs');
+    const selected = [];
+    const render = (windows, extra = {}) => renderTasks(tabBar, windows, {
+      reconnecting: false, focused: 't1', visibleIds: new Set(['t1']), minimized: new Set(), running: () => false,
+      bindDrag() {}, select: id => selected.push(id), sharedScope: () => false, createTerminal() {}, welcomeState: 'closed', ...extra });
+    const t1 = { id: 't1', kind: 'terminal', title: 'Terminal', isLocal: true };
+    const life = { id: 'life', kind: 'gui', appName: 'life', title: 'Game of Life', isLocal: false };
+    render([t1, life]);
+    const lifeTab = tabBar.querySelector('[data-tab-win-id="life"]');
+    assert.ok(lifeTab, 'Game of Life has its window button');
+    lifeTab.focus();
+    render([t1, life, { id: 'chess', kind: 'gui', appName: 'chess', title: 'Chess', isLocal: false }]);
+    assert.equal(tabBar.querySelector('[data-tab-win-id="life"]'), lifeTab, 'the same button, updated');
+    assert.equal(doc.activeElement, lifeTab, 'focus stays on it');
+    const terminalPin = tabBar.querySelector('[data-launch="open-local-shell"]');
+    terminalPin.focus();
+    const before = doc.mutations;
+    render([t1, life, { id: 'chess', kind: 'gui', appName: 'chess', title: 'Chess', isLocal: false }]);
+    assert.equal(doc.activeElement, terminalPin, 'the running pin keeps focus');
+    assert.equal(doc.mutations, before, 'an unchanged taskbar moves nothing');
+    lifeTab.click();
+    assert.deepEqual(selected, ['life']);
+    assert.equal(lifeTab.querySelector('.wtab-label').textContent, 'Game of Life', 'its label has the class a pin\'s has');
+    // Its window gone, the button goes; all gone, the empty note shows again
+    render([t1]);
+    assert.equal(tabBar.querySelector('[data-tab-win-id="life"]'), null);
+    render([]);
+    assert.equal(terminalPin.dataset.tabWinId, undefined, 'the pin is idle again');
+    assert.equal(terminalPin.title, 'Terminal');
+    assert.equal(tabBar.querySelector('.wtab-empty').hidden, false);
+  });
+});
+
+test('the Welcome pin says open or minimized, and closed it is the plain pin again', async () => {
+  await withDocument(taskbarDocument(), async doc => {
+    const { renderTasks } = await import('../../docs/tutorial/templates/desktop/task-stacks.mjs');
+    const tabBar = doc.getElementById('window-tabs');
+    const welcome = tabBar.querySelector('[data-toggle-welcome]');
+    const render = welcomeState => renderTasks(tabBar, [], { reconnecting: false, focused: null, visibleIds: new Set(), minimized: new Set(),
+      running: () => false, bindDrag() {}, select() {}, sharedScope: () => false, createTerminal() {}, welcomeState });
+    render('open');
+    assert.equal(welcome.dataset.tabWinId, 'welcome');
+    assert.equal(welcome.getAttribute('aria-current'), 'true');
+    render('minimized');
+    assert.equal(welcome.getAttribute('aria-label'), 'Welcome · Private · minimized');
+    render('closed');
+    assert.equal(welcome.title, 'Welcome', 'its own title, not the last running one');
+    assert.equal(welcome.getAttribute('aria-label'), 'Welcome');
+    assert.equal(welcome.dataset.tabWinId, undefined);
+  });
+});
+
+test('a stack of terminals opens a menu whose arrow keys wrap through its rows', async () => {
+  await withDocument(taskbarDocument(), async doc => {
+    const { renderTasks } = await import('../../docs/tutorial/templates/desktop/task-stacks.mjs');
+    const tabBar = doc.getElementById('window-tabs');
+    const terms = ['t1', 't2'].map((id, i) => ({ id, kind: 'terminal', title: 'Terminal', isLocal: true, order: i + 1 }));
+    renderTasks(tabBar, terms, { reconnecting: false, focused: 't1', visibleIds: new Set(['t1']), minimized: new Set(), running: () => false,
+      bindDrag() {}, select() {}, sharedScope: () => true, createTerminal() {}, welcomeState: 'closed' });
+    const pin = tabBar.querySelector('[data-launch="open-local-shell"]');
+    assert.equal(pin.dataset.stack, 'terminal');
+    assert.equal(pin.querySelector('.wtab-count').textContent, '2');
+    pin.onclick(new Event('click'));
+    const menu = doc.getElementById('window-stack');
+    assert.equal(menu.popoverOpen, true);
+    assert.equal(pin.getAttribute('aria-expanded'), 'true');
+    const buttons = menu.querySelectorAll('button');
+    assert.deepEqual(buttons.map(b => b.dataset.tabWinId ?? Object.keys(b.dataset)[0]), ['t1', 't2', 'newTerminal', 'newPrivateTerminal']);
+    assert.equal(doc.activeElement, buttons[0]);
+    const key = name => menu.onkeydown(Object.assign(new Event('keydown'), { key: name }));
+    key('ArrowUp');
+    assert.equal(doc.activeElement, buttons.at(-1), 'up from the first row wraps to the last');
+    key('ArrowDown');
+    assert.equal(doc.activeElement, buttons[0]);
+  });
 });
