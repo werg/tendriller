@@ -105,11 +105,29 @@ export async function readDesktopProcessBasis(session, pid, cache = {}, topic = 
 // A cold owner can attach before the first pull has delivered the room's
 // window manager. Reuse an existing snapshot and retry only that missing binding.
 export async function initialDesktopSnapshot(live, session) {
+  const unbound = error => error?.message === 'UNKNOWN_TOPIC:wm';
   try {
     return await live.ready();
   } catch (error) {
-    if (error?.message !== 'UNKNOWN_TOPIC:wm') throw error;
-    await session.sync();
-    return live.refresh();
+    if (!unbound(error)) throw error;
   }
+  await session.sync();
+  try {
+    return await live.refresh();
+  } catch (error) {
+    if (!unbound(error)) throw error;
+  }
+  // One sync did not bring the page's window manager yet (a cold visitor's replica is still
+  // catching up). The live view reads again on every change, so its first snapshot is the
+  // Desktop's first: wait for it rather than failing the boot (that would cancel queued launches).
+  return new Promise(resolve => {
+    let stop = null, done = false;
+    stop = live.subscribe(snap => {
+      if (done || !snap) return;
+      done = true;
+      stop?.();
+      resolve(snap);
+    });
+    if (done) stop();
+  });
 }
