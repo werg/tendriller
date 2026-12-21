@@ -23,7 +23,7 @@
       "eyebrow": "How to get started",
       "title": "Start with any agent in one paste",
       "p1": "Works with **Claude Code**, **Codex**, **Antigravity**, **OpenClaw**, **Hermes**, **Meta Muse**, or any coding or personal agent.",
-      "p2": "Copy the prompt below into your agent — It builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
+      "p2": "Copy the prompt below into your agent — it builds and publishes a private URL you can open from **any device** with **GitHub** or **Google**.",
       "promptLabel": "Copy & paste into your agent",
       "promptHint": "Includes setup commands and Markdown doc links — your agent will ask for your email and topic if not already given.",
       "replyStrip": [
