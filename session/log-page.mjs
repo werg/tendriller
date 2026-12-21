@@ -626,28 +626,35 @@ export async function openLogPage({
   const retained = () => keptAtOpen;
   const storedIdentity = givenIdentity ? null : deviceLogIdentity(store);
   storedIdentity?.catch(() => {});
-  // On a warm reopen, speculatively restore the retained LogApplicationSession from IndexedDB in
-  // parallel with `GET _tendril/log/page` so local restore + fold snapshot installation completely
-  // overlap the host round trip. If the host reports a different logId or account, it is discarded.
-  let speculative = null;
   const [kept, baseIdentity] = await Promise.all([keptAtOpen, givenIdentity ? Promise.resolve(givenIdentity) : storedIdentity]);
-  if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && kept.genesis.domains?.some(d => domainLabel(d) !== 'public'))) {
-    const specAccount = kept.page?.accountId ?? undefined;
-    const specIdentity = specAccount && baseIdentity.accountId !== specAccount ? { ...baseIdentity, accountId: specAccount } : baseIdentity;
-    // The page has one sandbox and a session's close disposes the one it was given: the guess
-    // borrows it, and owns it only once it is kept as the page's session
-    const lent = givenSandbox ? lendSandbox(givenSandbox) : null;
-    const promise = openSessionInstance(kept.genesis, specIdentity, false, lent?.sandbox);
-    promise.catch(() => {});
-    speculative = { logId: kept.genesis.logId, accountId: specIdentity.accountId ?? undefined, promise, keep: () => lent?.keep() };
-  }
-  const discardSpeculative = async () => {
-    if (!speculative) return;
-    const pending = speculative.promise;
-    speculative = null;
-    await pending.then(a => a.close().catch(() => {})).catch(() => {});
+  // The device's identity on this page: its keys, and the account the host signs it in as. The
+  // session holds this one object (`app.identity`); Chronolog signs with its keys and never reads
+  // its account, so the account the host names is set on it in place (`signInAs`) once it answers.
+  const identity = { ...baseIdentity, ...(kept?.page?.accountId ? { accountId: kept.page.accountId } : {}) };
+  const signInAs = accountId => {
+    const account = accountId || baseIdentity.accountId;
+    if (account) identity.accountId = account;
+    else delete identity.accountId;
   };
-  let page, offlineGenesis = null, identity;
+  // The warm open: a device that kept the page's log opens it from its store (IndexedDB restore,
+  // fold snapshot install) while the host is asked for the page (`GET _tendril/log/page`), so the
+  // two overlap. The session depends on nothing else the host says, so it is the page's one session
+  // unless the host names another log: the page's log was replaced since this device kept it.
+  let warming = null;
+  if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && kept.genesis.domains?.some(d => domainLabel(d) !== 'public'))) {
+    // The page has one sandbox and a session's close disposes the one it was given: the warm
+    // session borrows it, and owns it once it is the page's session
+    const lent = givenSandbox ? lendSandbox(givenSandbox) : null;
+    const opening = openSessionInstance(kept.genesis, identity, false, lent?.sandbox);
+    opening.catch(() => {});
+    warming = { logId: kept.genesis.logId, opening, keep: () => lent?.keep() };
+  }
+  const dropWarm = async () => {
+    const opening = warming?.opening;
+    warming = null;
+    await opening?.then(a => a.close().catch(() => {}), () => {});
+  };
+  let page, offlineGenesis = null;
   let createdKeys = [];
   let genesis, created = false, joined = false, seed = null, restoring = false, restored = null, restoreError = null;
   try {
@@ -657,7 +664,7 @@ export async function openLogPage({
     if (!unreachable(error) || !kept) throw error;
     ({ page, genesis: offlineGenesis } = kept);
   }
-  identity = page.accountId && baseIdentity.accountId !== page.accountId ? { ...baseIdentity, accountId: page.accountId } : baseIdentity;
+  signInAs(page.accountId);
   // `restoring`: the host lost the page's log (its host copy deleted, or its store lost) and this
   // device kept it: an administrator's device that holds the whole history gives it back
   // The log this device kept for the page, if it trusts this page's host for its sign-ins
@@ -800,20 +807,18 @@ export async function openLogPage({
     throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
   }
   } catch (error) {
-    await discardSpeculative();
+    await dropWarm();
     throw error;
   }
   const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
     && identity.publicKeyHex !== genesis.creatorPublicKeyHex && kept?.genesis?.logId !== genesis.logId;
   let app;
-  if (speculative && !created && !restoring && !anonymousColdBoot && speculative.logId === genesis.logId
-      && speculative.accountId === (identity.accountId ?? undefined)) {
-    const { promise: pending, keep } = speculative;
-    speculative = null;
-    app = await pending;
-    keep();
+  if (warming?.logId === genesis.logId) {
+    app = await warming.opening;
+    warming.keep();
+    warming = null;
   } else {
-    await discardSpeculative();
+    await dropWarm();
     app = await openSessionInstance(genesis, identity, anonymousColdBoot);
   }
   try {
