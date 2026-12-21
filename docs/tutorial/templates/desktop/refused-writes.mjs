@@ -50,14 +50,15 @@ export function describeWrite(submission) {
   if (title) return `Open “${title}”`;
   if (updates.length && updates.every(typedInput)) return 'Typed input';
   const end = updates.find(u => isProcessTreeTopic(u.topic) && commandOf(u) === 'signal');
-  if (end && updates.length === 1) return `End ${argsOf(end).pid ?? 'a process'}`;
+  // Process Manager's End takes the process off the running index in the same fact
+  if (end && updates.every(u => u === end || is(u, 'wm', 'processEnded'))) return `End ${argsOf(end).pid ?? 'a process'}`;
   // Plain words for the commands people cause; an unknown one is just "A change"
   const words = [...new Set(updates.map(u => COMMAND_WORDS[commandOf(u)]).filter(Boolean))];
   return words.length === 1 ? words[0] : 'A change';
 }
 
 const COMMAND_WORDS = {
-  closeWindow: 'Closing a window', moveWindow: 'Moving a window', resizeWindow: 'Resizing a window',
+  closeWindow: 'Closing a window', processEnded: 'Ending a process', moveWindow: 'Moving a window', resizeWindow: 'Resizing a window',
   setDesktopMeta: 'Renaming the desktop', saveGui: 'An app edit', reportPreviewStatus: 'A preview update',
   kick: 'Removing a person', ban: 'Banning a person', unban: 'Unbanning a person', setRole: 'Changing a role',
 };

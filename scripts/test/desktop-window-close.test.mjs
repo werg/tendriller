@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { windowClosePlan } from '../../docs/tutorial/templates/desktop/window-close.mjs';
+import { reopenWindowArgs, windowClosePlan, windowlessRow, windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
 
 const procs = { 'python-1': { status: 'waiting' }, 'done-1': { status: 'exited' }, 'shared-1': { status: 'running' } };
 const procOf = win => procs[win.pid];
@@ -28,4 +28,32 @@ test('a process another window still shows, or one that no longer runs, does not
   assert.equal(windowClosePlan(windows.filter(w => w.id !== 'b'), 'a', procOf).ends, true);
   assert.equal(windowClosePlan(windows, 'c', procOf).ends, false, 'a process that ended is not signalled');
   assert.equal(windowClosePlan(windows, 'd', procOf).ends, true, 'a private window never keeps a shared process alive');
+});
+
+test('Process Manager lists a running process no window shows from the index alone, and Open window shows it again', () => {
+  const pi = { pid: 'pi-7', procTopic: 'proc-tree/pi-7', program: 'pi', appName: 'pi', kind: 'tui', title: 'Pi', startedAt: 1, owner: 'bob' };
+  const shown = { ...pi, pid: 'sh-1', procTopic: 'proc-tree/sh-1', program: 'python3', kind: 'terminal', title: 'Terminal' };
+  const forked = { ...pi, pid: 'kid', procTopic: 'proc-tree/pi-7' };
+  const running = [pi, shown, forked];
+  const windows = [
+    { id: 'term', isLocal: false, pid: 'sh-1', procTopic: 'proc-tree/sh-1' },
+    // A private process of the same name is another process
+    { id: 'local', isLocal: true, pid: 'pi-7', procTopic: 'proc-tree/pi-7' },
+  ];
+  // `kid` is in a tree another window has the snapshot read: its record (and its own status) lists it
+  const listed = [{ pid: 'kid', procTopic: 'proc-tree/pi-7', status: 'killed' }];
+  assert.deepEqual(windowlessRunning(running, windows, listed), [pi], 'only the process neither a window nor a read tree shows');
+  assert.deepEqual(windowlessRunning(running, [], []), running, 'with no window every indexed process is listed');
+  assert.deepEqual(windowlessRunning(undefined, windows, listed), [], 'a snapshot without the window manager yet lists none');
+
+  assert.deepEqual(windowlessRow(pi), {
+    cells: ['pi · pi-7', 'Shared', 'running · no window', '—', '—', 'None'],
+    actions: ['Open window', 'End'],
+  });
+  assert.equal(windowlessRow({ ...pi, program: '' }).cells[0], 'Pi · pi-7', 'the title names a program without an app name');
+
+  const args = reopenWindowArgs(pi, 'ab/12');
+  assert.deepEqual(args, { id: 'win-pi-7-ab12', kind: 'tui', pid: 'pi-7', procTopic: 'proc-tree/pi-7', title: 'Pi', appName: 'pi' });
+  assert.match(reopenWindowArgs({ ...pi, pid: 'a b'.repeat(30) }, 'x').id, /^[A-Za-z0-9._-]{1,64}$/u, 'a window id the reducer accepts');
+  assert.equal(reopenWindowArgs({ ...pi, kind: 'gui' }, 'x').kind, 'tui', 'a process window, never an app surface');
 });

@@ -43,6 +43,28 @@ const MAX_WINDOWS_PER_GUEST = 4;
 const MAX_FORKS = 16;
 const MAX_FORKS_PER_USER = 8;
 const MAX_FORKS_PER_GUEST = 2;
+// The running index: each shared process a window started, kept from its spawn until it ends, so
+// Process Manager lists a running process no window shows without reading its tree. Full, it
+// forgets processes that ended unseen; still full, it refuses a new one.
+const RUNNING_MAX = 32;
+const runKey = (procTopic, pid) => procTopic + '/' + pid;
+const liveProc = p => Boolean(p) && p.status !== 'exited' && p.status !== 'killed';
+const procIn = (ctx, procTopic, pid) => ctx.topic(procTopic)?.procs?.[pid];
+// Forget an indexed process once its tree says it ended
+function forgetEnded(cur, ctx, procTopic, pid) {
+  const key = runKey(procTopic, pid);
+  if (Object.hasOwn(cur.running, key) && !liveProc(procIn(ctx, procTopic, pid))) delete cur.running[key];
+}
+function indexRunning(cur, ctx, entry) {
+  const key = runKey(entry.procTopic, entry.pid);
+  if (Object.hasOwn(cur.running, key)) return null;
+  if (Object.keys(cur.running).length >= RUNNING_MAX) {
+    for (const e of Object.values(cur.running)) forgetEnded(cur, ctx, e.procTopic, e.pid);
+    if (Object.keys(cur.running).length >= RUNNING_MAX) return { ok: false, code: 'wm:running_limit' };
+  }
+  cur.running[key] = entry;
+  return null;
+}
 // A branch genesis carries the parent's post-quantum keys and finality policy: about 21 KB for a
 // Desktop page, so a record allows 64 KB
 const MAX_GENESIS_CHARS = 65536;
@@ -104,6 +126,7 @@ function normalize(state) {
       apps: {}, packages: {},
       builds: {},
       forks: {},
+      running: {},
     };
   }
   const desktopMeta = parseDesktopMeta(state.desktopMeta);
@@ -120,6 +143,7 @@ function normalize(state) {
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
     builds: { ...(state.builds ?? {}) },
     forks: { ...(state.forks ?? {}) },
+    running: { ...(state.running ?? {}) },
   };
 }
 
@@ -444,6 +468,7 @@ const implementation = {
           const evict = candidates.find(w => !isLiveWindow(w)) ?? (guest ? idleAny[0] : candidates[0]);
           if (!evict) return { ok: false, code: guest ? 'wm:room_full' : 'too_many_windows' };
           delete cur.windows[evict.id];
+          if (evict.pid && evict.procTopic) forgetEnded(cur, ctx, evict.procTopic, evict.pid);
         }
       }
       const title = typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 80) : kind;
@@ -464,17 +489,32 @@ const implementation = {
       }
       const source = tx.updates?.[tx.updateIndex - 1]?.topic;
       let procTopic = existing?.pid === pid ? existing?.procTopic : undefined;
-      if (input.procTopic !== undefined) return { ok:false, code:'wm:wrong_tree' };
+      // A caller names a tree only to show again a process the running index holds
+      const indexed = pid && typeof input.procTopic === 'string' && Object.hasOwn(cur.running, runKey(input.procTopic, pid))
+        ? cur.running[runKey(input.procTopic, pid)] : null;
+      if (input.procTopic !== undefined && (!indexed || source?.startsWith('proc-tree/'))) return { ok:false, code:'wm:wrong_tree' };
+      let spawned = null;
       if (pid && source?.startsWith('proc-tree/')) {
-        if (!ID_RE.test(source.slice('proc-tree/'.length)) || ctx.topic(source)?.procs?.[pid]?.pid !== pid)
+        spawned = ctx.topic(source)?.procs?.[pid];
+        if (!ID_RE.test(source.slice('proc-tree/'.length)) || spawned?.pid !== pid)
           return { ok:false, code:'wm:wrong_tree' };
         procTopic = source;
-      } else if (pid && !procTopic) return { ok:false, code:'wm:wrong_tree' };
+      } else if (indexed) procTopic = indexed.procTopic;
+      else if (pid && !procTopic) return { ok:false, code:'wm:wrong_tree' };
+      // The window leaves a process that ended: the index forgets it. One that runs stays listed.
+      if (existing?.pid && existing.procTopic && (existing.pid !== pid || existing.procTopic !== procTopic))
+        forgetEnded(cur, ctx, existing.procTopic, existing.pid);
+      const appName = typeof input.appName === 'string' ? input.appName.slice(0, 64) : (existing?.appName ?? null);
+      // The fact that starts a process (or gives a window one from its tree) adds it to the index
+      if (liveProc(spawned)) {
+        const refusal = indexRunning(cur, ctx, { pid, procTopic, program: appName ?? title, appName, kind, title, startedAt: at, owner: who });
+        if (refusal) return refusal;
+      }
       cur.windows[id] = {
         ...gui, id, pid, ...(procTopic && {procTopic}),
         title,
         kind,
-        appName: typeof input.appName === 'string' ? input.appName.slice(0, 64) : (existing?.appName ?? null),
+        appName,
         path: typeof input.path === 'string' ? input.path.slice(0, 256) : (existing?.path ?? null),
         order: existing ? existing.order : cur.nextOrder++,
         owner: existing ? existing.owner : who,
@@ -590,6 +630,20 @@ const implementation = {
       if (guestReadOnly(existing, tx) && !admin) return { ok: false, code: 'wm:guest_read_only' };
       if (existing.owner && existing.owner !== who && !admin && !cur.demoMode) return { ok: false, code: 'wm:not_window_owner' };
       delete cur.windows[id];
+      // A process that ended (the page's close signals it earlier in the same fact) leaves the
+      // index; one that runs on without its window stays, and Process Manager lists it
+      if (existing.pid && existing.procTopic) forgetEnded(cur, ctx, existing.procTopic, existing.pid);
+      return { ok: true, state: cur };
+    }
+
+    // Take an ended process off the running index: sent in the fact that ends it (Process
+    // Manager's End), or alone for one that ended unseen. Its tree decides; anyone may ask.
+    if (input.action === 'processEnded') {
+      const pid = typeof input.pid === 'string' ? input.pid : '';
+      const procTopic = typeof input.procTopic === 'string' ? input.procTopic : '';
+      if (!pid || !procTopic || !Object.hasOwn(cur.running, runKey(procTopic, pid))) return { ok: true, state: cur };
+      if (liveProc(procIn(ctx, procTopic, pid))) return { ok: false, code: 'wm:process_running' };
+      delete cur.running[runKey(procTopic, pid)];
       return { ok: true, state: cur };
     }
 
@@ -661,6 +715,8 @@ const implementation = {
       buildList,
       forks: Object.fromEntries(Object.entries(cur.forks).map(([id, f]) => [id, openedFork(f)])),
       forkList: Object.values(cur.forks).map(openedFork).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      // Shared processes started with a window and not yet seen to end, oldest first
+      running: Object.values(cur.running).sort((a, b) => (a.startedAt - b.startedAt) || (runKey(a.procTopic, a.pid) < runKey(b.procTopic, b.pid) ? -1 : 1)),
     };
   },
 };
@@ -943,6 +999,20 @@ export const definition = defineApplication({
       },
       topic: 'wm',
       command: 'closeWindow',
+    }),
+    processEnded: defineCommand({
+      description: 'Take an ended shared process off the running index Process Manager lists (refused while it runs).',
+      input: {
+        type: 'object',
+        properties: {
+          pid: { type: 'string', description: 'PID of the process.' },
+          procTopic: { type: 'string', description: 'proc-tree/<name> topic hosting the process.' },
+        },
+        required: ['pid', 'procTopic'],
+        additionalProperties: false,
+      },
+      topic: 'wm',
+      command: 'processEnded',
     }),
     applyFrom: defineCommand({
       description: 'Apply wm commands staged by an OS topic in the same atomic fact (e.g. via /sys/topics/wm/ctl).',

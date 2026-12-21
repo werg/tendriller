@@ -13,7 +13,7 @@ import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/loc
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.mjs';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated } from './desktop-a11y.mjs';
-import { windowClosePlan } from './window-close.mjs';
+import { reopenWindowArgs, windowClosePlan } from './window-close.mjs';
 import { deliveryProblem, slowConfirmation } from './saving-status.mjs';
 import { reducedMotion, sound, toast } from './desktop-design.mjs';
 import { builtin, warmLinkedApp } from './app-assets.mjs';
@@ -509,11 +509,13 @@ const boot = async () => {
     }
     const target = { id: win.id, order: win.order };
     if (!ends || !ownsWindowAndJob(win)) return wmCommand('closeWindow', target);
-    // Someone else's process may not be ours to end: then the window closes alone (Process
-    // Manager lists the process without one), and the refusal that says so is no news to tell
+    // Someone else's process may not be ours to end: then the window closes alone, the process
+    // runs on in the room's running index and Process Manager lists it ("running · no window"),
+    // and the refusal that says so is no news to tell. The signal comes first, so the window
+    // manager sees the process ended and takes it off the index in the same fact.
     const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
     try {
-      await submitShared([command('wm', 'closeWindow', { ...target, pid: win.pid }), command(win.procTopic ?? processTreeTopic(win.pid), 'signal', { pid: win.pid, signal: 'SIGKILL' })],
+      await submitShared([command(win.procTopic ?? processTreeTopic(win.pid), 'signal', { pid: win.pid, signal: 'SIGKILL' }), command('wm', 'closeWindow', { ...target, pid: win.pid })],
         { expected: denied });
     } catch (error) {
       if (!denied(error.message)) throw error;
@@ -1023,10 +1025,18 @@ const boot = async () => {
     allWindows: () => allWindows(),
     command,
     forkProcWindow,
+    // The room's running index: a shared process no window shows is listed without reading its tree
+    runningIndex: () => (sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.running ?? [] : []),
+    openRunningWindow: async entry => {
+      const args = reopenWindowArgs(entry, crypto.randomUUID().slice(0, 5));
+      localFocusedId = args.id;
+      await wmCommand('openWindow', args);
+    },
     getLive: () => live,
     localJob,
     localProcesses: () => localProcesses(),
     procRunning,
+    reportError,
     sharedProcesses: () => sharedProcesses(),
     submitShared,
   });

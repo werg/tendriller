@@ -38,8 +38,10 @@ tendril page new my-commons --template commons --access write
 
 `--param demoMode=true` starts the demo scene. On a new agent-initialized
 Desktop it also lets writers, including guests, close ordinary shared windows
-for everyone. Closing someone else's window leaves its process running in
-Process Manager. Pinned windows still require an administrator, and guests
+for everyone. Closing someone else's window leaves its process running: the
+window manager's running index keeps it from spawn until it ends, and Process
+Manager lists it as "running · no window", with Open window and End, without
+reading its process tree. Pinned windows still require an administrator, and guests
 cannot close app windows marked watch-only. Program input and signal permissions
 remain independent of window closure. The room records this choice when it first
 binds the window manager. Opening a demo link or publishing a new UI on an

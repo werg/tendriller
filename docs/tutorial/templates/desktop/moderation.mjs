@@ -163,6 +163,7 @@ export function moderationRefusal(code) {
   if (text.includes('wm:guest_read_only') || /proc:(?:deliver|signal)_denied/u.test(text)) return 'An administrator made this window watch-only for guests.';
   if (text.includes('wm:room_full')) return 'The shared desktop is full. Close one of your windows, or open this one just for you.';
   if (text.includes('wm:window_limit')) return 'You have as many shared windows as you can have. Close one first.';
+  if (text.includes('wm:running_limit')) return 'Too many shared programs are running. End one in Process Manager first.';
   if (text.includes('sudo:voter_not_allowed')) return 'Only members of this page ask for root or vote on it.';
   if (/\bquota\b/u.test(text)) return 'Too many changes this minute. Wait a moment and try again.';
   if (/AUTHORITY_UNAUTHORIZED|wm:admin_only|wm:kick_admin/u.test(text)) return 'Only an administrator of this page can do that.';

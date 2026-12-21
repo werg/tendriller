@@ -48,6 +48,30 @@ export const sites = [
     ['  const ends = Boolean(win.pid) && running(procOf(win)) &&', '  const ends = Boolean(win.pid) &&', 'a process that ended is not signalled'],
     ['w.pid === win.pid && w.isLocal === win.isLocal);', 'w.pid === win.pid);', 'a private window never keeps a shared process alive'],
   ]],
+  // The running index (domain.mjs `running`): a process is listed from spawn until it is seen to end,
+  // through its window closing, within a bound; Process Manager lists the ones no window shows
+  [domainTest, 'the running index keeps a shared process from spawn until it ends, through its window closing', domain, [
+    ['      if (liveProc(spawned)) {', '      if (false) {', 'a spawned process is in the running index'],
+    ['  if (Object.hasOwn(cur.running, key) && !liveProc(procIn(ctx, procTopic, pid))) delete cur.running[key];',
+      '  if (Object.hasOwn(cur.running, key)) delete cur.running[key];', 'a process whose window closed stays in the index while it runs'],
+    ['      if (existing.pid && existing.procTopic) forgetEnded(cur, ctx, existing.procTopic, existing.pid);', '',
+      'a window closed with its process takes it off the index'],
+    ['        forgetEnded(cur, ctx, existing.procTopic, existing.pid);\n      const appName', '        {}\n      const appName',
+      'a window that leaves an ended process takes it off the index'],
+    ["      if (liveProc(procIn(ctx, procTopic, pid))) return { ok: false, code: 'wm:process_running' };\n", '',
+      'processEnded is refused while the process runs'],
+    ['      delete cur.running[runKey(procTopic, pid)];\n', '', 'a killed process leaves the index'],
+  ]],
+  [domainTest, 'the running index is bounded: full, it forgets processes that ended and refuses a new one while all run', domain, [
+    ["    if (Object.keys(cur.running).length >= RUNNING_MAX) return { ok: false, code: 'wm:running_limit' };\n", '',
+      'a full index of running processes refuses a new one'],
+    ['    for (const e of Object.values(cur.running)) forgetEnded(cur, ctx, e.procTopic, e.pid);\n', '',
+      'a full index forgets an ended process to make room'],
+  ]],
+  [windowCloseTest, 'Process Manager lists a running process no window shows from the index alone, and Open window shows it again', windowClose, [
+    ['    ...windows.filter(w => !w.isLocal && w.pid && w.procTopic)', '    ...windows.filter(w => w.pid && w.procTopic)',
+      'only the process neither a window nor a read tree shows'],
+  ]],
   // A resize changes no input semantics: a prompt typed while one commits is never held for it
   [provisionalTest, 'a prompt typed while a resize commits survives it and is submitted on the frame the resize drew', provisional, [
     ['projection && !resizeOnly(batch.ops) && !sameProcBasis', 'projection && !sameProcBasis', 'typed input survives a resize'],
@@ -298,7 +322,7 @@ export const sites = [
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 82;
+const EXPECTED = 95;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 
