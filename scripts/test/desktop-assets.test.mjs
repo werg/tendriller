@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { assetUrl, pageScopeBase } from '../../docs/tutorial/templates/desktop/app-assets.mjs';
-import { declaredDesktopAssets, publishDesktopAssets } from '../publish-runtime.mjs';
+import { declaredDesktopAssets, ensureLocalDesktopAssets, publishDesktopAssets } from '../publish-runtime.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -121,4 +121,27 @@ test('publishDesktopAssets uploads only missing or mismatched objects and fails 
     publishDesktopAssets({ configPath, manifestPath, sourceDir: dir, list: async () => new Map(), upload: async () => { throw Error('should not upload'); } }),
     /integrity check failed/,
   );
+});
+
+test('the e2e server seeds desktop assets into its own local store, once', async t => {
+  // Regression: the e2e server never seeded them, so Chess (and every other external bundle) 404ed
+  const scratch = join(root, '.build');
+  await mkdir(scratch, { recursive: true });
+  const dir = await mkdtemp(join(scratch, 'desktop-assets-local-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bytes = Buffer.from(JSON.stringify({ ok: 'chess' }));
+  await writeFile(join(dir, 'chess.json'), bytes);
+  const manifestPath = join(dir, 'desktop-assets.mjs');
+  await writeFile(manifestPath, `export const EXTERNAL_DESKTOP_ASSETS = Object.freeze(${JSON.stringify({ 'chess.json': { sha256: sha256(bytes), size: bytes.length, etag: md5(bytes) } })});\n`);
+  const persistTo = join(dir, 'state');
+  const uploads = [];
+  const upload = async file => { uploads.push(file); };
+  assert.deepEqual(await ensureLocalDesktopAssets({ manifestPath, sourceDir: dir, persistTo, upload }), { installed: 1, total: 1 });
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].key, `assets/${sha256(bytes)}/chess.json`);
+  assert.equal(uploads[0].remote, false);
+  assert.equal(uploads[0].persistTo, persistTo, 'into the given state directory, not .wrangler/state');
+  assert.ok(existsSync(join(persistTo, 'v3/r2/tendriller-local-files.desktop-assets.json')), 'the stamp lives beside that store');
+  assert.deepEqual(await ensureLocalDesktopAssets({ manifestPath, sourceDir: dir, persistTo, upload }), { installed: 0, total: 1 });
+  assert.equal(uploads.length, 1, 'a second start uploads nothing');
 });

@@ -173,7 +173,8 @@ export async function ensureLocalDesktopAssets({
   manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),
   sourceDir = join(root, 'docs/tutorial/templates/desktop-assets'),
   configPath = join(root, 'server/wrangler.jsonc'),
-  stateDir = join(root, 'server/.wrangler/state/v3/r2'),
+  persistTo = null,
+  stateDir = persistTo ? join(persistTo, 'v3/r2') : join(root, 'server/.wrangler/state/v3/r2'),
   upload = uploadRuntimeFile,
   concurrency = 6,
 } = {}) {
@@ -188,7 +189,7 @@ export async function ensureLocalDesktopAssets({
   const missing = files.filter(file => installed[file.key] !== file.sha256);
   if (!missing.length) return { installed: 0, total: files.length };
   await runBounded(missing, concurrency, async file => {
-    await upload({ bucket, key: file.key, path: file.path, type: file.type, remote: false, configPath });
+    await upload({ bucket, key: file.key, path: file.path, type: file.type, remote: false, configPath, ...(persistTo ? { persistTo } : {}) });
   });
   mkdirSync(stateDir, { recursive: true });
   const wanted = Object.fromEntries(files.map(file => [file.key, file.sha256]));
