@@ -292,6 +292,62 @@ test('sealing rules: every mutation fails its designated assertion', () => {
   }
 });
 
+// How long a match may run. Life is an open-ended sandbox: pausing or stepping skips to a segment's
+// end, so a match end counted in ticks would come sooner the more someone steps. It has none; a
+// game with a set length (the dungeon, 30 minutes) still ends there.
+function checkMatchLength(makeLedger) {
+  const life = simulations.find(s => s.id === 'life'), LS = life.segment;
+  const dungeon = simulations.find(s => s.id !== 'life' && s.maxSeconds);
+  const ledger = makeLedger({ life: ledgerProfile(life), [dungeon.id]: ledgerProfile(dungeon) }, sha);
+  const holder = { author: 'ada', client: 't', since: 0, last: null };
+  // Each step on a paused board: the step, then the rest of its segment idle. Ten hours of them
+  let w = { appName: 'life', epoch: 0, seats: [holder, null, null, null], sim: ledger.open('life') };
+  const step = [[1, [7, 0, 0, 0, 0]], [LS - 1, [0, 0, 0, 0, 0]]];
+  for (let k = 0; k < 1800; k++) {
+    const r = ledger.input(w, { seat: 0, k, runs: step }, 'ada');
+    assert.ok(r.ok, `a paused Life stepped ${k + 1} times never ends (${r.code})`);
+    w = r.w;
+    if (w.sim.sealed - w.sim.base >= 24) {
+      const text = ledger.tapeText(w.sim.base, w.sim.tail.slice(0, 24));
+      w = ledger.tape(w, { from: w.sim.base, to: w.sim.base + 24, point: { file: 'tape-' + k, size: text.length, digest: sha(text) } }, 'ada').w;
+    }
+  }
+  assert.equal(ledger.fork(w, w.sim.sealed * LS).ok, true, 'its newest moment can be taken over');
+  // The dungeon's match ends after its set length, however it got there
+  const DS = dungeon.segment, last = dungeon.hz * dungeon.maxSeconds / DS - 1;
+  const d = { appName: dungeon.id, epoch: 0, seats: [holder, null, null, null], sim: { ...ledger.open(dungeon.id), sealed: last, base: last } };
+  const idle = [[DS, dungeon.fields.map(() => 0)]];
+  assert.equal(ledger.input(d, { seat: 0, k: last, runs: idle }, 'ada').ok, true);
+  assert.equal(ledger.input(d, { seat: 0, k: last + 1, runs: idle }, 'ada').code, 'wm:sim_over', 'a match with a set length ends there');
+}
+
+test('a paused Life stepped for hours never reaches a match end; a game with a set length still ends there', () => {
+  checkMatchLength(simulationLedger);
+  // The replicas' runtime has no end for it either
+  const profile = simulationProfile(simulations.find(s => s.id === 'life'));
+  const engine = { tick() {}, save: () => new Uint8Array(1), restore() {}, stateDigest: () => '0' };
+  const rb = createRollback({ profile, engine, tick: 200_000 });
+  assert.equal(rb.receive(0, 200_010, [7, 0, 0, 0, 0]), true, 'a replica takes a step ten hours in');
+  assert.equal(rb.advance(200_020).tick, 200_020, 'and runs past it');
+});
+
+const LENGTH_MUTATIONS = [
+  ['if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail(\'wm:sim_over\');', 'if ((k + 1) * p.segment > p.limit) return fail(\'wm:sim_over\');', 'a paused Life stepped 1 times never ends'],
+  ['if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail(\'wm:sim_over\');', '', 'a match with a set length ends there'],
+];
+test('match length rules: every mutation fails its designated assertion', () => {
+  const source = simulationLedger.toString();
+  for (const [fragment, replacement, designated] of LENGTH_MUTATIONS) {
+    assert.equal(source.split(fragment).length - 1, 1, `the fragment for "${designated}" matches exactly once`);
+    const mutant = new Function(`return (${source.replace(fragment, replacement)});`)();
+    let error = null;
+    try { checkMatchLength(mutant); } catch (e) { error = e; }
+    assert.ok(error, `the mutation for "${designated}" survived`);
+    assert.equal(error.code, 'ERR_ASSERTION', `the mutation for "${designated}" failed another way: ${error.message}`);
+    assert.ok(error.message.includes(designated), `the mutation for "${designated}" failed another assertion: ${error.message.split('\n')[0]}`);
+  }
+});
+
 test('tape compaction must match the reducer\'s own digest; snapshots and marks flag a split', () => {
   let w = { appName: 'test', epoch: 0, sim: ledger.open('test'), seats: [{ author: 'a', client: 't', since: 0, last: null }, null, null] };
   for (let k = 0; k < 12; k++) w = ledger.input(w, { seat: 0, k, runs: [[S, [k % 3, 0]]] }, 'a').w;

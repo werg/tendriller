@@ -243,14 +243,14 @@ test('idle simulation skips redundant steps but wakes for new input, durable sta
 
 test('pausing a Life board, or stepping a paused one, skips to the end of its segment; nothing else does', async () => {
   const { lifePauseEnd } = await import('../../docs/tutorial/templates/desktop/sim-lobby.mjs');
-  const life = simulations.find(s => s.id === 'life'), S = life.segment, limit = life.hz * life.maxSeconds;
-  const at = (op, atTick, paused) => lifePauseEnd([op, 0, 0, 0, 0], { atTick, paused, segment: S, limit });
+  const life = simulations.find(s => s.id === 'life'), S = life.segment;
+  const at = (op, atTick, paused, limit = Infinity) => lifePauseEnd([op, 0, 0, 0, 0], { atTick, paused, segment: S, limit });
   assert.equal(at(5, S + 7, false), 2 * S, 'pause ends the segment holding it');
   assert.equal(at(7, S + 7, true), 2 * S, 'a step on a paused board ends its segment');
   assert.equal(at(7, 2 * S, true), 3 * S, 'a step on a boundary ends the segment it starts');
   assert.equal(at(7, S + 7, false), null, 'a running board never skips ahead');
   for (const op of [0, 1, 3, 6, 8, 10]) assert.equal(at(op, S + 7, true), null, `op ${op} never skips ahead`);
-  assert.equal(at(5, limit - 1, false), limit, 'never past the end of the match');
+  assert.equal(at(5, 10 * S - 1, false, 10 * S - 5), 10 * S - 5, 'never past the end of a match that has one');
 });
 
 test('returning players resume their own seat even with a free lower slot', async () => {
