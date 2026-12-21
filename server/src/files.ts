@@ -23,7 +23,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState } from "./log-service";
-import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFileStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFile, type FilePrincipal, type SharedFile } from "./shared-files";
+import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -203,17 +203,29 @@ export async function pruneOldestNonCurrentVersion(t: Tendril): Promise<{ pruned
  * reference to it, for `principal` (who sent them). The bytes are written whether or not the host
  * held them already (the same bytes, checked against the hash), so an upload takes as long and does
  * as much either way: it tells no one whether another page held them. Prunes the oldest non-current
- * versions under storage pressure.
+ * versions under storage pressure. Many files are stored together (`storeObjects`).
  */
+export async function storeContents(
+  t: Tendril,
+  files: readonly { readonly body: ArrayBuffer; readonly type: string }[],
+  options?: { pageLimit?: number | null; principal?: FilePrincipal },
+): Promise<Array<{ hash: string; size: number }>> {
+  const objects = await Promise.all(files.map(async ({ body, type }) => ({
+    hash: await sha256Hex(body), size: body.byteLength, riskScore: () => scanContent(body), rewrite: true,
+    put: (key: string) => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }).then(() => undefined),
+  })));
+  await storeObjects(t, objects, options);
+  return objects.map(({ hash, size }) => ({ hash, size }));
+}
+
+/** `storeContents` of one file. */
 export async function storeContent(
   t: Tendril,
   body: ArrayBuffer,
   type: string,
   options?: { pageLimit?: number | null; principal?: FilePrincipal },
 ): Promise<{ hash: string; size: number }> {
-  const hash = await sha256Hex(body);
-  return storeObject(t, { hash, size: body.byteLength, riskScore: () => scanContent(body), rewrite: true,
-    put: key => t.env.FILES.put(key, body, { httpMetadata: { contentType: type } }).then(() => undefined) }, options);
+  return (await storeContents(t, [{ body, type }], options))[0]!;
 }
 
 /**
@@ -228,13 +240,14 @@ export async function copyContent(
   from: { sourceId: string; hash: string; size: number; type: string; riskScore: number },
   options?: { pageLimit?: number | null },
 ): Promise<{ hash: string; size: number }> {
-  return storeObject(t, { hash: from.hash, size: from.size, riskScore: () => from.riskScore,
+  await storeObjects(t, [{ hash: from.hash, size: from.size, riskScore: () => from.riskScore,
     put: async key => {
       const object = await storedFileObject(t.env, from.sourceId, from.hash);
       if (!object) throw new HttpError(409, 'fork_asset_missing', 'A source publication file is no longer retained; publish the source again or fork from a connected peer.');
       if (object.size !== from.size) { await object.body.cancel(); throw new HttpError(500, 'fork_asset_corrupt', 'A source publication file has the wrong size'); }
       await t.env.FILES.put(key, object.body, { httpMetadata: { contentType: from.type } });
-    } }, options);
+    } }], options);
+  return { hash: from.hash, size: from.size };
 }
 
 /**
@@ -252,10 +265,10 @@ export async function takeHeldContent(t: Tendril, hashes: readonly string[], opt
 }
 
 /**
- * Store `files` (host copies `principal` may adopt) as `storeObject` with no bytes would, file by
- * file, but together: under every file's content lock at once, each file reserved in this page's
+ * Store `files` (host copies `principal` may adopt) without their bytes, as `storeObjects` stores
+ * files with theirs: under every file's content lock at once, each file reserved in this page's
  * storage, the new bytes in the account's storage with one reservation, and every reference taken
- * in one D1 batch per `IN_CHUNK` files, instead of two D1 round trips for each file. A file the host
+ * in one D1 batch per `IN_CHUNK` files. A file the host
  * no longer holds (deleted meanwhile) is not taken and is undone alone; the publisher sends it.
  * Any other failure undoes them all. Under storage pressure the oldest non-current version is
  * pruned and the whole set is tried again. Returns the hashes taken.
@@ -288,10 +301,10 @@ async function takeHeldFiles(t: Tendril, files: readonly SharedFile[], options: 
           const taken = new Set<string>();
           for (const file of files) {
             let state = states.get(file.hash);
-            // A host copy still being written: taken once its bytes are there, as `storeObject` does
+            // A host copy still being written: taken once its bytes are there, as `storeObjects` does
             if (state === 'writing') {
               if (await retryPublicationStorage(() => t.env.FILES.head(sharedFileKey(file.hash)))) {
-                await sharedFileStored(t.env, file.hash);
+                await sharedFilesStored(t.env, [file.hash]);
                 state = 'ready';
               } else {
                 await releaseSharedFile(t.env, t.tid, file.hash);
@@ -345,53 +358,85 @@ function storedReady(t: Tendril, hash: string): boolean {
   return t.db.one<{ status: string }>('SELECT status FROM stored_files WHERE hash=?', hash)?.status === 'ready';
 }
 
-async function storeObject(
-  t: Tendril,
-  /**
-   * `put` stores the bytes under a key; null takes the host's copy only (as `principal` may), or
-   * fails `shared_file_absent`. `rewrite`: put them even when the host holds them.
-   */
-  file: { hash: string; size: number; riskScore: () => number; put: ((key: string) => Promise<void>) | null; rewrite?: boolean },
-  options?: { pageLimit?: number | null; principal?: FilePrincipal },
-): Promise<{ hash: string; size: number }> {
-  const { hash, size } = file;
-  const resolvedPageLimit = await resolvePageLimit(t, options);
+/** R2 writes one store keeps in flight (Cloudflare Workers' 6 simultaneous outgoing connections). */
+const STORE_CONCURRENCY = 6;
 
+/** A file to store: its content hash and size, its screening score, and how to write its bytes under a key. */
+interface StoredObject {
+  readonly hash: string;
+  readonly size: number;
+  readonly riskScore: () => number;
+  readonly put: (key: string) => Promise<void>;
+  /** Write the bytes even when the host holds them (an upload: the same steps either way). */
+  readonly rewrite?: boolean;
+}
+
+/**
+ * Store `input` together, as one file at a time would, under every file's content lock at once:
+ * each file reserved in this page's storage, the new bytes in the account's storage with one
+ * reservation, every reference to the host's copy taken in one D1 batch per `IN_CHUNK` files
+ * (a copy being deleted is asked for again shortly), each file's bytes written to R2
+ * (`STORE_CONCURRENCY` at a time), and the written copies marked ready in one D1 call per chunk.
+ * One file at a time cost three D1 round trips each: a release upload of 20 files took a second.
+ * Any failure undoes them all. Under storage pressure the oldest non-current version is pruned and
+ * the whole set is tried again.
+ */
+async function storeObjects(t: Tendril, input: readonly StoredObject[], options?: { pageLimit?: number | null; principal?: FilePrincipal }): Promise<void> {
+  const files = [...new Map(input.map(file => [file.hash, file])).values()];
+  if (files.length === 0) return;
+  const pageLimit = await resolvePageLimit(t, options);
+  const principal = options?.principal ?? null;
+  const quotaExempt = isServicePrincipal(principal);
   for (;;) {
     try {
-      await contentOperation(t, hash, async () => {
-        const riskScore = file.riskScore();
-        const quotaExempt = isServicePrincipal(options?.principal ?? null);
-        const reserved = t.reserveStoredFile(hash, size, riskScore, resolvedPageLimit, { quotaExempt });
-        let globalReserved = false;
-        let referenced = false;
+      await contentOperations(t, files.map(file => file.hash), async () => {
+        const scored = files.map(file => ({ file, riskScore: file.riskScore() }));
+        const reserved = new Set<string>();
+        const referenced = new Set<string>();
+        let globalBytes = 0;
         try {
-          if (reserved && !quotaExempt) {
-            await t.reserveGlobalBytes(size);
-            globalReserved = true;
+          for (const { file, riskScore } of scored) {
+            if (t.reserveStoredFile(file.hash, file.size, riskScore, pageLimit, { quotaExempt })) reserved.add(file.hash);
           }
-          const state = await takeShared(t, { hash, size, riskScore }, file.put === null, options?.principal ?? null);
-          if (state === 'absent') throw new HttpError(404, 'shared_file_absent', 'The host does not hold this file');
-          referenced = true;
+          const bytes = quotaExempt ? 0 : files.filter(file => reserved.has(file.hash)).reduce((sum, file) => sum + file.size, 0);
+          if (bytes > 0) {
+            await t.reserveGlobalBytes(bytes);
+            globalBytes = bytes;
+          }
+          const states = new Map<string, 'ready' | 'writing'>();
+          let asking = scored.map(({ file, riskScore }) => ({ hash: file.hash, size: file.size, riskScore }));
+          for (let attempt = 0; asking.length > 0; attempt++) {
+            if (attempt === 5) throw new HttpError(503, 'storage_unavailable', 'File storage is temporarily unavailable. Retry the same publication.');
+            if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 100 * 2 ** (attempt - 1)));
+            const taken = await takeSharedFiles(t.env, t.tid, asking, { principal, now: t.now() });
+            for (const [hash, state] of taken.states) if (state !== 'busy') { states.set(hash, state); referenced.add(hash); }
+            if (taken.mismatched.length > 0) throw new HttpError(422, 'digest_size_mismatch', 'Stored content has a different size');
+            asking = asking.filter(file => taken.states.get(file.hash) === 'busy');
+          }
           // An upload writes its bytes whether the host held them or not (the same steps either way)
-          if (state === 'writing' || (file.rewrite && file.put !== null)) {
-            const key = sharedFileKey(hash);
-            const head = await retryPublicationStorage(() => t.env.FILES.head(key));
-            if (!head || state === 'ready') await retryPublicationStorage(() => file.put!(key));
-            await sharedFileStored(t.env, hash);
-          }
-          t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", hash);
+          const writing = files.filter(file => states.get(file.hash) === 'writing' || file.rewrite);
+          let next = 0;
+          await Promise.all(Array.from({ length: Math.min(STORE_CONCURRENCY, writing.length) }, async () => {
+            for (let file; (file = writing[next++]);) {
+              const key = sharedFileKey(file.hash);
+              const head = await retryPublicationStorage(() => t.env.FILES.head(key));
+              if (!head || states.get(file.hash) === 'ready') await retryPublicationStorage(() => file.put(key));
+            }
+          }));
+          await sharedFilesStored(t.env, writing.map(file => file.hash));
+          for (const file of files) t.db.run("UPDATE stored_files SET status='ready' WHERE hash=?", file.hash);
         } catch (err) {
-          if (reserved) {
-            t.db.run("DELETE FROM stored_files WHERE hash = ?", hash);
-            // The host's copy goes with the last reference (a copy this call wrote included)
-            if (referenced) { try { await releaseSharedFile(t.env, t.tid, hash); } catch { /* the shared-file sweep can retry */ } }
-            if (globalReserved) await t.releaseGlobalBytes(size);
+          for (const hash of reserved) t.db.run("DELETE FROM stored_files WHERE hash = ?", hash);
+          // The host's copy goes with the last reference (a copy this call wrote included)
+          for (const hash of reserved) {
+            if (!referenced.has(hash)) continue;
+            try { await releaseSharedFile(t.env, t.tid, hash); } catch { /* the shared-file sweep can retry */ }
           }
+          if (globalBytes > 0) await t.releaseGlobalBytes(globalBytes);
           throw err;
         }
       });
-      return { hash, size };
+      return;
     } catch (err) {
       if (err instanceof HttpError && err.status === 413 && (err.code === "quota" || err.code === "quota_exceeded")) {
         const { prunedVersion } = await pruneOldestNonCurrentVersion(t);
@@ -399,16 +444,6 @@ async function storeObject(
       }
       throw err;
     }
-  }
-}
-
-/** Take this page's reference to the host's copy; a copy being deleted is asked for again shortly. */
-async function takeShared(t: Tendril, file: SharedFile, onlyHeld: boolean, principal: FilePrincipal): Promise<'ready' | 'writing' | 'absent'> {
-  for (let attempt = 0; ; attempt++) {
-    const state = await takeSharedFile(t.env, t.tid, file, { onlyHeld, principal, now: t.now() });
-    if (state !== 'busy') return state;
-    if (attempt === 4) throw new HttpError(503, 'storage_unavailable', 'File storage is temporarily unavailable. Retry the same publication.');
-    await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
   }
 }
 

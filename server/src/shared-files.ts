@@ -88,41 +88,50 @@ export async function adoptableSharedFiles(env: Env, hashes: readonly string[], 
 }
 
 /**
- * Take `tid`'s reference to `file` for `principal`. `ready`: the host holds the bytes. `writing`:
- * the caller stores them under `sharedFileKey`, then calls `sharedFileStored`. `absent` (only with
- * `onlyHeld`): `principal` may not take the file without its bytes (`ADOPTABLE`, checked in the
- * same statement as the reference is taken), or the host does not hold it; no reference was
- * taken. `busy`: they are being deleted; ask again.
+ * Take `tid`'s reference to each of `files` for `principal`, to store their bytes: one D1 batch
+ * (one transaction) per `IN_CHUNK` files records each file the host does not hold yet as being
+ * written, takes the reference to each that is not being deleted, and reads back each one's state.
+ * `ready`: the host holds the bytes. `writing`: the caller stores them under `sharedFileKey`, then
+ * calls `sharedFilesStored`. `busy`: they are being deleted, no reference was taken; ask again.
+ * A file whose host copy has another size is let go of and listed apart (`mismatched`).
  */
-export async function takeSharedFile(env: Env, tid: string, file: SharedFile,
-  { onlyHeld = false, principal = null, now = Date.now() }: { onlyHeld?: boolean; principal?: FilePrincipal; now?: number } = {}): Promise<'ready' | 'writing' | 'absent' | 'busy'> {
-  const statements = [
-    ...(onlyHeld ? [] : [env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_files (hash, size, risk_score, state, created_at) VALUES (?, ?, ?, 'writing', ?)`)
-      .bind(file.hash, file.size, file.riskScore, now)]),
-    onlyHeld
-      ? env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id, principal) SELECT ?, ?, ? WHERE EXISTS
-          (SELECT 1 FROM shared_files f WHERE f.hash = ? AND ${ADOPTABLE})`).bind(file.hash, tid, principal, file.hash, principal ?? '')
-      : env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id, principal) SELECT ?, ?, ? WHERE EXISTS
-          (SELECT 1 FROM shared_files WHERE hash = ? AND state != 'deleting')`).bind(file.hash, tid, principal, file.hash),
-    env.ACCOUNTS.prepare(`SELECT f.size, f.state, EXISTS (SELECT 1 FROM shared_file_refs r WHERE r.hash = f.hash AND r.page_id = ?) AS referenced
-      FROM shared_files f WHERE f.hash = ?`).bind(tid, file.hash),
-  ];
-  const results = await env.ACCOUNTS.batch(statements);
-  const row = (results.at(-1)!.results as { size: number; state: string; referenced: number }[])[0];
-  if (row === undefined || !row.referenced) return !onlyHeld && row?.state === 'deleting' ? 'busy' : 'absent';
-  if (row.size !== file.size) {
-    await releaseSharedFile(env, tid, file.hash);
-    throw new HttpError(422, 'digest_size_mismatch', 'Stored content has a different size');
+export async function takeSharedFiles(env: Env, tid: string, files: readonly SharedFile[],
+  { principal = null, now = Date.now() }: { principal?: FilePrincipal; now?: number } = {}):
+  Promise<{ states: Map<string, 'ready' | 'writing' | 'busy'>; mismatched: string[] }> {
+  const states = new Map<string, 'ready' | 'writing' | 'busy'>();
+  const mismatched: string[] = [];
+  const unique = [...new Map(files.map(file => [file.hash, file])).values()];
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const part = unique.slice(i, i + IN_CHUNK);
+    const results = await env.ACCOUNTS.batch([
+      ...part.flatMap(file => [
+        env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_files (hash, size, risk_score, state, created_at) VALUES (?, ?, ?, 'writing', ?)`)
+          .bind(file.hash, file.size, file.riskScore, now),
+        env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO shared_file_refs (hash, page_id, principal) SELECT ?, ?, ? WHERE EXISTS
+            (SELECT 1 FROM shared_files WHERE hash = ? AND state != 'deleting')`).bind(file.hash, tid, principal, file.hash),
+      ]),
+      env.ACCOUNTS.prepare(`SELECT f.hash, f.size, f.state, EXISTS (SELECT 1 FROM shared_file_refs r WHERE r.hash = f.hash AND r.page_id = ?) AS referenced
+        FROM shared_files f WHERE f.hash IN (${part.map(() => '?').join(',')})`).bind(tid, ...part.map(file => file.hash)),
+    ]);
+    const rows = new Map((results.at(-1)!.results as { hash: string; size: number; state: string; referenced: number }[]).map(row => [row.hash, row]));
+    for (const file of part) {
+      const row = rows.get(file.hash);
+      // Only a copy being deleted refuses the reference (any other was inserted above)
+      if (row === undefined || !row.referenced) states.set(file.hash, 'busy');
+      else if (row.size !== file.size) mismatched.push(file.hash);
+      else states.set(file.hash, row.state === 'ready' ? 'ready' : 'writing');
+    }
   }
-  return row.state === 'ready' ? 'ready' : 'writing';
+  for (const hash of mismatched) await releaseSharedFile(env, tid, hash);
+  return { states, mismatched };
 }
 
 /**
- * `takeSharedFile` with `onlyHeld` for many files at once: one D1 batch (one transaction) per
- * `IN_CHUNK` files takes `tid`'s reference to each that `principal` may adopt (`ADOPTABLE`) and
- * reads back each one's state. Returns each hash's state ('absent': not taken) and, apart, the
- * files whose host copy has another size than given (their reference is let go of, as
- * `takeSharedFile` does).
+ * Take `tid`'s reference to each of `files` without their bytes: one D1 batch (one transaction)
+ * per `IN_CHUNK` files takes the reference to each that `principal` may adopt (`ADOPTABLE`,
+ * checked in the same statement) and reads back each one's state. Returns each hash's state
+ * ('absent': not taken, as `principal` may not take it unsent or the host does not hold it) and,
+ * apart, the files whose host copy has another size than given (their reference is let go of).
  */
 export async function takeHeldSharedFiles(env: Env, tid: string, files: readonly SharedFile[], principal: FilePrincipal):
   Promise<{ states: Map<string, 'ready' | 'writing' | 'absent'>; mismatched: string[] }> {
@@ -161,9 +170,13 @@ export async function markPublicFiles(env: Env, hashes: readonly string[]): Prom
   }
 }
 
-/** The bytes of `hash` are stored under `sharedFileKey`: other pages may take them. */
-export async function sharedFileStored(env: Env, hash: string): Promise<void> {
-  await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'ready' WHERE hash = ? AND state = 'writing'`).bind(hash).run();
+/** The bytes of each of `hashes` are stored under `sharedFileKey`: other pages may take them. One D1 call per `IN_CHUNK`. */
+export async function sharedFilesStored(env: Env, hashes: readonly string[]): Promise<void> {
+  const unique = [...new Set(hashes)];
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const part = unique.slice(i, i + IN_CHUNK);
+    await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'ready' WHERE state = 'writing' AND hash IN (${part.map(() => '?').join(',')})`).bind(...part).run();
+  }
 }
 
 /** Let go of `tid`'s reference to `hash`; the bytes are deleted when no page refers to them. */
@@ -193,7 +206,7 @@ export async function releasePageFiles(env: Env, tid: string): Promise<void> {
       RETURNING hash`).bind(tid, tid, IN_CHUNK).all<{ hash: string }>();
     if (!released.results.length) return;
     // A concurrent adoption before the mark keeps the file. Once marked,
-    // takeSharedFile refuses it and the sweep can finish an interrupted delete.
+    // takeSharedFiles refuses it and the sweep can finish an interrupted delete.
     const hashes = released.results.map(row => row.hash);
     const marked = await env.ACCOUNTS.prepare(`UPDATE shared_files SET state = 'deleting'
       WHERE hash IN (${hashes.map(() => '?').join(',')}) AND state != 'deleting'
