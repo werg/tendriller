@@ -2809,6 +2809,9 @@ const boot = async () => {
         const b = await desktopTrust.runBadge({ signerKey, factId, mine: mine || mode === 'private', output });
         return { state: b.state, label: b.text, tone: b.tone, detail: b.detail, signer: b.signers };
       },
+      // The notebook asks for its badges again when this browser checks something (a Verify, a proof)
+      // or the log folds a step it ran, checked or proved: the answers read that evidence (notebook-host.mjs)
+      checks: { costs: () => demand.costs(), onChecked: fn => demand.onChecked(fn) },
       async read(mode, pid) {
         const readOne = async (topic, queryFn) => {
           try { return slimProcessRecord(await queryFn(topic)); }
