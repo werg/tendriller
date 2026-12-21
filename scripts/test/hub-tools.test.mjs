@@ -276,3 +276,32 @@ test('mountAssetTree rejects tampered CAS bytes via SHA-256 integrity check', as
     /ASSET_TREE_HASH_MISMATCH:pages\/home\.html/,
   );
 });
+
+test('mountAssetTree retries transient CONTENT_CACHE_CONTENTION without failing preview load', async () => {
+  const html = '<h1>Home</h1>';
+  const manifest = {
+    format: 'tendril-asset-tree/v1',
+    id: 'b'.repeat(64),
+    files: {
+      'pages/home.html': { ref: 'ref-home', type: 'text/html', bytes: html.length },
+    },
+  };
+  let attempts = 0;
+  const fakeSession = {
+    content: {
+      async get(ref) {
+        if (ref === 'ref-manifest') return new TextEncoder().encode(JSON.stringify(manifest));
+        attempts++;
+        if (attempts <= 2) throw new Error('CONTENT_CACHE_CONTENTION');
+        return new TextEncoder().encode(html);
+      },
+    },
+  };
+  const mounted = await mountAssetTree(fakeSession, 'ref-manifest', { verifyHashes: false, preferServiceWorker: false });
+  try {
+    assert.equal(attempts, 3);
+    assert.equal(mounted.readText('pages/home.html'), html);
+  } finally {
+    mounted.unmount();
+  }
+});

@@ -31,7 +31,7 @@ async function fetchContentBytes(session, ref, opts = {}, { retries = 5, retryDe
     } catch (err) {
       lastError = err;
       const msg = String(err?.code ?? err?.message ?? '');
-      const retryable = /ENDPOINT_REQUEST_LIMIT|CONTENT_KEY_MISSING|CONTENT_MISSING|CONTENT_SYNCING|timeout/i.test(msg);
+      const retryable = /ENDPOINT_REQUEST_LIMIT|CONTENT_KEY_MISSING|CONTENT_MISSING|CONTENT_SYNCING|CONTENT_CACHE_CONTENTION|timeout/i.test(msg);
       if (!retryable || attempt === retries) throw err;
     }
     if (attempt < retries) {
@@ -171,7 +171,7 @@ function unmountFilesInServiceWorker(releaseId) {
  * at `/_tendril/private/<treeId>/*` (falling back cleanly to Blob URLs + in-memory reads when no SW
  * controls the page).
  */
-export async function mountAssetTree(session, manifestOrRef, { preferServiceWorker = true, verifyHashes = true, concurrency = 4 } = {}) {
+export async function mountAssetTree(session, manifestOrRef, { preferServiceWorker = true, verifyHashes = true, concurrency = 1 } = {}) {
   if (!session?.content?.get) throw Error('ASSET_TREE_CONTENT_API_REQUIRED');
   let manifest = manifestOrRef;
   if (!manifest || manifest.format !== TREE_FORMAT) {
