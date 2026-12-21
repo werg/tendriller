@@ -25,7 +25,7 @@ const authorityImports = new Set([
 const contractCodecImports = new Map([
   // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
   ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
-  ['contract/keyring.mjs', new Set(['@chronolog/peer-session'])],
+  ['contract/keyring.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   ['contract/keyring.d.mts', new Set(['@chronolog/peer-session'])],
   ['contract/source.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
   ['contract/source.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
