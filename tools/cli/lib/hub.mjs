@@ -250,20 +250,20 @@ export function collectMachineMetrics(runnerId) {
   };
 }
 
-async function withHub(workspace, slug, run, { signal, timeoutMs } = {}) {
+async function withHub(workspace, slug, run, { signal, timeoutMs, autoStart } = {}) {
   const { createProjectHub } = await import(kitModule(workspace, 'shared/helpers/project-hub.mjs'));
   const attachSignal = timeoutMs !== undefined
     ? AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
     : (signal ?? AbortSignal.timeout(120_000));
-  const owned = await attachPage(workspace, slug, { signal: attachSignal });
+  const owned = await attachPage(workspace, slug, { signal: attachSignal, ...(autoStart !== undefined ? { autoStart } : {}) });
   try { return await run(createProjectHub(owned.session), owned.session); }
   finally { await owned.detach().catch(() => {}); }
 }
 
-async function attachHubSoon(workspace, slug, run, { signal, waitMs = 20_000 } = {}) {
+async function attachHubSoon(workspace, slug, run, { signal, waitMs = 20_000, autoStart } = {}) {
   const deadline = Date.now() + waitMs;
   for (;;) {
-    try { return await withHub(workspace, slug, run, { signal }); }
+    try { return await withHub(workspace, slug, run, { signal, autoStart }); }
     catch (error) {
       if (error.code !== 'OWNER_UNREACHABLE' || Date.now() > deadline) throw error;
       await new Promise(r => setTimeout(r, 400));
@@ -446,7 +446,7 @@ async function initHub(workspace, flags, signal) {
       const boot = await seedHubBootstrap(workspace, hub, session, { repoDir, title, description, hubConfig, signal });
       syncedTools = boot.syncedTools;
       seeded = true;
-    }, { signal, waitMs: daemon?.running ? 8000 : 0 });
+    }, { signal, waitMs: daemon?.running ? 8000 : 0, autoStart: !flags['no-auto-agent'] });
   } catch (error) {
     signal?.throwIfAborted();
     seedWarning = error.code === 'OWNER_UNREACHABLE'
@@ -570,7 +570,7 @@ async function connectHub(workspace, targetRef, flags, signal) {
       });
       syncedTools = boot.syncedTools;
       synced = true;
-    }, { signal, waitMs: daemon?.running ? 6000 : 0 });
+    }, { signal, waitMs: daemon?.running ? 6000 : 0, autoStart: !flags['no-auto-agent'] });
   } catch (error) {
     signal?.throwIfAborted();
     syncWarning = error.code === 'OWNER_UNREACHABLE'
@@ -971,7 +971,7 @@ export async function hubCommand(workspace, args, flags, { signal } = {}) {
   if (!flags['no-auto-agent']) {
     await ensureAgentRunning(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), signal }).catch(() => {});
   }
-  const run = fn => withHub(workspace, slug, fn, { signal });
+  const run = fn => withHub(workspace, slug, fn, { signal, autoStart: !flags['no-auto-agent'] });
   const text = (index = 0, label = 'text') => { const v = rest.slice(index).join(' ').trim(); if (!v) throw fail('text_required', `Supply the ${label}.`); return v; };
 
   switch (action) {

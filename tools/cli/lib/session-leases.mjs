@@ -45,15 +45,27 @@ export function currentBootId() {
   }
 }
 
-/** True when a local PID still exists (EPERM means alive under another user; ESRCH means dead). */
+/** True when a local PID still exists (EPERM means alive under another user; ESRCH or Linux zombie means dead). */
 export function defaultIsPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return error?.code === 'EPERM';
   }
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      if (close !== -1) {
+        const state = stat.slice(close + 2, close + 3);
+        if (state === 'Z' || state === 'X' || state === 'x') return false;
+      }
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ESRCH') return false;
+    }
+  }
+  return true;
 }
 
 /** Directory holding active session lease files for this workspace. */
