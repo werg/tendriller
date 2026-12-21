@@ -182,9 +182,11 @@ export function mountRefusals({ log, button, count, list, toast, clear = null, d
     button.setAttribute?.('aria-label', label);
     list.replaceChildren(...entries.map(item));
   };
+  // Clearing empties the list: the popover the tray button opens (its popovertarget) closes with it
   if (clear) clear.onclick = () => {
     log.clear?.();
-    try { button.ownerDocument?.getElementById?.('refused-pop')?.hidePopover?.(); } catch { /* Not open */ }
+    const pop = button.popoverTargetElement;
+    if (pop?.matches(':popover-open')) pop.hidePopover();
   };
   render();
   return log.subscribe(r => {
