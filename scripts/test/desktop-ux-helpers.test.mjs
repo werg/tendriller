@@ -297,14 +297,13 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(pageSrc, /closeBtn\.textContent = '';/u, 'Window close button uses SVG mask glyph without duplicate text ×');
   assert.match(pageSrc, /if \(!hadProcWin \|\| idleProcTrimTimer !== null/u, 'scheduleProcIdleTrim does not kill run-lane worker before a process window opens');
   const shellSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/desktop-shell.mjs', import.meta.url), 'utf8');
-  const tasksSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/task-stacks.mjs', import.meta.url), 'utf8');
   assert.match(shellSrc, /export function minimizeWelcome\(/u, 'Entering desktop minimizes Welcome so it stays in the taskbar');
   assert.match(shellSrc, /remember\('minimized'\)/u, 'Minimizing Welcome persists minimized state across reloads');
   assert.match(shellSrc, /else if \(saved !== 'closed'\)/u, 'Reloading or deep-linking keeps Welcome pinned in the taskbar unless explicitly closed');
   const vmHubSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/vm-hub-controller.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(vmHubSrc, /closeWelcome\s*\(/u, 'Entering a Shared VM must not yank Welcome away or remove it from the taskbar');
   assert.match(html, /data-copy="welcome\.hero\.cta\.enter_shared"[^>]*data-shared-only>Enter Shared Desktop/u, 'Welcome primary CTA adapts to Shared VM scope without racing inline-copy');
-  assert.match(tasksSrc, /resolvedWelcome === 'open' \|\| resolvedWelcome === 'minimized'/u, 'Taskbar keeps minimized Welcome tab visible');
+  // A minimized Welcome keeps its taskbar pin: desktop-shell-ux.test.mjs renders the taskbar
   assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
   assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
   assert.doesNotMatch(html, /id="hero-shared-rooms"/u);
