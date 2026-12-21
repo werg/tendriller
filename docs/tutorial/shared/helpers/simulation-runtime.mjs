@@ -13,18 +13,25 @@
 //   ordinary operation on the shared log. The reducer (`simulationLedger`) folds them with the
 //   freeze rule below; late joiners, rewind, forks and verification read the same facts.
 //
+// A seat's fact for segment k carries its inputs for k and may stand for the seat's idle segments
+// before it, [from, k): the seat says it had no input there. A seat idle for any stretch catches up
+// with one fact, not one per segment. A seat covers a segment it committed or declared idle; it
+// commits or declares each segment once (`wm:sim_duplicate`).
+//
 // Freeze rule. Segment k (ticks [k*segment, (k+1)*segment)) is open until either
-// - every seat's holder has committed segment k (a holder idle for IDLE sealed segments, who may
-//   be gone, is not waited for): nobody seated can add to it, since a seat commits a segment once;
-// - or the log folds an accepted input fact for segment k + lag or later, from any seat, so a
-//   silent holder holds nobody up for longer than `lag` segments.
+// - every seat's holder covers it (a holder idle for IDLE sealed segments, who may be gone, is
+//   not waited for): nobody seated can add to it. One fact may seal any stretch this way, since
+//   each holder vouched for every segment in it;
+// - or the log folds an accepted fact for segment k + lag or later, from any seat, so a silent
+//   holder holds nobody up for longer than `lag` segments. This rule seals at most one more segment
+//   per fact: one seat's fact never seals far past what the other holders covered.
 // Sealing is a prefix: the first open segment seals, then the next. A fact for a sealed segment
-// is refused (`wm:sim_sealed`); a fact more than `lag` segments past the first open segment is
-// refused (`wm:sim_ahead`). Inside a sealed segment a seat that committed nothing contributes the
-// neutral input. The decision depends only on the order of facts on the log, the seats on it and
-// the tick numbers in the facts, never on a wall clock, so every replica accepts and refuses
-// exactly the same facts. Live frames are predictions; the sealed fold is what every replica
-// converges to.
+// is refused (`wm:sim_sealed`); more than OPEN_MAX open facts and idle stretches are refused
+// (`wm:sim_ahead`). Inside a sealed segment a seat that committed nothing contributes the neutral
+// input; the sealed tail keeps only segments with some seat's inputs. The decision depends only on
+// the order of facts on the log, the seats on it and the tick numbers in the facts, never on a wall
+// clock, so every replica accepts and refuses exactly the same facts. Live frames are predictions;
+// the sealed fold is what every replica converges to.
 //
 // A seat may commit its current segment early, the rest of it neutral, and move its clock to the
 // segment's end: pausing or stepping a paused board does (simulation-view.mjs). The others' clocks
@@ -33,8 +40,13 @@
 // at once, with nobody's inputs dropped.
 //
 // A profile's `maxSeconds` ends a match after that much match time (`wm:sim_over`); without it the
-// match is open-ended (a sandbox, where pausing and stepping skip ticks). The window's state is
-// bounded either way: TAIL_MAX sealed segments inline, then TAPE_MAX tape records.
+// match is open-ended (a sandbox, where pausing and stepping skip ticks). The window's state stays
+// bounded either way, log-structured: up to TAIL_MAX sealed segments with inputs inline; a seat
+// compacts them into a content-addressed tape file (`tape`, level 0); when tape records pile up a
+// seat merges up to MERGE_MAX consecutive ones into an index file listing them (`merge`, one level
+// up). The reducer checks each file's digest against text it builds itself (the inline segments,
+// or the records being merged), and readers check every file they fetch against its record's
+// digest, so a merged history reads back exactly as sealed.
 
 const SNAPSHOT_RING = 512;
 
@@ -371,9 +383,50 @@ export function createLiveLink({ profile, seat, now = () => Date.now(), maxBatch
   };
 }
 
+/**
+ * The facts a seat sends next for its segments [from, through]: one for each segment it has
+ * inputs in (`active(k)`), standing for the idle ones before it, and one for the stretch's last
+ * idle segment when it ends idle. A segment the seat already covers on the log (`covered(k)`, from
+ * before a reload) is skipped. `[{ k, from }]`, oldest first: one fact, however long the stretch.
+ */
+export function seatFacts(from, through, active, covered = () => false) {
+  const facts = [];
+  let start = from;
+  for (let k = from; k <= through; k++) {
+    if (covered(k)) {
+      if (start < k) facts.push({ k: k - 1, from: start });
+      start = k + 1;
+    } else if (active(k)) {
+      facts.push({ k, from: start });
+      start = k + 1;
+    }
+  }
+  if (start <= through) facts.push({ k: through, from: start });
+  return facts;
+}
+
+/**
+ * The tape records to merge next (simulationLedger `merge`), or null: once there are `at` or
+ * more, the oldest run of at least `run` consecutive records of one level, `most` of them at most.
+ * Records of a level merge into one a level up, so a history of n tapes takes O(log n) records.
+ */
+export function tapeMerge(records, { at = 16, run = 8, most = 16 } = {}) {
+  if (records.length < at) return null;
+  for (let i = 0; i < records.length;) {
+    let j = i;
+    while (j + 1 < records.length && (records[j + 1].level ?? 0) === (records[i].level ?? 0)) j++;
+    if (j - i + 1 >= run) {
+      const picked = records.slice(i, Math.min(j + 1, i + most));
+      return { from: picked[0].from, to: picked.at(-1).to, records: picked };
+    }
+    i = j + 1;
+  }
+  return null;
+}
+
 /** Durable segments of a window's fold, oldest first: its sealed tail, then the open ones. */
 export function foldSegments(sim) {
-  return [...sim.tail.map((perSeat, i) => [sim.base + i, perSeat]), ...sim.open];
+  return [...sim.tail, ...sim.open];
 }
 
 /**
@@ -384,9 +437,16 @@ export function foldSegments(sim) {
  */
 export function simulationLedger(profiles, sha256) {
   const TAIL_MAX = 32, TAPE_MAX = 192, SNAPS_MAX = 24, MARKS_MAX = 32, IDLE = 15, INLINE_MAX = 48, RUNS_MAX = 16384;
+  const OPEN_MAX = 64, MERGE_MAX = 32, LEVEL_MAX = 16;
   const int = Number.isSafeInteger;
   const FILE_RE = /^[A-Za-z0-9._-]{1,64}$/, HEX_RE = /^[0-9a-f]{1,64}$/, SHA_RE = /^[0-9a-f]{64}$/;
-  const tapeText = (from, segments) => JSON.stringify(['chronolog-sim-tape/v1', from, segments]);
+  /** A level-0 tape: the sealed segments with inputs in [from, to), as [k, perSeat], k ascending. */
+  const tapeText = (from, to, segments) => JSON.stringify(['chronolog-sim-tape/v2', from, to, segments]);
+  /** A tape record as the ledger keeps it (and as an index file lists it). */
+  const tapeRecord = r => ({ from: r.from, to: r.to, file: r.file, size: r.size, digest: r.digest,
+    ...(r.content !== undefined && { content: r.content }), ...(r.level && { level: r.level }) });
+  /** A merged tape (level n): the consecutive records it replaces, covering [from, to). */
+  const indexText = (from, to, records) => JSON.stringify(['chronolog-sim-tape-index/v1', from, to, records.map(tapeRecord)]);
   const fail = code => ({ ok: false, code });
   function validRuns(p, runs) {
     if (!Array.isArray(runs) || !runs.length || runs.length > p.segment || JSON.stringify(runs).length > RUNS_MAX) return false;
@@ -411,7 +471,7 @@ export function simulationLedger(profiles, sha256) {
   function open(app, origin = null) {
     if (!profiles[app]) return null;
     const start = origin ? origin.to : 0;
-    return { start, sealed: start, base: start, open: [], tail: [], tape: [], snaps: [], marks: [], split: null, origin };
+    return { start, sealed: start, base: start, open: [], idle: [], tail: [], tape: [], snaps: [], marks: [], split: null, origin };
   }
   const seated = (w, author) => (w.seats ?? []).some(s => s?.author === author);
   /** A holder that committed nothing for IDLE sealed segments has left its seat. */
@@ -421,35 +481,51 @@ export function simulationLedger(profiles, sha256) {
     const p = profiles[w.appName], sim = w.sim;
     if (!p || !sim) return fail('wm:sim_missing');
     const { seat, k, runs, mark } = a ?? {};
-    if (!int(seat) || seat < 0 || seat >= p.seats || !int(k)) return fail('wm:sim_invalid');
+    const since = a?.from ?? k;
+    if (!int(seat) || seat < 0 || seat >= p.seats || !int(k) || !int(since) || since > k) return fail('wm:sim_invalid');
     const holder = w.seats?.[seat];
     if (!holder || holder.author !== author) return fail('wm:sim_not_seated');
     if (k < sim.sealed) return fail('wm:sim_sealed');
-    if (k > sim.sealed + p.lag) return fail('wm:sim_ahead');
     if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail('wm:sim_over');
     if (!validRuns(p, runs)) return fail('wm:sim_invalid');
-    if (sim.sealed - sim.base >= TAIL_MAX) return fail('wm:sim_full');
+    if (sim.tail.length >= TAIL_MAX) return fail('wm:sim_full');
+    const idleAt = (s, kk, list) => list.find(r => r[0] === s && kk >= r[1] && kk < r[2]);
     let pending = sim.open.map(([kk, perSeat]) => [kk, perSeat.slice()]);
     let entry = pending.find(e => e[0] === k);
-    if (entry?.[1][seat]) return fail('wm:sim_duplicate');
+    if (entry?.[1][seat] || idleAt(seat, k, sim.idle)) return fail('wm:sim_duplicate');
     if (!entry) {
       entry = [k, Array(p.seats).fill(null)];
       pending = [...pending, entry].sort((x, y) => x[0] - y[0]);
     }
     entry[1][seat] = runs;
+    // The seat's idle stretch before k (its segments already sealed need no word)
+    const from = Math.max(since, sim.sealed);
+    let idle = from < k ? [...sim.idle, [seat, from, k]] : sim.idle;
+    if (pending.length + idle.length > OPEN_MAX) return fail('wm:sim_ahead');
     const seats = w.seats.slice();
-    seats[seat] = { ...holder, last: k };
-    // The freeze rule: a fact for segment k seals every segment up to k - lag, and then each first
-    // open segment that every live holder has committed
-    let sealed = Math.max(sim.sealed, k - p.lag + 1);
-    const complete = kk => {
-      const perSeat = pending.find(e => e[0] === kk)?.[1];
-      return Boolean(perSeat) && seats.every((h, s) => !h || perSeat[s] || stale(w, h));
+    seats[seat] = { ...holder, last: Math.max(holder.last ?? -1, k) };
+    // Where seat s's cover, unbroken from segment kk, ends (any seat's when s is null)
+    const covered = (s, kk) => {
+      for (;;) {
+        const r = idle.find(r => (s === null || r[0] === s) && kk >= r[1] && kk < r[2]);
+        if (r) { kk = r[2]; continue; }
+        const e = pending.find(e => e[0] === kk);
+        if (e && (s === null || e[1][s])) { kk++; continue; }
+        return kk;
+      }
     };
-    while (complete(sealed)) sealed++;
-    const tail = sim.tail.slice();
-    for (let kk = sim.sealed; kk < sealed; kk++) tail.push(pending.find(e => e[0] === kk)?.[1] ?? Array(p.seats).fill(null));
+    // The freeze rule: a fact for segment k seals up to k - lag, one more segment at most; then
+    // every stretch that each live holder covers
+    let sealed = Math.max(sim.sealed, Math.min(k - p.lag + 1, sim.sealed + 1));
+    const live = seats.flatMap((h, s) => h && !stale(w, h) ? [s] : []);
+    for (;;) {
+      const end = live.length ? Math.min(...live.map(s => covered(s, sealed))) : covered(null, sealed);
+      if (end <= sealed) break;
+      sealed = end;
+    }
+    const tail = [...sim.tail, ...pending.filter(e => e[0] < sealed)];
     pending = pending.filter(e => e[0] >= sealed);
+    idle = idle.flatMap(([s, f, t]) => t > sealed ? [[s, Math.max(f, sealed), t]] : []);
     let { marks, split } = sim;
     if (Array.isArray(mark) && mark.length === 2 && int(mark[0]) && mark[0] % p.segment === 0 &&
         mark[0] > sim.start * p.segment && mark[0] <= sealed * p.segment && HEX_RE.test(mark[1])) {
@@ -458,22 +534,43 @@ export function simulationLedger(profiles, sha256) {
         split = split === null ? tick : Math.min(split, tick);
       marks = [...marks, [tick, digest, seat]].slice(-MARKS_MAX);
     }
-    return { ok: true, w: { ...w, seats, sim: { ...sim, sealed, open: pending, tail, marks, split } } };
+    return { ok: true, w: { ...w, seats, sim: { ...sim, sealed, open: pending, idle, tail, marks, split } } };
   }
 
+  /** Compact the oldest inline sealed segments, those before segment `to`, into a level-0 tape file. */
   function tape(w, a, author) {
     const p = profiles[w.appName], sim = w.sim;
     if (!p || !sim) return fail('wm:sim_missing');
     if (!seated(w, author)) return fail('wm:sim_not_seated');
     const { from, to, point } = a ?? {};
-    if (from !== sim.base || !int(to) || to <= from || to > sim.sealed || to - from < Math.min(8, sim.sealed - sim.base) ||
-        !validPoint(point)) return fail('wm:sim_stale');
+    const inside = int(to) ? sim.tail.filter(([kk]) => kk < to) : [];
+    if (from !== sim.base || !int(to) || to <= from || to > sim.sealed ||
+        inside.length < Math.max(1, Math.min(8, sim.tail.length)) || !validPoint(point)) return fail('wm:sim_stale');
     if (sim.tape.length >= TAPE_MAX) return fail('wm:sim_full');
-    const text = tapeText(from, sim.tail.slice(0, to - from));
+    const text = tapeText(from, to, inside);
     if (point.size !== text.length || point.digest !== sha256(text)) return fail('wm:sim_tape_mismatch');
-    const record = { from, to, file: point.file, size: point.size, digest: point.digest,
-      ...(point.content !== undefined && { content: point.content }) };
-    return { ok: true, w: { ...w, sim: { ...sim, base: to, tail: sim.tail.slice(to - from), tape: [...sim.tape, record] } } };
+    const record = tapeRecord({ from, to, file: point.file, size: point.size, digest: point.digest, content: point.content });
+    return { ok: true, w: { ...w, sim: { ...sim, base: to, tail: sim.tail.slice(inside.length), tape: [...sim.tape, record] } } };
+  }
+
+  /**
+   * Merge the consecutive tape records covering [from, to) into one index file one level above the
+   * highest of them. Sealed history never changes, so neither does what it reads back as.
+   */
+  function merge(w, a, author) {
+    const p = profiles[w.appName], sim = w.sim;
+    if (!p || !sim) return fail('wm:sim_missing');
+    if (!seated(w, author)) return fail('wm:sim_not_seated');
+    const { from, to, point } = a ?? {};
+    const i = sim.tape.findIndex(r => r.from === from), j = sim.tape.findIndex(r => r.to === to);
+    if (i < 0 || j <= i || j - i + 1 > MERGE_MAX || !validPoint(point)) return fail('wm:sim_stale');
+    const records = sim.tape.slice(i, j + 1);
+    const level = 1 + Math.max(...records.map(r => r.level ?? 0));
+    if (level > LEVEL_MAX) return fail('wm:sim_invalid');
+    const text = indexText(from, to, records);
+    if (point.digest !== sha256(text) || point.size !== text.length) return fail('wm:sim_tape_mismatch');
+    const merged = tapeRecord({ from, to, file: point.file, size: point.size, digest: point.digest, content: point.content, level });
+    return { ok: true, w: { ...w, sim: { ...sim, tape: [...sim.tape.slice(0, i), merged, ...sim.tape.slice(j + 1)] } } };
   }
 
   /** `write` is the operation id of the write that recorded the snapshot (its preview's fact). */
@@ -517,14 +614,14 @@ export function simulationLedger(profiles, sha256) {
       if (part.to <= from || part.from >= k) return;
       if (part.segs) {
         const lo = Math.max(part.from, from), hi = Math.min(part.to, k);
-        const segs = part.segs.slice(lo - part.from, hi - part.from);
+        const segs = part.segs.filter(([kk]) => kk >= lo && kk < hi);
         inline += segs.length;
         parts.push({ from: lo, to: hi, segs });
       } else parts.push(part);
     };
     if (from < sim.start) for (const part of sim.origin?.parts ?? []) add(part);
     for (const record of sim.tape) add(record);
-    if (sim.tail.length) add({ from: sim.base, to: sim.base + sim.tail.length, segs: sim.tail });
+    if (sim.sealed > sim.base) add({ from: sim.base, to: sim.sealed, segs: sim.tail });
     if (inline > INLINE_MAX) return fail('wm:sim_compact_first');
     return { ok: true, origin: { snap, parts, from, to: k } };
   }
@@ -606,5 +703,5 @@ export function simulationLedger(profiles, sha256) {
     return { ok: true, w: { ...w, seats, epoch: w.epoch + 1 }, slot };
   }
 
-  return { tapeText, open, input, tape, snapshot, fork, adopt, seat, stale, validRuns };
+  return { tapeText, indexText, open, input, tape, merge, snapshot, fork, adopt, seat, stale, validRuns };
 }

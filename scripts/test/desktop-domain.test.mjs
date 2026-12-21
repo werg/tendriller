@@ -572,7 +572,7 @@ test('simulation windows: free seats, the freeze rule in the reducer, no checkpo
   const S = simulations.find(s => s.id === 'life').segment;
   const win={id,kind:'gui',appName:'life',build};
   let state=wm.reduce(null,tx('a','openWindow',win),ctx()).state;
-  assert.deepEqual(state.windows[id].sim,{start:0,sealed:0,base:0,open:[],tail:[],tape:[],snaps:[],marks:[],split:null,origin:null});
+  assert.deepEqual(state.windows[id].sim,{start:0,sealed:0,base:0,open:[],idle:[],tail:[],tape:[],snaps:[],marks:[],split:null,origin:null});
   const join=(who,slot,epoch,join=true)=>wm.reduce(state,tx(who,'setSeat',{id,client:who,slot,epoch,join}),ctx());
   state=join('a',0,0).state;
   assert.equal(join('b',0,1).code,'wm:seat_taken');

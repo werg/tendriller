@@ -209,7 +209,7 @@ test('a match saved from the log (inline segments, a compacted tape file, the pl
     }
     if (k === 4) {
       // Compact the first sealed segments into a CAS-backed tape blob
-      const to = w.sim.sealed, text = ledger.tapeText(w.sim.base, w.sim.tail.slice(0, to - w.sim.base));
+      const to = w.sim.sealed, text = ledger.tapeText(w.sim.base, to, w.sim.tail);
       const content = await session.content.put(new TextEncoder().encode(text));
       apply(ledger.tape(w, { from: w.sim.base, to, point: { file: 'tape-1', size: text.length, digest: sha(text), content } }, 'ada'));
     }
@@ -278,4 +278,49 @@ test('a recording whose window is closed is taken over: its inputs are staged as
     { ...ok, snap: { ...pointOf('s'), tick: 0, state: 'zz' } },
   ]) assert.equal(ledger.adopt('life', bad).ok, false, JSON.stringify(bad).slice(0, 120));
   assert.equal(ledger.adopt('doom', ok).code, 'wm:sim_missing');
+});
+
+test('merged tapes read back exactly as sealed, for the match and for a take-over of it; a changed file is caught', async () => {
+  const { simTape } = await import('../../docs/tutorial/templates/desktop/sim-tape.mjs');
+  const { seatFacts, tapeMerge } = await import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs');
+  const sha = text => createHash('sha256').update(text).digest('hex');
+  const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
+  const cas = new Map();
+  const session = { content: { get: async ref => cas.get(ref?.hash) ?? null } };
+  const store = (text, file) => {
+    const bytes = new TextEncoder().encode(text), hash = sha(text);
+    cas.set(hash, bytes);
+    return { file, size: bytes.length, digest: hash, content: { hash } };
+  };
+  const apply = r => { assert.ok(r.ok, r.code); return r.w; };
+  let w = { id: 'gui-life-2', appName: 'life', seats: [{ author: 'ada' }, null, null, null], sim: ledger.open('life') };
+  // Ada draws in 60 of 150 segments; idle stretches go with her next fact. Compact often, merge eagerly
+  const expected = [];
+  let committed = 0;
+  for (let k = 0; k < 150; k++) {
+    if (k % 5 && k % 7) continue;
+    const runs = encodeRuns(Array.from({ length: S }, (_, i) => i === k % S ? [1, k % 96, k % 64, k % 96, k % 64] : [0, 0, 0, 0, 0]));
+    for (const fact of seatFacts(committed, k, kk => kk === k)) w = apply(ledger.input(w, { seat: 0, k: fact.k, from: fact.from, runs }, 'ada'));
+    committed = k + 1;
+    expected.push([k, [runs, null, null, null]]);
+    if (w.sim.tail.length >= 3) {
+      const to = w.sim.sealed;
+      w = apply(ledger.tape(w, { from: w.sim.base, to, point: store(ledger.tapeText(w.sim.base, to, w.sim.tail), 'tape-' + k) }, 'ada'));
+    }
+    const plan = tapeMerge(w.sim.tape, { at: 4, run: 2, most: 3 });
+    if (plan) w = apply(ledger.merge(w, { from: plan.from, to: plan.to, point: store(ledger.indexText(plan.from, plan.to, plan.records), 'tapes-' + k) }, 'ada'));
+  }
+  assert.ok(w.sim.tape.some(r => r.level >= 2), 'records merged more than once');
+  const tape = simTape(null, S, session);
+  assert.deepEqual(await tape.segmentsFrom(w.sim, 0), expected, 'the whole match, through every level');
+  assert.deepEqual(await tape.segmentsFrom(w.sim, 40, 90 * S), expected.filter(([k]) => k >= 40 && k < 90), 'any stretch of it');
+  // A take-over at the end starts from the same records; its replay reads the same inputs
+  const tick = w.sim.sealed * S;
+  const child = { ...w, id: 'gui-life-3', sim: ledger.open('life', ledger.fork(w, tick).origin) };
+  assert.deepEqual(await simTape(null, S, session).segmentsFrom(child.sim, 0), expected);
+  // A changed index file (or a file under it) is caught by its digest
+  const merged = w.sim.tape.find(r => r.level >= 2);
+  const changed = new TextDecoder().decode(cas.get(merged.content.hash)).replace(/"digest":"(.)/u, (_, c) => '"digest":"' + (c === '0' ? '1' : '0'));
+  cas.set(merged.content.hash, new TextEncoder().encode(changed));
+  await assert.rejects(simTape(null, S, session).segmentsFrom(w.sim, 0), /does not match its digest/);
 });

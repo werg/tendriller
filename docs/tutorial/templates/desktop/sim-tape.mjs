@@ -8,30 +8,53 @@ import { putContentBlob, readChunks } from './shared-points.mjs';
 import { captureRecording } from './sim-recording.mjs';
 
 const { tapeText } = simulationLedger({}, null);
+const int = Number.isSafeInteger;
 
 /** Readers over `os` (and optional `session` for CAS-backed points) for matches with segment length `S`. */
 export function simTape(os, S, session = null) {
-  const tapes = new Map();
-  async function readTape(record) {
-    if (!tapes.has(record.file)) tapes.set(record.file, (async () => {
+  const files = new Map();
+  /** A tape file's parsed contents, checked against its record's digest and range. */
+  function readFile(record) {
+    if (!files.has(record.file)) files.set(record.file, (async () => {
       const bytes = new Uint8Array(await (await readChunks(record, session)).arrayBuffer());
       if ((await fingerprint(bytes)) !== record.digest) throw Error('A tape file does not match its digest');
-      const [kind, from, segments] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-      if (kind !== 'chronolog-sim-tape/v1' || from !== record.from || segments.length !== record.to - record.from)
+      const [kind, from, to, items] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      const level = record.level ?? 0;
+      if (kind !== (level ? 'chronolog-sim-tape-index/v1' : 'chronolog-sim-tape/v2') || from !== record.from ||
+          to !== record.to || !Array.isArray(items)) throw Error('A tape file does not match its record');
+      if (level) {
+        // The records it merged: consecutive, covering [from, to), each a level below at most
+        let at = from;
+        for (const child of items) {
+          if (!child || child.from !== at || !int(child.to) || child.to <= at || (child.level ?? 0) >= level)
+            throw Error('A merged tape does not cover its range');
+          at = child.to;
+        }
+        if (at !== to) throw Error('A merged tape does not cover its range');
+      } else if (items.some(([k], i) => !int(k) || k < from || k >= to || (i && k <= items[i - 1][0]))) {
         throw Error('A tape file does not match its record');
-      return segments.map((perSeat, i) => [from + i, perSeat]);
+      }
+      return items;
     })());
-    const job = tapes.get(record.file);
-    job.catch(() => tapes.delete(record.file));
+    const job = files.get(record.file);
+    job.catch(() => files.delete(record.file));
     return job;
   }
-  /** Sealed segments [k, perSeat] from segment `from` up to tick `until`. */
+  /** The sealed segments with inputs, [k, perSeat], that tape `record` holds in [from, to). */
+  async function readTape(record, from = record.from, to = record.to) {
+    const items = await readFile(record);
+    if (!record.level) return items.filter(([k]) => k >= from && k < to);
+    const out = [];
+    for (const child of items) if (child.to > from && child.from < to) out.push(...await readTape(child, from, to));
+    return out;
+  }
+  /** Sealed segments [k, perSeat] from segment `from` up to tick `until` (idle segments are absent). */
   async function segmentsFrom(sim, from, until = Infinity) {
     const parts = [...(from < sim.start ? sim.origin?.parts ?? [] : []), ...sim.tape];
-    const out = [];
+    const to = Math.ceil(until / S), out = [];
     for (const part of parts) {
-      if (part.to <= from || part.from * S >= until) continue;
-      out.push(...(part.segs ? part.segs.map((perSeat, i) => [part.from + i, perSeat]) : await readTape(part)));
+      if (part.to <= from || part.from >= to) continue;
+      out.push(...(part.segs ?? await readTape(part, from, to)));
     }
     out.push(...foldSegments(sim));
     return out.filter(([k]) => k >= from && k * S < until);
@@ -82,15 +105,15 @@ export async function recordMatch({ os, session = null, app, profile, win, peopl
 }
 
 /**
- * Stage sealed segments `segments` (from segment `from`, one per segment) in Chronolog CAS.
+ * Stage the sealed segments with inputs in [from, to), [k, perSeat] ascending, as a tape in Chronolog CAS.
  */
-export async function stageTape(_os, from, segments, session = null) {
-  const text = tapeText(from, segments);
+export async function stageTape(_os, from, to, segments, session = null) {
+  const text = tapeText(from, to, segments);
   const bytes = new TextEncoder().encode(text);
   const file = 'rec-' + crypto.randomUUID();
   const content = await putContentBlob(session, bytes);
   if (session.content.unpublished > 0 && typeof session.sync === 'function') void session.sync().catch(() => {});
-  return { from, to: from + segments.length, file, size: bytes.length, digest: await fingerprint(bytes), content };
+  return { from, to, file, size: bytes.length, digest: await fingerprint(bytes), content };
 }
 
 /**
@@ -104,9 +127,9 @@ export async function adoptRecording({ os, session = null, profile, recording, t
     throw Error('Play a little further first: a match is taken over at the end of a sealed stretch.');
   }
   const from = recording.base.tick / S, to = tick / S;
-  const byK = new Map(recording.segments);
-  const segments = Array.from({ length: to - from }, (_, i) => byK.get(from + i) ?? Array(profile.seats).fill(null));
-  const part = await stageTape(os, from, segments, session);
+  const segments = recording.segments.filter(([k]) => k >= from && k < to)
+    .filter(([, perSeat]) => perSeat.some(Boolean)).sort((a, b) => a[0] - b[0]);
+  const part = await stageTape(os, from, to, segments, session);
   const snap = recording.base.point ? { tick: recording.base.tick, state: recording.base.digest, ...recording.base.point } : null;
   return { snap, from, to, parts: [part] };
 }

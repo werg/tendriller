@@ -1,7 +1,7 @@
 import { joinSimulationGroup } from '@tendriller/kit/helpers/window-group';
 import { whenNearScreen } from '@tendriller/kit/helpers/lazy-media';
 import {
-  createLiveLink, decodeRuns, encodeRuns, foldSegments, simulationLedger, simulationProfile,
+  createLiveLink, decodeRuns, encodeRuns, foldSegments, seatFacts, simulationLedger, simulationProfile, tapeMerge,
 } from '@tendriller/kit/helpers/simulation-runtime';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
 import { assetUrl, unpackAsset, simulationData } from './app-assets.mjs';
@@ -20,6 +20,7 @@ import { announce, badge, button } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
 import { mountCanvasDescription } from './game-descriptions.mjs';
 import { recordingButtons } from './recording-ui.mjs';
+import { simTape } from './sim-tape.mjs';
 import { myLabel } from './presence-ui.mjs';
 import { releaseUrl } from './release-url.mjs';
 
@@ -29,7 +30,7 @@ import { releaseUrl } from './release-url.mjs';
 // The match is the log's facts: a viewer joins from the newest snapshot and the tape since, the
 // timeline rebuilds any sealed moment, and "Take over from here" forks the match at that moment.
 
-const { tapeText, ...ledgerView } = simulationLedger({}, null);
+const { tapeText, indexText, ...ledgerView } = simulationLedger({}, null);
 const LIFE_TOOLS = [['draw', 'Draw'], ['erase', 'Erase'], ['glider', 'Glider'], ['gun', 'Glider gun'], ['pulsar', 'Pulsar'],
   ['soup', 'Soup']];
 const LIFE_OPS = { draw: 1, erase: 2, glider: 3, pulsar: 4, pause: 5, resume: 6, step: 7, clear: 8, soup: 9, speed: 10, gun: 11 };
@@ -326,7 +327,6 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
   let current = win, closed = false, generation = 0, seat = -1, joined = false;
   let live = null; // the running match
   let asset = null;
-  const tapes = new Map();
   const finals = new Map();
   root.simFinals = finals;
   const mine = s => s && s.author === session.identity.publicKey && s.client === tabId;
@@ -501,19 +501,6 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     asset.catch(() => { asset = null; });
     return (await asset).bytes;
   }
-  async function readTape(record) {
-    if (!tapes.has(record.file)) tapes.set(record.file, (async () => {
-      const bytes = new Uint8Array(await (await readChunks(record, session)).arrayBuffer());
-      if ((await fingerprint(bytes)) !== record.digest) throw Error('A tape file does not match its digest');
-      const [kind, from, segments] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-      if (kind !== 'chronolog-sim-tape/v1' || from !== record.from || segments.length !== record.to - record.from)
-        throw Error('A tape file does not match its record');
-      return segments.map((perSeat, i) => [from + i, perSeat]);
-    })());
-    const job = tapes.get(record.file);
-    job.catch(() => tapes.delete(record.file));
-    return job;
-  }
   // The newest base at or before `until`: a snapshot no attestation contradicts, else the origin
   function basePlan(sim, until, skip = new Set()) {
     const own = sim.snaps.filter(s => s.tick <= until && !skip.has(s.tick) && (sim.split === null || s.tick < sim.split)).at(-1);
@@ -521,19 +508,8 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const from = own ? own.tick / S : sim.origin ? sim.origin.from : 0;
     return { snap, from, tick: snap ? snap.tick : from * S };
   }
-  async function segmentsFrom(sim, from, until = Infinity) {
-    const parts = [...(from < sim.start ? sim.origin?.parts ?? [] : []), ...sim.tape];
-    const out = [];
-    for (const part of parts) {
-      if (part.to <= from || part.from * S >= until) continue;
-      out.push(...(part.segs ? part.segs.map((perSeat, i) => [part.from + i, perSeat]) : await readTape(part)));
-    }
-    out.push(...foldSegments(sim));
-    return out.filter(([k]) => k >= from && k * S < until);
-  }
-  async function snapshotBytes(snap) {
-    return decodePoint(await readChunks(snap, session), snap);
-  }
+  // Sealed segments, inline or on tape files (merged ones too), and snapshots: sim-tape.mjs
+  const { segmentsFrom, snapshotBytes } = simTape(os, S, session);
   // A replay worker: builds the state at `until` from the best base, reporting final digests
   let replayer = null, replayerLoaded = false;
   async function rebuild(until, base = basePlan(current.sim, until)) {
@@ -876,7 +852,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const own = new Map();
     // Every open segment this seat has not committed yet: the seal waits for each holder's fact
     let committed = seat >= 0 ? current.sim.sealed : Infinity, lastMark = 0;
-    let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false, uploadCooldownUntil = 0;
+    let lastSnapTick = current.sim.snaps.at(-1)?.tick ?? current.sim.start * S, snapping = false, compacting = false, merging = false, uploadCooldownUntil = 0;
     canvas.dataset.input = (seat >= 0 && overlayDismissed) ? 'on' : 'off';
     if (focusOnBoot && seat >= 0 && overlayDismissed) {
       focusOnBoot = false;
@@ -903,12 +879,13 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       return current.seats.findIndex(s => s && here.has(s.author)) === seat;
     };
     let inFlightCommits = 0;
-    const commit = k => {
+    // Segment k's inputs, standing for this seat's idle segments [from, k) too
+    const commit = (k, from = k) => {
       const vectors = Array.from({ length: S }, (_, i) => own.get(k * S + i) ?? profile.neutral);
       for (let i = 0; i < S; i++) own.delete(k * S + i);
       const mark = [...finals].filter(([t]) => t > lastMark).at(-1);
       if (mark) lastMark = mark[0];
-      const args = { id: current.id, seat, k, runs: encodeRuns(vectors), ...(mark && { mark }) };
+      const args = { id: current.id, seat, k, runs: encodeRuns(vectors), ...(from < k && { from }), ...(mark && { mark }) };
       inFlightCommits++;
       void (async () => {
         try {
@@ -950,18 +927,31 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const compact = async () => {
       compacting = true;
       try {
-        const sim = current.sim, count = Math.min(sim.sealed - sim.base, 24);
-        const text = tapeText(sim.base, sim.tail.slice(0, count));
+        // The oldest inline segments with inputs, 24 at most, onto a tape file (simulationLedger tape)
+        const sim = current.sim, inside = sim.tail.slice(0, 24);
+        const to = sim.tail.length > inside.length ? sim.tail[inside.length][0] : sim.sealed;
+        await upload('tape-', tapeText(sim.base, to, inside), 'simTape', { from: sim.base, to });
+      } finally { compacting = false; }
+    };
+    const merge = async () => {
+      merging = true;
+      try {
+        // Many tape records: merge a run of them into one index file a level up (simulationLedger merge)
+        const plan = tapeMerge(current.sim.tape, { at: writer() ? 16 : 24 });
+        if (plan) await upload('tapes-', indexText(plan.from, plan.to, plan.records), 'simMerge', { from: plan.from, to: plan.to });
+      } finally { merging = false; }
+    };
+    const upload = async (prefix, text, command, args) => {
+      try {
         const bytes = new TextEncoder().encode(text);
-        const file = 'tape-' + crypto.randomUUID();
+        const file = prefix + crypto.randomUUID();
         const op = await writeChunked({ os, session, operationId: 'sim.tape.' + file, file, blob: new Blob([bytes]), closed: () => !valid(), visibility,
-          wm: { command: 'simTape', arguments: { id: current.id, from: sim.base, to: sim.base + count,
-            point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
+          wm: { command, arguments: { id: current.id, ...args, point: { file, size: bytes.length, digest: await fingerprint(bytes) } } } });
         await op.materialized();
       } catch (err) {
         if (/RATE_LIMITED/u.test(String(err?.code ?? err?.message ?? err))) uploadCooldownUntil = performance.now() + 60_000;
         throw err;
-      } finally { compacting = false; }
+      }
     };
 
     async function frame() {
@@ -1069,16 +1059,22 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         const canUploadNow = performance.now() >= uploadCooldownUntil;
         if (seat >= 0 && canUploadNow) {
           committed = Math.max(committed, current.sim.sealed);
-          // Skip idle all-neutral segments once prior active segments have sealed (0 durable log
-          // writes while watching), without letting `committed` drift past `sealed + lag` so a
-          // later real input always catches up and seals cleanly.
+          // Idle segments need no write of their own (none while everyone watches). After its last
+          // input this seat covers `lag` more, so the lag rule seals it past a silent holder; while
+          // another holder has a fact open it covers up to its own clock, so the seal waits on nobody
           const peerHasOpen = current.sim.open.some(([seg]) => seg >= current.sim.sealed);
           const readySeg = Math.floor(step.tick / S) - 1;
           const targetCommitSeg = peerHasOpen ? readySeg : Math.min(readySeg, lastActiveSegment + profile.lag);
-          while (inFlightCommits < 2 && committed <= targetCommitSeg && committed <= current.sim.sealed + profile.lag) {
-            const k = committed++;
-            // A segment this seat committed already (before a reload) stays as the log has it
-            if (!current.sim.open.some(([kk, perSeat]) => kk === k && perSeat[seat])) commit(k);
+          // One fact per segment with inputs, each standing for the idle stretch before it: catching
+          // up after any idle time is one write. What this seat covers already (a reload) stays
+          const sim = current.sim;
+          const active = new Set([...own.keys()].map(t => Math.floor(t / S)));
+          const covered = k => sim.open.some(([kk, perSeat]) => kk === k && perSeat[seat]) ||
+            sim.idle.some(([s, f, t]) => s === seat && k >= f && k < t);
+          for (const fact of seatFacts(committed, targetCommitSeg, k => active.has(k), covered)) {
+            if (inFlightCommits >= 2) break;
+            commit(fact.k, fact.from);
+            committed = fact.k + 1;
           }
         }
         const sim = current.sim, interval = (app.snapshotSeconds ?? 240) * profile.hz;
@@ -1087,7 +1083,9 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         if (seat >= 0 && canUploadNow && !snapping && !document.hidden && hadInputSinceSnap &&
             latest - lastSnapTick >= interval * backup && latest > sim.start * S)
           void snapshot(latest).catch(() => {});
-        if (seat >= 0 && canUploadNow && !compacting && sim.sealed - sim.base >= 24 * backup) void compact().catch(() => {});
+        // The writer compacts and merges; the others step in a little later, before the reducer's bounds
+        if (seat >= 0 && canUploadNow && !compacting && sim.tail.length >= (backup === 1 ? 24 : 28)) void compact().catch(() => {});
+        if (seat >= 0 && canUploadNow && !merging && !compacting && tapeMerge(sim.tape, { at: backup === 1 ? 16 : 24 })) void merge().catch(() => {});
         renderStatus(step, peers.length, held);
         const now = performance.now();
         if (step.rolledBack) rollbacks.push([now, step.rolledBack]);
