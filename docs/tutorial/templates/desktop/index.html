@@ -524,14 +524,23 @@
       color: var(--os-accent, var(--mint)); background: transparent !important; border: 0 !important;
       padding: 0 !important; font: inherit; cursor: pointer; text-decoration: underline;
     }
-    .connect-more {
-      border: 1px solid var(--deck-line); border-radius: 10px; padding: .5rem .7rem;
-      background: var(--deck-surface);
+    .connect-live-status {
+      display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap;
+      padding: .48rem .7rem; border-radius: 10px;
+      background: var(--deck-surface); border: 1px solid var(--deck-line);
+      font-size: 12px; color: var(--deck-muted);
     }
-    .connect-more > summary {
-      cursor: pointer; font: 600 12px/1.3 var(--sans); color: var(--deck-muted); list-style-position: inside;
+    .connect-live-status[data-state="connected"] {
+      border-color: color-mix(in srgb, var(--mint) 48%, transparent);
+      background: color-mix(in srgb, var(--mint) 11%, var(--deck-surface));
+      color: var(--deck-ink);
     }
-    .connect-more[open] > summary { margin-bottom: .6rem; color: var(--deck-ink); }
+    .connect-live-text { font-weight: 550; }
+    .connect-scope-toggle {
+      display: inline-flex; align-items: center; gap: .38rem;
+      font-size: 11.5px; color: var(--deck-muted); cursor: pointer; user-select: none;
+    }
+    .connect-scope-toggle input { margin: 0; accent-color: var(--mint); }
 
     /* Dedicated File Explorer */
     .fe-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--deck-bg); }

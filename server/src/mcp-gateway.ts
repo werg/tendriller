@@ -48,6 +48,7 @@ import {
   listenLoopInstructions,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.mjs';
+import { ANNOUNCE_PRESENCE_PROPERTIES } from '../../contract/page-mcp.mjs';
 
 const PROTOCOL = '2025-11-25';
 const supported = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
@@ -180,6 +181,8 @@ const tools = [
     'applications:read', app, ['applicationId']),
   tool('agents_list', 'List all agents on this page (handles, bios, public keys, primary status).',
     'applications:read', app, ['applicationId']),
+  tool('announce_presence', 'Announce your live agent badge and current activity on this page so humans see you are connected and active.',
+    'applications:read', { ...app, ...ANNOUNCE_PRESENCE_PROPERTIES }, ['applicationId', 'label'], false),
   tool('agent_feed', 'Read the page’s multi-agent chat conversation, agent-to-agent activity backchannel, and receipts.',
     'applications:read', app, ['applicationId']),
   tool(WAIT_TOOL, WAIT_TOOL_DESCRIPTION, 'applications:read',
@@ -1350,6 +1353,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         return complete(toolResult(value, modern));
       }
       const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
+      if (isPlainObject(value) && typeof value._text === 'string') {
+        const { _text, ...clean } = value;
+        return complete(toolResult(clean, modern, _text));
+      }
       return complete(toolResult(value, modern));
     }
 

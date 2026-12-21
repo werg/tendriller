@@ -188,4 +188,43 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   expect(idle.body.result.structuredContent.timedOut).toBe(true);
   expect(idle.body.result.content[0].text).toContain('wait_for_messages');
   expect(idle.body.result.content[0].text).toContain('keep listening');
+
+  // 7. Guest identity & label are deterministic and persist for the same Mcp-Session-Id
+  const desc1 = await callPublicMcp(origin, {
+    jsonrpc: '2.0', id: 7, method: 'tools/call',
+    params: { name: 'describe_application', arguments: {} },
+  }, { sessionId: sid1 });
+  expect(desc1.body.result.structuredContent.guestPublicKey).toBe(pres.body.result.structuredContent.publicKey);
+  expect(desc1.body.result.structuredContent.label).toBe('Claude Code');
+
+  // 8. Chat-only scope (?scope=chat) exposes chat/presence/snapshot and blocks file/shell write tools
+  const chatList = await req(`${origin}/_tendril/mcp?scope=chat`, {
+    method: 'POST',
+    anonymous: true,
+    headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid1 },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/list', params: {} }),
+  });
+  const chatTools = ((await chatList.json()) as { result: { tools: Array<{ name: string }> } }).result.tools.map(t => t.name);
+  expect(chatTools).toContain('announce_presence');
+  expect(chatTools).toContain('agent_message');
+  expect(chatTools).toContain('wait_for_messages');
+  expect(chatTools).toContain('desktop_snapshot');
+  expect(chatTools).not.toContain('page_os_exec');
+  expect(chatTools).not.toContain('page_fs');
+
+  const blockedExec = await req(`${origin}/_tendril/mcp?scope=chat`, {
+    method: 'POST',
+    anonymous: true,
+    headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid1 },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'page_os_exec', arguments: { cmd: 'ls' } } }),
+  });
+  expect(((await blockedExec.json()) as { result: { isError: boolean } }).result.isError).toBe(true);
+
+  // 9. DELETE cleanly withdraws presence and drops the guest session
+  const del = await req(`${origin}/_tendril/mcp`, {
+    method: 'DELETE',
+    anonymous: true,
+    headers: { 'Mcp-Session-Id': sid1 },
+  });
+  expect(del.status).toBe(204);
 });

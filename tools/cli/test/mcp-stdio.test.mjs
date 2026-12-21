@@ -363,3 +363,25 @@ test('initialize includes canonical listen-loop instructions and wait_for_messag
   const goodbye = await mcp(owned, call('agent_message', { text: 'Goodbye!', expectReply: false }));
   assert.equal(goodbye.result.structuredContent.listened, false);
 });
+
+test('announce_presence uses 2-arg pagePresence set(section, value) when wrapped by pagePresence', async () => {
+  const sections = new Map();
+  const session = {
+    presence: {
+      section: (name) => sections.get(name) ?? null,
+      async set(section, value) {
+        assert.equal(typeof section, 'string', 'pagePresence.set must be called with (section, value)');
+        sections.set(section, value);
+      },
+    },
+  };
+  const res = await mcp({ session }, call('announce_presence', {
+    label: 'Claude Code',
+    phase: 'editing',
+    path: '/shared/app.py',
+    summary: 'Updating script',
+  }));
+  assert.equal(res.result.isError, undefined);
+  assert.deepEqual(sections.get('who'), { label: 'Claude Code', kind: 'agent' });
+  assert.deepEqual(sections.get('activity'), { phase: 'editing', path: '/shared/app.py', summary: 'Updating script' });
+});

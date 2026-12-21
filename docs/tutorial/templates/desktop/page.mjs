@@ -661,7 +661,10 @@ const boot = async () => {
     people = presencePeople(session.presence.entries());
     renderPresenceList();
     renderAgentPresence();
-    for (const entry of mounted.values()) renderViewers(entry);
+    for (const entry of mounted.values()) {
+      renderViewers(entry);
+      if (entry.el?.dataset?.winKind === 'connect-agent') entry.controller?.update?.();
+    }
     const agentCount = people.filter(p => p.kind === 'agent').length;
     if (people.length !== remotePeerCount || agentCount !== remoteAgentCount) {
       remotePeerCount = people.length;
@@ -728,7 +731,10 @@ const boot = async () => {
             state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
           },
         });
-        for (const entry of mounted.values()) renderViewers(entry);
+        for (const entry of mounted.values()) {
+      renderViewers(entry);
+      if (entry.el?.dataset?.winKind === 'connect-agent') entry.controller?.update?.();
+    }
         together.changed();
       }).catch(err => { togetherLoading = false; console.warn('Together tray failed:', err); });
     }
@@ -1382,6 +1388,7 @@ const boot = async () => {
               getPageId: () => configuration?.pageId ?? window.tendril?.identity?.page ?? null,
               getServiceOrigin: () => configuration?.serviceOrigin || 'https://tendriller.dev',
               getSignInUrl: () => signInUrl || null,
+              getConnectedAgents: () => people.filter(p => p.kind === 'agent'),
               onBeforeSignIn: () => {
                 try { sessionStorage.setItem('chronolog.desktop.pendingAction', 'connect-agent'); } catch {}
               },
@@ -2602,7 +2609,7 @@ const boot = async () => {
     let roomNotice;
     const hasAnsweringAgent = () => people.some(p => p.kind === 'agent')
       || (window.tendril?.agents?.snapshot?.()?.agents?.length ?? 0) > 0
-      || Boolean(roomAgent?.relays?.()?.cloud || roomAgent?.relays?.()?.local);
+      || Boolean(roomAgent?.relays?.()?.cloud);
     syncRoomChat = () => {
       if (!sharedScope()) {
         if (roomNotice !== 'private') {

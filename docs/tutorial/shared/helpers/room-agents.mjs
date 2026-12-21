@@ -1,8 +1,9 @@
 import { pageApiBase } from './page-api.mjs';
-// The agents a person reaches from a room's browser tab: @cloud (the page's Workers AI) and @local
-// (a coding agent paired to this tab over loopback, `tendril room-mcp`). Each is a chat relay
-// (`window.tendril.chat.configure({ relays })`): the asking person posts the answer to the room's
-// conversation as a relay, so it is never presented as the agent's own signature.
+// The cloud agent a person reaches from a room's browser tab: @cloud (the page's Workers AI).
+// Relayed via `window.tendril.chat.configure({ relays })`: the asking person posts the answer to
+// the room's conversation as a relay, so it is never presented as the agent's own signature.
+// For coding agents (Claude Code, Codex, Antigravity, Cursor), connect directly via remote HTTP
+// MCP (`<pageUrl>_tendril/mcp` or `<pageUrl>_tendril/mcp?scope=chat`) or `tendril mcp-stdio`.
 
 // Only an answer of this shape crosses back; never interpret returned JSON as commands.
 const requestKey = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
@@ -20,21 +21,20 @@ const reasons = {
   quota_exceeded: 'The agent has reached its daily or concurrent request limit.',
   provider_failed: 'Workers AI could not finish this request.',
 };
+
 export function roomAgents({
   configuration,
   fetcher = globalThis.fetch,
-  now = Date.now,
   onChange = () => {},
 } = {}) {
   const cloudURL = configuration ? new URL('_tendril/agents/cloud', pageApiBase(configuration)) : null;
-  let local = null,
-    cloud = false,
+  let cloud = false,
     reason = 'disabled',
     probe = null,
     allowance = 0;
   const relays = () => ({
     cloud: cloud ? { request: input => request('cloud', input) } : null,
-    local: local && local.until > now() ? { request: input => request('local', input) } : null,
+    local: null,
   });
   const change = () => onChange(relays());
   async function checkCloud() {
@@ -65,56 +65,9 @@ export function roomAgents({
       probe = null;
     }
   }
-  async function loopback(url, data) {
-    const res = await fetcher(url, {
-      method: 'POST',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      redirect: 'error',
-      cache: 'no-store',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok)
-      throw Error(
-        res.status === 429 ? 'The paired agent is busy.' : 'Check your one-time code or pair again.',
-      );
-    return res.json();
-  }
-  function onDisconnect() {
-    const prior = local;
-    local = null;
-    change();
-    if (prior) {
-      clearTimeout(prior.timer);
-      void loopback(prior.url, { kind: 'disconnect', key: prior.key }).catch(() => {});
-    }
-  }
-  async function onPair(code) {
-    const match = /^([1-9]\d{3,4})\.([a-f0-9]{32})$/u.exec(code.trim());
-    if (!match || +match[1] > 65535) throw Error('Use the port and code from room_pair.');
-    const url = 'http://127.0.0.1:' + match[1] + '/room';
-    const { key } = await loopback(url, { kind: 'pair', code: match[2] });
-    if (typeof key !== 'string' || !/^[a-f0-9]{32}$/u.test(key)) throw Error('Pairing failed.');
-    onDisconnect();
-    local = { url, key, until: now() + 3600000, timer: setTimeout(onDisconnect, 3600000) };
-    change();
-  }
   async function request(target, { text, requestId }) {
     if (!requestKey.test(requestId) || !new RegExp(`^@${target}\\s`, 'u').test(text))
       throw Error('Address the agent at the start of your message.');
-    if (target === 'local') {
-      const channel = local;
-      const end = now() + 180000;
-      while (channel && channel === local && now() < Math.min(end, channel.until)) {
-        const result = await loopback(channel.url, { kind: 'request', key: channel.key, requestId, text });
-        if (channel !== local) break;
-        if (!result.pending) return answerOf(result, requestId);
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-      }
-      throw Error('Local request expired or disconnected.');
-    }
     if (!cloud || target !== 'cloud') throw Error(reasons[reason] ?? 'Cloud agent unavailable.');
     let res;
     try {
@@ -160,14 +113,8 @@ export function roomAgents({
     relays,
     cloudInfo,
     checkCloud,
-    onPair,
-    onDisconnect,
-    isPaired: () => Boolean(relays().local),
     request,
-    unavailable: (target) =>
-      target === 'local'
-        ? 'Choose Connect your agent to pair this tab.'
-        : (reasons[reason] ?? 'Cloud agent unavailable.'),
+    unavailable: () => (reasons[reason] ?? 'Cloud agent unavailable.'),
   };
 }
 

@@ -21,6 +21,7 @@ import {
   listenLoopInstructions,
   shouldListenAfter,
 } from '@tendriller/core/agent-listen';
+import { ANNOUNCE_PRESENCE_PROPERTIES, parsePresenceArgs } from '@tendriller/core/page-mcp';
 import { stashLocalFeedback } from './feedback.mjs';
 import { publicServiceOrigin } from './guide.mjs';
 
@@ -475,12 +476,7 @@ const TOOL_SPECS = [
     description: 'Announce your live agent badge and current activity on this page so humans see you are connected and active.',
     inputSchema: {
       type: 'object',
-      properties: {
-        label: { type: 'string', minLength: 1, maxLength: 64, description: 'Your display name (e.g. "Claude Code", "Codex", "Antigravity").' },
-        phase: { type: 'string', maxLength: 32, description: 'Current activity phase (e.g. "listening", "inspecting", "editing", "running").' },
-        path: { type: 'string', maxLength: 128, description: 'Optional path or window ID you are focused on.' },
-        summary: { type: 'string', maxLength: 120, description: 'Short status line shown on your badge.' },
-      },
+      properties: { ...ANNOUNCE_PRESENCE_PROPERTIES },
       required: ['label'],
       additionalProperties: false,
     },
@@ -1088,18 +1084,24 @@ export async function handleStdioMcpMessage(pages, message, { signal } = {}) {
         return toolOk({ page: args.page, ...await getRoster() });
       }
       if (name === 'announce_presence') {
-        const label = String(args.label ?? '').trim().slice(0, 64);
-        const phase = typeof args.phase === 'string' && args.phase.trim() ? args.phase.trim().slice(0, 32) : 'listening';
-        const path = typeof args.path === 'string' && args.path.trim() ? args.path.trim().slice(0, 128) : undefined;
-        const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim().slice(0, 120) : 'Connected';
+        const parsed = parsePresenceArgs(args, 'Agent');
         if (typeof session?.presence?.set === 'function') {
-          await session.presence.set({
-            who: { label, kind: 'agent' },
-            activity: { phase, ...(path ? { path } : {}), summary },
-          });
+          if (typeof session.presence.section === 'function') {
+            // Tendriller `pagePresence(session)` wrapper uses 2-arg `set(section, value)`
+            await Promise.all([
+              session.presence.set('who', { label: parsed.label, kind: 'agent' }),
+              session.presence.set('activity', { phase: parsed.phase, ...(parsed.path ? { path: parsed.path } : {}), summary: parsed.summary }),
+            ]);
+          } else {
+            // Raw Chronolog `LogApplicationSession.presence` takes 1 merged state object
+            await session.presence.set({
+              who: { label: parsed.label, kind: 'agent' },
+              activity: { phase: parsed.phase, ...(parsed.path ? { path: parsed.path } : {}), summary: parsed.summary },
+            });
+          }
         }
-        return toolOk({ page: args.page, announced: true, label, phase, summary },
-          `Announced presence on page "${args.page}" as "${label}" (${phase}: ${summary}).`);
+        return toolOk({ page: args.page, announced: true, label: parsed.label, phase: parsed.phase, ...(parsed.path ? { path: parsed.path } : {}), summary: parsed.summary },
+          `Announced presence on page "${args.page}" as "${parsed.label}" (${parsed.phase}: ${parsed.summary}).`);
       }
       if (name === 'agent_feed') {
         return toolOk(await session.query('agentFeed', null));

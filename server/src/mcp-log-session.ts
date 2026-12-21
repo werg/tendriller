@@ -80,6 +80,58 @@ function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 }
 
+/** Keep HTTP MCP presence frames alive for 2 minutes across stateless requests (Chronolog max TTL). */
+const MCP_PRESENCE_TTL_MS = 120_000;
+
+export interface AgentPresenceState {
+  label: string;
+  phase?: string;
+  path?: string;
+  summary?: string;
+}
+
+/**
+ * Wrap the in-process LogService so closing a short-lived HTTP MCP session does not immediately
+ * broadcast a signed `online: false` presence leave frame (unless `withdrawPresence` is true).
+ */
+function presenceAwareHost(
+  service: ReturnType<typeof logServiceHost>['service'],
+  suppressSignals: () => boolean,
+): ReturnType<typeof logServiceHost>['service'] {
+  return new Proxy(service, {
+    get(target, prop, receiver) {
+      if (prop === 'relaySignalFrame') {
+        return async (logId: string, frame: unknown, to: unknown = null) => {
+          if (suppressSignals()) return { ring: 'suppressed', seq: 0 };
+          return target.relaySignalFrame(logId, frame as never, to as never);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * Publish a signed Chronolog presence frame for an HTTP MCP agent so browser tabs show its live
+ * badge, resolve its display name in Room Chat, and clear the "No agent connected" banner.
+ */
+export async function publishAgentPresence(
+  app: LogApplicationSession,
+  state: AgentPresenceState,
+): Promise<void> {
+  const presence = (app as unknown as { presence?: { set?: (s: unknown) => Promise<void> } }).presence;
+  if (typeof presence?.set !== 'function') return;
+  const label = String(state.label || 'Agent').trim().slice(0, 64) || 'Agent';
+  const phase = String(state.phase || 'listening').trim().slice(0, 32) || 'listening';
+  const path = typeof state.path === 'string' && state.path.trim() ? state.path.trim().slice(0, 128) : undefined;
+  const summary = String(state.summary || 'Connected').trim().slice(0, 120) || 'Connected';
+  await presence.set({
+    who: { label, kind: 'agent' },
+    activity: { phase, ...(path ? { path } : {}), summary },
+  });
+}
+
 /**
  * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs before the
  * device state is saved (the connection may have been revoked meanwhile).
@@ -91,7 +143,11 @@ export async function withHostedLogSession<T>(
   wrapPrivateKey: Uint8Array,
   applicationId: string,
   work: (app: LogApplicationSession, store: BytesStore) => Promise<T>,
-  { ensureCurrent = () => {}, storeRoom = async (_bytes: number) => {} }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void> } = {},
+  {
+    ensureCurrent = () => {},
+    storeRoom = async (_bytes: number) => {},
+    withdrawPresence = false,
+  }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean } = {},
 ): Promise<T> {
   const logId = pageLogId(t);
   if (logId === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
@@ -119,15 +175,17 @@ export async function withHostedLogSession<T>(
   }
 
   const service = logServiceHost(t).service;
+  let closing = false;
   await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
   const app = await LogApplicationSession.open({
     genesis: await service.genesisOf(logId),
     identity,
-    host: service,
+    host: presenceAwareHost(service, () => closing && !withdrawPresence),
     store,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(),
     derive: { policy: { mode: 'execute' }, attest: true },
+    presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
     // The device runs on the host: it dates its facts (and its join) with the host's clock, the
@@ -167,6 +225,7 @@ export async function withHostedLogSession<T>(
     });
     return value;
   } finally {
+    closing = true;
     t.db.del(HOSTED_RUN_KEY);
     await app.close().catch(() => {});
     identity.signingSeed.fill(0);
@@ -196,12 +255,14 @@ export async function withPublicGuestLogSession<T>(
   t: Tendril,
   material: PublicGuestIdentityMaterial,
   work: (app: LogApplicationSession, store: BytesStore) => Promise<T>,
+  { withdrawPresence = false }: { withdrawPresence?: boolean } = {},
 ): Promise<T> {
   const logId = pageLogId(t);
   if (logId === null) {
     throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: open it once in a browser first.');
   }
   const service = logServiceHost(t).service;
+  let closing = false;
   const identity = createLogIdentity({
     signingSeed: material.signingSeed.slice(),
     wrapSeed: material.wrapSeed.slice(),
@@ -209,12 +270,13 @@ export async function withPublicGuestLogSession<T>(
   const app = await LogApplicationSession.open({
     genesis: await service.genesisOf(logId),
     identity,
-    host: service,
+    host: presenceAwareHost(service, () => closing && !withdrawPresence),
     store: material.store,
     bootAuthenticated: false,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(),
     derive: { policy: { mode: 'execute' }, attest: false },
+    presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
     now: () => t.now(),
@@ -227,6 +289,7 @@ export async function withPublicGuestLogSession<T>(
     await app.sync();
     return value;
   } finally {
+    closing = true;
     await app.close().catch(() => {});
     identity.signingSeed.fill(0);
     identity.wrapSecretKey.fill(0);

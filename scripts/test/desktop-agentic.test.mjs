@@ -8,9 +8,9 @@ import {
   pageEnvApply,
   pagePackageInstall,
 } from '../../contract/sandbox-tools.mjs';
-import { directAgentPrompt, roomAgentSetup } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
+import { directAgentPrompt } from '../../docs/tutorial/shared/helpers/agent-connect.mjs';
 import { buildPreviewDocument } from '../../docs/tutorial/templates/desktop/live-preview.mjs';
-import { definition } from '../../docs/tutorial/templates/desktop/domain.mjs';
+import { definition, WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.mjs';
 
 test('desktop domain.mjs exposes real typed JSON schemas instead of untyped anyObj', () => {
   for (const name of ['openWindow', 'saveGui', 'setDesktopMeta', 'reportPreviewStatus', 'installPackage', 'closeWindow', 'vfsWrite']) {
@@ -155,25 +155,27 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw, pageEnvApply, and 
   );
 });
 
-test('directAgentPrompt tailors 1-paste prompts for Claude Code, Antigravity, Codex, and Cursor with discovery & invite code', () => {
-  for (const platform of ['claude', 'antigravity', 'codex', 'cursor']) {
-    const prompt = directAgentPrompt({
-      platform,
-      pageUrl: 'https://demo.tendriller.site/',
-      pageId: 'abc123def456',
-      serviceOrigin: 'https://tendriller.dev',
-      invite: {
-        code: 'JOIN-XYZ',
-        command: 'tendril workspace join --service https://tendriller.dev --code JOIN-XYZ --handle claude-code',
-      },
-    });
-    assert.match(prompt, /AGENTS\.md/u);
-    assert.match(prompt, /JOIN-XYZ/u);
-    assert.match(prompt, /desktop_snapshot/u);
-    assert.match(prompt, /wait_for_messages/u);
-    assert.match(prompt, /listenAfter/u);
-  }
-  assert.ok(roomAgentSetup('antigravity', 'https://chronolog-os.tendriller.site')?.text.includes('chronolog-room'));
+test('directAgentPrompt builds 1-paste prompts for sandbox, chat-only, and invite flows', () => {
+  const invitePrompt = directAgentPrompt({
+    pageUrl: 'https://demo.tendriller.site/',
+    pageId: 'abc123def456',
+    serviceOrigin: 'https://tendriller.dev',
+    invite: {
+      code: 'JOIN-XYZ',
+      command: 'tendril workspace join --service https://tendriller.dev --code JOIN-XYZ --handle claude-code',
+    },
+  });
+  assert.match(invitePrompt, /AGENTS\.md/u);
+  assert.match(invitePrompt, /JOIN-XYZ/u);
+  assert.match(invitePrompt, /desktop_snapshot/u);
+  assert.match(invitePrompt, /wait_for_messages/u);
+  assert.match(invitePrompt, /listenAfter/u);
+
+  const chatPrompt = directAgentPrompt({
+    pageUrl: 'https://demo.tendriller.site/',
+    scope: 'chat',
+  });
+  assert.match(chatPrompt, /_tendril\/mcp\?scope=chat/u);
 });
 
 test('Live Preview buildPreviewDocument instruments console.error/warn and error telemetry', () => {
@@ -258,4 +260,40 @@ test('desktop simulation catalog uses light durable cadences and declarative ten
   const declIdx = wsApps.indexOf('let sqlBar = null');
   const callIdx = wsApps.indexOf('updateMountButtons();');
   assert.ok(declIdx > 0 && declIdx < callIdx, 'sqlBar must be initialized before updateMountButtons() runs');
+});
+
+test('wm query(state, null) for /sys/topics/wm.json compacts heavy window checkpoints while query:"wm" keeps full state', async () => {
+  const stub = `const defineApplicationReducer = spec => ({
+    reduce: (state, tx, ctx) => spec.commands?.[tx?.payload?.command]?.run(state, tx.payload.arguments, tx, ctx) ?? { ok: false, code: 'unknown_command' },
+    query: (state, req, ctx) => spec.queries?.[req?.query ?? 'wm']?.run(state, req?.arguments ?? {}, ctx) ?? null,
+  });`;
+  const source = WM_REDUCER_SOURCE
+    .replace("import { open as openImage } from 'chronolog:pages';", '')
+    .replace("import { sha256 } from 'chronolog:crypto';", '')
+    .replace("import { defineReducer as defineApplicationReducer } from 'chronolog/reducer';", stub);
+  const wm = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).default;
+  const heavyPoints = Array.from({ length: 50 }, (_, i) => ({
+    id: `pt-${i}`,
+    label: `Checkpoint ${i}`,
+    execution: { root: 'cas:sha256-' + String(i).padStart(64, '0'), hugeMeta: 'x'.repeat(2000) },
+  }));
+  const state = {
+    format: 'chronolog-wm/v4',
+    desktopMeta: { name: 'Compact Check' },
+    windows: {
+      'win-1': { id: 'win-1', kind: 'gui', appName: 'excalidraw', title: 'Board', points: heavyPoints },
+    },
+    apps: { excalidraw: { kind: 'gui' } },
+    packages: {},
+    builds: {},
+    forks: {},
+  };
+  const compact = wm.query(state, null);
+  assert.equal(compact.desktopMeta.name, 'Compact Check');
+  assert.equal(compact.windows['win-1'].pointCount, 50);
+  assert.equal(compact.windows['win-1'].points, undefined, 'compact /sys/topics/wm.json must omit raw points array');
+  assert.ok(JSON.stringify(compact).length < 2048);
+
+  const full = wm.query(state, { query: 'wm', arguments: {} });
+  assert.equal(full.windows['win-1'].points.length, 50, 'explicit { query: "wm" } keeps full points');
 });
