@@ -163,6 +163,11 @@ export async function checkChess(a, b, { launch }) {
   await expect(game(original(a)).locator('#proof .analysis')).toContainText(/for White · depth \d+\s*Best line: \S+/);
   await expect(game(original(a)).locator('#eval')).toBeVisible();
   const reply = (await last(original(a)).innerText()).replace(/\s*SF.*$/su, '').trim();
+  // The recovered copy opened maximized, so Bob's shared board is off stage. A hidden shared window
+  // does not restore new checkpoints into its app (the lazy Desktop runs only what a device shows;
+  // shared-gui.mjs sync); the log already holds Ada's step, and the board catches up once shown.
+  // Bob goes back to the shared game
+  await showWindow(b, winId, 'Chess');
   await seen(original(b), '3 / 3');
   await expect(last(original(b))).toContainText(reply);
   // Bob sees who ran the engine and who moved, from the window's signed history, and the move as signed, not checked
