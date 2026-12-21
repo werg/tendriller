@@ -3264,7 +3264,6 @@ const boot = async () => {
       return accessRefreshInFlight;
     }
     window.addEventListener('online', () => { if (publicWorkspace && accountHolder()) void roomAgent.checkCloud(); });
-    window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
     void refreshAccess().catch(warnOn('Refreshing workspace access'));
     syncWindows();
     renderStatus();
