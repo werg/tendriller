@@ -31,6 +31,10 @@
 // follow it there (live frames, or the log's newest segment) and commit theirs, so the paused
 // moment is sealed as soon as the last holder's fact folds: rewind, take over and verify reach it
 // at once, with nobody's inputs dropped.
+//
+// A profile's `maxSeconds` ends a match after that much match time (`wm:sim_over`); without it the
+// match is open-ended (a sandbox, where pausing and stepping skip ticks). The window's state is
+// bounded either way: TAIL_MAX sealed segments inline, then TAPE_MAX tape records.
 
 const SNAPSHOT_RING = 512;
 
@@ -41,7 +45,8 @@ export function simulationProfile(spec) {
   const segment = spec?.segment ?? hz * 2, window = spec?.window ?? segment;
   const predict = spec?.predict ?? 'repeat', ringMiB = spec?.ringMiB ?? 96;
   const int = Number.isSafeInteger;
-  if (!int(hz) || hz < 1 || hz > 120 || !int(seats) || seats < 1 || seats > 16 || !int(maxSeconds) || maxSeconds < 1 ||
+  if (!int(hz) || hz < 1 || hz > 120 || !int(seats) || seats < 1 || seats > 16 ||
+      (maxSeconds !== undefined && (!int(maxSeconds) || maxSeconds < 1)) ||
       !int(delay) || delay < 0 || delay > hz || !int(segment) || segment < 1 || segment > 1024 ||
       !int(lag) || lag < 1 || lag > 8 || !int(every) || every < 1 || segment % every !== 0 ||
       !int(window) || window < 1 || !['repeat', 'neutral'].includes(predict) || !int(ringMiB) || ringMiB < 1 ||
@@ -57,7 +62,7 @@ export function simulationProfile(spec) {
   }
   const neutral = Object.freeze(fields.map(() => 0));
   return Object.freeze({
-    hz, seats, maxSeconds, limit: hz * maxSeconds, delay, segment, lag, every, window, predict, ringBytes: ringMiB << 20,
+    hz, seats, maxSeconds, limit: maxSeconds === undefined ? Infinity : hz * maxSeconds, delay, segment, lag, every, window, predict, ringBytes: ringMiB << 20,
     fields: Object.freeze(fields.map(f => Object.freeze([...f]))), neutral,
   });
 }
@@ -65,7 +70,8 @@ export function simulationProfile(spec) {
 /** What the log's reducer needs of a profile: no names, only shapes and bounds. */
 export function ledgerProfile(spec) {
   const p = simulationProfile(spec);
-  return { seats: p.seats, segment: p.segment, lag: p.lag, limit: p.limit, bounds: p.fields.map(f => [f[1], f[2]]) };
+  return { seats: p.seats, segment: p.segment, lag: p.lag, limit: Number.isFinite(p.limit) ? p.limit : null,
+    bounds: p.fields.map(f => [f[1], f[2]]) };
 }
 
 export function acceptsInput(profile, vector) {
@@ -420,7 +426,7 @@ export function simulationLedger(profiles, sha256) {
     if (!holder || holder.author !== author) return fail('wm:sim_not_seated');
     if (k < sim.sealed) return fail('wm:sim_sealed');
     if (k > sim.sealed + p.lag) return fail('wm:sim_ahead');
-    if ((k + 1) * p.segment > p.limit) return fail('wm:sim_over');
+    if (p.limit !== null && (k + 1) * p.segment > p.limit) return fail('wm:sim_over');
     if (!validRuns(p, runs)) return fail('wm:sim_invalid');
     if (sim.sealed - sim.base >= TAIL_MAX) return fail('wm:sim_full');
     let pending = sim.open.map(([kk, perSeat]) => [kk, perSeat.slice()]);
@@ -533,7 +539,7 @@ export function simulationLedger(profiles, sha256) {
     const p = profiles[app];
     if (!p) return fail('wm:sim_missing');
     const { snap = null, from, to, parts } = a ?? {};
-    if (!int(from) || from < 0 || !int(to) || to <= from || to * p.segment > p.limit || !Array.isArray(parts) ||
+    if (!int(from) || from < 0 || !int(to) || to <= from || (p.limit !== null && to * p.segment > p.limit) || !Array.isArray(parts) ||
         !parts.length || parts.length > TAPE_MAX) return fail('wm:sim_invalid');
     let at = from;
     for (const part of parts) {

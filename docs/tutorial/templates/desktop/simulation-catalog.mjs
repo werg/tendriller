@@ -8,6 +8,9 @@
 // `touch` lays out on-screen controls for phones: a stick driving two fields (x, then y with up
 // positive) and buttons, each [field, sign, label, title]. `predict` says how a missing remote
 // input is guessed: `repeat` the last one (held controls) or `neutral` (one-shot actions).
+// `maxSeconds` ends a match after that much match time (inputs past it are refused,
+// `wm:sim_over`); an open-ended sandbox leaves it out. Either way the window's state stays bounded:
+// sealed segments go to tapes (at most TAPE_MAX of them in simulation-runtime).
 export const simulations = [
   {
     id: 'freedoom',
@@ -79,7 +82,7 @@ export const simulations = [
     window: 24,
     predict: 'neutral',
     snapshotSeconds: 240,
-    maxSeconds: 1800,
+    // No `maxSeconds`: a sandbox has no match end, and pausing or stepping skips to a segment's end
     dataKey: 'board',
     pointer: 'life',
     hud: [
