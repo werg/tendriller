@@ -69,9 +69,9 @@ export function createVmHubController(ctx) {
       document.title = pageTitle;
     }
     if ($('widget-desc')) {
-      $('widget-desc').textContent = desc || (isPrivateMode()
-        ? 'Your private browser VM — files, terminals & theme persist locally.'
-        : 'Live multiplayer Shared VM — collaborate in real time with everyone here.');
+      // Without a description of its own, the widget follows the scope (page.mjs syncScopeButtons)
+      $('widget-desc').dataset.custom = desc ? 'true' : '';
+      $('widget-desc').textContent = desc || widgetScopeText(isPrivateMode() ? 'private' : 'shared');
     }
     const nameEl = $('instance-name');
     if (nameEl && !metaFormDirty && document.activeElement !== nameEl && name) nameEl.value = name;
@@ -396,3 +396,7 @@ export function createVmHubController(ctx) {
     refreshSharedVmStats,
   };
 }
+
+export const widgetScopeText = scope => scope === 'private'
+  ? 'Your private browser VM — files, terminals & theme persist locally.'
+  : 'Live multiplayer Shared VM — collaborate in real time with everyone here.';

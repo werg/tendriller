@@ -442,6 +442,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       }
       ctx.on('response', r=>{
         if(r.status()===429) logs.push('['+name+':backpressure] '+new URL(r.url()).pathname.split('/').pop()+' '+r.headers()['retry-after']);
+        // A console 404 names no URL; the log does
+        if(r.status()===404) logs.push('['+name+':404] '+new URL(r.url()).pathname);
       });
       await tab.goto(url);
       await tab.locator('#status a', { hasText: 'Sign in' }).waitFor({ timeout: 60_000 });
@@ -1837,11 +1839,13 @@ async function checkAnonymous(browser, w, contexts, logs) {
     return tab;
   };
   const a = await open('anon-a', w.publicUrl);
-  // A stable, readable name from the device key, such as "Calm Otter 3f"
-  await expect(a.locator('#status')).toContainText(/[A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2} · Sign in/);
-  const nameA = (await a.locator('#status').textContent()).split(' · ')[0];
+  // A stable, readable name from the device key, such as "Calm Otter 3f", shown in the session popover
+  const youAre = /you are ([A-Z][a-z]+ [A-Z][a-z]+ [0-9a-f]{2})$/u;
+  await expect(a.locator('#session-pop-sub')).toHaveText(youAre, { timeout: 30_000 });
+  const nameA = (await a.locator('#session-pop-sub').textContent()).match(youAre)[1];
   await a.reload();
-  await expect(a.locator('#status')).toContainText(nameA + ' · Sign in', { timeout: 60_000 });
+  await expect(a.locator('#session-pop-sub')).toHaveText(new RegExp(`you are ${nameA}$`, 'u'), { timeout: 60_000 });
+  await expect(a.locator('#status a', { hasText: 'Sign in' })).toBeVisible();
 
   // 1. The primary scene opens a shared terminal that runs the seeded program
   await (await inWelcome(a, '#launch-demo')).click();
@@ -1880,7 +1884,8 @@ async function checkAnonymous(browser, w, contexts, logs) {
   await b.waitForFunction(() => !location.hash.includes('/window/'));
   await expect(b.locator('#welcome')).toBeHidden();
   await b.locator(shell + ' .cterm-screen', { hasText: 'total = 100  # live in memory' }).waitFor({ state: 'attached', timeout: 60_000 });
-  const nameB = (await b.locator('#status').textContent()).split(' · ')[0];
+  await expect(b.locator('#session-pop-sub')).toHaveText(youAre, { timeout: 30_000 });
+  const nameB = (await b.locator('#session-pop-sub').textContent()).match(youAre)[1];
   assert.notEqual(nameA, nameB);
 
   // 3. Both are in the window's group: each sees the other, and B's command reaches A
