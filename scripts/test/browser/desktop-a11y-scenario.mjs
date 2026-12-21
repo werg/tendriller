@@ -7,6 +7,7 @@
 // Wired into desktop-wm-e2e.test.mjs as checkA11y(owner).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { waitForOutputLine } from './desktop-terminal.mjs';
 
 const TERMINAL = '.wm-window[data-win-kind="terminal"]';
 const FILES = '.wm-window[data-win-kind="file-explorer"]';
@@ -94,7 +95,7 @@ export async function checkA11y(a) {
   await expect.poll(async () => (await focusOf(a)).win, { timeout: 15_000 }).toBe('terminal');
   await a.keyboard.type('echo a11y-$((6*7))');
   await a.keyboard.press('Enter');
-  await term.locator('.cterm-screen', { hasText: /\na11y-42\r?\n/u }).waitFor({ state: 'attached', timeout: 60_000 });
+  await waitForOutputLine(term.locator('.cterm-screen'), 'a11y-42');
   // Spoken line by line: the output reaches the terminal's polite log once
   const log = term.locator('[role=log][aria-live=polite]');
   await expect(log.locator('p', { hasText: /^a11y-42$/mu })).toHaveCount(1, { timeout: 5_000 });

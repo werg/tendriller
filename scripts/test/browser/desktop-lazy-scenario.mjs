@@ -10,6 +10,8 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { LAZY_BUDGETS, overBudget, spent } from '../lazy-budgets.mjs';
+import { runInTerminal } from './desktop-terminal.mjs';
+import { showWindow } from './desktop-windows.mjs';
 
 const row = LAZY_BUDGETS.find(r => r.template === 'desktop' && r.app === 'notebook');
 const within = (stage, from, to) => {
@@ -32,10 +34,8 @@ export async function checkLazy(a, b, { launch }) {
   // Ada: a Shared Terminal command and two notebook cells.
   await launch(a, '#open-local-shell');
   const shell = '.wm-window.shared[data-win-kind="terminal"]';
-  await a.locator(shell + ' .xterm:visible').click();
-  await a.keyboard.type('echo lazy-from-ada > /mnt/shared/lazy.txt && echo done');
-  await a.keyboard.press('Enter');
-  await a.locator(shell + ' .cterm-screen', { hasText: /\ndone\r?\n/ }).waitFor({ state: 'attached', timeout: 45_000 });
+  // The command's own "done" row, not the typed line that ends in the word
+  await runInTerminal(a, a.locator(shell), 'echo lazy-from-ada > /mnt/shared/lazy.txt && echo done', 'done', { timeout: 45_000 });
   const notebook = page => page.locator('.wm-window.shared[data-app-name="notebook"]').first();
   const book = window => window.frameLocator('iframe[title="Notebook"]:not([inert])').first();
   const cell = (window, id) => book(window).locator(`.cell[data-id="${id}"]`);
@@ -72,7 +72,8 @@ export async function checkLazy(a, b, { launch }) {
   assert.deepEqual(folded.held, [], 'a visitor with no window open holds no process checkpoint');
 
   // Bob opens the notebook: Ada's outputs, from the saved document, and still no kernel.
-  await b.locator('.wtab', { hasText: 'Notebook' }).click();
+  // Ada's notebook is someone else's window on Bob's desktop, in his taskbar while he uses the stage (stage-arrivals.mjs)
+  await showWindow(b, await notebook(a).getAttribute('data-win-id'), 'Notebook');
   await expect(output(notebook(b), 'load')).toHaveText('6', { timeout: 60_000 });
   await expect(output(notebook(b), 'regions')).toContainText("'APAC': 8200", { timeout: 45_000 });
   const kernel = procs.find(p => p.pid.startsWith('nb-'));

@@ -8,6 +8,8 @@
 // Wired into desktop-wm-e2e.test.mjs as checkTrust(owner, visitor, {launch}).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { runInTerminal } from './desktop-terminal.mjs';
+import { showWindow } from './desktop-windows.mjs';
 
 const COMMAND = 'echo trust-from-ada > /mnt/shared/trust.txt && echo done';
 
@@ -18,16 +20,14 @@ export async function checkTrust(a, b, { launch }) {
   // Ada runs a command in the Shared Terminal. Her own strip says her browser ran it.
   await launch(a, '#open-local-shell');
   const shell = '.wm-window.shared[data-win-kind="terminal"]';
-  await a.locator(shell + ' .xterm:visible').click();
-  await a.keyboard.type(COMMAND);
-  await a.keyboard.press('Enter');
-  await a.locator(shell + ' .cterm-screen', { hasText: /\ndone\r?\n/ }).waitFor({ state: 'attached', timeout: 45_000 });
+  // The command's own "done" row, not the typed line that ends in the word
+  await runInTerminal(a, a.locator(shell), COMMAND, 'done', { timeout: 45_000 });
   await expect(a.locator(shell + ' [data-trust-strip] [data-trust]')).toHaveText(/^Ran in your browser/, { timeout: 30_000 });
 
   // Bob sees the result signed and not checked, without having run it.
   await expect.poll(() => b.evaluate(async () => (await window.fixtureFile('/shared/trust.txt'))?.text), { timeout: 45_000 }).toBe('trust-from-ada\n');
-  const tab = b.locator('.wtab', { hasText: /Terminal/ }).first();
-  if (await tab.isVisible()) await tab.click();
+  // Ada's terminal is someone else's window on Bob's desktop: on his stage, or in his taskbar (stage-arrivals.mjs)
+  await showWindow(b, await a.locator(shell).first().getAttribute('data-win-id'), 'Terminal');
   const strip = b.locator(shell + ' [data-trust-strip]');
   await expect(strip.locator('[data-trust]')).toHaveAttribute('data-trust', 'signed', { timeout: 45_000 });
   await expect(strip.locator('[data-trust]')).toHaveText(/^Signed by .+ · not checked/);

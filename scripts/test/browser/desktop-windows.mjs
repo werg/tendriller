@@ -22,3 +22,49 @@ export async function showWindow(t, id, title) {
   }
   await expect(win).toBeVisible({ timeout: 30000 });
 }
+
+/**
+ * Opens a dialog, reads it, and closes it however the read ends, so a try that fails leaves nothing
+ * open. A dialog a failed try left behind is what the next try reads (a poll that opened a second
+ * one read the first, stale, one), and a poll that opens one each try needs it gone each time.
+ * `open()` resolves to the dialog (a locator) as soon as it is opened: wait for what the read
+ * needs inside `read(dialog)`, so a dialog that never fills is closed too. `close(dialog)`
+ * defaults to the panel's Close button, or Escape when it has none; it does nothing for a dialog
+ * that is not open. A failing close never hides the read's own failure.
+ */
+export async function withDialog(open, read, close = closeDialog) {
+  const dialog = await open();
+  let value, failure;
+  try {
+    value = await read(dialog);
+  } catch (error) {
+    failure = { error };
+  }
+  try {
+    await close(dialog);
+  } catch (error) {
+    if (!failure) throw error;
+  }
+  if (failure) throw failure.error;
+  return value;
+}
+
+async function closeDialog(dialog) {
+  if (await dialog.count() === 0) return;
+  const button = dialog.locator('.os-panel-foot .os-btn', { hasText: 'Close' });
+  if (await button.count() > 0) await button.click();
+  else await dialog.page().keyboard.press('Escape');
+}
+
+/** The text of `locator` as a person reads it (innerText: layout line breaks, hidden text left out), whitespace collapsed. */
+export const renderedText = async locator => (await locator.innerText()).replace(/\s+/gu, ' ').trim();
+
+/**
+ * Waits until `target` shows the text `source` shows, both read as rendered text. A comparison
+ * reads both sides the same way: innerText (what is rendered) differs from textContent (what the
+ * markup holds) by every layout line break, so the same text read one way on each side differs.
+ */
+export async function expectSameRenderedText(source, target, { timeout = 30_000 } = {}) {
+  const expected = await renderedText(source);
+  await expect.poll(() => renderedText(target), { timeout }).toBe(expected);
+}

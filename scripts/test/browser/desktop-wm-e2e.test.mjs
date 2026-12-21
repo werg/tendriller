@@ -23,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect } from '@playwright/test';
 import { checkChess } from './desktop-chess-scenario.mjs';
-import { showWindow } from './desktop-windows.mjs';
+import { typeCommand, waitForOutputLine } from './desktop-terminal.mjs';
+import { showWindow, withDialog } from './desktop-windows.mjs';
 import { checkNotebook } from './desktop-notebook-scenario.mjs';
 import { checkLazy } from './desktop-lazy-scenario.mjs';
 import { checkTrust } from './desktop-trust-scenario.mjs';
@@ -701,13 +702,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     const tabA = await openUser('ada', FIXTURE_OWNER.token, w.pageUrl);
     const tabB = await openUser('bob', BOB.token, w.publicUrl);
 
-    const typeInTerm = async (page, win, line) => {
-      const xterm = win.locator('.xterm');
-      await xterm.scrollIntoViewIfNeeded();
-      await xterm.click();
-      await page.keyboard.type(line);
-      await page.keyboard.press('Enter');
-    };
+    const typeInTerm = (page, win, line) => typeCommand(page, win.locator('.xterm'), line);
 
     mark('1. Private Shell using the same scratchpad as local apps');
     // 1. Private Shell using the same scratchpad as local apps. A member's new windows open shared
@@ -718,7 +713,7 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
     await localWin.waitFor({ timeout: 15_000 });
     await localWin.locator('.xterm').waitFor({ timeout: 15_000 });
     await typeInTerm(tabA, localWin, 'printf "draft-42" > /mnt/shared/draft.txt && cat /mnt/shared/draft.txt');
-    await tabA.waitForFunction(() => document.querySelector('.wm-window.local .cterm-screen')?.textContent.includes('\ndraft-42\n'), null, { timeout: 60_000 });
+    await waitForOutputLine(localWin.locator('.cterm-screen'), 'draft-42');
     assert.equal(await localWin.locator('[data-action="publish"]').count(), 0);
     // Tab B must NOT see Tab A's private local ephemeral window!
     assert.equal(await tabB.locator('.wm-window').count(), 0, 'ephemeral local window must stay strictly in Tab A');
@@ -739,8 +734,8 @@ test(DESKTOP_BROWSER === 'chromium' ? scenarioName : `${scenarioName} (${DESKTOP
       typeInTerm(tabB, sharedShell, 'echo concurrent-42'),
     ]);
     for (const win of [sharedShellA, sharedShell]) {
-      for (const line of [/\nfrom-ada-42\r?\n/u, /\nconcurrent-42\r?\n/u]) {
-        await win.locator('.cterm-screen', { hasText: line }).waitFor({ state: 'attached', timeout: 60_000 });
+      for (const line of ['from-ada-42', 'concurrent-42']) {
+        await waitForOutputLine(win.locator('.cterm-screen'), line);
       }
     }
     // No input is left refused or held for review once both have settled.
@@ -1080,17 +1075,15 @@ async function exercisePeers(owner,visitor) {
   if(shellTest){
     await launch(visitor, '#open-local-shell');
     const shell = '.wm-window.shared[data-win-kind="terminal"]';
-    const send = async (tab, line) => {
-      await tab.locator(shell+' .xterm:visible').click();
-      await tab.keyboard.type(line);
-      await tab.keyboard.press('Enter');
-    };
+    const send = (tab, line) => typeCommand(tab, tab.locator(shell+' .xterm:visible'), line);
     const seen = (tab, text) => tab.locator(shell+' .cterm-screen',{hasText:text}).waitFor({state:'attached',timeout:45000});
+    // The program's own output row, not the typed command that holds the same text
+    const row = (tab, line) => waitForOutputLine(tab.locator(shell+' .cterm-screen'), line, {timeout:45000});
     await send(visitor,'ls');
     await seen(owner,'sales.csv');
     await send(visitor,'echo 42');
-    await seen(visitor,/\n42\r?\n/);
-    await seen(owner,/\n42\r?\n/);
+    await row(visitor,'42');
+    await row(owner,'42');
     // A terminal program runs as a foreground job of the shared window: one screen for both.
     await send(owner,'sqlite3');
     await seen(visitor,'memory ->');
@@ -1107,9 +1100,9 @@ async function exercisePeers(owner,visitor) {
     await send(visitor,'cd /mnt/shared');
     await seen(owner,'$ cd /mnt/shared');
     await send(visitor,'echo test >> shared-once.txt && cat shared-once.txt');
-    await seen(owner,/\ntest\r?\n/);
+    await row(owner,'test');
     await owner.reload();
-    await seen(owner,/\ntest\r?\n/);
+    await row(owner,'test');
     for(const tab of [owner,visitor]){
       const text = await tab.locator(shell+' .cterm-screen').textContent();
       assert.equal(text.split('>> shared-once.txt').length,2);
@@ -1535,10 +1528,8 @@ async function checkDirectApps(a, b, reconnect = false) {
   const win = page => page.locator('.wm-window.shared[data-win-kind="terminal"]').first();
   // Both have the window open: each is in its group and sees the other as a viewer
   for (const page of [a,b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({timeout:60000});
-  await win(a).locator('.xterm:visible').click();
-  await a.keyboard.type('echo direct-42');
-  await a.keyboard.press('Enter');
-  await win(b).locator('.cterm-screen', {hasText:/\ndirect-42\r?\n/u}).waitFor({state:'attached'});
+  await typeCommand(a, win(a).locator('.xterm:visible'), 'echo direct-42');
+  await waitForOutputLine(win(b).locator('.cterm-screen'), 'direct-42', {timeout:30000});
   await win(a).locator('[data-action="close"]').click();
   for(const page of [a,b]) await win(page).waitFor({state:'detached'});
   console.log('Direct preview link and shared update OK terminal');
@@ -2017,12 +2008,14 @@ async function checkAnonymous(browser, w, contexts, logs) {
 
   // 2. Invite gives the window's link and a QR code; a cold load of it lands in the window
   await a.locator(shell + ' [data-action="invite"]').first().click();
-  const link = await a.locator('.invite-dialog input').inputValue();
-  assert.equal(new URL(link).hash, '#/window/' + encodeURIComponent(winId));
-  assert.equal(new URL(link).searchParams.has('demo'), false);
-  await a.locator('.invite-dialog .invite-qr svg').waitFor();
-  await expect(a.locator('.invite-dialog .invite-note')).toContainText('No account needed');
-  await a.locator('.invite-dialog button[value=close]').click();
+  const link = await withDialog(async () => a.locator('.invite-dialog'), async () => {
+    const link = await a.locator('.invite-dialog input').inputValue();
+    assert.equal(new URL(link).hash, '#/window/' + encodeURIComponent(winId));
+    assert.equal(new URL(link).searchParams.has('demo'), false);
+    await a.locator('.invite-dialog .invite-qr svg').waitFor();
+    await expect(a.locator('.invite-dialog .invite-note')).toContainText('No account needed');
+    return link;
+  }, () => a.locator('.invite-dialog button[value=close]').click());
   const b = await open('anon-b', link);
   await b.locator(`.wm-window.focused[data-win-id="${winId}"]`).waitFor({ timeout: 60_000 });
   await b.waitForFunction(() => !location.hash.includes('/window/'));
@@ -2034,10 +2027,8 @@ async function checkAnonymous(browser, w, contexts, logs) {
 
   // 3. Both are in the window's group: each sees the other, and B's command reaches A
   for (const tab of [a, b]) await tab.locator(shell + ' .wm-viewers[data-count="1"]').waitFor({ timeout: 60_000 });
-  await b.locator(shell + ' .xterm:visible').click();
-  await b.keyboard.type('print("anon-b-" + str(6 * 7))');
-  await b.keyboard.press('Enter');
-  await a.locator(shell + ' .cterm-screen', { hasText: /\nanon-b-42\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
+  await typeCommand(b, b.locator(shell + ' .xterm:visible'), 'print("anon-b-" + str(6 * 7))');
+  await waitForOutputLine(a.locator(shell + ' .cterm-screen'), 'anon-b-42', { timeout: 45_000 });
 
   // 4. Links: an app opens shared by default, a closed window says so, a replay plays privately
   await b.goto(new URL('/#/app/life', w.publicUrl).href);

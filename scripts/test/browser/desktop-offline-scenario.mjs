@@ -7,6 +7,7 @@
 // Wired into desktop-wm-e2e.test.mjs as checkOffline(owner, visitor, {launch}).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { runInTerminal } from './desktop-terminal.mjs';
 
 const FILE = '/shared/offline-demo.txt';
 
@@ -15,21 +16,17 @@ export async function checkOffline(a, b, { launch }) {
   await b.waitForFunction(() => window.fixtureReader());
   await launch(a, '#open-local-shell');
   const shell = '.wm-window.shared[data-win-kind="terminal"]';
-  const run = async (page, cmd, done) => {
-    await page.locator(shell + ' .xterm:visible').click();
-    await page.keyboard.type(cmd);
-    await page.keyboard.press('Enter');
-    await page.locator(shell + ' .cterm-screen', { hasText: done }).waitFor({ state: 'attached', timeout: 60_000 });
-  };
-  await run(a, `echo online-0 > /mnt${FILE} && echo ready-0`, /\nready-0\r?\n/);
+  // Each command ends by printing a row of its own, which the typed line (a longer row) is not
+  const run = (page, cmd, done) => runInTerminal(page, page.locator(shell), cmd, done);
+  await run(a, `echo online-0 > /mnt${FILE} && echo ready-0`, 'ready-0');
   const fileOf = page => page.evaluate(path => window.fixtureFile(path).then(file => file?.text ?? null), FILE);
   await expect.poll(() => fileOf(b), { timeout: 45_000 }).toBe('online-0\n');
 
   // Offline: the indicator says so, and the edits wait on Ada's device
   await a.context().setOffline(true);
   await expect(a.locator('#net-pill')).toHaveAttribute('data-state', 'offline', { timeout: 15_000 });
-  await run(a, `echo offline-1 >> /mnt${FILE} && echo ready-1`, /\nready-1\r?\n/);
-  await run(a, `echo offline-2 >> /mnt${FILE} && echo ready-2`, /\nready-2\r?\n/);
+  await run(a, `echo offline-1 >> /mnt${FILE} && echo ready-1`, 'ready-1');
+  await run(a, `echo offline-2 >> /mnt${FILE} && echo ready-2`, 'ready-2');
   assert.equal(await fileOf(a), 'online-0\noffline-1\noffline-2\n', 'Ada keeps working offline');
   await expect(a.locator('#net-pill')).toHaveAttribute('title', /^Offline · \d+ changes? waiting$/u, { timeout: 15_000 });
   console.log('DESKTOP_OFFLINE waiting', await a.locator('#net-pill').getAttribute('title'));

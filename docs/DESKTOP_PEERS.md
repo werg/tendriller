@@ -23,6 +23,18 @@ Each integration scenario creates a new packed HTTPS service, page log, agent an
 
 The runner writes TAP logs, failure screenshots and results to a unique folder in `test-results/`. Failures do not suppress later scenarios. Missing, skipped and empty suites fail the run. Set `DESKTOP_E2E_PORT` to an unused port for a second runner. To compare a compatible upstream peer archive with the default pinned session, repeat the same cases with an absolute `DESKTOP_TEST_SESSION` path and keep both reports.
 
+## Writing and reviewing a Desktop e2e step
+
+Five kinds of test bug have made scenarios fail with nothing wrong in the Desktop. The helpers in `scripts/test/browser/desktop-terminal.mjs` and `desktop-windows.mjs` do the right thing by default; use them rather than a new ad hoc wait.
+
+1. **Wait for the program's output, not for the command you typed.** The terminal echoes the command after its prompt, so a wait for text the command itself contains is met before the program ran. Match a whole output row: `waitForOutputLine(screen, 'ready-1')`, or `runInTerminal(page, win, 'cmd && echo done', 'done')`, which types the command and waits for a row that is exactly `done`. Have the command print something its own text does not spell as a whole row.
+2. **Act only on a window that is shown.** A window that is off the stage or hidden pauses its app until it is shown, so reading it waits forever or reads stale state. `showWindow(page, id, title)` brings a window on stage (from its own tab, the taskbar or the stack menu); call it for the window you are about to act on, for a collaborator's as well as your own.
+3. **Compare rendered text with rendered text.** `innerText` and `textContent` differ by layout line breaks and hidden text. Use `innerText` on both sides: `expectSameRenderedText(source, target)` polls until two locators render the same text, and `toContainText(text, { useInnerText: true })` pairs a read `innerText` with an assertion that would otherwise use `textContent`.
+4. **Read a dialog once and always close it.** A dialog left open by a failed read is the next step's stale dialog, and a retry that reads the old one passes or fails on yesterday's content. `withDialog(open, read, close?)` closes it however the read ends (the read's failure wins over a failing close); open it fresh on every try and read inside the callback rather than holding its locator. A failed read closes its dialog, so a failure screenshot shows the page after it; the error carries what the read saw.
+5. **Another person's new window may not land on your stage.** While you use the stage a collaborator's window goes to your taskbar with a notice (`docs/tutorial/templates/desktop/stage-arrivals.mjs`; at most two windows on the stage, one on a phone). Assert that it is on stage or in the taskbar, then `showWindow` the one you act on; do not wait for it to appear on stage.
+
+When a scenario fails in a way that points at the Desktop, rule these five out first by looking at the failing step's wait or read.
+
 ## Diagnosing a stalled interaction
 
 Compare the two screenshots and the final `[replica]` lines. Each reports pending writes, interrupted domains and the finality of the authority and OS domains (`session.finality(domain)`). A locally accepted input stays provisional until an anchor statement covers it; the interaction itself never waits for that. A data channel can show a peer's cursor before either side has a signed operation. The direct test checks native traffic, the saved cell and step, and the reopened board.
