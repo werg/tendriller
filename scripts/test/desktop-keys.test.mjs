@@ -285,3 +285,33 @@ test('a window closed from the keyboard hands focus on when the window manager r
   assert.equal(await run({ asked: false }), 1);
   assert.equal(await run({ asked: false }), 0);
 });
+
+test('reaching the taskbar on a phone focuses a button it shows, never an idle pin the layout hides', async () => {
+  // Regression: Alt+Shift+T and "Skip to taskbar" took the first button in #window-tabs, the
+  // Welcome pin, which a phone layout hides (display: none), so focus went nowhere
+  const { miniDocument } = await import('./helpers/mini-dom.mjs');
+  const { focusTaskbar } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  const doc = miniDocument();
+  const bar = Object.assign(doc.createElement('div'), { id: 'window-tabs' });
+  const pins = doc.createElement('div');
+  const hiddenByCss = button => Object.assign(button, { getClientRects: () => [], focus() { /* display: none takes no focus */ } });
+  const welcome = hiddenByCss(doc.createElement('button'));
+  const terminal = hiddenByCss(doc.createElement('button'));
+  pins.append(welcome, terminal);
+  const life = doc.createElement('button');
+  life.className = 'wtab';
+  const apps = Object.assign(doc.createElement('button'), { id: 'dock-toggle' });
+  bar.append(pins, life);
+  doc.body.append(apps, bar);
+  focusTaskbar(doc);
+  assert.equal(doc.activeElement, life, 'the first button it shows');
+  const chess = doc.createElement('button');
+  chess.className = 'wtab active';
+  bar.append(chess);
+  focusTaskbar(doc);
+  assert.equal(doc.activeElement, chess, 'the current window\'s button first');
+  life.remove();
+  chess.remove();
+  focusTaskbar(doc);
+  assert.equal(doc.activeElement, apps, 'nothing shown: the Apps button');
+});

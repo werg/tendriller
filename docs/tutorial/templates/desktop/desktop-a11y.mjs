@@ -66,12 +66,11 @@ export function splitPercent(desktop) {
 export const nextSplit = (current, delta) => Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.round((current + delta) / SPLIT_STEP) * SPLIT_STEP));
 
 function mountSplit(desktop, wm) {
+  // A focusable separator (index.html) whose value is the left pane's width
   const handle = $('split-resizer');
   if (!handle) return () => {};
-  handle.tabIndex = 0;
   handle.setAttribute('aria-valuemin', String(SPLIT_MIN));
   handle.setAttribute('aria-valuemax', String(SPLIT_MAX));
-  handle.setAttribute('aria-label', 'Resize panes: left pane width');
   const paint = () => {
     const value = splitPercent(desktop);
     handle.setAttribute('aria-valuenow', String(Math.round(value)));
@@ -225,21 +224,23 @@ export function mountMenuKeys(menu, doc = document) {
   }).observe(menu, { attributes: true, attributeFilter: ['hidden'] });
 }
 
-// Left and Right move along the taskbar's window buttons; Home and End jump to the ends.
+// The taskbar's buttons a person can reach: pinned apps and window buttons alike, without the
+// hidden ones (Chat outside a Shared VM, idle pins on a phone, which CSS hides)
+function taskbarButtons(doc = document) {
+  return [...(doc.getElementById('window-tabs')?.querySelectorAll('button') ?? [])]
+    .filter(button => !button.hidden && button.getClientRects().length > 0);
+}
+
+// Left and Right move along the taskbar (a toolbar, index.html); Home and End jump to the ends.
 function mountTaskbarArrows() {
-  const bar = $('window-tabs');
-  if (!bar) return;
-  bar.setAttribute('role', 'toolbar');
-  bar.setAttribute('aria-label', 'Apps and open windows');
-  bar.addEventListener('keydown', event => {
-    // Pinned apps and window buttons alike; hidden ones (Chat outside a Shared VM, idle pins on a phone) are skipped
-    const tabs = [...bar.querySelectorAll('button')].filter(button => !button.hidden && button.getClientRects().length > 0);
-    const at = tabs.indexOf(document.activeElement);
+  $('window-tabs')?.addEventListener('keydown', event => {
+    const buttons = taskbarButtons();
+    const at = buttons.indexOf(document.activeElement);
     if (at < 0) return;
-    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: tabs.length - 1 }[event.key];
-    if (to === undefined) return;
+    const to = rovingTarget(event.key, at, buttons.length);
+    if (to === null) return;
     event.preventDefault();
-    tabs[(to + tabs.length) % tabs.length]?.focus();
+    buttons[to].focus();
   });
 }
 
@@ -263,9 +264,10 @@ function focusDesktop() {
   if (id) wmRef.focus(id);
   else document.querySelector('#empty-hint button:not([hidden])')?.focus();
 }
-function focusTaskbar() {
-  const target = document.querySelector('#window-tabs .wtab.active') ?? document.querySelector('#window-tabs button') ?? $('dock-toggle');
-  target?.focus();
+/** Focus the taskbar: its current window's button, else its first shown button, else Apps. */
+export function focusTaskbar(doc = document) {
+  const buttons = taskbarButtons(doc);
+  (buttons.find(button => button.classList.contains('active')) ?? buttons[0] ?? doc.getElementById('dock-toggle'))?.focus();
 }
 
 // The Escape-to-close palette is a modal: Tab stays inside, and the page behind is inert.
@@ -294,12 +296,6 @@ function mountPaletteModal() {
   });
 }
 
-/**
- * Wire it all up. `wm`:
- *   list() → [{ id, title }] in taskbar order · focusedId() · focus(id) moves focus into the window
- *   maximize(id) · minimize(id) · move(id, 'left'|'right') → false when there is one pane
- *   close(id) → false when not allowed · fit() · openPalette() · tab(id) → its taskbar button
- */
 // The Welcome guide sits outside the window manager. Its shortcut opens it with focus inside, and
 // however it closes (the shortcut, Escape, its own buttons), focus that would fall to <body> goes
 // back to where it was before, or to the Welcome button in the taskbar.
@@ -331,6 +327,12 @@ function mountWelcomeFocus() {
   new MutationObserver(() => welcomeClosed()).observe(welcome, { attributes: true, attributeFilter: ['hidden'] });
 }
 
+/**
+ * Wire it all up. `wm`:
+ *   list() → [{ id, title }] in taskbar order · focusedId() · focus(id) moves focus into the window
+ *   maximize(id) · minimize(id) · move(id, 'left'|'right') → false when there is one pane
+ *   close(id) → false when not allowed · fit() · openPalette()
+ */
 export function mountDesktopA11y(wm) {
   wmRef = wm;
   const desktop = $('desktop');
@@ -360,7 +362,7 @@ export function mountDesktopA11y(wm) {
     palette: () => wm.openPalette(),
     apps: () => $('dock-toggle')?.click(),
     help: () => { if (!document.querySelector('dialog.os-dialog[open]')) showShortcutHelp(keys); },
-    taskbar: focusTaskbar,
+    taskbar: () => focusTaskbar(),
     welcome: () => toggleWelcome(),
     'window-next': cycle(1),
     'window-previous': cycle(-1),
