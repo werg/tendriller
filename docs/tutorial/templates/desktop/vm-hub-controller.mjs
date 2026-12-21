@@ -23,6 +23,7 @@ export function createVmHubController(ctx) {
     getRoomMeta,
     getSignInUrl,
     getWorkspaceReady,
+    hasAccount,
     isPrivateMode,
     isTransitoryRoom,
     loadSharedRooms,
@@ -34,7 +35,6 @@ export function createVmHubController(ctx) {
     reportError,
     session,
     setRoomMeta,
-    signedIn,
     syncScopeButtons,
     syncWindows,
     updateRoomPills,
@@ -322,7 +322,8 @@ export function createVmHubController(ctx) {
   const claimVmBtn = $('instance-claim-vm');
   if (claimVmBtn) {
     claimVmBtn.addEventListener('click', async () => {
-      if (!signedIn()) {
+      // A permanent VM is owned by an account: without one, sign in first
+      if (!hasAccount()) {
         const url = getSignInUrl();
         if (url) { location.href = url; return; }
       }
@@ -354,7 +355,7 @@ export function createVmHubController(ctx) {
         isPrivateMode: () => isPrivateMode(),
         getRoomMeta: () => getRoomMeta(),
         onClaimPermanent: () => claimPermanentVm(),
-        isSignedIn: () => signedIn(),
+        isSignedIn: hasAccount,
         getSignInUrl: () => getSignInUrl(),
         onDirectoryUpdate: applyDirectoryForks,
         activity,

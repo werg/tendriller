@@ -53,6 +53,7 @@ import { osUpdateAvailable, mountOsUpdate } from './os-update.mjs';
 import { mountNameHome } from './name-prompt.mjs';
 import { mountPageOptions } from './page-options.mjs';
 import { createLaunchQueue } from './launch-queue.mjs';
+import { hasAccount, mayAuthor, showSignIn } from './visitor-access.mjs';
 import { desktopBuildClaims } from './build-note.mjs';
 import { mountTouchWm, tileDropSide } from './touch-wm.mjs';
 import { mountKeyBar } from './key-bar.mjs';
@@ -236,8 +237,11 @@ const boot = async () => {
     || configuration?.params?.initialScope === 'shared',
   );
   const isPrivateFirstDemo = () => configuration?.params?.demoMode === true && !isTransitoryRoom();
-  const signedIn = () => member || Boolean(names?.signedIn);
-  const canWrite = () => workspaceReady && (signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite);
+  // An account and the right to write are different things (visitor-access.mjs): an anonymous
+  // collaborator in a Shared VM writes without an account, and a signed-in reader has one
+  const accountHolder = () => hasAccount(names);
+  const mayWrite = () => mayAuthor({ member, names, anonymousWrite });
+  const canWrite = () => workspaceReady && mayWrite();
   // A visitor without a name shows a name from its device key, like "Calm Otter 3f", on every visit
   const shortWho = () => (names?.name || names?.account)?.slice(0, 14) || guestName(names?.alias) || 'Visitor';
   // The VM's scope, set from the page (renderStatus): in a Shared VM new windows open shared, in a
@@ -1464,7 +1468,7 @@ const boot = async () => {
             roomAgent,
             directControl: {
               isPrivate: () => isPrivateMode(),
-              isSignedIn: () => signedIn(),
+              isSignedIn: accountHolder,
               isOwner: () => administrator,
               isTransitory: () => isTransitoryRoom(),
               getPageUrl: () => roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href,
@@ -1804,9 +1808,8 @@ const boot = async () => {
   function renderStatus() {
     if (!workspaceReady) return;
     const statusEl = $('status');
-    // Signed in means an account, once the page's names say: an anonymous collaborator in a
-    // Shared VM can write (member) and still has no account to show
-    const signed = names ? Boolean(names.signedIn) : signedIn();
+    // Until the page's names answer, a member is taken to have an account (no Sign in flash)
+    const signed = names ? hasAccount(names) : member;
     const sandboxPill = $('sandbox-pill');
     if (sandboxPill) sandboxPill.hidden = canWrite();
     // The scope first: the status below reads it (a stale 'private' hid Sign in on a Shared VM)
@@ -1823,27 +1826,15 @@ const boot = async () => {
     syncScopeButtons();
     if (vmScope !== prevScope) syncRoomChat();
     // A visitor who has not signed in always has a Sign in link: it is the one way in once the
-    // status bar keeps no scope switch (a private-first demo used to offer it there)
-    if (!signed && signInUrl) {
-      const a = document.createElement('a');
-      a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      if (canWrite()) statusEl.replaceChildren(a); else statusEl.replaceChildren(a, ' to collaborate');
-    } else {
-      // Who you are shows in the session popover; the status bar keeps no standing text.
-      statusEl.replaceChildren();
-    }
+    // status bar keeps no scope switch. Who you are shows in the session popover; the status bar
+    // keeps no other standing text.
+    showSignIn(statusEl, { url: signed ? null : signInUrl, writer: canWrite() });
     osUpdateUi.set(osUpdate);
-    const apps = snapshot.wm?.apps ?? {};
-    const bindAppBtn = (id, appName, optional = false) => {
-      const btn = $(id);
-      if (!btn) return;
-      const present = Boolean(apps[appName]);
-      if (optional) btn.hidden = !present;
-      // Playable immediately even signed out (runs on local ephemeral session.branch)!
-      btn.disabled = !present;
-    };
-    bindAppBtn('open-pi', 'pi');
-    for (const launch of document.querySelectorAll('[data-quick-exp="pi"]')) launch.disabled = $('open-pi').disabled;
+    // Pi runs as soon as the machine has it, signed out too (a private sandbox process)
+    const noPi = !snapshot.wm?.apps?.pi;
+    for (const launch of [$('open-pi'), ...document.querySelectorAll('[data-quick-exp="pi"]')]) {
+      if (launch && launch.disabled !== noPi) launch.disabled = noPi;
+    }
 
     updateRoomPills();
     renderScenes();
@@ -2580,7 +2571,7 @@ const boot = async () => {
     syncHttpEgress = () => {
       const owner = names?.account || session.publicKeyHex;
       // Anyone who may run processes here releases their own requests.
-      const able = signedIn() ? (member || names?.mode === 'guest' || anonymousWrite) : anonymousWrite;
+      const able = mayWrite();
       if (httpGateway && (!able || owner !== httpOwner)) { httpGateway.stop(); httpGateway = null; }
       if (httpGateway || !able || !owner) return;
       httpOwner = owner;
@@ -2785,7 +2776,7 @@ const boot = async () => {
       }
       const next = !workspaceReady
         ? 'loading'
-        : !(signedIn() || anonymousWrite)
+        : !(member || accountHolder() || anonymousWrite)
           ? 'signin'
           : hasAnsweringAgent()
             ? 'open'
@@ -2852,7 +2843,7 @@ const boot = async () => {
       reportError,
       session,
       setRoomMeta: nextMeta => { roomMeta = nextMeta; },
-      signedIn,
+      hasAccount: accountHolder,
       syncScopeButtons,
       syncWindows,
       updateRoomPills,
@@ -2951,7 +2942,7 @@ const boot = async () => {
             session: attachment.session, windows: allWindows, procOf,
             focusWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); return Boolean(win); },
             openCell: (id, cell) => revealCell(id, cell),
-            openFile: path => openFileInWorkspace(path), signedIn, openForks: () => $('open-forks')?.click(),
+            openFile: path => openFileInWorkspace(path), hasAccount: accountHolder, openForks: () => $('open-forks')?.click(),
           });
           dock.updateConfiguration(configuration);
           // Launches asked for before the workspace opened stay private across the handoff;
@@ -3098,7 +3089,7 @@ const boot = async () => {
         }).catch(warnOn('Checking for OS updates'));
         rebasing.update(admission ?? null);
         publicWorkspace = Boolean(admission?.canOpenAccess);
-        if (publicWorkspace && signedIn() && !cloudChecked) {
+        if (publicWorkspace && accountHolder() && !cloudChecked) {
           cloudChecked = true;
           void roomAgent.checkCloud();
         }
@@ -3122,7 +3113,7 @@ const boot = async () => {
       });
       return accessRefreshInFlight;
     }
-    window.addEventListener('online', () => { if (publicWorkspace && signedIn()) void roomAgent.checkCloud(); });
+    window.addEventListener('online', () => { if (publicWorkspace && accountHolder()) void roomAgent.checkCloud(); });
     window.addEventListener('pagehide', () => { if (roomAgent.isPaired()) roomAgent.onDisconnect(); });
     void refreshAccess().catch(warnOn('Refreshing workspace access'));
     syncWindows();
