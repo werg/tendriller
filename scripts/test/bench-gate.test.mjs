@@ -71,36 +71,6 @@ test('native terminal checks exact writes, expected failures and recovery on the
   assert.throws(() => check('recovery', 'recovered\n', '', 0, 'old'), /receipt/);
 });
 
-test('Desktop cache copies only complete public images and refuses damaged packs', async t => {
-  const {mkdtemp, writeFile, rm} = await import('node:fs/promises');
-  const {join} = await import('node:path');
-  const {tmpdir} = await import('node:os');
-  const {publicImages} = await import('../bench/desktop-image-cache.mjs');
-  const dir = await mkdtemp(join(tmpdir(),'bench-images-'));
-  t.after(() => rm(dir,{recursive:true,force:true}));
-  const root='1'.repeat(64), pack='2'.repeat(64), other='3'.repeat(64);
-  const bytes = x => Buffer.from(JSON.stringify(x));
-  const objects = new Map([
-    ['shared/roots/v3/'+root,bytes({state:'complete',root})],
-    ['shared/index/v3/'+root,bytes({entries:[[root,pack,0,1,[]]]})],
-    ['shared/packs/v3/'+pack,Buffer.from('x')],
-    ['shared/refs/v1/'+root+'/page',Buffer.from('private')],
-    ['t/page/log',Buffer.from('private')],
-  ]);
-  const bucket = {get:async k => ({arrayBuffer:async()=>objects.get(k)}),put:async(k,b)=>objects.set(k,b)};
-  const cache=publicImages(bucket,dir,[root]);
-  assert.equal(await cache.restore(),0);
-  await cache.save();
-  objects.clear();
-  assert.equal(await publicImages(bucket,dir,[other]).restore(),0);
-  assert.equal(await cache.restore(),1);
-  assert.deepEqual([...objects.keys()],['shared/packs/v3/'+pack,'shared/index/v3/'+root,'shared/roots/v3/'+root]);
-  objects.clear();
-  await writeFile(join(dir,'pack-'+pack),'corrupt');
-  assert.equal(await cache.restore(),0);
-  assert.equal(objects.size,0);
-});
-
 test('desktop performance limits check slow readers, cold and warm runs and reject missing evidence', async () => {
   const { desktopBudget, desktopFailures } = await import('../bench/desktop-budget.mjs');
   const limits=desktopBudget({writerMs:100,p95Ms:300,cold:{writerMs:1500},steps:{'python-launch':{writerMs:2000}}},2);

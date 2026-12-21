@@ -47,7 +47,7 @@ import {
   writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { staleDist } from './dist-provenance.mjs';
-import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, traceBrowser, within, writeStepTrace } from './e2e-steps.mjs';
+import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, traceBrowser, within, writeStepTrace } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
@@ -167,6 +167,8 @@ async function world(directory) {
   await step('unpack the engine', RUN_MS, () => run('tar', ['-xzf', archive('engine'), '-C', engine]));
   const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT }));
   try {
+    // The release's OS images, before anything else uses the host (the workspace, like a user's, has no image package)
+    await provideHostImages({ step, say }, host);
     await seedGuestAccount(host.accounts, BOB);
     await step('download and unpack the starter workspace', RUN_MS, async () => {
       const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`, { signal: AbortSignal.timeout(60_000) });
@@ -326,8 +328,6 @@ globalThis.fetch=async(...args)=>{
 `);
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
-    // The release's OS images, once, here (the workspace, like a user's, has no image package)
-    await fillHostImages({ step, say }, { root, service: host.service, preload: setupPreload, env });
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']));
     const page = await step('create the desktop page', RUN_MS, () => node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']));
     await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest ? 'write-anonymous' : 'write']));

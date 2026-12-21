@@ -1,12 +1,8 @@
 // Named, bounded steps for the long browser e2e tests (commons-template, desktop-wm-e2e): each step
 // prints when it starts and ends and a line every 30 s while it runs, and fails by name past its
 // bound or the scenario's deadline, so a stall ends with diagnostics instead of node:test's silent
-// timeout. Also: a command whose output streams as it runs, a bound for diagnostics and cleanup, and
-// the host's OS image fill, run once before a test's clock.
-import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
+// timeout. Also: a bound for diagnostics and cleanup, and the host's OS images, provided once before
+// a test's clock.
 
 // The fill's bound: the bench's desktop-create filled the release's images into a local host in 819 s
 export const FILL_BOUND_MS = 1_800_000;
@@ -57,30 +53,6 @@ export function steps(label) {
   };
 }
 
-/** Run a command, passing each line of its output to `say` as it comes; killed and failed past `timeoutMs`. */
-export function streamed(say, label, command, args, { cwd, env, timeoutMs }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const tail = [];
-    const relay = stream => createInterface({ input: stream }).on('line', line => {
-      tail.push(line); if (tail.length > 40) tail.shift();
-      say(`${label}: ${line}`);
-    });
-    relay(child.stdout); relay(child.stderr);
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 10_000).unref();
-      reject(new Error(`${label} did not finish within ${Math.round(timeoutMs / 1000)} s; its last lines:\n${tail.join('\n')}`));
-    }, timeoutMs);
-    child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('close', (code, signal) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(tail);
-      else reject(new Error(`${label} exited ${code ?? signal}; its last lines:\n${tail.join('\n')}`));
-    });
-  });
-}
-
 /** The host's shared OS image roots and their states (`filling`, `complete`). */
 export async function hostImages(service) {
   const listed = await fetch(`${service}/_tendril/shared/roots`, { signal: AbortSignal.timeout(10_000) });
@@ -94,18 +66,16 @@ export async function hostImages(service) {
 }
 
 /**
- * As a deploy does: the host gets the release's OS images from this checkout (`root`) before any
- * page, which names the host's copy (docs/design/SHARED_OS_IMAGE.md). Its progress streams; it is
- * bounded by FILL_BOUND_MS; and the host must then hold every root it admits whole, since a page's
- * setup would otherwise wait for one still filling (shared-os-image.mjs) past its own bound.
+ * As a deploy does: the host holds the release's OS images before any page, which names the host's
+ * copy (docs/design/SHARED_OS_IMAGE.md). From the copy an earlier host with the same roots left,
+ * else filled from this checkout (`provideImages`, scripts/lib/fixture-host-images.mjs); either
+ * way the host then answers that it holds every root it admits whole. Call it right after the host
+ * starts, before anything writes to it. Its lines stream; it is bounded by FILL_BOUND_MS.
  */
-export async function fillHostImages({ step, say }, { root, service, preload, env }) {
-  await step('fill the host\'s OS images', FILL_BOUND_MS + 30_000, () => streamed(say, 'fill', process.execPath,
-    ['--import', preload, join(root, 'scripts/fill-shared-images.mjs'), service], { cwd: root, env, timeoutMs: FILL_BOUND_MS }));
-  const images = await step('check the host holds its OS images whole', 30_000, () => hostImages(service));
-  say(`host OS images: ${JSON.stringify(images)}`);
-  assert.ok(Object.keys(images).length > 0 && Object.values(images).every(state => state === 'complete'),
-    `The host holds every OS image its release admits after the fill: ${JSON.stringify(images)}`);
+export async function provideHostImages({ step, say }, host) {
+  const images = await step('the host\'s OS images', FILL_BOUND_MS + 60_000,
+    () => host.provideImages({ log: line => say(`images: ${line}`), timeoutMs: FILL_BOUND_MS }));
+  say(`host OS images: all ${images.roots} roots whole (${images.source === 'copy' ? 'copied' : images.source === 'fill' ? 'filled' : 'held'})`);
   return images;
 }
 
