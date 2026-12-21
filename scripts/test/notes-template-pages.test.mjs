@@ -59,3 +59,23 @@ test('notes list skips counts and reuses pages across unrelated writes', async (
   await read(view('e', 'next', 'notes-2'), 6);
   assert.equal(calls, 4, 'and the next unrelated write reuses it');
 });
+
+// A caption edit and the undo of a deletion are both a note write; neither may drop the photo the
+// note was saved with (its source reference and capture revision).
+test('editing an evidence note keeps its photo source, and restoring a deleted one with its evidence brings the photo back', { timeout: 30_000 }, async t => {
+  const host = pageLogHost();
+  t.after(() => host.close());
+  const session = pageClient(await host.open({ imports, topics, definition }), definition);
+  const source = { candidateId: 'c1', sha256: 'a'.repeat(64), reference: { profile: 'authored-content-v1', applicationId: 'b'.repeat(64), id: 'c'.repeat(64), epoch: 0, bytes: 1024, mediaType: 'image/png' } };
+  const run = async (command, input) => assert.equal((await (await session.command(command, input)).materialized({ signal: AbortSignal.timeout(20_000) })).outcome, 'accepted');
+  const shown = async () => (await session.query('notes', null)).value.map(note => [note.id, note.text, note.source?.reference?.id ?? null]);
+
+  await run('addEvidence', { noteId: 'photo', text: 'the whiteboard', source, capturedRevision: 'r1' });
+  await run('putNote', { noteId: 'photo', text: 'the whiteboard, edited' });
+  assert.deepEqual(await shown(), [['photo', 'the whiteboard, edited', 'c'.repeat(64)]], 'a caption edit keeps the photo');
+
+  await run('deleteNote', { noteId: 'photo' });
+  assert.deepEqual(await shown(), []);
+  await run('addEvidence', { noteId: 'photo', text: 'the whiteboard, edited', source, capturedRevision: 'r1' });
+  assert.deepEqual(await shown(), [['photo', 'the whiteboard, edited', 'c'.repeat(64)]], 'the undo restores the photo');
+});
