@@ -3,6 +3,8 @@
 // names its frame for screen readers (the bridge's `label` message becomes the frame's aria-label,
 // app-frame.mjs), has no main landmark and cannot announce: DESKTOP_A11Y found Fifteen that way a
 // week after the bridge changed, because nothing else compares the packed bridge with the current one.
+// This reads the packed document itself; desktop-bundle-sources.test.mjs compares every bundle with the
+// hash of all its sources, which is what would have caught it without knowing which feature to look for.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -66,6 +68,6 @@ test('every packed Desktop app document carries the bridge that labels it', asyn
   for (const id of ['chess', 'excalidraw', 'nethack', 'notebook', ...puzzleGames.map(game => game.id)])
     assert.ok(checked.includes(id), `${id} is a packed document with the bridge`);
   assert.deepEqual(stale, [], 'These bundles were packed before the bridge labelled documents. ' +
-    'Rebuild them from chronolog-os (scripts/desktop-apps: puzzles.mjs build, embed.mjs for fifteen.json, ' +
-    'puzzle-pack.mjs for the rest, embed-nethack.mjs) and keep desktop-assets.mjs\' digests in step.');
+    'Rebuild them from chronolog-os: cd ../chronolog-os && npm run desktop-apps:build -- fifteen puzzles nethack ' +
+    '--tendriller ../tendriller (it also rewrites desktop-assets.mjs). desktop-bundle-sources.test.mjs checks every input, not just this one.');
 });
