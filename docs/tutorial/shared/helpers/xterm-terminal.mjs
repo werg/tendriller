@@ -12,6 +12,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.mjs';
 import { createPredictiveEcho, predictTerminalInput } from './predictive-echo.mjs';
+import { refocusAfterCommand } from './terminal-focus.mjs';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
@@ -726,7 +727,8 @@ export function createXtermTerminal(container, {
       clearRunningLine();
       busy = false;
       if (isInlineShell) redrawInlinePrompt();
-      term.focus();
+      // The person may have moved on while it ran (the taskbar, the palette): leave the caret there
+      if (refocusAfterCommand(doc?.activeElement, wrap, doc?.body)) term.focus();
     }
   };
 
