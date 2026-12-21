@@ -1144,6 +1144,11 @@ const simData = (t, app) => simView(t, app).evaluate(v => ({ ...v.dataset }));
 // Nobody presses a seat button to sit: opening a window joins without a slot, which takes any free seat
 const sitsAt = (t, app, slot) => t.waitForFunction(([at, slot]) => document.querySelector(at)?.dataset.seat === String(slot),
   [simSelector(app), slot], { timeout: 30000 });
+// Life is an open canvas: it has no seat buttons (its lobby stays hidden). Opening the window sits its
+// opener down, and anyone else sits by pressing a control or the board (simulation-view
+// `ensureOpenCanvasSeat`). `selector` is the view; its `data-seat` is the slot, -1 while it watches
+const holdsSeat = (t, selector) => t.waitForFunction(at => Number(document.querySelector(at)?.dataset.seat) >= 0, selector,
+  { timeout: 30000 });
 // The seats, Verify and the connection readout sit behind the bar's ⋯ (More options). It toggles,
 // so press it only while it is closed
 async function openMore(view) {
@@ -1306,10 +1311,18 @@ async function checkLifeTogether(a, b) {
   await view(b).waitFor({ timeout: 30000 });
   simWindows[app] = await a.locator('.wm-window[data-app-name="life"]').first().getAttribute('data-win-id');
   const at = simSelector(app);
-  await view(a).locator('[data-seat="0"]').click();
-  await view(a).locator('[data-seat="0"]').filter({ hasText: 'Leave' }).waitFor();
-  await view(b).locator('[data-seat="1"]').click();
-  await view(b).locator('[data-seat="1"]').filter({ hasText: 'Leave' }).waitFor();
+  // Opening the window sat A down. B sits by pressing the board, which draws nothing until B holds a seat
+  // (B's own window may have sat it down already: windows opened together each sit in log order)
+  await holdsSeat(a, at);
+  const seatOf = t => view(t).evaluate(v => Number(v.dataset.seat));
+  if (await seatOf(b) < 0) {
+    const pad = view(b).locator('canvas.sim-live');
+    await pad.waitFor({ timeout: 60000 });
+    const padBox = await pad.boundingBox();
+    await b.mouse.click(padBox.x + padBox.width * 0.5, padBox.y + padBox.height * 0.5);
+  }
+  await holdsSeat(b, at);
+  assert.notEqual(await seatOf(a), await seatOf(b), 'each player sits at its own seat');
   await view(a).locator('[data-sim="pause"]').click();
   await b.waitForFunction((at) => document.querySelector(at).dataset.paused === 'true', at, { timeout: 20000 });
   await clearLife(view(b));
@@ -1462,8 +1475,9 @@ async function checkLiveCanvas(a, b, reconnect) {
   for (const page of [a, b]) await view(page).waitFor({ timeout: 60000 });
   // Opening the window is joining its group: no button, each sees the other as a viewer
   for (const page of [a, b]) await win(page).locator('.wm-viewers[data-count="1"]').waitFor({ timeout: 60000 });
-  await view(a).locator('[data-seat="0"]').click();
-  await view(a).locator('[data-seat="0"]').filter({ hasText: 'Leave' }).waitFor();
+  // Opening the window sat its opener down: an open canvas has no seat buttons
+  await holdsSeat(a, life);
+  await expect(view(a).locator('.sim-lobby')).toBeHidden();
   await view(a).locator('[data-sim="pause"]').click();
   for (const page of [a, b]) await page.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', life, { timeout: 20000 });
   await clearLife(view(a));
@@ -1951,8 +1965,8 @@ async function checkAnonymous(browser, w, contexts, logs) {
   await a.locator('.wm-window.shared[data-app-name="life"] .sim-view').first().waitFor({ timeout: 60_000 });
   // Anyone may play here: an anonymous visitor takes a seat and steps the shared board
   const lifeB = '.wm-window.shared[data-app-name="life"] .sim-view';
-  await b.locator(lifeB + ' [data-seat="0"]').click();
-  await b.locator(lifeB + ' [data-seat="0"]').filter({ hasText: 'Leave' }).waitFor({ timeout: 30_000 });
+  // Opening the link sat the visitor down (it opened the window): an open canvas has no seat buttons
+  await holdsSeat(b, lifeB);
   await b.locator(lifeB + ' [data-sim="pause"]').click();
   for (const tab of [a, b]) await tab.waitForFunction(at => document.querySelector(at)?.dataset.paused === 'true', lifeB, { timeout: 30_000 });
   const generation = (await lifeState(b, lifeB)).generation;
