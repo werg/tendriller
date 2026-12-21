@@ -356,8 +356,12 @@ export function openDialog({ title, body = [], actions = [{ text: 'Close', value
   dialog.append(p);
   dialog.addEventListener('click', event => { if (event.target === dialog) close('dismiss'); });
   const closed = new Promise(resolve => dialog.addEventListener('close', () => {
+    // close() gave focus back already, and this event comes later: by now the person may have moved on
+    // (a shortcut to the taskbar). Only focus that went nowhere is put back on the opener.
+    const active = doc.activeElement;
+    const nowhere = !active || active === doc.body || dialog.contains(active);
     dialog.remove();
-    if (opener?.isConnected) opener.focus?.({ preventScroll: true });
+    if (nowhere && opener?.isConnected) opener.focus?.({ preventScroll: true });
     resolve(dialog.returnValue);
   }, { once: true }));
   (doc.fullscreenElement ?? doc.body).append(dialog);

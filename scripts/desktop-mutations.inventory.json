@@ -1,6 +1,7 @@
 {
   "scripts/test/desktop-determinism.test.mjs › a derived step records a runner code, never the engine’s words for a failure › docs/tutorial/shared/helpers/derived-command.mjs": 1,
   "scripts/test/desktop-determinism.test.mjs › provisional batches from several authors fold in code-unit order, the same in every locale › docs/tutorial/shared/helpers/provisional-proc.mjs": 1,
+  "scripts/test/desktop-dialog-focus.test.mjs › a closed dialog gives focus back to its opener only when focus went nowhere › docs/tutorial/templates/desktop/desktop-design.mjs": 2,
   "scripts/test/desktop-domain.test.mjs › desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay › docs/tutorial/shared/helpers/local-sandbox.mjs": 1,
   "scripts/test/desktop-domain.test.mjs › full index: a spawn succeeds, the oldest windowless entry is dropped and counted, windowed entries are kept › docs/tutorial/templates/desktop/domain.mjs": 7,
   "scripts/test/desktop-domain.test.mjs › the running index keeps a shared process from spawn until it ends, through its window closing › docs/tutorial/templates/desktop/domain.mjs": 6,
