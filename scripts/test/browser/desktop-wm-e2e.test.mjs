@@ -1594,8 +1594,8 @@ async function checkGuiReconciliation(a,b) {
   },[id,color]);
   // The history bar stays hidden until History is chosen; its counter still counts the window's points
   const seen = (page,text) => win(page).locator('.local-history output').filter({hasText:text}).waitFor({state:'attached'});
-  // The history bar stays hidden until asked for; its entry is recorded either way
-  const described = (page,text) => win(page).locator('.local-detail').filter({hasText:text}).waitFor({state:'attached',timeout:30000});
+  // The latest history entry, as the history slider announces it (the bar stays hidden until asked for)
+  const described = (page,text) => expect(win(page).locator('.local-history input[type=range]')).toHaveAttribute('aria-valuetext',new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')} · `),{timeout:30000});
   const hold = () => b.evaluate(() => window.fixtureGuiHold());
   const queued = () => b.waitForFunction(() => window.fixtureGuiQueued);
   const release = () => b.evaluate(() => window.fixtureGuiRelease());
