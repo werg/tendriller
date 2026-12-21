@@ -28,6 +28,7 @@ const provisional = 'docs/tutorial/shared/helpers/provisional-proc.mjs', provisi
 const sandbox = 'docs/tutorial/shared/helpers/local-sandbox.mjs', domainTest = 'scripts/test/desktop-domain.test.mjs';
 const logPage = 'session/log-page.mjs', logPageTest = 'scripts/test/log-page.test.mjs';
 const refusals = 'docs/tutorial/templates/desktop/refused-writes.mjs', refusalsTest = 'scripts/test/refused-writes.test.mjs';
+const arrivals = 'docs/tutorial/templates/desktop/stage-arrivals.mjs', arrivalsTest = 'scripts/test/stage-arrivals.test.mjs';
 
 /** [test file, test name, source file, [[from, to, assertion message that must fail]]] */
 export const sites = [
@@ -219,6 +220,23 @@ export const sites = [
       '  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped: false }) && seats.some(s => !s);',
       'a player who left their side stays a watcher'],
   ]],
+  // Someone else's new window never takes the stage from a window this person uses (stage-arrivals.mjs)
+  [arrivalsTest, 'someone else\'s window waits in the taskbar while this person uses the stage, never displacing a window in use',
+    arrivals, [
+      ['  const idle = shown.find(x => x !== focused && !inUse(x));', '  const idle = shown.find(x => x !== focused);',
+        'someone else\'s take-over while you play: taskbar and a notice'],
+      ['  const idle = shown.find(x => x !== focused && !inUse(x));', '  const idle = shown.find(x => !inUse(x));',
+        'the focused window is never displaced'],
+    ]],
+  [arrivalsTest, 'a window this person opens, or a link they follow, takes the stage',
+    arrivals, [
+      ['  if (own || followed || id === focused) return', '  if (own || id === focused) return', 'a followed link'],
+    ]],
+  [arrivalsTest, 'a window is in use while this person plays in it, or focused it in the last 2 minutes, or typed into it in the last 30 s',
+    arrivals, [
+      ['  return Boolean(playing) || now - focusedAt < RECENT_FOCUS_MS || now - inputAt < RECENT_INPUT_MS;',
+        '  return now - focusedAt < RECENT_FOCUS_MS || now - inputAt < RECENT_INPUT_MS;', 'holding a place in its game'],
+    ]],
   [lobbyTest, 'a gated match holds its clock only before its first input, until everyone playing is ready', lobby, [
     ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return !started && !allReady && !override && !peerAhead;',
       'a spectator never holds the clock'],
