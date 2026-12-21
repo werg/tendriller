@@ -8,6 +8,7 @@
 //   describeWrite(submission)                        what a person calls the write ("Fork “pi”")
 //   refusalWords(code, explain)                      { title, next, code } for a refusal code
 //   refusalLog({ limit })                            the refusals this tab saw, newest first
+//   refusedError(code) / alreadyTold(error)          a refused followed write, for its caller to throw
 
 import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { backgroundWrite } from './machine-timeline.mjs';
@@ -106,6 +107,16 @@ export function followRefusals(session, { onRefused, explain } = {}) {
     },
   });
 }
+
+const TOLD = Symbol('refusal told');
+/**
+ * The error a caller throws for a followed write its session refused (`materialized()` says
+ * rejected): `followRefusals` has told it already, with a toast and in the tray, so
+ * `alreadyTold(error)` lets the caller's error report stay quiet instead of telling it twice. Its
+ * message is the refusal code, as before, for callers that look at it.
+ */
+export const refusedError = code => Object.assign(new Error(String(code ?? 'refused')), { code: code ?? 'refused', [TOLD]: true });
+export const alreadyTold = error => Boolean(error?.[TOLD]);
 
 /** The refusals this tab saw, newest first, at most `limit`; `subscribe(fn)` hears each new one. */
 export function refusalLog({ limit = 20, now = () => Date.now() } = {}) {
