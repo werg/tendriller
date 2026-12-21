@@ -6,6 +6,7 @@
 // Wired into desktop-wm-e2e.test.mjs as checkOnboard(owner, openVisitor, {launch}).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { withDialog } from './desktop-windows.mjs';
 
 export async function checkOnboard(a, openVisitor, { launch }) {
   // Alone: the invitation, with this page's link (not a window's, no demo flag) and a QR code
@@ -14,13 +15,14 @@ export async function checkOnboard(a, openVisitor, { launch }) {
   await expect(alone).toContainText('another browser or a private window');
   await expect(a.locator('#net-pill')).toHaveAttribute('data-state', 'alone');
   await alone.getByRole('button', { name: 'Show QR code and link' }).click();
-  const dialog = a.locator('dialog.invite-dialog[open]');
-  await expect(dialog.locator('#invite-title')).toHaveText('Invite someone to this desktop');
-  const link = await dialog.locator('input').inputValue();
-  assert.equal(new URL(link).origin, new URL(a.url()).origin);
-  assert.doesNotMatch(link, /#\/window\/|[?&]demo=/u);
-  await expect(dialog.locator('.invite-qr svg')).toHaveCount(1);
-  await dialog.getByRole('button', { name: 'Done' }).click();
+  const link = await withDialog(async () => a.locator('dialog.invite-dialog[open]'), async dialog => {
+    await expect(dialog.locator('#invite-title')).toHaveText('Invite someone to this desktop');
+    const link = await dialog.locator('input').inputValue();
+    assert.equal(new URL(link).origin, new URL(a.url()).origin);
+    assert.doesNotMatch(link, /#\/window\/|[?&]demo=/u);
+    await expect(dialog.locator('.invite-qr svg')).toHaveCount(1);
+    return link;
+  }, dialog => dialog.getByRole('button', { name: 'Done' }).click());
 
   // Bob arrives from that link on his own device
   const b = await openVisitor(link);

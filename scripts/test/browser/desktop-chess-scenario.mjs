@@ -8,7 +8,7 @@
 // "checked in your browser"), names who made each move from the signed history; a fork from an earlier move plays a second future, and the engine
 // continues both. Wired into desktop-wm-e2e.test.mjs as checkChess(owner, visitor, {launch}).
 import { expect } from '@playwright/test';
-import { showWindow } from './desktop-windows.mjs';
+import { expectSameRenderedText, showWindow } from './desktop-windows.mjs';
 
 export async function checkChess(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
@@ -153,7 +153,7 @@ export async function checkChess(a, b, { launch }) {
   const blackReply = (await last(original(a)).innerText()).replace(/\s*SF.*$/su, '').trim();
   for (const page of [a, b]) {
     await seen(original(page), '2 / 2');
-    await expect(last(original(page))).toContainText(blackReply);
+    await expect(last(original(page))).toContainText(blackReply, { useInnerText: true });
   }
   // Bob's losing move is kept on his device as its own copy.
   await original(b).getByRole('button', { name: 'Open recovered copy' }).click();
@@ -176,14 +176,13 @@ export async function checkChess(a, b, { launch }) {
   // Bob goes back to the shared game
   await showWindow(b, winId, 'Chess');
   await seen(original(b), '3 / 3');
-  await expect(last(original(b))).toContainText(reply);
+  await expect(last(original(b))).toContainText(reply, { useInnerText: true });
   // Bob sees who ran the engine and who moved, from the window's signed history, and the move as signed, not checked
   await expect(last(original(b))).toHaveAttribute('data-by', /\S/, { timeout: 30_000 });
   await expect(game(original(b)).locator('#seats .seat[data-slot="0"]')).toContainText('White: ');
   await expect(game(original(b)).locator('#proof')).toHaveAttribute('data-trust', 'signed');
   // The same analysis as rendered (innerText on both sides: the line break is layout, not text)
-  const analysis = await game(original(a)).locator('#proof .analysis').innerText();
-  await expect.poll(() => game(original(b)).locator('#proof .analysis').innerText()).toBe(analysis);
+  await expectSameRenderedText(game(original(a)).locator('#proof .analysis'), game(original(b)).locator('#proof .analysis'));
   await verified(original(b));
   // The Desktop took Ada's signed checkpoint; its own check replays the recorded input on request.
   const engineLine = verdict => original(b).locator(`.action-journal .journal-line[data-verdict="${verdict}"]`).filter({ hasText: 'Engine: ' });

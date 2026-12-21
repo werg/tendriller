@@ -8,6 +8,7 @@
 // Wired into desktop-wm-e2e.test.mjs as checkTimeTravel(owner, visitor, {launch}).
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { runInTerminal } from './desktop-terminal.mjs';
 
 const SHELL = '.wm-window.shared[data-win-kind="terminal"]';
 
@@ -23,14 +24,10 @@ export async function checkTimeTravel(a, b, { launch }) {
   await a.evaluate(key => window.fixtureAdmit(key), await b.evaluate(() => window.fixtureKey));
   await b.waitForFunction(() => window.fixtureReader());
   await launch(a, '#open-local-shell');
-  const run = async (cmd, done) => {
-    await a.locator(SHELL + ' .xterm:visible').click();
-    await a.keyboard.type(cmd);
-    await a.keyboard.press('Enter');
-    await a.locator(SHELL + ' .cterm-screen', { hasText: done }).waitFor({ state: 'attached', timeout: 60_000 });
-  };
-  await run('mkdir -p ~/project && echo hello-from-the-past > ~/project/notes.txt && echo made-1', /\nmade-1\r?\n/);
-  await run('rm -rf ~/project; ls ~/project 2>&1 | head -1; echo gone-1', /\ngone-1\r?\n/);
+  // `done` is the program's own output row(s), never part of the typed command's row
+  const run = (cmd, done) => runInTerminal(a, a.locator(SHELL), cmd, done);
+  await run('mkdir -p ~/project && echo hello-from-the-past > ~/project/notes.txt && echo made-1', 'made-1');
+  await run('rm -rf ~/project; ls ~/project 2>&1 | head -1; echo gone-1', 'gone-1');
 
   // History: the bar opens on now, with the moments so far
   await openHistory(a);
@@ -85,8 +82,8 @@ export async function checkTimeTravel(a, b, { launch }) {
   await expect(chassis).not.toHaveClass(/tt-viewing-past/u);
   assert.equal(await a.locator('#desktop').evaluate(node => node.inert), false);
   assert.doesNotMatch(new URL(a.url()).hash, /[?&]t=/u, 'now has no moment in the address');
-  if (past) await run('cat ~/project/notes.txt; echo restored-1', /hello-from-the-past\r?\nrestored-1\r?\n/);
-  else await run('ls ~/project 2>&1 | head -1; echo still-gone', /No such file[\s\S]*still-gone\r?\n/);
+  if (past) await run('cat ~/project/notes.txt; echo restored-1', /hello-from-the-past\r?\nrestored-1/u);
+  else await run('ls ~/project 2>&1 | head -1; echo still-gone', /.*No such file[\s\S]*still-gone/u);
 
   await windowLink(a);
   await forkAndCompare(a, b, run);
@@ -107,7 +104,7 @@ async function forkAndCompare(a, b, run) {
   assert.match(new URL(link).hash, /[?&]k=fork-[0-9a-f]{16}/u, 'the fork link names the recorded fork: ' + link);
   await dialog.getByRole('button', { name: 'Close' }).click();
   await a.locator('#tt-bar').getByRole('button', { name: 'Close history' }).click();
-  await run('echo only-in-main > ~/after-fork.txt; echo wrote-2', /\nwrote-2\r?\n/);
+  await run('echo only-in-main > ~/after-fork.txt; echo wrote-2', 'wrote-2');
   await openHistory(a);
   await a.locator('#tt-bar [data-action="tt-forks"]').click();
   await a.locator('dialog[open] .tt-fork', { hasText: label }).getByRole('button', { name: 'Compare with main' }).click();

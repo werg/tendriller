@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { exitedWithStatus } from './job-exit.mjs';
+import { waitForOutputLine } from './desktop-terminal.mjs';
 
 export const PHONE = Object.freeze({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
@@ -77,7 +78,7 @@ export async function checkMobile(owner, phone, { launch }) {
   await phone.keyboard.press('Enter');
   // The program's own line, not the typed command (which says "waiting" too): a Ctrl-C before the
   // program runs stops the command instead ("^C Stopped. Nothing was recorded.")
-  await shell.locator('.cterm-screen', { hasText: /(?:^|\n)waiting\r?(?:\n|$)/u }).waitFor({ state: 'attached', timeout: 120_000 });
+  await waitForOutputLine(shell.locator('.cterm-screen'), 'waiting', { timeout: 120_000 });
   await phone.locator('.term-key[data-key="ctrl-c"]').tap();
   await shell.locator('.cterm-screen', { hasText: exitedWithStatus('python3', 7) }).waitFor({ state: 'attached', timeout: 60_000 });
   // Ada sees the same stop on her desktop.
@@ -93,7 +94,7 @@ export async function checkMobile(owner, phone, { launch }) {
   // Ctrl latched on the bar, then a typed letter: Ctrl-L clears the screen.
   await phone.keyboard.type('echo before-clear');
   await phone.keyboard.press('Enter');
-  await shell.locator('.cterm-screen', { hasText: /\nbefore-clear\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
+  await waitForOutputLine(shell.locator('.cterm-screen'), 'before-clear', { timeout: 45_000 });
   await phone.locator('.term-key[data-key="ctrl"]').tap();
   await expect(phone.locator('.term-key[data-key="ctrl"]')).toHaveAttribute('aria-pressed', 'true');
   await phone.keyboard.type('l');
@@ -108,7 +109,7 @@ export async function checkMobile(owner, phone, { launch }) {
     document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   });
   await phone.keyboard.press('Enter');
-  await shell.locator('.cterm-screen', { hasText: /\npasted-in\r?\n/u }).waitFor({ state: 'attached', timeout: 45_000 });
+  await waitForOutputLine(shell.locator('.cterm-screen'), 'pasted-in', { timeout: 45_000 });
 
   // In landscape the full-screen button shows. Where a page cannot go full screen (iPhone Safari
   // has no element full screen), it says how to get there instead of doing nothing.
