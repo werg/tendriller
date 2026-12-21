@@ -27,8 +27,7 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
   await page.goto(`${SERVICE}/`);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page.locator('#copy-prompt')).toBeVisible();
-  await page.locator('#toggle-prompt').click();
-  await expect(page.locator('#prompt-drawer')).toBeVisible();
+  await expect(page.locator('#prompt-text')).toBeVisible();
   await expect(page.locator('#prompt-text')).toContainText('email');
 
   // Pricing monthly/annual toggle.
@@ -54,7 +53,6 @@ test('public pages, interactive prompt builder, pricing toggle, platform guides,
   await page.goto(`${SERVICE}/?home=1`);
   await expect(page).toHaveURL(`${SERVICE}/?home=1`);
   await expect(page.locator('#copy-prompt')).toBeVisible();
-  await page.locator('#toggle-prompt').click();
   await expect(page.locator('#prompt-text')).toBeVisible();
 });
 
