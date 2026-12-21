@@ -25,6 +25,7 @@ import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { observeRows } from '@chronolog/wasm-os/persistent-surface';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.mjs';
 import { resultMoment } from '../../docs/tutorial/shared/helpers/trust.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 let loads = 0;
 
@@ -461,10 +462,10 @@ test('derivation deciders: writers by default; guests decide only by the page\'s
 
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
-  const owner = createLogIdentity({ accountId: 'acct:owner' });
+  const owner = createLogIdentity();
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
+    ...creatorOptions(owner, 'acct:owner'), finality: notaryPolicy(hostIdentity.publicKeyHex, { slackMs: 3_000, intervalMs: 20 }),
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
   });
   const app = await LogApplicationSession.open({

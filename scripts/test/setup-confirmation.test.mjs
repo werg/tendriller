@@ -178,7 +178,7 @@ test('central access is on only once the host holds its keyring\'s keys; a faile
   const host = pageLogHost();
   const owner = await ownerPage(host);
   const lockboxes = lockboxStore(host.service);
-  const courier = createLogIdentity({ accountId: 'keyring:central' });
+  const courier = createLogIdentity();
   const offer = { keyring: courier.publicKeyHex, wrapKey: bytesToHex(courier.wrapPublicKey) };
   const route = async method => (method === 'PUT' ? { offer } : method === 'DELETE' ? {} : { state: 'on' });
   const central = () => admissionExtensions(owner.app).methods['admission.state']().then(s => s.centralAccess);

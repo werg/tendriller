@@ -20,6 +20,7 @@ import { create, inDO, req, type Handle } from './helpers';
 // @ts-expect-error: a plain JS session module (no declarations)
 import { syncCentralAccess } from '../../session/log-central-access.mjs';
 import { openLogPage } from '../../session/log-page.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const OWNERS_FAST: SettlementPolicy = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority', slackMs: 300, intervalMs: 20 };
 
@@ -37,11 +38,11 @@ const open = (genesis: any, identity: any, h: Handle) => LogApplicationSession.o
 /** A private page log as the page Worker makes it: one key group, sign-ins attested by the page's service. */
 async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string }) => SettlementPolicy) {
   const page = (await getJson(h, 'page')).body as { issuerPublicKeyHex: string; anchorKeyHex: string };
-  const owner = createLogIdentity({ accountId: h.account! });
+  const owner = createLogIdentity();
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const genesis = await createLog(client(h), {
-    creator: owner,
+    ...creatorOptions(owner, h.account!),
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     trustedIssuers: [page.issuerPublicKeyHex],
     grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
@@ -56,7 +57,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
 
 /** A new device of the owner's account: attested by the host, joined, its wrap key published. */
 async function newDevice(h: Handle, genesis: any) {
-  const identity = createLogIdentity({ accountId: h.account! });
+  const identity = createLogIdentity();
   const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body;
   const app = await open(genesis, identity, h);
   await app.join({ accountId: h.account!, attestation });
@@ -104,7 +105,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect(device.finality('authority').finalThroughMs ?? 0).toBeLessThan(device.session.authority!.latestTimeMs);
 
       // Removing the keyring rotates the keys; the host forgets its secret and offers nothing more
-      const owner = await open(genesis, createLogIdentity({ accountId: h.account! }), h);
+      const owner = await open(genesis, createLogIdentity(), h);
       devices.push(owner);
       const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: owner.publicKeyHex }) })).body;
       await owner.join({ accountId: h.account!, attestation });
@@ -152,7 +153,7 @@ describe('central access (the host as a key courier on a private page log)', () 
         if (method === 'selfAdmit') answered = (decodeLogWire(await res.clone().text()) as { result: { lockboxes: typeof answered } }).result.lockboxes;
         return res;
       } });
-      const identity = createLogIdentity({ accountId: h.account! });
+      const identity = createLogIdentity();
       const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body;
       const device = await LogApplicationSession.open({ genesis, identity, host: counted, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
       devices.push(device);
@@ -230,7 +231,7 @@ describe('central access (the host as a key courier on a private page log)', () 
 
   it('is only the owner\'s to change, and is not offered on a public page', async () => {
     const h = await create();
-    await createLog(client(h), { creator: createLogIdentity({ accountId: h.account! }) });
+    await createLog(client(h), { ...creatorOptions(createLogIdentity(), h.account!) });
     expect((await getJson(h, 'page')).body.centralAccess).toBeNull();
     expect((await getJson(h, 'central-access')).body).toMatchObject({ state: 'unavailable', reason: 'public' });
     const anonymous = await req(`${logBase(h)}/central-access`, { method: 'DELETE', anonymous: true, headers: { Origin: new URL(h.page_url).origin } });

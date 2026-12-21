@@ -12,6 +12,7 @@ import {
 } from '../src/shared-content';
 import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { agentReq, create, req } from './helpers';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const DAY = 86_400_000;
 const T0 = Date.parse('2027-01-01T12:00:00Z');
@@ -312,7 +313,7 @@ describe('the kit\'s content', () => {
     clearSharedContentCaches();
     const h = await create();
     const host = connectLogService(new URL('/_tendril/log', h.page_url).href, { signals: false, fetch: req });
-    const { logId } = await createLog(host, { creator: createLogIdentity({ accountId: h.account! }), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    const { logId } = await createLog(host, { ...creatorOptions(createLogIdentity(), h.account!), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
     // A setup asks whether the host holds a tool's module: it does, and the page now refers to the kit root
     expect(await host.holdsContent(logId, [kit.a.hash, img.b.hash])).toEqual({ held: [kit.a.hash, img.b.hash] });
     const refs = async (root: string) => (await env.FILES.list({ prefix: `shared/refs/v1/${root}/` })).objects.map(o => o.key.split('/').at(-1));
@@ -340,7 +341,7 @@ describe('a page log reads through to the host\'s images', () => {
     clearSharedContentCaches();
     const h = await create();
     const host = connectLogService(new URL('/_tendril/log', h.page_url).href, { signals: false, fetch: req });
-    const { logId } = await createLog(host, { creator: createLogIdentity({ accountId: h.account! }), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    const { logId } = await createLog(host, { ...creatorOptions(createLogIdentity(), h.account!), domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
     const got = await host.getContent(logId, [img.root.hash, img.a1.hash]);
     expect(new Map(got.nodes.map(n => [n.hash, n.encoded]))).toEqual(new Map([[img.root.hash, img.root.bytes], [img.a1.hash, img.a1.bytes]]));
     expect(await host.holdsContent(logId, [img.root.hash, node(random(8)).hash])).toEqual({ held: [img.root.hash] });

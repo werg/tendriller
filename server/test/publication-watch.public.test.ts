@@ -7,6 +7,7 @@ import {
 import { advance, create, inDO, req, stub, type Handle } from './helpers';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import type { Tendril } from '../src/tendril';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const headers = { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': PUBLICATION_WATCH_PROTOCOL };
 const endpoint = (h: Handle) => h.page_url + '_tendril/publication-ready';
@@ -63,8 +64,8 @@ async function withPausedPolicy(t: Tendril, change: () => void | Promise<void>) 
 /** Release `<main>text</main>` on the page log's `main` branch, as the page's signed-in owner. */
 async function publisher(h: Handle) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
-  const owner = createLogIdentity({ accountId: h.account! });
-  const genesis = await createLog(host, { creator: owner });
+  const owner = createLogIdentity();
+  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   return async (text: string) => {

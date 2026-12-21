@@ -20,14 +20,15 @@ import {
   SANDBOX_BUILD_PROTOCOL,
 } from '../../session/sandbox-build.mjs';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
 test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint + AST + MCP page_build)', async () => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const alice = createLogIdentity({ accountId: 'alice' });
+  const alice = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: alice,
+    ...creatorOptions(alice, 'alice'),
     domains: [{
       domain: 'os',
       privacy: { content: 'public' },

@@ -18,6 +18,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const DESKTOP_DIR = join(ROOT, 'docs/tutorial/templates/desktop');
@@ -214,9 +215,9 @@ const MULTI_FILE_C_PKG = {
 
 async function createBenchSession() {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const identity = createLogIdentity({ accountId: 'bench-admin' });
+  const identity = createLogIdentity();
   const genesis = await createLog(host, {
-    creator: identity,
+    ...creatorOptions(identity, 'bench-admin'),
     domains: [
       { domain: 'os', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'wm', 'os/journals'] },
     ],

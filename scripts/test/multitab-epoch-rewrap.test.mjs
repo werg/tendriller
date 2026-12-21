@@ -27,7 +27,7 @@ const imports = { 'app/notes': notesSource };
 const topics = { notes: { module: 'app/notes', initialState: [] } };
 
 function partitionableHost() {
-  const seqIdentity = createLogIdentity({ accountId: 'page-sequencer' });
+  const seqIdentity = createLogIdentity();
   const service = new LogService({ identity: seqIdentity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;

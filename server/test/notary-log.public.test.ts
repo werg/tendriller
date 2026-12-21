@@ -29,14 +29,15 @@ import { route } from '../src/router';
 import { createPureR2LogStore } from '../src/notary-log';
 import type { Env } from '../src/env';
 import { create, inDO, req } from './helpers';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 it('serves complete signed log RPCs without obtaining a page DO stub', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const group = 'a'.repeat(64),
     key = generateEpochKey();
   const { logId, domains } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
-    creator: owner,
+    ...creatorOptions(owner, h.account!),
     initialGroups: [groupEpoch(group, key)],
     domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
   });
@@ -209,9 +210,9 @@ it('stages immutable R2 writes concurrently and drains them before publishing or
 
 it('pushes one post-commit notice only to the live room, with no SQLite log writes', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
-  const { logId } = await createLog(host, { creator: owner });
+  const { logId } = await createLog(host, { ...creatorOptions(owner, h.account!) });
   const answer = await req(`${h.page_url}_tendril/log/signals`, {
     headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': LOG_SIGNAL_PROTOCOL },
   });
@@ -269,11 +270,11 @@ it('pushes one post-commit notice only to the live room, with no SQLite log writ
 
 it('preserves authenticated read nonces and shares durable guest budgets across fact and content RPCs', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! }),
+    owner = createLogIdentity(),
     guest = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
   const { logId, domains } = await createLog(host, {
-    creator: owner,
+    ...creatorOptions(owner, h.account!),
     domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
       // Anyone writes in the feed as a guest, within these limits
@@ -330,10 +331,10 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
 
 it('counts a guest upload on the page object, once per signed upload; a joined device\'s upload never wakes it', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! }),
+    owner = createLogIdentity(),
     guest = createLogIdentity();
   const { logId } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
-    creator: owner,
+    ...creatorOptions(owner, h.account!),
     domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
       { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
@@ -418,11 +419,11 @@ async function signalSocket(pageUrl: string, logId: string, signer: ReturnType<t
 
 it('relays a signed signal frame through the page object to its listeners, once', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! }),
+    owner = createLogIdentity(),
     member = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
-    creator: owner,
+    ...creatorOptions(owner, h.account!),
     initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex }, { relation: 'grant', subject: deviceSubjectOf(member.publicKeyHex), role: 'reader', target: 'page' }],
   });
   const answer = await req(`${h.page_url}_tendril/log/signals`, {
@@ -467,11 +468,11 @@ it('relays a signed signal frame through the page object to its listeners, once'
 
 it('refuses a member removed through the Worker at once, with no notice to the page object', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! }),
+    owner = createLogIdentity(),
     member = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
-    creator: owner,
+    ...creatorOptions(owner, h.account!),
     domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     initialAuthority: [{ relation: 'admit', principalHex: member.publicKeyHex }, { relation: 'grant', subject: deviceSubjectOf(member.publicKeyHex), role: 'writer', target: 'page' }],
   });
@@ -518,9 +519,9 @@ it('refuses a member removed through the Worker at once, with no notice to the p
 
 it('keeps a write dated too far ahead queued with a retry time instead of storing it', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
-  const { logId } = await createLog(host, { creator: owner });
+  const { logId } = await createLog(host, { ...creatorOptions(owner, h.account!) });
   const ahead = Date.now() + 10 * 60_000;
   const result = await host.submitAuthorityFact(
     logId,
@@ -533,14 +534,14 @@ it('keeps a write dated too far ahead queued with a retry time instead of storin
 
 it('anchors a page log by default as its only signer, debounced on the page object\'s alarm', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const finality = (body?: unknown) =>
     req(`${h.page_url}_tendril/log/finality`, body === undefined ? {} : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: false });
-  const { logId } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex) });
+  const { logId } = await createLog(host, { ...creatorOptions(owner, h.account!), domains, finality: notaryPolicy(anchorKeyHex) });
   // The genesis fixes it from now on
   expect((await finality({ finality: 'owners' })).status).toBe(409);
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: true });
@@ -566,12 +567,12 @@ it('anchors a page log by default as its only signer, debounced on the page obje
 
 it('signs the closing statement once the window behind the last write passes, then owes nothing until the next write', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   const slackMs = 1_500;
-  const { logId } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const { logId } = await createLog(host, { ...creatorOptions(owner, h.account!), domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
   const writtenAt = Date.now();
   const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
@@ -596,12 +597,12 @@ it('signs the closing statement once the window behind the last write passes, th
 
 it('settles application writes on the page object\'s own alarm: a statement lists each, and the closing one seals the cut past them', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   const slackMs = 1_500;
-  const { logId, domains: made } = await createLog(host, { creator: owner, domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
+  const { logId, domains: made } = await createLog(host, { ...creatorOptions(owner, h.account!), domains, finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs }) });
   const topic = { hash: 'n'.repeat(64), reduce: () => ({ state: [] }) };
   const session = new LogSession({ logId, host, identity: owner, domains: made, programs: [topic], initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
   const fact = async (n: number) => (await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } })).fact;
@@ -625,11 +626,11 @@ it('settles application writes on the page object\'s own alarm: a statement list
 
 it('a device\'s writes on a private page the host anchors become final on the device within the window', { timeout: 60_000 }, async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
   const { anchorKeyHex } = await host.info();
   const group = 'a'.repeat(64);
-  const genesis = await createLog(host, { creator: owner, initialGroups: [groupEpoch(group, generateEpochKey())],
+  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!), initialGroups: [groupEpoch(group, generateEpochKey())],
     domains: [{ domain: 'app', isDefaultDomain: true, topics: ['notes'] }], finality: notaryPolicy(anchorKeyHex, { intervalMs: 200, slackMs: 1_500 }) });
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -652,13 +653,13 @@ it('a device\'s writes on a private page the host anchors become final on the de
 
 it('signs nothing for a page log its owners anchor, and refuses to be named its signer there', async () => {
   const h = await create(),
-    owner = createLogIdentity({ accountId: h.account! });
+    owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { anchorKeyHex } = await host.info();
   const put = await req(`${h.page_url}_tendril/log/finality`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ finality: 'owners' }) });
   expect(put.status).toBe(200);
-  await expect(createLog(host, { creator: owner, finality: notaryPolicy(anchorKeyHex) })).rejects.toThrow(/keeps its host out/u);
-  const { logId } = await createLog(host, { creator: owner });
+  await expect(createLog(host, { ...creatorOptions(owner, h.account!), finality: notaryPolicy(anchorKeyHex) })).rejects.toThrow(/keeps its host out/u);
+  const { logId } = await createLog(host, { ...creatorOptions(owner, h.account!) });
   const fact = createAuthorityFact({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
   expect((await host.submitAuthorityFact(logId, fact)).ok).toBe(true);
   expect(await inDO(h.id, (t) => anchorDutyDue(t))).toBeNull();

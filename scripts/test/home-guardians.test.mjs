@@ -22,7 +22,7 @@ const LOG_METHODS = new Set(['info', 'genesisOf', 'boot', 'pullAfter', 'getLates
 
 /** A page host (Home or a private page) on a shared fake clock: its log service and the page routes. */
 function pageHost(clock, { owner }) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore(), now: () => clock.now });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null, homeInbox = null;

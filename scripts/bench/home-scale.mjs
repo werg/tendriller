@@ -49,6 +49,7 @@ import { followHomeDelegation, homeDelegationGrants, watchHomeDelegation } from 
 import { homeRoster } from '../../session/log-home.mjs';
 import { homeGuardianExtensions } from '../../session/log-home-guardians.mjs';
 import { homeSealSlot } from '../test/helpers/home-seal.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const { values } = parseArgs({
@@ -64,7 +65,7 @@ const { values } = parseArgs({
 
 /** A log service whose every call is counted, with the wire bytes of its arguments and answers. */
 function countedService(label = 'service') {
-  const service = new LogService({ identity: createLogIdentity({ accountId: label }), store: new MemoryBytesStore() });
+  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const calls = {};
   const api = new Proxy(service, {
     get(target, prop) {
@@ -88,10 +89,10 @@ const ids = n => Array.from({ length: n }, (_, i) => `acct${String(i).padStart(6
 
 /** A log on `service` with one public domain whose owner may bind (a Home, a page): its owner's application session. */
 async function ownedLog(service, { accountId = 'acct:owner', domain = 'home' } = {}) {
-  const owner = createLogIdentity({ accountId });
+  const owner = createLogIdentity();
   const genesis = await createLog(service, {
     // Signed-in accounts write by default (createLog's default grants)
-    creator: owner, domains: [{ domain, privacy: { content: 'public' }, isDefaultDomain: true, topics: [domain] }],
+    ...creatorOptions(owner, accountId), domains: [{ domain, privacy: { content: 'public' }, isDefaultDomain: true, topics: [domain] }],
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
@@ -174,20 +175,20 @@ async function pageOpen() {
   const home = countedService('home');
   const { app: homeApp } = await ownedLog(home.api);
   await homeApp.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'delegation' });
-  const rosterKeyring = createLogIdentity({ accountId: 'host:team-roster' });
-  const rosterLogId = (await createLog(home.api, { creator: rosterKeyring, domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
+  const rosterKeyring = createLogIdentity();
+  const rosterLogId = (await createLog(home.api, { ...creatorOptions(rosterKeyring, 'host:team-roster'), domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }], grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }] })).logId;
   const roster = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: home.api, domains: [] });
   await roster.bootFromHost();
   await roster.publishDelegationView(ids(50).map(accountId => ({ accountId, role: 'writer' })), { viewName: 'roster', domain: 'roster' });
 
   // The page's host: its log service, its answers for the owner, and its routes to Home's logs
   const owner = 'acct:owner';
-  const sequencer = createLogIdentity({ accountId: 'page-sequencer' });
+  const sequencer = createLogIdentity();
   const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: '/_tendril/log' });
   const homeRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/home' });
   const rosterRoute = createLogServiceHandler({ call: (m, a) => home.api[m](...a) }, { prefix: '/_tendril/log/roster' });
-  const central = createLogIdentity({ accountId: 'keyring:central' });
+  const central = createLogIdentity();
   const inbox = bytesToHex(createLogIdentity().wrapPublicKey);
   let logId = null, definition = null;
   const seal = homeSealSlot();
@@ -241,10 +242,10 @@ async function guardians(k) {
   const homes = [];
   const services = new Map();
   for (let i = 0; i < k; i++) {
-    const service = new LogService({ identity: createLogIdentity({ accountId: `home-${i}` }), store: new MemoryBytesStore() });
-    const owner = createLogIdentity({ accountId: `owner-${i}` });
+    const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+    const owner = createLogIdentity();
     const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-    const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
+    const genesis = await createLog(service, { ...creatorOptions(owner, `owner-${i}`), domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
     const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + Math.floor(i / 26) % 26)}`.slice(0, 12);
     services.set(homeId, createLogServiceHandler({ call: (m, a) => service[m](...a) }, { prefix: `/_tendril/account/guarding/${homeId}/log` }));
     homes.push({ homeId, owner: `owner-${i}@example.com`, acceptedAt: i, logId: genesis.logId, listed: false, pending: 0 });

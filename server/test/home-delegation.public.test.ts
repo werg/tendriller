@@ -16,6 +16,7 @@ import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import { perfCounters, resetPerfCounters } from '@chronolog/peer-session/log-service';
 import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
 import { sha256Hex } from '../src/ids';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const logBase = (h: Handle) => `${h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`}_tendril/log`;
 const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -51,11 +52,11 @@ function as(h: Handle, cookie?: string) {
 }
 
 /** A private page log as the page Worker makes it. */
-async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnType<typeof createLogIdentity>) {
+async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnType<typeof createLogIdentity>, accountId: string) {
   const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
   const key = generateEpochKey();
   const genesis = await createLog(host, {
-    creator: owner,
+    ...creatorOptions(owner, accountId),
     domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
     trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
@@ -127,7 +128,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const apps: LogApplicationSession[] = [];
     try {
       // Home: a log, and its list (the owner administers pages, a friend writes)
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity(), account);
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-friend', role: 'writer' }], { viewName: 'delegation' });
       const read = (init?: RequestInit & { anonymous?: boolean }) => req(`${logBase(h)}/readExportedView`, {
@@ -148,7 +149,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // The page: its owner is told Home's log, and reaches it through its own host
       const pageInfo = (await pageSide.json('page')).body;
       expect(pageInfo.homeLogId).toBe(homeApp.logId);
-      const pageApp = await privateLog(pageSide.client, pageInfo.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const pageApp = await privateLog(pageSide.client, pageInfo.issuerPublicKeyHex, createLogIdentity(), account);
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', keyringScope: 'central', wrapKeyHex: offer.wrapKey });
@@ -167,7 +168,7 @@ describe("Home's list of people and the team's roster, followed by the account's
 
       // A following page has no default join role: the friend's device holds only what Home gives it
       await pageApp.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
-      const friend = createLogIdentity({ accountId: 'acct-friend' });
+      const friend = createLogIdentity();
       const attestation = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: friend.publicKeyHex, accountId: 'acct-friend', issuedAtMs: Date.now() });
@@ -216,7 +217,7 @@ describe("Home's list of people and the team's roster, followed by the account's
     const homeSide = as(homeHandle), pageSide = as(p, cookie);
     const apps: LogApplicationSession[] = [];
     try {
-      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const homeApp = await privateLog(homeSide.client, (await homeSide.json('page')).body.issuerPublicKeyHex, createLogIdentity(), account);
       apps.push(homeApp);
       await homeApp.publishDelegationView([{ accountId: account, role: 'admin' }, { accountId: 'acct-member', role: 'writer' }], { viewName: 'delegation' });
       // The team page's owner is told the team Home's log and reads its list through the page's host
@@ -301,7 +302,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       // Home's own log and the team page follow the roster, each with the host's central keyring
       const follow = async (side: ReturnType<typeof as>, handle: Handle) => {
         const info = (await side.json('page')).body;
-        const app = await privateLog(side.client, info.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
+        const app = await privateLog(side.client, info.issuerPublicKeyHex, createLogIdentity(), account);
         apps.push(app);
         const offer = (await side.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
         await app.admitMember({ principalHex: offer.keyring, role: 'courier', keyringScope: 'central', wrapKeyHex: offer.wrapKey });
@@ -314,7 +315,7 @@ describe("Home's list of people and the team's roster, followed by the account's
       const pageApp = await follow(pageSide, p);
       await follow(as(q, secondCookie), q);
       // The member signs in on the team page and holds the roster's role
-      const memberKey = createLogIdentity({ accountId: member });
+      const memberKey = createLogIdentity();
       const attestation = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: memberKey.publicKeyHex, accountId: member, issuedAtMs: Date.now() });
@@ -408,14 +409,14 @@ describe("Home's list of people and the team's roster, followed by the account's
       // The team page follows the roster, with the host's central keyring; the member holds writer
       const info = (await pageSide.json('page')).body;
       expect(info.rosterLogId).toBe(record.logId);
-      const pageApp = await privateLog(pageSide.client, info.issuerPublicKeyHex, createLogIdentity({ accountId: account }));
+      const pageApp = await privateLog(pageSide.client, info.issuerPublicKeyHex, createLogIdentity(), account);
       apps.push(pageApp);
       const offer = (await pageSide.json('page')).body.centralAccess as { keyring: string; wrapKey: string };
       await pageApp.admitMember({ principalHex: offer.keyring, role: 'courier', keyringScope: 'central', wrapKeyHex: offer.wrapKey });
       await pageApp.importView({ alias: 'roster', sourceHost: connectLogService(`${logBase(p)}/roster`, { fetch: pageSide.fetcher, signals: false }), sourceLogId: record.logId, viewName: 'roster' });
       await pageApp.setDelegation('roster', 'admin');
       await pageApp.revokeGrant({ subject: '@signed-in', role: 'writer', target: 'page' });
-      const memberKey = createLogIdentity({ accountId: member });
+      const memberKey = createLogIdentity();
       const attestation = await inDO(p.id, async t => {
         const { logServiceHost } = await import('../src/log-service');
         return logServiceHost(t).service.issueJoinAttestation(pageApp.logId, { deviceHex: memberKey.publicKeyHex, accountId: member, issuedAtMs: Date.now() });

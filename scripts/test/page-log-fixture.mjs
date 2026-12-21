@@ -99,7 +99,7 @@ export function memorySignalSockets(service) {
 }
 
 export function pageLogHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-host' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const signalSockets = memorySignalSockets(service);
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });

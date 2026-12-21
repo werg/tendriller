@@ -29,7 +29,7 @@ const builtins = createBuiltinRuntime();
 
 /** One page's host: its own log service under `<base>_tendril/log/*` and its `page` route. */
 function pageHost(base) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;

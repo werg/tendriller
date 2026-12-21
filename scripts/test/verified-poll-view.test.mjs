@@ -10,7 +10,7 @@ import * as poll from '../../docs/tutorial/templates/verified-poll/domain.mjs';
 import { readBallotCount, readPoll, readVoterCount } from '../../docs/tutorial/templates/verified-poll/view.mjs';
 
 test('the verified-poll page reads the asked question and the ballot count through its definition session', { timeout: 120_000 }, async () => {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity();
   const service = new LogService({ identity, store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ service, call: (method, args) => service[method](...args) }, { prefix: '/_tendril/log' });
   let logId = null;

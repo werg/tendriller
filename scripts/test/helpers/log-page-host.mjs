@@ -45,7 +45,7 @@ export class RecordingStore extends MemoryBytesStore {
 }
 
 export function pageHost({ owner = 'acct:owner' } = {}) {
-  const identity = createLogIdentity({ accountId: 'page-sequencer' });
+  const identity = createLogIdentity();
   const serviceStore = new RecordingStore();
   const service = new LogService({ identity, store: serviceStore });
   const host = { service, call: (method, args) => service[method](...args) };

@@ -12,13 +12,14 @@ import {
 import { preparePublication } from '../../session/publication.mjs';
 import { servedVersion } from '../src/files';
 import { create, inDO, req, type Handle } from './helpers';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 type Prepared = Awaited<ReturnType<typeof preparePublication>>;
 
 async function openPageLog(h: Handle) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
-  const owner = createLogIdentity({ accountId: h.account! });
-  const genesis = await createLog(host, { creator: owner });
+  const owner = createLogIdentity();
+  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!) });
   return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
 }

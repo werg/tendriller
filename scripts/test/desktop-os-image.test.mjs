@@ -13,6 +13,7 @@ import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmArtifact, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 // The setup helpers import `@tendriller/core/*` as a page's application does: this checkout's
 // session module of that name (what the SDK ships), else the built SDK's export
@@ -65,8 +66,8 @@ for (const exceptions of OS_IMAGE_PROFILES) {
       },
     };
     const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-    const owner = createLogIdentity({ accountId: 'owner' });
-    const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+    const owner = createLogIdentity();
+    const genesis = await createLog(service, { ...creatorOptions(owner, 'owner'), domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
     const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
       derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
     try {
@@ -175,8 +176,8 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
     return { images };
   } });
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const owner = createLogIdentity({ accountId: 'owner' });
-  const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const owner = createLogIdentity();
+  const genesis = await createLog(service, { ...creatorOptions(owner, 'owner'), domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
   const directory = mkdtempSync(join(tmpdir(), 'desktop-no-image-'));
@@ -245,9 +246,9 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   const sent = [];
   const putContent = service.putContent.bind(service);
   service.putContent = async request => { sent.push(...request.body.nodes); return putContent(request); };
-  const owner = createLogIdentity({ accountId: 'owner' });
+  const owner = createLogIdentity();
   const group = 'a'.repeat(64), key = generateEpochKey();
-  const genesis = await createLog(service, { creator: owner, ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
+  const genesis = await createLog(service, { ...creatorOptions(owner, 'owner'), ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
     domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: encrypted ? ['vfs', 'db'] : [] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });

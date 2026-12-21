@@ -45,7 +45,7 @@ export default {
   const forks = forkExtensions(parent.app).methods;
 
   const childStore = new MemoryBytesStore();
-  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-test-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed' };
   // A private page's copy cannot follow it
   await assert.rejects(forks['page.branch.prepare']({ ...request, mode: 'open', starter: 'follow' }), { code: 'PAGE_FORK_FOLLOW_PRIVATE' });
@@ -85,7 +85,7 @@ test('a copy of a public page follows its parent and merges back with the origin
   const parentForks = forkExtensions(parent.app).methods;
 
   const childStore = new MemoryBytesStore();
-  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-follow-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
   const { sealed } = await parentForks['page.branch.prepare'](request);
   const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
@@ -158,7 +158,7 @@ test('a copy that closed a window past its parent\'s write still keeps that writ
   const parentHost = pageHost(), childHost = pageHost();
   const parent = await open(parentHost, new MemoryBytesStore());
   const childStore = new MemoryBytesStore();
-  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-follow-late', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'open' };
   const { sealed, familyPlace } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const child = await open(childHost, childStore, { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
@@ -196,7 +196,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   const parent = await open(parentHost, new MemoryBytesStore());
   await (await parent.app.write('notes', 'add', { command: 'add', arguments: { text: 'before the copy' } })).finalized();
   const childStore = new MemoryBytesStore();
-  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-browser-follow', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'follow', mode: 'open' };
   const { sealed } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const child = await open(childHost, childStore, 'acct:owner', { forkSeed: () => openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`) });
@@ -345,7 +345,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   assert.equal(guest.app.holdsGroup(guest.app.groupOfTopic('journal')), false);
   const guestForks = forkExtensions(guest.app).methods;
   const childStore = new MemoryBytesStore();
-  const target = await deviceLogIdentity(childStore, { accountId: 'acct:guest' });
+  const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-release-1', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed' };
   // A member who cannot read the page's app cannot copy it with the app, clean or with its data
   await assert.rejects(guestForks['page.branch.prepare'](request), { code: 'PAGE_FORK_RELEASE_UNREADABLE' });
@@ -420,7 +420,7 @@ test('a public copy of a private page publishes its app as public content a sign
   await (await parent.app.write('journal', 'add', { command: 'add', arguments: { text: 'JOURNAL_SECRET' } })).finalized();
 
   const childStore = new MemoryBytesStore();
-  const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+  const target = await deviceLogIdentity(childStore);
   const request = { requestId: 'page-fork-public-copy', publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state', mode: 'closed', publicRead: true };
   const { sealed, skipped } = await forkExtensions(parent.app).methods['page.branch.prepare'](request);
   const seed = await openForkSeed(sealed, target, `${request.requestId}/${target.publicKeyHex}`);
@@ -506,7 +506,7 @@ test('a copy of a private page carries every release branch and the parent\'s pr
   const forks = forkExtensions(parent.app).methods;
   for (const starter of ['state', 'clean']) {
     const childStore = new MemoryBytesStore();
-    const target = await deviceLogIdentity(childStore, { accountId: 'acct:owner' });
+    const target = await deviceLogIdentity(childStore);
     const request = { requestId: `page-fork-release-${starter}`, publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter, mode: 'closed' };
     const { sealed, skipped } = await forks['page.branch.prepare'](request);
     assert.deepEqual(skipped, []);

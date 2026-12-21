@@ -264,7 +264,7 @@ test('studioTools reads, lists, and writes against a real chronolog/vfs reducer'
   const { MemoryBytesStore, seedStandardModules } = await import('@chronolog/peer-session/kernel');
 
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const creator = createLogIdentity({ accountId: 'studio-real-vfs' });
+  const creator = createLogIdentity();
   const genesis = await createLog(host, {
     creator,
     domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],

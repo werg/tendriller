@@ -9,6 +9,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { createVersion, storeContent } from '../src/files';
 import { create, inDO, req, type Handle } from './helpers';
+import { creatorOptions } from '../../contract/log-creator.mjs';
 
 const config = (html: string) => JSON.parse(/window\.__TENDRIL__=(.*?);<\/script>/.exec(html)![1]);
 const navigation = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
@@ -17,8 +18,8 @@ const navigation = { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' 
 async function page(paranoid: boolean, preference: boolean): Promise<Handle> {
   const h = await create();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
-  const owner = createLogIdentity({ accountId: h.account! });
-  const genesis = await createLog(host, { creator: owner });
+  const owner = createLogIdentity();
+  const genesis = await createLog(host, { ...creatorOptions(owner, h.account!) });
   if (paranoid) {
     const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
       sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
