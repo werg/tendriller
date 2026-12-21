@@ -545,8 +545,10 @@ export async function runAgent(workspace, {
       });
       // A `--browser-first` page leaves log creation to the owner's first browser; never let a
       // running agent (standing or on-demand) open and create its log beforehand.
-      const initMarker = await context.readPrivate('initialized.json', true).catch(() => null);
-      if (initMarker?.creator === 'browser') {
+      const initMarker = typeof context?.readPrivate === 'function'
+        ? await context.readPrivate('initialized.json', true).catch(() => null)
+        : null;
+      if (initMarker?.creator === 'browser' && typeof context?.host?.request === 'function') {
         const pageInfo = await context.host.request('/log/page', { signal: pageSignal }).catch(() => null);
         if (pageInfo && typeof pageInfo.logId !== 'string') {
           throw Object.assign(Error('Browser-first page awaits its owner browser to create the log.'), {

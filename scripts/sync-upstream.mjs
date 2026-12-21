@@ -4,7 +4,8 @@
 // .tgz archives into git).
 //
 // Usage:
-//   npm run sync:upstream -- --chronolog 0.2.3 --os 0.8.2 --tools 0.6.1 --apps 0.6.0
+//   npm run sync:upstream -- --chronolog 0.2.8 --os 0.8.5 --tools 0.6.2 --apps 0.6.1
+//   npm run sync:upstream -- --os-release os-set-<digest> [--chronolog 0.2.8]
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,9 +24,38 @@ const { values } = parseArgs({
     os: { type: 'string' },
     tools: { type: 'string' },
     apps: { type: 'string' },
+    'os-release': { type: 'string' },
+    'wait-seconds': { type: 'string', default: '180' },
     'no-install': { type: 'boolean', default: false },
   },
 });
+
+const waitSeconds = Math.max(0, Number(values['wait-seconds']) || 180);
+
+async function fetchWithRetry(url, { timeoutMs = 60_000, retry404Ms = waitSeconds * 1000 } = {}) {
+  const deadline = Date.now() + retry404Ms;
+  let attempt = 0;
+  for (;;) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (res.ok) return res;
+    if (res.status !== 404 || Date.now() >= deadline) {
+      throw new Error(`Failed to download ${url}: HTTP ${res.status}`);
+    }
+    const delayMs = Math.min(15_000, 2_000 * 2 ** Math.min(attempt++, 3));
+    console.log(`Waiting for CDN propagation on ${url} (HTTP 404, retry in ${Math.round(delayMs / 1000)}s)...`);
+    await new Promise(r => setTimeout(r, delayMs));
+  }
+}
+
+function pruneStaleCommitted(prefix) {
+  if (!existsSync(ARTIFACTS)) return;
+  for (const existing of readdirSync(ARTIFACTS)) {
+    if (existing.endsWith('.tgz') && existing.startsWith(prefix)) {
+      if (prefix === 'chronolog-wasm-os-' && !/^chronolog-wasm-os-\d/u.test(existing)) continue;
+      rmSync(join(ARTIFACTS, existing), { force: true });
+    }
+  }
+}
 
 const requested = [
   ...(values.chronolog
@@ -39,8 +69,8 @@ const requested = [
   ...(values.apps ? [['@chronolog/wasm-os-apps', values.apps, 'chronolog-wasm-os-apps-']] : []),
 ];
 
-if (requested.length === 0) {
-  console.error('Usage: node scripts/sync-upstream.mjs [--chronolog <ver>] [--os <ver>] [--tools <ver>] [--apps <ver>] [--no-install]');
+if (requested.length === 0 && !values['os-release']) {
+  console.error('Usage: node scripts/sync-upstream.mjs [--chronolog <ver>] [--os <ver>] [--tools <ver>] [--apps <ver>] [--os-release <tag>] [--wait-seconds 180] [--no-install]');
   process.exit(1);
 }
 
@@ -49,17 +79,67 @@ const byName = new Map(manifest.map((entry) => [entry.name, entry]));
 const pkg = JSON.parse(readFileSync(PKG_PATH, 'utf8'));
 pkg.devDependencies ??= {};
 
+// Optional atomic sync of all 4 Wasm OS archives (wasm-os, tools, apps, nixpkgs) from a signed
+// GitHub `os-set-*` release tag (avoids manual external.json edits and npm CDN propagation lag).
+if (values['os-release']) {
+  const tag = values['os-release'];
+  const relRes = await fetch(`https://api.github.com/repos/werg/chronolog-os/releases/tags/${encodeURIComponent(tag)}`, {
+    headers: { Accept: 'application/vnd.github+json', ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!relRes.ok) throw new Error(`Failed to fetch GitHub release ${tag}: HTTP ${relRes.status}`);
+  const rel = await relRes.json();
+  const assetMap = [
+    ['@chronolog/wasm-os', /^chronolog-wasm-os-(\d+\.\d+\.\d+(?:-[^/]+)?)\.tgz$/u, 'chronolog-wasm-os-'],
+    ['@chronolog/wasm-os-tools', /^chronolog-wasm-os-tools-(\d+\.\d+\.\d+(?:-[^/]+)?)\.tgz$/u, 'chronolog-wasm-os-tools-'],
+    ['@chronolog/wasm-os-apps', /^chronolog-wasm-os-apps-(\d+\.\d+\.\d+(?:-[^/]+)?)\.tgz$/u, 'chronolog-wasm-os-apps-'],
+    ['@chronolog/wasm-os-nixpkgs', /^chronolog-wasm-os-nixpkgs-(\d+\.\d+\.\d+(?:-[^/]+)?)\.tgz$/u, 'chronolog-wasm-os-nixpkgs-'],
+  ];
+  for (const [name, pattern, prefix] of assetMap) {
+    const asset = (rel.assets ?? []).find(a => pattern.test(a.name));
+    if (!asset) throw new Error(`Release ${tag} is missing asset matching ${pattern}`);
+    const version = pattern.exec(asset.name)[1];
+    const ghUrl = asset.browser_download_url;
+    const expectedSha = typeof asset.digest === 'string' && asset.digest.startsWith('sha256:') ? asset.digest.slice(7) : null;
+    // Prefer npm tarball when already live on CDN (except nixpkgs which is GitHub-only); fall back immediately to GitHub release asset.
+    let url = ghUrl;
+    let bytes = null;
+    if (name !== '@chronolog/wasm-os-nixpkgs') {
+      const encoded = name.replace('/', '%2f');
+      const metaRes = await fetch(`https://registry.npmjs.org/${encoded}/${version}`, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      const npmUrl = metaRes?.ok ? (await metaRes.json())?.dist?.tarball : null;
+      if (typeof npmUrl === 'string' && npmUrl.startsWith('https://')) {
+        const npmTar = await fetch(npmUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => null);
+        if (npmTar?.ok) {
+          bytes = Buffer.from(await npmTar.arrayBuffer());
+          url = npmUrl;
+        }
+      }
+    }
+    if (!bytes) {
+      const tarRes = await fetchWithRetry(ghUrl, { retry404Ms: 10_000 });
+      bytes = Buffer.from(await tarRes.arrayBuffer());
+    }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (expectedSha && sha256 !== expectedSha) {
+      throw new Error(`SHA-256 mismatch for ${asset.name}: expected ${expectedSha}, got ${sha256}`);
+    }
+    byName.set(name, { name, file: asset.name, url, sha256 });
+    pkg.devDependencies[name] = `file:test/artifacts/external/${asset.name}`;
+    pruneStaleCommitted(prefix);
+    console.log(`Pinned ${name}@${version} -> test/artifacts/external/${asset.name} (sha256 ${sha256.slice(0, 12)}...) [${url === ghUrl ? 'github' : 'npm'}]`);
+  }
+}
+
 for (const [name, version, prefix] of requested) {
   const encoded = name.replace('/', '%2f');
   const metaUrl = `https://registry.npmjs.org/${encoded}/${version}`;
-  const metaRes = await fetch(metaUrl, { signal: AbortSignal.timeout(30_000) });
-  if (!metaRes.ok) throw new Error(`Failed to fetch ${metaUrl}: HTTP ${metaRes.status}`);
+  const metaRes = await fetchWithRetry(metaUrl, { timeoutMs: 30_000 });
   const meta = await metaRes.json();
   const url = meta?.dist?.tarball;
   const expectedIntegrity = meta?.dist?.integrity;
   if (typeof url !== 'string' || !url.startsWith('https://')) throw new Error(`Missing tarball URL for ${name}@${version}`);
-  const tarRes = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-  if (!tarRes.ok) throw new Error(`Failed to download ${url}: HTTP ${tarRes.status}`);
+  const tarRes = await fetchWithRetry(url, { timeoutMs: 60_000 });
   const bytes = Buffer.from(await tarRes.arrayBuffer());
   const actualIntegrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
   if (expectedIntegrity && actualIntegrity !== expectedIntegrity) {
@@ -69,17 +149,7 @@ for (const [name, version, prefix] of requested) {
   const file = `${prefix}${version}.tgz`;
   byName.set(name, { name, file, url, sha256 });
   pkg.devDependencies[name] = `file:test/artifacts/external/${file}`;
-
-  // Remove any stale committed tarball for this exact package in test/artifacts/
-  if (existsSync(ARTIFACTS)) {
-    for (const existing of readdirSync(ARTIFACTS)) {
-      if (existing.endsWith('.tgz') && existing.startsWith(prefix)) {
-        // Avoid colliding chronolog-wasm-os- with chronolog-wasm-os-tools- / -apps-
-        if (prefix === 'chronolog-wasm-os-' && !/^chronolog-wasm-os-\d/u.test(existing)) continue;
-        rmSync(join(ARTIFACTS, existing), { force: true });
-      }
-    }
-  }
+  pruneStaleCommitted(prefix);
   console.log(`Pinned ${name}@${version} -> test/artifacts/external/${file} (sha256 ${sha256.slice(0, 12)}...)`);
 }
 

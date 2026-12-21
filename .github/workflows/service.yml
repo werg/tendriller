@@ -89,7 +89,7 @@ jobs:
           key: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-${{ github.sha }}
           restore-keys: test-results-v1-${{ runner.os }}-${{ steps.deps.outputs.node }}-
       - name: Assign every test unit to a shard
-        run: node scripts/test-cache/run.mjs --plan .results/test-plan.json --shards 4 --server-parts 2
+        run: node scripts/test-cache/run.mjs --plan .results/test-plan.json --shards 6 --server-parts 3
       - run: node scripts/build-output.mjs pack "$RUNNER_TEMP/build-output.tar"
       - uses: actions/upload-artifact@v4
         with:
@@ -107,14 +107,14 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Tests (shard ${{ matrix.shard }}/4)
+    name: Tests (shard ${{ matrix.shard }}/6)
     needs: [build]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v4
         with:
