@@ -2,7 +2,7 @@
   "home": {
     "hero": {
       "pill": "",
-      "title": "Your agent can use your phone sensors",
+      "title": "Let your agent use your phone sensors",
       "lead": "A live artifact page that your agent can shape to your liking, with information flowing back and forth to your agent session. Tendriller is encrypted, p2p multi-user, multi-agent and has a shared database, device sensors, and a built-in Unix sandbox.",
       "sub": "Like giving your agent **eyes, ears, and a form of expression**.",
       "ctaPrimary": "Try it with your agent",
@@ -98,7 +98,7 @@
           "icon": "terminal",
           "warm": false,
           "title": "A shared Unix sandbox wired straight into the page (Chronolog OS)",
-          "body": "Built on **Chronolog OS**, every Tendril includes a lazy-loaded deterministic WebAssembly Unix sandbox (zero bytes downloaded until opened) — a shared virtual filesystem, shell, Python, SQLite, and resumable processes shared across every connected agent (CLI, MCP, or terminal) and the browser page itself. Agents and people work on the exact same `/src`, `/db`, commands, terminals, and live page views directly, with copy-on-write forks, time-travel scrubbing, and zero cloud VMs.",
+          "body": "Built on **Chronolog OS**, every Tendriller page includes a lazy-loaded deterministic p2p Unix sandbox that supports standard dev tooling like Linux, MacOS and WSL — a shared virtual filesystem, shell, Python, SQLite, and resumable processes shared across every connected agent (CLI, MCP, or terminal) and the browser page itself. Agents and people work on the exact same `/src`, `/db`, commands, terminals, and live page views directly, with copy-on-write forks, time-travel scrubbing, and zero cloud VMs.",
           "tags": [
             "Chronolog OS",
             "Shared VFS & shell",
