@@ -255,6 +255,16 @@ async function world(directory) {
         window.fixtureLazy = refs => session.extensions.call('lazy.counters',[refs]);
         window.fixtureProcRoots = () => sharedProcesses().map(p => ({pid:p.pid,checkpointRoot:p.checkpointRoot ?? null}));
         window.fixtureLocalProcs = () => localProcesses().map(p => ({pid:p.pid,status:p.status}));
+        // The tree a shared window's process lives in, while the window is open
+        window.fixtureProcTopic = pid => snapshot.wm?.list?.find(w => w.pid === pid)?.procTopic ?? null;
+        // The process record as the log holds it, whether or not a window shows it
+        window.fixtureProcRecord = async (topic, pid) => {
+          const view = await session.readView();
+          try {
+            const proc = await view.query(topic, { query: 'get', arguments: { pid } });
+            return proc ? { status: proc.status, exitCode: proc.exitCode ?? null, steps: (proc.stepHistory ?? []).length } : null;
+          } finally { view.release?.(); }
+        };
       `);
       if (dungeon) {
         // Match existing public rooms whose WM predates the OS domain.
@@ -2017,13 +2027,22 @@ async function checkAnonymous(browser, w, contexts, logs) {
   const piPid = await pi.getAttribute('data-pid');
   const piWin = await pi.getAttribute('data-win-id');
   assert.ok(piPid, 'the Pi window shows a process');
+  const piTopic = await b.evaluate(pid => window.fixtureProcTopic(pid), piPid);
+  assert.ok(piTopic, 'the Pi window names the tree its process lives in');
   await pi.locator('[data-action="close"]').evaluate(button => button.click());
   await expect(a.locator('.wm-window.shared[data-app-name="pi"]')).toHaveCount(0, { timeout: 60_000 });
   await launch(b, '#open-procs');
   const procs = b.locator('.wm-window[data-win-kind="procs"] .proc-table');
   await procs.waitFor({ timeout: 30_000 });
   await expect(procs.locator('tbody tr', { hasText: piPid })).toHaveCount(0, { timeout: 60_000 });
-  await expect(b.locator('.wm-window[data-win-kind="procs"]')).toContainText(/ended process/);
+  // Process Manager reads the trees open windows show, so a closed window's process is neither
+  // listed nor counted as ended. The process itself ended for everyone, and its record stays in the
+  // log with its history for forks (desktop-domain.test.mjs): both tabs read it as killed.
+  for (const tab of [b, a]) {
+    await expect.poll(() => tab.evaluate(([topic, pid]) => window.fixtureProcRecord(topic, pid), [piTopic, piPid]), { timeout: 60_000 })
+      .toMatchObject({ status: 'killed' });
+    assert.ok((await tab.evaluate(([topic, pid]) => window.fixtureProcRecord(topic, pid), [piTopic, piPid])).steps >= 1, 'the ended process keeps its history');
+  }
   // A link to a window that was closed explains itself
   await b.goto(new URL('/#/window/' + encodeURIComponent(piWin), w.publicUrl).href);
   await b.getByText('That shared window has been closed').first().waitFor({ timeout: 60_000 });
