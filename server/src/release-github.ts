@@ -20,7 +20,7 @@ export async function verifyWorkflow(
   const [product, environment, ...checks] = actions[input.action]!;
   const [repoId, workflow] = repositories[product]!;
   const repo = 'werg/' + product;
-  const get = async (kind: 'keys' | 'branch' | 'jobs', url: string) => {
+  const get = async (kind: 'keys' | 'branch' | 'jobs' | 'compare', url: string) => {
     const headers = new Headers({ 'User-Agent': 'Tendriller-Releases', Accept: 'application/json' });
     // Public REST reads use the host's OAuth app quota. The separate signing
     // key endpoint gets no client credentials, even when both share a fetcher.
@@ -87,7 +87,13 @@ export async function verifyWorkflow(
     get('branch', api + '/branches/main'),
     get('jobs', api + '/actions/runs/' + c.run_id + '/jobs?filter=latest&per_page=100'),
   ]);
-  need(branch.protected === true && branch.commit.sha === c.sha, 'Protected main has changed');
+  need(branch.protected === true, 'Protected main has changed');
+  if (branch.commit.sha !== c.sha) {
+    // Allow recording a verified release commit that remains an ancestor of protected main
+    // (when newer commits landed on main during the build); reject diverged/force-pushed commits.
+    const compare = await get('compare', api + '/compare/' + c.sha + '...' + branch.commit.sha);
+    need(compare.status === 'ahead' || compare.status === 'identical', 'Protected main has changed');
+  }
   need(jobs.total_count === jobs.jobs.length, 'Incomplete job list');
   for (const name of checks) {
     const matches = jobs.jobs.filter((job: { name: string }) => job.name === name);
