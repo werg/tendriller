@@ -4,6 +4,7 @@
   "scripts/test/desktop-domain.test.mjs › desktop scratchpad faults in cold CAS, keeps all nodes local, and shares one ANSI checkpoint with no replay › docs/tutorial/shared/helpers/local-sandbox.mjs": 1,
   "scripts/test/desktop-domain.test.mjs › full index: a spawn succeeds, the oldest windowless entry is dropped and counted, windowed entries are kept › docs/tutorial/templates/desktop/domain.mjs": 7,
   "scripts/test/desktop-domain.test.mjs › the running index keeps a shared process from spawn until it ends, through its window closing › docs/tutorial/templates/desktop/domain.mjs": 6,
+  "scripts/test/desktop-e2e-ci.test.mjs › a variant passes only when every declared test passed, cleanly, in the scenario it names › scripts/desktop-e2e-ci.mjs": 7,
   "scripts/test/desktop-egress.test.mjs › a request that sends data always asks, even to a remembered site, and cannot be remembered › docs/tutorial/templates/desktop/egress-approval.mjs": 2,
   "scripts/test/desktop-engine.test.mjs › an engine without exnref is caught by its module alone › docs/tutorial/templates/desktop/engine-support.mjs": 1,
   "scripts/test/desktop-engine.test.mjs › no WebAssembly (Lockdown Mode) and no HTTPS get their own words › docs/tutorial/templates/desktop/engine-support.mjs": 1,
