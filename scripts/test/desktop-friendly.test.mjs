@@ -228,10 +228,14 @@ test('job startup explains a nested WASI failure and preserves its original code
   assert.equal(jobFailure('odd').message, 'odd');
 });
 
-test('seat conflicts explain a recovery instead of a generic window failure', () => {
+test('place conflicts explain a recovery instead of a generic window failure, never in terms of seats', () => {
   assert.match(friendlyError('wm:already_seated').next, /Resume/);
   assert.match(friendlyError('wm:seat_changed').next, /Players/);
-  assert.match(friendlyError('wm:seat_taken').title, /seat/);
+  assert.equal(friendlyError('wm:seat_taken').title, 'Someone else joined first.');
+  for (const code of ['wm:already_seated', 'wm:seat_changed', 'wm:seat_taken']) {
+    const { title, next } = friendlyError(code);
+    assert.doesNotMatch(title + ' ' + next, /\bseats?\b|\bP\d+\b/iu, code);
+  }
 });
 
 test('Cloudflare Worker cross-request promise errors translate into a calm plain-English notice', () => {

@@ -177,11 +177,17 @@ export const sites = [
     ["      if (!holder || holder.author !== author) return fail('wm:seat_owner');", "      if (!holder) return fail('wm:seat_owner');",
       'only the holder readies its seat'],
   ]],
-  [lobbyTest, 'a spectator watches, may take a free seat, never a held one; a reader may take none', lobby, [
-    ["    const disabled = !canWrite || !action || (held >= 0 && held !== slot);", "    const disabled = !action || (held >= 0 && held !== slot);",
-      'a reader may take no seat'],
+  [lobbyTest, 'a watcher sees whether there is room; Play sits it in a free place, never a held one; a reader only watches', lobby, [
+    ['  const place = !canWrite || seat >= 0 ? -1 : own >= 0 ? own : seats.findIndex(h => !h);',
+      '  const place = seat >= 0 ? -1 : own >= 0 ? own : seats.findIndex(h => !h);', 'a reader may not join'],
   ]],
-  [lobbyTest, 'a gated match holds its clock only before its first input, until everyone seated is ready', lobby, [
+  [lobbyTest, 'the page seats a writer when the window opens or when it gains write access, never after it stopped playing', lobby, [
+    ['  return Boolean(canWrite) && !playing && !stopped && (mounting || !could);',
+      '  return Boolean(canWrite) && !playing && (mounting || !could);', 'Stop playing is final until Join'],
+    ['  return Boolean(canWrite) && !playing && !stopped && (mounting || !could);',
+      '  return Boolean(canWrite) && !playing && !stopped;', 'a watcher joins only by pressing Join'],
+  ]],
+  [lobbyTest, 'a gated match holds its clock only before its first input, until everyone playing is ready', lobby, [
     ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return !started && !allReady && !override && !peerAhead;',
       'a spectator never holds the clock'],
     ['  return seat >= 0 && !started && !allReady && !override && !peerAhead;', '  return seat >= 0 && !started && !allReady && !peerAhead;',

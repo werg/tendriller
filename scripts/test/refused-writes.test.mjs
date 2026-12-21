@@ -97,6 +97,9 @@ test('a write names its window, or its commands; an unknown code still reads in 
   // Plain words, never a command name
   assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Closing a window');
   assert.equal(describeWrite({ updates: [{ command: 'saveGui', input: { command: 'saveGui', arguments: {} } }] }), 'An app edit');
+  // Joining and leaving a game read as playing, never as seats
+  assert.deepEqual([false, true].map(join => describeWrite({ updates: [update('wm', 'setSeat', { id: 'w', client: 't', join })] })),
+    ['Stop playing', 'Join the game']);
   assert.equal(describeWrite({ updates: [{ command: 'fixtureInternal', input: { command: 'fixtureInternal', arguments: {} } }] }), 'A change');
   assert.deepEqual(refusalWords('wm:something_new'), { title: 'The page refused this change.', next: 'Nothing of it was applied.', code: 'wm:something_new' });
   assert.equal(refusalWords('wm:window_limit', friendlyError).title, 'You have as many shared windows as you can have.');

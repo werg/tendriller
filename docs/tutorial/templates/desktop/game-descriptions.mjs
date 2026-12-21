@@ -3,36 +3,36 @@
 // saying without being asked. Updated at a calm rate, never per frame. Joins and leaves are
 // already spoken by the lobby feed (simulation-view.mjs), so they are not repeated here.
 import { announce } from './desktop-design.mjs';
+import { seatColour } from './sim-lobby.mjs';
 
 const SPEED = { 1: 'fast', 2: 'normal', 4: 'slow', 8: 'very slow' };
 const count = n => Number(n ?? 0).toLocaleString('en-US');
 const plural = (n, one, many) => `${count(n)} ${n === 1 ? one : many}`;
 
-/** "Playing: Ada (P1), Bob (P2)." from lobby cards (sim-lobby.mjs lobbyView().cards). */
-export function whoText(cards = []) {
-  const seated = cards.filter(card => card.name && card.state !== 'free');
-  return seated.length ? 'Playing: ' + seated.map(card => `${card.state === 'mine' ? 'you' : card.name} (${card.label})`).join(', ') + '.' : 'No one is playing.';
+/** "Playing: you (green), Ada (indigo)." from the lobby's players (sim-lobby.mjs lobbyView().players). */
+export function whoText(players = []) {
+  return players.length ? 'Playing: ' + players.map(p => `${p.here ? 'you' : p.name} (${p.colourName})`).join(', ') + '.' : 'No one is playing.';
 }
 
 /**
  * Game of Life: `values` is the seat's heads-up display (generation, alive, paused, speed);
  * `cursor` the board cell under the pointer or keyboard cursor, `{ x, y, alive }`.
  */
-export function describeLife({ values = {}, cursor = null, cards = [] } = {}) {
+export function describeLife({ values = {}, cursor = null, players = [] } = {}) {
   const parts = [`Game of Life, generation ${count(values.generation)}, ${plural(values.alive ?? 0, 'live cell', 'live cells')}`];
   if (values.paused) parts.push('paused');
   else if (SPEED[values.speed]) parts.push(`running ${SPEED[values.speed]}`);
   let text = parts.join(', ') + '.';
   if (cursor) text += ` Cell column ${cursor.x + 1}, row ${cursor.y + 1}${cursor.alive === undefined ? '' : cursor.alive ? ', alive' : ', empty'}.`;
-  return text + ' ' + whoText(cards);
+  return text + ' ' + whoText(players);
 }
 
-/** Doom Clone: the seat's health, armor and ammo, or whom a spectator follows. */
-export function describeDoom({ values = {}, seat = -1, cards = [], title = 'Doom Clone' } = {}) {
-  const who = seat >= 0 ? `You are P${seat + 1}` : 'Watching P1';
+/** Doom Clone: your health, armor and ammo, or those of the first player, whom a watcher follows. */
+export function describeDoom({ values = {}, seat = -1, players = [], title = 'Doom Clone' } = {}) {
+  const who = seat >= 0 ? 'You' : `Watching the ${seatColour(0).name} player`;
   const health = values.health ?? 0;
   const state = health <= 0 ? 'down' : `health ${count(health)}, armor ${count(values.armor)}, ammo ${count(values.ammo)}`;
-  return `${title}. ${who}: ${state}. ${whoText(cards)}`;
+  return `${title}. ${who}: ${state}. ${whoText(players)}`;
 }
 
 /** What to say without being asked, between two readings of the same game. */
