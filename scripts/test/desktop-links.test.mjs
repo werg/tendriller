@@ -110,11 +110,10 @@ test('one launcher resolves built-in windows, bundled GUI apps and registered pr
   assert.equal(availableScene('nope', context), null);
 });
 
-test('the fork scene runs the seeded live-repro program, and Fifteen seeds three legal slides', () => {
+test('the fork scene runs the seeded live Python session, and Fifteen seeds three legal slides', () => {
   assert.equal(REPORT_COMMAND, `python /mnt${REPORT_PATH}`);
-  assert.match(REPORT_SCRIPT, /input\("Try fix \[flush\/retry\]\? "\)/u);
-  assert.match(REPORT_SCRIPT, /Bug reproduced at req #48/u);
-  assert.match(REPORT_SCRIPT, /cache\.clear\(\)/u);
+  assert.match(REPORT_SCRIPT, /total = 100/u);
+  assert.match(REPORT_SCRIPT, /code\.interact\(/u);
   assert.deepEqual(FIFTEEN_SEED, [['slide', 9], ['slide', 13], ['slide', 11]]);
   assert.deepEqual(FIFTEEN_SEED.map(([, tile]) => tile), [...FIFTEEN_REPLAY]);
 });

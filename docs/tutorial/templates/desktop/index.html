@@ -2488,26 +2488,26 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 
       <div class="explain-pair">
         <div class="crdt-head">
-          <h3 id="crdt-heading" data-copy="welcome.story.title">Fork a live process at a breakpoint</h3>
-          <p data-copy="welcome.story.p1">Imagine you and your agent finally reproduce a subtle cache bug after 48 requests. The process pauses with the corrupted state live in memory—you want to test flushing the cache, while your agent wants to repair just the stale key.</p>
-          <p data-copy="welcome.story.p2">In a normal terminal, stepping forward mutates RAM and loses the reproduced state. Here, forking the paused process clones its live call stack and shares its 4 KiB memory pages copy-on-write—no re-running the repro.</p>
-          <p data-copy="welcome.story.p3">When the prompt appears, choose <strong>Fork</strong> on the terminal window—each copy tests its fix independently while the original keeps its state.</p>
+          <h3 id="crdt-heading" data-copy="welcome.story.title">Share a running program — or fork it</h3>
+          <p data-copy="welcome.story.p1">Suppose you have a Python session open with <code>total = 100</code> in memory. You type <code>total += 50</code> at the exact same moment your agent types <code>total = 0</code>.</p>
+          <p data-copy="welcome.story.p2">In one shared terminal, the log picks a single order: your command runs first, and the agent’s concurrent command is cleanly rejected instead of colliding with yours.</p>
+          <p data-copy="welcome.story.p3">Choose <strong>Fork</strong> on the terminal window to split the live process in two. Both copies start from the exact same memory—yours has <code>150</code>, the agent’s has <code>0</code>.</p>
           <button type="button" id="scene-fork" class="btn-inline-try" data-scene="fork" hidden>▶ Try the fork demo now</button>
         </div>
         <div class="process-story" role="radiogroup" aria-labelledby="process-story-title">
-          <strong id="process-story-title">Example · Live bug repro</strong>
+          <strong id="process-story-title">Example · Live Python session</strong>
           <div class="process-toggle">
             <label><input type="radio" name="process-path" value="race" checked> One process</label>
-            <label><input type="radio" name="process-path" value="fork"> Fork at the breakpoint</label>
+            <label><input type="radio" name="process-path" value="fork"> Fork the process</label>
           </div>
           <div class="process-outcome" aria-live="polite">
-            <div class="process-origin">Bug reproduced at req #48 · stale cache: order-48 ($0.00)<br>Try fix [flush/retry]?</div>
+            <div class="process-origin">&gt;&gt;&gt; total = 100<br>&gt;&gt;&gt; _</div>
             <div class="process-paths">
-              <div><small>You enter <b>flush</b></small><code>order-48 → $42.00 ✓<br>cache: 0 warm (cleared)</code></div>
-              <div><small>Agent enters <b>retry</b></small><strong class="one-path">Step 17 already taken</strong><code class="two-paths">order-48 → $42.00 ✓<br>cache: 47 warm (98% hit)</code></div>
+              <div><small>You type <b>total += 50</b></small><code>total == 150</code></div>
+              <div><small>Agent types <b>total = 0</b></small><strong class="one-path">Step already taken</strong><code class="two-paths">total == 0</code></div>
             </div>
-            <p class="one-path">Your fix commits first in the shared history and mutates RAM. The agent’s concurrent input targets step 17, so it’s cleanly refused instead of garbling stdin or running against already-changed memory.</p>
-            <p class="two-paths">Both copies resume from the exact captured bug state without re-running the repro. Your branch clears the cache; the agent’s branch repairs only the stale key—side by side.</p>
+            <p class="one-path">Your command wins at step 17, advancing the session to step 18. The agent’s simultaneous command targeted step 17, so it’s rejected instead of silently wiping out your update.</p>
+            <p class="two-paths">Both copies wake up with <code>total = 100</code> already in memory. Your terminal adds 50 (<code>150</code>); the agent’s resets it (<code>0</code>)—neither affects the other.</p>
           </div>
         </div>
       </div>
@@ -2523,14 +2523,14 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <div class="reducer-trace">
             <strong class="one-path">One process · replay trace</strong>
             <strong class="two-paths">Two branches · replay trace</strong>
-            <p>Suppose the process paused at step 17 with the bug live in memory. Each input names the step it expects to resume.</p>
+            <p>Suppose Python is waiting at step 17 with <code>total = 100</code>. Each input names the step it expects to run against.</p>
             <dl>
-              <div><dt>State</dt><dd>Step 17 · paused at breakpoint</dd></div>
-              <div><dt>1 · flush</dt><dd>17 matches<span class="two-paths"> on branch A</span> → flush cache, advance to 18</dd></div>
-              <div><dt>2 · retry</dt><dd class="one-path">17 ≠ 18 → refuse, stay at 18</dd><dd class="two-paths">17 matches on branch B → repair key, advance to 18</dd></div>
+              <div><dt>State</dt><dd>Step 17 · waiting at <code>&gt;&gt;&gt;</code></dd></div>
+              <div><dt>1 · total += 50</dt><dd>17 matches<span class="two-paths"> on branch A</span> → <code>total = 150</code>, step 18</dd></div>
+              <div><dt>2 · total = 0</dt><dd class="one-path">17 ≠ 18 → refused, stay at 18</dd><dd class="two-paths">17 matches on branch B → <code>total = 0</code>, step 18</dd></div>
             </dl>
-            <p class="one-path">The two peers agree on both outcomes, including the refusal. A speculative local preview of retry is discarded.</p>
-            <p class="two-paths">Both branches share the unchanged 4 KiB memory pages from the repro and diverge only on the pages each fix writes.</p>
+            <p class="one-path">Both peers agree on the exact outcome, including the refusal. A speculative local preview of <code>total = 0</code> is discarded.</p>
+            <p class="two-paths">Both branches share unchanged memory pages from step 17 and diverge only on the pages each command writes.</p>
           </div>
         </div>
         <figure class="arch-diagram">
