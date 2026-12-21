@@ -12,6 +12,7 @@ import { buildEnv, compileNote, pipNote, readBranchBytes } from './build-note.mj
 import { registerTerminal } from './key-bar.mjs';
 import { SHELL_BUILTINS, friendlyTerminal, jobFailure } from './friendly-failures.mjs';
 import { keyName } from './trust-ui.mjs';
+import { windowlessRow, windowlessRunning } from './window-close.mjs';
 
 /**
  * Human-readable status line for a foreground job running in a terminal window.
@@ -893,10 +894,27 @@ export function createProcsWindowMounter(ctx) {
       getLive,
       localJob,
       localProcesses,
+      openRunningWindow,
       procRunning,
+      reportError,
+      runningIndex,
       sharedProcesses,
       submitShared,
     } = ctx;
+    // End a process no window shows: the signal closeWindowAndProcess sends, and the index forgets
+    // it in the same fact. A denial is told as any refusal. One that ended unseen has nothing to
+    // signal: then the index forgets it alone.
+    const denied = code => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
+    async function endWindowless(entry) {
+      const forget = command('wm', 'processEnded', { pid: entry.pid, procTopic: entry.procTopic });
+      try {
+        await submitShared([command(entry.procTopic, 'signal', { pid: entry.pid, signal: 'SIGKILL' }), forget], { expected: code => !denied(code) });
+      } catch (error) {
+        if (denied(error.message)) throw error;
+        await submitShared([forget]);
+      }
+      await getLive().refresh();
+    }
 
     const pad = document.createElement('div');
     pad.className = 'pane-pad';
@@ -915,8 +933,9 @@ export function createProcsWindowMounter(ctx) {
           ...localProcesses().map(p => ({ ...p, isLocal: true })),
         ];
         // Ended processes keep their history for forks, but are no longer running. The snapshot holds
-        // only the trees open windows show: once its last window closes, a process leaves this table
-        // and this count, though its ended record stays in the log (desktop-store.test.mjs)
+        // only the trees open windows show: once its last window closes, an ended process leaves this
+        // table and this count, though its record stays in the log (desktop-store.test.mjs). A running
+        // one stays, listed from the room's running index without reading its tree (windowlessRunning).
         const procs = all.filter(procRunning);
         const done = all.length - procs.length;
         ended.textContent = done ? `${done} ended ${done === 1 ? 'process is' : 'processes are'} not listed.` : '';
@@ -948,6 +967,29 @@ export function createProcsWindowMounter(ctx) {
           }
           return tr;
         });
+        for (const entry of windowlessRunning(runningIndex(), windows, all)) {
+          const { cells } = windowlessRow(entry);
+          const tr = document.createElement('tr');
+          tr.dataset.windowless = '';
+          tr.dataset.pid = entry.pid;
+          for (const val of cells) {
+            const td = document.createElement('td');
+            td.textContent = val;
+            tr.appendChild(td);
+          }
+          const cell = document.createElement('td');
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button'; openBtn.textContent = 'Open window';
+          openBtn.title = 'Show this process in a window again';
+          openBtn.onclick = () => void openRunningWindow(entry).catch(reportError);
+          const killBtn = document.createElement('button');
+          killBtn.type = 'button'; killBtn.textContent = 'End';
+          killBtn.title = 'Stop this process now';
+          killBtn.onclick = () => void endWindowless(entry).catch(reportError);
+          cell.append(openBtn, ' ', killBtn);
+          tr.appendChild(cell);
+          rows.push(tr);
+        }
         tbody.replaceChildren(...rows);
       },
       destroy() {},

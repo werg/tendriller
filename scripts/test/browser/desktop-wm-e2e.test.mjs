@@ -2053,9 +2053,12 @@ async function checkAnonymous(browser, w, contexts, logs) {
   const procs = b.locator('.wm-window[data-win-kind="procs"] .proc-table');
   await procs.waitFor({ timeout: 30_000 });
   await expect(procs.locator('tbody tr', { hasText: piPid })).toHaveCount(0, { timeout: 60_000 });
-  // Process Manager reads the trees open windows show, so a closed window's process is neither
-  // listed nor counted as ended. The process itself ended for everyone, and its record stays in the
-  // log with its history for forks (desktop-domain.test.mjs): both tabs read it as killed.
+  // Process Manager reads the trees open windows show, and lists a running process no window shows
+  // from the room's running index ("running · no window", tr[data-windowless]). The close ended this
+  // one and took it off the index in the same fact, so it is neither listed nor counted as ended.
+  await expect(procs.locator(`tbody tr[data-windowless][data-pid="${piPid}"]`)).toHaveCount(0);
+  // The process itself ended for everyone, and its record stays in the log with its history for
+  // forks (desktop-domain.test.mjs): both tabs read it as killed.
   for (const tab of [b, a]) {
     await expect.poll(() => tab.evaluate(([topic, pid]) => window.fixtureProcRecord(topic, pid), [piTopic, piPid]), { timeout: 60_000 })
       .toMatchObject({ status: 'killed' });

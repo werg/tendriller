@@ -350,23 +350,36 @@ test('closing a shared program window ends its process for everyone and the ende
   const running = await owner.query(topic, procQuery('shared-copy'));
   assert.notEqual(running.status, 'killed');
   assert.match(running.stdout, /Oslo/);
-  const win = (await owner.query('wm', null)).windows['win-shared-copy'];
+  let win = (await owner.query('wm', null)).windows['win-shared-copy'];
   assert.equal(win.procTopic, topic, 'the window names the tree its process lives in');
+  const indexed = async app => (await app.query('wm', { query: 'wm', arguments: {} })).running.map(e => e.procTopic + '/' + e.pid);
+  assert.deepEqual(await indexed(owner), [topic + '/shared-copy'], 'the spawn put the process in the running index');
 
-  // What the page submits when a window's owner closes it: the window and its job in one fact
-  // (closeWindowAndProcess)
+  // What the page submits when a window's owner closes it: its job and the window in one fact
+  // (closeWindowAndProcess), the signal first so the window manager sees the process ended
   const close = guard => [
-    update('wm', 'closeWindow', { id: win.id, order: win.order, pid: guard }),
     update(topic, 'signal', { pid: 'shared-copy', signal: 'SIGKILL' }),
+    update('wm', 'closeWindow', { id: win.id, order: win.order, pid: guard }),
   ];
   // Nearest rejected close: a window that was replaced under the click ends nothing, the
   // refusal takes its signal with it
   assert.equal((await result(owner, ...close('another-pid'))).rejectionCode, 'wm:window_changed');
   assert.ok((await owner.query('wm', null)).windows[win.id], 'the stale close left the window');
   assert.notEqual((await owner.query(topic, procQuery('shared-copy'))).status, 'killed', 'and its process runs on');
+  assert.deepEqual(await indexed(owner), [topic + '/shared-copy'], 'and stays in the running index');
+  // Closed alone (someone else's window): the process runs on, and a cold peer finds it in the
+  // index without reading its tree; Open window shows it again from the index
+  assert.equal((await result(owner, update('wm', 'closeWindow', { id: win.id, order: win.order }))).outcome, 'accepted');
+  const cold = await open();
+  assert.equal((await cold.query('wm', null)).windows[win.id], undefined);
+  assert.deepEqual(await indexed(cold), [topic + '/shared-copy'], 'a running process without a window stays in the index');
+  assert.equal((await result(owner, update('wm', 'openWindow', { id: win.id, kind: 'tui', pid: 'shared-copy', procTopic: topic, appName: 'pi', title: 'Pi' }))).outcome, 'accepted');
+  win = (await owner.query('wm', null)).windows[win.id];
+  assert.equal(win.procTopic, topic, 'the reopened window shows the indexed process');
 
   assert.equal((await result(owner, ...close('shared-copy'))).outcome, 'accepted');
   assert.equal((await owner.query('wm', null)).windows[win.id], undefined, 'the window is gone');
+  assert.deepEqual(await indexed(owner), [], 'the ended process left the running index in the same fact');
   // The record is not deleted: the reducer keeps the ended process with its history. Only the
   // Desktop's snapshot stops reading its tree once no window shows it (desktop-store.test.mjs),
   // which is why Process Manager lists no ended process of a closed window.
@@ -387,8 +400,9 @@ test('closing a shared program window ends its process for everyone and the ende
   const child = await owner.query(topic, procQuery('after-close'));
   assert.equal(child.checkpointRoot, step.checkpointRoot);
   assert.notEqual(child.status, 'killed', 'the copy runs on its own');
-  // A second close of the gone window is stale: refused, and it signals nothing
-  assert.equal((await result(owner, ...close('shared-copy'))).rejectionCode, 'wm:window_changed');
+  // A second close of the gone window is refused: its process already ended, and the window is gone
+  assert.equal((await result(owner, ...close('shared-copy'))).rejectionCode, 'proc:already_terminated');
+  assert.equal((await result(owner, close('shared-copy')[1])).rejectionCode, 'wm:window_changed');
 });
 
 test('desktop signed mail is attributed to the signer, and sudo passes only by votes of distinct accounts', async t => {
@@ -1513,6 +1527,91 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   assert.equal(seenVis, 'public');
   // Points without a CAS content reference are rejected outright (no legacy VFS chunk fallback).
   await assert.rejects(readChunks({ file: 'legacy', size: 4 }, session), /missing CAS/);
+});
+
+test('the running index keeps a shared process from spawn until it ends, through its window closing', async () => {
+  const wm = await loadWm();
+  const trees = {};
+  const c = ctx({ topics: trees });
+  let state = null;
+  const apply = (author, command, args, updates = null, opId = 'op') => {
+    const r = wm.reduce(state, { ...tx(author, command, args, 1_000, opId), ...(updates && { updates, updateIndex: updates.length - 1 }) }, c);
+    if (r.ok) state = r.state;
+    return r;
+  };
+  // The fact that spawns a process and opens its window (submitProcessWindow): proc-tree, then wm
+  const spawn = (pid, id = 'win-' + pid) => {
+    trees['proc-tree/' + pid] = { procs: { [pid]: { pid, status: 'running' } } };
+    return apply('bob', 'openWindow', { id, kind: 'tui', pid, appName: 'pi', title: 'Pi' }, [{ topic: 'proc-tree/' + pid }, { topic: 'wm' }], 'op-' + pid);
+  };
+  const running = () => wm.query(state, { query: 'wm', arguments: {} }, c).running;
+  const listed = pid => running().some(e => e.pid === pid);
+
+  assert.equal(spawn('pi-1').ok, true);
+  assert.deepEqual(running(), [{ pid: 'pi-1', procTopic: 'proc-tree/pi-1', program: 'pi', appName: 'pi', kind: 'tui', title: 'Pi', startedAt: 1_000, owner: 'bob' }],
+    'a spawned process is in the running index');
+  // Closed without its process (someone else's window, or a denied signal): it runs on, listed
+  assert.equal(apply('bob', 'closeWindow', { id: 'win-pi-1' }).ok, true);
+  assert.equal(state.windows['win-pi-1'], undefined);
+  assert.equal(listed('pi-1'), true, 'a process whose window closed stays in the index while it runs');
+  // Open window: the index names its tree, no tree update needed; a tree it does not hold is refused
+  assert.equal(apply('ada', 'openWindow', { id: 'win-again', kind: 'tui', pid: 'pi-1', procTopic: 'proc-tree/pi-1', title: 'Pi' }).ok, true);
+  assert.equal(state.windows['win-again'].procTopic, 'proc-tree/pi-1');
+  assert.equal(apply('ada', 'openWindow', { id: 'win-else', kind: 'tui', pid: 'pi-1', procTopic: 'proc-tree/other' }).code, 'wm:wrong_tree');
+  assert.equal(apply('ada', 'closeWindow', { id: 'win-again' }).ok, true);
+  // processEnded is refused while the process runs: only its tree says it ended
+  assert.equal(apply('ada', 'processEnded', { pid: 'pi-1', procTopic: 'proc-tree/pi-1' }).code, 'wm:process_running', 'processEnded is refused while the process runs');
+  assert.equal(listed('pi-1'), true);
+  // End: the signal, then processEnded, in one fact (Process Manager's End)
+  trees['proc-tree/pi-1'].procs['pi-1'].status = 'killed';
+  assert.equal(apply('ada', 'processEnded', { pid: 'pi-1', procTopic: 'proc-tree/pi-1' }).ok, true);
+  assert.equal(listed('pi-1'), false, 'a killed process leaves the index');
+  assert.equal(apply('ada', 'processEnded', { pid: 'pi-1', procTopic: 'proc-tree/pi-1' }).ok, true, 'a second End changes nothing');
+
+  // The page's close of its own window and job: signal first, then closeWindow, in one fact
+  assert.equal(spawn('pi-2').ok, true);
+  trees['proc-tree/pi-2'].procs['pi-2'].status = 'killed';
+  assert.equal(apply('bob', 'closeWindow', { id: 'win-pi-2', pid: 'pi-2' }).ok, true);
+  assert.equal(listed('pi-2'), false, 'a window closed with its process takes it off the index');
+  // A process that exited on its own leaves when its window does
+  assert.equal(spawn('pi-3').ok, true);
+  trees['proc-tree/pi-3'].procs['pi-3'].status = 'exited';
+  assert.equal(apply('bob', 'closeWindow', { id: 'win-pi-3' }).ok, true);
+  assert.equal(listed('pi-3'), false, 'an exited process leaves with its window');
+  // A terminal's next job: the ended job leaves, the new one is listed
+  assert.equal(spawn('job-1', 'term').ok, true);
+  trees['proc-tree/job-1'].procs['job-1'].status = 'exited';
+  assert.equal(spawn('job-2', 'term').ok, true);
+  assert.deepEqual(running().map(e => e.pid), ['job-2'], 'a window that leaves an ended process takes it off the index');
+});
+
+test('the running index is bounded: full, it forgets processes that ended and refuses a new one while all run', async () => {
+  const wm = await loadWm();
+  const trees = {};
+  const c = ctx({ admin: true, topics: trees });
+  let state = null;
+  const spawn = pid => {
+    trees['proc-tree/' + pid] = { procs: { [pid]: { pid, status: 'waiting' } } };
+    const r = wm.reduce(state, { ...tx('admin', 'openWindow', { id: 'win-' + pid, kind: 'tui', pid, appName: 'pi' }, 1_000, 'op-' + pid),
+      updates: [{ topic: 'proc-tree/' + pid }, { topic: 'wm' }], updateIndex: 1 }, c);
+    if (r.ok) state = r.state;
+    return r;
+  };
+  for (let i = 0; i < 32; i++) {
+    assert.equal(spawn('p' + i).ok, true, `process ${i} is listed`);
+    // Its window closes: it runs on without one, so only the index bounds it
+    state = wm.reduce(state, tx('admin', 'closeWindow', { id: 'win-p' + i }), c).state;
+  }
+  assert.equal(wm.query(state, { query: 'wm', arguments: {} }, c).running.length, 32);
+  const refused = spawn('p32');
+  assert.equal(refused.code, 'wm:running_limit', 'a full index of running processes refuses a new one');
+  // One ended unseen (its window long gone): the full index forgets it and takes the new one
+  trees['proc-tree/p5'].procs.p5.status = 'exited';
+  assert.equal(spawn('p32').ok, true, 'a full index forgets an ended process to make room');
+  const pids = wm.query(state, { query: 'wm', arguments: {} }, c).running.map(e => e.pid);
+  assert.equal(pids.length, 32);
+  assert.equal(pids.includes('p5'), false);
+  assert.equal(pids.includes('p32'), true);
 });
 
 test('wm.openWindow rejects clobbering a running terminal job and prefers evicting idle windows', async () => {

@@ -12,6 +12,7 @@ import {
 import { createProcessPrefetcher, createShellWarmer, launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.mjs';
 import { createProvisionalProcController, PROVISIONAL_SIGNAL_FORMAT, templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.mjs';
 import { selectWriteTopicsForCommand, createOsBridge } from '../../session/os-bridge.mjs';
+import { windowlessRunning } from '../../docs/tutorial/templates/desktop/window-close.mjs';
 
 test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-queries only changed topics', async () => {
   const queries = [];
@@ -478,6 +479,43 @@ test('an ended process keeps its record and history while a window shows it, and
   const idle = await reader.read(view('3', []));
   assert.equal(reads.length, reads1);
   assert.equal(idle.changedTopics.has(tree), false);
+});
+
+test('cold boot lists a running process no window shows from the running index, never reading its tree', async () => {
+  // Someone closed another's Pi window and its process runs on: the wm query's running index names
+  // it. A closed, ended tree stays unread as before (dac39cc6); so does the running one's.
+  const batches = [];
+  const entry = { pid: 'bg-1', procTopic: 'proc-tree/bg-1', program: 'pi', appName: 'pi', kind: 'tui', title: 'Pi', startedAt: 5, owner: 'bob' };
+  const view = (stateRoot, list) => ({
+    stateRoot, bindingsRoot: 'b1', authorityRoot: 'a1',
+    topics: ['wm', 'os/desktop', 'os/journals', 'proc-tree/p1', 'proc-tree/bg-1', 'proc-tree/closed-old'],
+    topicLastOpId: topic => topic === 'wm' ? `wm-${list.length}` : 'fixed',
+    async query() { throw new Error('expected queryMany'); },
+    async queryMany(reqs) {
+      batches.push(reqs.map(r => r.topic));
+      return reqs.map(({ topic, input }) => {
+        if (topic === 'wm') return { ok: true, value: { windows: {}, apps: {}, list, running: [entry, { ...entry, pid: 'p1', procTopic: 'proc-tree/p1' }] } };
+        if (topic === 'os/desktop') return { ok: true, value: input?.query === 'jobs' ? [] : { packages: {} } };
+        if (topic === 'proc-tree/p1') return { ok: true, value: { procs: { p1: { pid: 'p1', status: 'running', step: 1 } } } };
+        return { ok: true, value: {} };
+      });
+    },
+  });
+  const reader = createDesktopSnapshotReader();
+  const list = [{ id: 'w1', pid: 'p1', procTopic: 'proc-tree/p1' }];
+  const snap = await reader.read(view('r1', list));
+  const read = batches.flat();
+  assert.ok(!read.includes('proc-tree/bg-1'), 'a running process without a window is never hydrated');
+  assert.ok(!read.includes('proc-tree/closed-old'), 'cold boot must never hydrate closed historical proc-tree topics');
+  assert.equal('proc-tree/bg-1' in snap.trees, false);
+  // Process Manager: the window's process from its tree, the windowless one from the index alone
+  const listed = Object.entries(snap.trees).flatMap(([procTopic, tree]) => Object.values(tree).map(p => ({ ...p, procTopic })));
+  assert.deepEqual(windowlessRunning(snap.wm.running, snap.wm.list, listed).map(e => e.pid), ['bg-1'],
+    'the running process no window shows is listed from the index');
+  // Its window closing changes nothing for it: still listed, still unread
+  const closed = await reader.read(view('r2', []));
+  assert.deepEqual(windowlessRunning(closed.wm.running, closed.wm.list, []).map(e => e.pid), ['bg-1', 'p1']);
+  assert.ok(!batches.flat().includes('proc-tree/bg-1'));
 });
 
 test('app-manifest unifies simulations, document/puzzle apps, and interactive processes', async () => {

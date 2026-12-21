@@ -122,6 +122,7 @@ function snapshotState(osTopic, draftCache, session, onError) {
       // Query only currently active windows' proc-tree topics in the first pass. On cold boot
       // or when `wm` changes, `followUp` queries the exact `wantedTreesFor(view, wm)` open
       // windows — never hydrating closed historical `proc-tree/*` topics or dormant templates!
+      // A running process no window shows comes from the `wm` query's running index instead.
       const viewTopics = new Set(view.topics ?? []);
       for (const topic of activeTreeTopics) {
         if (viewTopics.has(topic)) specs.push(treeSpec(topic));

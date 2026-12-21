@@ -97,6 +97,10 @@ test('a write names its window, or its commands; an unknown code still reads in 
   // Plain words, never a command name
   assert.equal(describeWrite({ updates: [{ command: 'closeWindow', input: { command: 'closeWindow', arguments: { id: 'w' } } }] }), 'Closing a window');
   assert.equal(describeWrite({ updates: [{ command: 'saveGui', input: { command: 'saveGui', arguments: {} } }] }), 'An app edit');
+  // Process Manager's End of a process no window shows, and the index forgetting one that ended unseen
+  const forget = update('wm', 'processEnded', { pid: 'pi-7', procTopic: 'proc-tree/pi-7' });
+  assert.equal(describeWrite({ updates: [update('proc-tree/pi-7', 'signal', { pid: 'pi-7', signal: 'SIGKILL' }), forget] }), 'End pi-7');
+  assert.equal(describeWrite({ updates: [forget] }), 'Ending a process');
   // Joining and leaving a game read as playing, never as seats
   assert.deepEqual([false, true].map(join => describeWrite({ updates: [update('wm', 'setSeat', { id: 'w', client: 't', join })] })),
     ['Stop playing', 'Join the game']);
