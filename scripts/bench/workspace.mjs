@@ -52,6 +52,19 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     proxyScript: benchProxyWorker({ frames, trackSockets }), ...(pageSettlement ? { pageSettlement } : {}) });
   try {
     const SERVICE = host.service;
+    // As a deploy does (scripts/fill-shared-images.mjs): the host gets the release's OS images
+    // once, from this checkout, before anything else uses the host; the workspace, like a user's, has no image package.
+    // From the copy an earlier host with the same roots left, unless `cacheDesktopImages` is off
+    // (a cold fill, measured)
+    let fill = null;
+    if (fillImages) {
+      log('bench: provide the host\'s shared OS images');
+      const output = [];
+      const images = await host.provideImages({ copy: cacheDesktopImages, log: line => { output.push(line); if (output.length > 4) output.shift(); } });
+      fill = { ms: images.ms, source: images.source, output };
+      log(`bench: images ${images.source === 'copy' ? 'copied' : images.source === 'fill' ? 'filled' : 'held'} in ${fill.ms} ms: ${output.at(-1) ?? ''}`);
+    }
+
     const readiness = await (await fetch(SERVICE + '/api/readiness')).json();
     if (readiness.creation?.available !== true) throw Error('Isolated host does not allow creation: ' + JSON.stringify(readiness).slice(0, 300));
     // Measure established page access, after the synthetic owner has explicitly
@@ -64,13 +77,6 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     if (choice.status !== 303 && choice.status !== 302) throw Error(`Benchmark access setup failed: HTTP ${choice.status}`);
     await choice.body?.cancel();
 
-    // Public cache restore is independent of installing the starter.
-    const restoring = cacheDesktopImages && fillImages ? (async () => {
-      const {imageCache} = await import('./desktop-image-cache.mjs');
-      const cache = await imageCache(host,root);
-      log('bench: restored ' + await cache.restore() + ' public image roots');
-      return cache;
-    })().catch(error => log('bench: local image cache unavailable: ' + error.message)) : null;
     log('bench: download starter workspace and install public archives');
     const source = await fetch(`${SERVICE}/downloads/tendriller-first-app.tgz`);
     if (source.status !== 200) throw Error(`Starter download failed: HTTP ${source.status}`);
@@ -93,20 +99,6 @@ export async function prepareWorld({ root, directory, port, pages, log = console
     // `tracePreload` (scripts/bench/trace-preload.mjs) traces a CLI process whose environment names a trace file
     const node = args => run(process.execPath, ['--import', preload, ...(tracePreload ? ['--import', tracePreload] : []), ...args]);
     const tendril = async args => JSON.parse(await node([cli, ...args]));
-
-    // As a deploy does (scripts/fill-shared-images.mjs): the host gets the release's OS images
-    // once, from this checkout, before any page; the workspace, like a user's, has no image package
-    let fill = null;
-    if (fillImages) {
-      log('bench: fill the host\'s shared OS images');
-      const started = Date.now();
-      const cache = await restoring;
-      const output = (await execute(process.execPath, ['--import', preload, join(root, 'scripts/fill-shared-images.mjs'), SERVICE],
-        { cwd: root, timeout: 1_800_000, maxBuffer: 64 * 1024 * 1024 })).stdout;
-      fill = { ms: Date.now() - started, output: output.trim().split('\n').slice(-4) };
-      if (cache) await cache.save().catch(error => log('bench: could not cache images: ' + error.message));
-      log(`bench: filled in ${fill.ms} ms: ${fill.output.at(-1) ?? ''}`);
-    }
 
     // One workspace per account: account 0 is the operator's (`owner@example.test`), each other its
     // own owner and agent in a workspace of its own (the same installed packages), so a page of one

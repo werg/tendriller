@@ -105,6 +105,16 @@ export const sites = [
     ["  if (missing.length === 0 && cached?.key === key && complete(cached))", "  if (cached?.key === key && complete(cached))", 'a key that cannot see peer-session is not trusted'],
     ["  if (missing.length > 0) return { osImages, kitContent: kitContentRoots, osImageBuilds };\n", "", 'nothing is cached under such a key'],
   ]],
+  // A fixture host's images come from a verified copy of a filled host, never one in use or damaged
+  ['scripts/test/fixture-host-images.test.mjs', 'a saved bucket is restored exactly, a missing one leaves the state alone, a damaged one is refused and deleted', 'scripts/lib/fixture-host-images.mjs', [
+    ["    if (sha256(bytes) !== listed[path]) {", "    if (false) {", 'a copy whose file differs from its digest is refused'],
+  ]],
+  ['scripts/test/fixture-host-images.test.mjs', 'the first host is filled and saved; the next with the same roots is copied and never filled', 'scripts/lib/fixture-host-images.mjs', [
+    ["  if (copy && existsSync(join(dir, key, MANIFEST))) {", "  if (false) {", 'the next host with the same roots is copied'],
+  ]],
+  ['scripts/test/fixture-host-images.test.mjs', 'a damaged copy is filled over and saved again; a host in use or a fill that falls short fails', 'scripts/lib/fixture-host-images.mjs', [
+    ["    if (found.length > 0) throw", "    if (false) throw", 'a bucket in use is refused'],
+  ]],
   // An approval checks its own item, never the whole review queue's last write
   ['scripts/test/sql-proposals.test.mjs', 'an approval lands though another proposal entered the queue after the reviewer looked', 'docs/tutorial/shared/helpers/proposals.mjs', [
     ['  const operation = await session.submit({\n    operationId,',
@@ -274,7 +284,7 @@ export const sites = [
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',
   'scripts/fill-shared-images.mjs', 'scripts/lib', 'scripts/test/browser/dist-provenance.mjs'];
-const EXPECTED = 79;
+const EXPECTED = 82;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 

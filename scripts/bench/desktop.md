@@ -57,7 +57,7 @@ For a one-second visibility target, check each sample’s `p95Ms` against 1000, 
 
 ### Reusing a local image
 
-Desktop host keeps public image data in `.cache/desktop-images-v3` in the build checkout. It restores only the roots listed by the new local host. The fixture copies packs once even when several images share them, verifies the saved checksums and writes readiness last. The standard fill runs afterward to provide missing roots. The cache holds no accounts, page references, logs, or signing keys. Use `--cold-images` to exercise the full image upload or delete that cache directory to reclaim disk. Other benchmarks use their original cold setup.
+Desktop host starts from a copy of a filled host's image store when an earlier host with the same admitted roots left one in `.cache/host-images/<key>` (scripts/lib/fixture-host-images.mjs; the Desktop browser e2e uses the same copies). The copy holds only the shared image store and the Desktop's assets, never accounts, page references, logs or signing keys; each file is checked against its recorded SHA-256 as it is copied, and the host must then answer that it holds every admitted root whole, or the standard fill provides the rest and the set is saved again. Use `--cold-images` to exercise the full image upload. Two copies are kept; delete that directory to reclaim disk.
 
 For a runtime update, use a disposable checkout with the desired Chronolog packages and run `npm run build:artifacts` before starting the host. A template redeploy preserves the existing bindings. Check the bound programs from the native client with
 

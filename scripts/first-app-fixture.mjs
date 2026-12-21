@@ -7,7 +7,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { packedEngineModules } from './packed-engine-modules.mjs';
@@ -21,8 +21,11 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { unstable_getMiniflareWorkerOptions, unstable_splitSqlQuery } from 'wrangler';
 import { FIRST_APP_WEBSOCKET_PROXY_WORKER } from './first-app-websocket-host.mjs';
 import { ensureLocalDesktopAssets } from './publish-runtime.mjs';
+import { provideHostImages } from './lib/fixture-host-images.mjs';
 
 const require = createRequire(import.meta.url);
+const REPOSITORY = fileURLToPath(new URL('..', import.meta.url));
+const FILL_SCRIPT = join(REPOSITORY, 'scripts/fill-shared-images.mjs');
 // Harnesses are hermetic: the CLIs and agent programs they spawn find their workspace from their own
 // directory, never a TENDRIL_WORKSPACE the developer's shell or a session hook exports.
 delete process.env.TENDRIL_WORKSPACE;
@@ -119,6 +122,21 @@ export function fixtureBrowserOptions({ certificatePin, port = DEFAULT_FIXTURE_P
       `--ignore-certificate-errors-spki-list=${certificatePin}`] };
 }
 
+/** Run scripts/fill-shared-images.mjs against a fixture host, each line of its output to `log`; fails past `timeoutMs`. */
+async function fillFixtureImages({ service, directory, log, timeoutMs, env }) {
+  const preload = await writeLocalNetworkPreload(join(directory, 'images-network.mjs'));
+  const { TENDRIL_SANDBOX_ROOT: _sandbox, ...childEnv } = env;
+  const child = spawn(process.execPath, ['--import', preload, FILL_SCRIPT, service], { cwd: REPOSITORY, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const tail = [];
+  for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', line => {
+    tail.push(line); if (tail.length > 40) tail.shift();
+    log(line);
+  });
+  const timer = setTimeout(() => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 10_000).unref(); }, timeoutMs);
+  const [code, signal] = await once(child, 'close').finally(() => clearTimeout(timer));
+  if (code !== 0) throw Error(`The OS image fill exited ${code ?? signal}${signal ? ` (bound ${Math.round(timeoutMs / 1000)} s)` : ''}; its last lines:\n${tail.join('\n')}`);
+}
+
 /** The Desktop's external app bundles in a fixture host's FILES bucket (publish-runtime.mjs). */
 export async function seedDesktopAssets(host, { root, directory }) {
   const files = await host.getR2Bucket('FILES', 'first-app-packed-host');
@@ -184,12 +202,56 @@ export async function startPackedHost({ root, engine, directory, kit, port = DEF
     ],
   }), resourcePersistencePath: join(directory, 'host-state'), resourceTmpPath: join(directory, 'host-tmp'),
   enableDevRegistry: false, logRequests: false });
+  const stateDir = join(directory, 'host-state');
   const fixture = { service: SERVICE, port, oauthJwk, ownerToken: FIXTURE_OWNER.token, oauthToken: undefined,
     host: new Miniflare(options()), accounts: undefined,
-    async restart() {
+    /** Dispose and reopen the same storage (same OAuth key); `whileStopped()` runs between, its value returned. */
+    async restart(whileStopped) {
       await fixture.host.dispose();
+      const value = await whileStopped?.();
       fixture.host = new Miniflare(options()); await fixture.host.ready;
       fixture.accounts = await fixture.host.getD1Database('ACCOUNTS', 'first-app-packed-host');
+      return value;
+    },
+    /**
+     * Make the host hold every OS image root its release admits whole, as a deploy does before any
+     * page (docs/design/SHARED_OS_IMAGE.md): from the copy a host with the same roots left
+     * (scripts/lib/fixture-host-images.mjs), else by running scripts/fill-shared-images.mjs against
+     * it and saving the result. Call it before anything but the seeding writes to the host's
+     * FILES bucket (it refuses a bucket in use). `copy: false` fills from this checkout every time
+     * (a cold fill to measure). Returns `{ source, key, roots, ms }`.
+     */
+    provideImages({ log = () => {}, copy = true, timeoutMs = 1_800_000, env = process.env } = {}) {
+      const bucket = workerOptions.r2Buckets?.FILES?.id ?? workerOptions.r2Buckets?.FILES;
+      const files = () => fixture.host.getR2Bucket('FILES', 'first-app-packed-host');
+      const dispatch = (url, init) => fixture.host.dispatchFetch(url, init && { ...init, signal: undefined });
+      return provideHostImages({
+        bucket, miniflare: require('miniflare/package.json').version, stateDir, stamp: `${bucket}.desktop-assets.json`,
+        roots: async () => {
+          const listed = await dispatch(`${SERVICE}/_tendril/shared/roots`);
+          if (!listed.ok) throw Error(`SHARED_IMAGES_UNLISTED:${listed.status}`);
+          return (await listed.json()).images;
+        },
+        // What the host's own records say of each root
+        lacking: async roots => {
+          const { states } = await (await import('./fill-shared-images.mjs')).hostImageStates(SERVICE, { fetch: dispatch });
+          return roots.filter(root => states[root] !== 'complete');
+        },
+        bucketKeys: async () => {
+          const bucket = await files(), keys = [];
+          for (let cursor, page; !page || page.truncated; cursor = page.cursor) {
+            page = await bucket.list({ limit: 1000, ...(cursor ? { cursor } : {}) });
+            keys.push(...page.objects.map(object => object.key));
+          }
+          return keys;
+        },
+        // The copy carries the assets stamp with the assets: seeding again sends only what changed since
+        restart: async whileStopped => {
+          const value = await fixture.restart(whileStopped);
+          await seedDesktopAssets(fixture.host, { root, directory });
+          return value;
+        },
+      }, { log, copy, fill: () => fillFixtureImages({ service: SERVICE, directory, log, timeoutMs, env }) });
     },
     dispose() { return fixture.host.dispose(); } };
   await fixture.host.ready;

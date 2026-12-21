@@ -29,7 +29,7 @@ import { setGlobalDispatcher } from 'undici';
 import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
-import { DIAGNOSTICS_MS, FILL_BOUND_MS, fillHostImages, hostImages, steps, within } from './e2e-steps.mjs';
+import { DIAGNOSTICS_MS, FILL_BOUND_MS, hostImages, provideHostImages, steps, within } from './e2e-steps.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -84,6 +84,8 @@ async function world(directory) {
   await step('unpack the engine', RUN_MS, () => run('tar', ['-xzf', archive('engine'), '-C', engine]));
   const host = await step('start the packed host', 120_000, () => startPackedHost({ root, engine, directory, port: PORT }));
   try {
+    // The release's OS images, before anything else uses the host (the workspace, like a user's, has no image package)
+    await provideHostImages({ step, say }, host);
     await seedGuestAccount(host.accounts, BOB);
     await step('download and unpack the starter workspace', RUN_MS, async () => {
       const source = await fetch(`${host.service}/downloads/tendriller-first-app.tgz`, { signal: AbortSignal.timeout(60_000) });
@@ -108,8 +110,6 @@ async function world(directory) {
     const preload = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async args => JSON.parse(await run(process.execPath, ['--import', preload, ...args]));
-    // The release's OS images, once, here (the workspace, like a user's, has no image package)
-    await fillHostImages({ step, say }, { root, service: host.service, preload, env });
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'commons-pilot']));
     const page = await step('create the commons page', RUN_MS, () => node([join(app, 'setup.mjs'), 'new', 'commons', '--template', 'commons', '--name', 'Town Square', '--icon', '🏡']));
     await step('init the page (access write)', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'commons', '--access', 'write']));
