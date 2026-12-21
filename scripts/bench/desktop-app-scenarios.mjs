@@ -43,9 +43,9 @@ async function game({ page, url, navigate, time }) {
   const canvas = view.locator('canvas.sim-live');
   await canvas.waitFor();
   const sceneMs = await page.evaluate(() => performance.now());
-  // Opening the window already sat this player on a free seat (the log picks it); the match then waits
+  // Opening the window already made this player one (the log picks a free place); the match then waits
   // behind the overlay's Play. Its label changes with the state, so find it by its data attribute, and
-  // only once it is enabled: it is disabled while the automatic seat claim is still joining
+  // only once it is enabled: it is disabled while the automatic join is still under way
   const play = view.locator('[data-sim="play"]:enabled');
   await play.waitFor();
   const active = view.locator('canvas.sim-live[data-input=on]');
@@ -94,11 +94,14 @@ async function game({ page, url, navigate, time }) {
     }
     return { sceneMs, joinMs, autoFocus, firstTickMs, turnMs: samples };
   } finally {
-    // The seats sit behind the bar's ⋯ (More options), which toggles
+    // Stop playing sits behind the bar's ⋯ (More options), which toggles; it frees this player's place
     const more = view.getByRole('button', { name: 'More options', exact: true });
     if (await more.getAttribute('aria-expanded') === 'false') await more.click();
-    const leave = view.locator('.sim-seat[data-state=mine] button[data-seat]');
-    if (await leave.count()) { await leave.click(); await leave.waitFor({ state: 'detached' }); }
+    const stop = view.locator('[data-sim="stop"]');
+    if (await stop.isVisible()) {
+      await stop.click();
+      await page.waitForFunction(el => el.dataset.role === 'spectator', await view.elementHandle());
+    }
   }
 }
 
