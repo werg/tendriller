@@ -1,0 +1,16 @@
+// A terminal command that ends after the person moved on leaves the caret where they put it
+// (docs/tutorial/shared/helpers/terminal-focus.mjs): DESKTOP_A11Y's palette Escape went back to the
+// taskbar, then a command's end pulled the caret into the terminal.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { refocusAfterCommand } from '../../docs/tutorial/shared/helpers/terminal-focus.mjs';
+
+const body = { name: 'body' }, textarea = { name: 'xterm-helper-textarea' }, taskbarButton = { name: 'taskbar button' };
+
+test('a terminal takes the caret back after a command only if it still has it, or nobody does', () => {
+  const terminal = { contains: other => other === textarea };
+  assert.equal(refocusAfterCommand(textarea, terminal, body), true, 'the caret was in the terminal');
+  assert.equal(refocusAfterCommand(body, terminal, body), true, 'focus fell to <body> while it ran');
+  assert.equal(refocusAfterCommand(null, terminal, body), true, 'nothing has focus');
+  assert.equal(refocusAfterCommand(taskbarButton, terminal, body), false, 'the person moved to the taskbar: the caret stays there');
+});

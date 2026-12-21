@@ -228,6 +228,12 @@ export const sites = [
       '  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped: false }) && seats.some(s => !s);',
       'a player who left their side stays a watcher'],
   ]],
+  // A command's end never pulls the caret from where the person moved it (terminal-focus.mjs)
+  ['scripts/test/terminal-focus.test.mjs', 'a terminal takes the caret back after a command only if it still has it, or nobody does',
+    'docs/tutorial/shared/helpers/terminal-focus.mjs', [
+      ['  return !active || active === body || Boolean(container?.contains?.(active));', '  return true;',
+        'the person moved to the taskbar: the caret stays there'],
+    ]],
   // On a touch screen only the person's tap puts the caret in a terminal (touch-wm.mjs)
   ['scripts/test/desktop-touch.test.mjs', 'showing a window puts the caret in its terminal with a mouse or keyboard, never on a touch screen',
     'docs/tutorial/templates/desktop/touch-wm.mjs', [
