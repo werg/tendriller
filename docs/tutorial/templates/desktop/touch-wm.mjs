@@ -41,10 +41,12 @@ export function tileDropSide(x, pane, split, canSplit) {
 }
 
 /** Install the touch behaviours. Returns `{ destroy }`. */
-export function mountTouchWm({ desktop, swap, focus = null, doc = document, win = window }) {
+export function mountTouchWm({ desktop, swap, focus, doc = document, win = window }) {
   const offs = [];
   const on = (target, type, fn, options) => { target.addEventListener(type, fn, options); offs.push(() => target.removeEventListener(type, fn, options)); };
-  const narrow = () => win.matchMedia?.('(max-width: 860px)')?.matches;
+  // One query for the page's life: it says whether the layout is a phone's at each move
+  const phone = win.matchMedia?.('(max-width: 860px)') ?? null;
+  const narrow = () => Boolean(phone?.matches);
   let drag = null;
 
   const windowAt = (x, y) => doc.elementFromPoint(x, y)?.closest?.('.wm-window') ?? null;
@@ -89,7 +91,6 @@ export function mountTouchWm({ desktop, swap, focus = null, doc = document, win 
       const way = swipeDirection(event.clientX - x, event.clientY - y);
       if (way) switchWindow(way);
     } else if (target?.dataset.winId && id) swap(id, target.dataset.winId);
-    // After the switch's own taskbar click, which must go through
     swallowClick();
   };
   // The click a finished drag would send to the button it started on
@@ -110,8 +111,8 @@ export function mountTouchWm({ desktop, swap, focus = null, doc = document, win 
     const at = tabs.findIndex(tab => tab.classList.contains('active'));
     if (at < 0 || tabs.length < 2) return;
     const to = tabs[(at + (way === 'next' ? 1 : tabs.length - 1)) % tabs.length];
-    // Focus its window: a click on a stacked button (two terminals) opens the stack's menu instead
-    if (focus) focus(to.dataset.tabWinId); else to.click();
+    // Focus its window: a click on a stacked button (two terminals) would open the stack's menu
+    focus(to.dataset.tabWinId);
   }
 
   // The soft keyboard: publish the covered height, and keep the focused field above it.
