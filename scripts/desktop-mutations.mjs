@@ -500,6 +500,19 @@ export const sites = [
     'docs/tutorial/templates/desktop/shared-gui.mjs', [
       [":mergedNotice(merged)};", ":'Independent edits merged.'};", 'the notice says both versions are kept'],
     ]],
+  // `cargo add` says exactly what it checked of a crate (pkg-registry.mjs cargoCheckText, shell-window.mjs)
+  ['scripts/test/cargo-add-check.test.mjs', 'cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none',
+    'docs/tutorial/shared/helpers/pkg-registry.mjs', [
+      ["verification: !resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index',", "verification: linkedFromStore ? 'store' : 'index',", 'an index with no checksum verifies nothing'],
+      ["verification: !resolved.cksum ? 'none' : linkedFromStore ? 'store' : 'index',", "verification: !resolved.cksum ? 'none' : 'index',", 'a store hit is not verified against the index now'],
+      ['`SHA-256 ${sha}, from the local store (checked when first fetched)`', '`SHA-256 ${sha} verified against the index`', 'a store hit says it came from the store'],
+      ["      : 'index has no checksum: not verified';", '      : `SHA-256 ${sha} verified against the index`;', 'a crate with no index checksum says it is not verified'],
+      ["[count('none'), 'not verified: the index has no checksum']", "[0, 'not verified: the index has no checksum']", 'a dependency with no index checksum says it is not verified'],
+    ]],
+  ['scripts/test/cargo-add-check.test.mjs', 'cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none',
+    'docs/tutorial/templates/desktop/shell-window.mjs', [
+      ['lines.push(...cargoAddLines(info));', 'lines.push(`+ ${info.name} (SHA-256 ${info.sha256.slice(0, 12)} verified)`);', 'the terminal prints the line that names the check'],
+    ]],
 ];
 export const inputs = ['docs/tutorial/templates/desktop', 'docs/tutorial/templates/verified-poll', 'docs/tutorial/shared/helpers', 'tools/cli/lib', 'contract', 'session', 'scripts/test/helpers', 'scripts/test/page-log-fixture.mjs',
   'node_modules/@chronolog/wasm-os',

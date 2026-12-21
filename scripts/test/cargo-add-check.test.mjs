@@ -1,0 +1,93 @@
+// `cargo add` says exactly what it checked of a crate: its SHA-256 against the index's checksum, a
+// store entry keyed by that checksum, or nothing when the index names none (pkg-registry.mjs).
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { gzipSync } from 'node:zlib';
+
+const tar = entries => {
+  const blocks = [];
+  for (const [name, content] of entries) {
+    const data = Buffer.from(content, 'utf8');
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 'utf8');
+    header.write('0000644\0', 100, 'utf8');
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 'utf8');
+    header[156] = 48;
+    header.write('ustar\0', 257, 'utf8');
+    header.write('00', 263, 'utf8');
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+};
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const crate = tar([['demo-1.2.3/src/lib.rs', 'pub fn hi() -> u32 { 1 }\n']]);
+const dep = tar([['dep-0.1.0/src/lib.rs', 'pub fn v() -> u32 { 7 }\n']]);
+const plain = text => text.replace(/\x1b\[[0-9;]*m/gu, '');
+
+/** A registry whose index names `demo` (and its dependency `dep`) with the given checksums; `.crate` downloads are counted. */
+function registry({ demo = sha(crate), dep: depSum = sha(dep) } = {}) {
+  const downloads = [];
+  const line = (name, vers, cksum, deps) => JSON.stringify({ name, vers, ...(cksum ? { cksum } : {}), yanked: false, deps });
+  const fetchImpl = async url => {
+    const s = String(url);
+    if (s.endsWith('/de/mo/demo')) return { ok: true, text: async () => line('demo', '1.2.3', demo, [{ name: 'dep', kind: 'normal', optional: false, target: null }]) };
+    if (s.endsWith('/3/d/dep')) return { ok: true, text: async () => line('dep', '0.1.0', depSum, []) };
+    if (s.endsWith('.crate')) { downloads.push(s); return { ok: true, arrayBuffer: async () => (s.includes('demo-') ? crate : dep) }; }
+    return { ok: false, status: 404 };
+  };
+  const vfs = new Map();
+  const os = {
+    file: path => ({ readText: async () => vfs.get(path) ?? null, readSnapshot: async () => ({ text: vfs.get(path) ?? null, expectedVersion: vfs.has(path) ? 1 : 0 }) }),
+    writeFiles: async writes => { for (const w of writes) vfs.set(w.path, w.text ?? w.bytes); },
+  };
+  return { fetchImpl, os, downloads };
+}
+
+test('cargo add says what it checked: the index checksum it compared, the store entry it linked, or that the index had none', async () => {
+  const { installCargoCrate, cargoAddLines } = await import('../../docs/tutorial/shared/helpers/pkg-registry.mjs');
+  const text = info => plain(cargoAddLines(info)[0]);
+
+  // Downloaded, and its SHA-256 equals the index's: verified against the index
+  const fetched = registry();
+  const downloaded = await installCargoCrate(fetched.os, 'demo', { fetchImpl: fetched.fetchImpl });
+  assert.equal(downloaded.verification, 'index', 'a download compared with the index checksum is verified against the index');
+  assert.deepEqual(downloaded.transitiveVerification, ['index'], 'a dependency is named by how it was known');
+  assert.equal(text(downloaded), `+ demo@1.2.3 (+1 deps) (SHA-256 ${sha(crate).slice(0, 12)} verified against the index; deps: 1 verified against the index -> /mnt/shared/vendor/demo-1.2.3)`);
+
+  // Linked from the local store: nothing was downloaded now, so it is not "verified" against the index now
+  const linked = registry();
+  const pkgStore = { lookup: async () => ({ fileCount: 1, totalBytes: 24 }), linkToTarget: async () => ({ linked: true }) };
+  const fromStore = await installCargoCrate(linked.os, 'demo', { fetchImpl: linked.fetchImpl, pkgStore });
+  assert.equal(fromStore.verification, 'store', 'a store hit is not verified against the index now');
+  assert.deepEqual(linked.downloads, [], 'a store hit downloads nothing');
+  const stored = text(fromStore);
+  assert.match(stored, /from the local store \(checked when first fetched\)/u, 'a store hit says it came from the store');
+  assert.doesNotMatch(stored, /verified against the index/u, 'a store hit says it came from the store, not that the index verified it');
+
+  // The index names no checksum: nothing was compared, so it is not verified (downloaded or linked)
+  const bare = registry({ demo: null, dep: null });
+  const unchecked = await installCargoCrate(bare.os, 'demo', { fetchImpl: bare.fetchImpl });
+  assert.equal(unchecked.verification, 'none', 'an index with no checksum verifies nothing');
+  const none = text(unchecked);
+  assert.match(none, /\(index has no checksum: not verified/u, 'a crate with no index checksum says it is not verified');
+  assert.match(none, /deps: 1 not verified: the index has no checksum -> /u, 'a dependency with no index checksum says it is not verified');
+  assert.doesNotMatch(none.replace(/not verified/gu, ''), /verified/u, 'an unverified crate is never called verified');
+  const loose = registry({ demo: null, dep: null });
+  const looseStore = await installCargoCrate(loose.os, 'demo', { fetchImpl: loose.fetchImpl, pkgStore });
+  assert.equal(looseStore.verification, 'none', 'a store entry found without a checksum to key it by was compared with nothing');
+
+  // A mixed result names each: the crate from the index, its dependency from the store
+  const mixed = registry();
+  const depOnly = { lookup: async (_eco, name) => (name === 'dep' ? { fileCount: 1, totalBytes: 24 } : null), linkToTarget: async () => ({ linked: true }) };
+  const both = await installCargoCrate(mixed.os, 'demo', { fetchImpl: mixed.fetchImpl, pkgStore: depOnly });
+  assert.deepEqual([both.verification, both.transitiveVerification], ['index', ['store']], 'each crate is named by its own check');
+  assert.match(text(both), /verified against the index; deps: 1 from the local store \(checked when first fetched\)/u, 'the line names the dependency from the store');
+
+  // The terminal prints this line and no hard-coded claim of its own
+  const terminal = readFileSync(new URL('../../docs/tutorial/templates/desktop/shell-window.mjs', import.meta.url), 'utf8');
+  assert.match(terminal, /lines\.push\(\.\.\.cargoAddLines\(info\)\)/u, 'the terminal prints the line that names the check');
+  assert.doesNotMatch(terminal, /SHA-256 \$\{[^}]*\} verified/u, 'shell-window words no check of its own');
+});
