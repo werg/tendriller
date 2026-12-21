@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { runAgent } from '../lib/agent.mjs';
 import { listenLocalIpc } from '@tendriller/core/ipc';
 import {
-  acquireLease, ensureAgentRunning, inheritedNodeFlags, isAgentSocketReachable, readDaemonState, releaseLease, resolveTendrilSpawn, spawnLockPath, sweepLeases, touchLease,
+  acquireLease, ensureAgentRunning, inheritedNodeFlags, isAgentSocketReachable, readDaemonState, releaseLease, resolveTendrilSpawn, spawnLockPath, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState,
 } from '../lib/session-leases.mjs';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
@@ -141,4 +141,21 @@ test('an on-demand daemon started with this Node keeps its preloads and CA flags
   assert.deepEqual(spawned.prefixArgs, ['--import', '/tmp/net.mjs', '--use-system-ca', '--conditions=dev', '/opt/tendril/bin/tendril.mjs']);
   // A standalone binary carries its own Node: nothing to forward
   assert.deepEqual(resolveTendrilSpawn({ root: '/nowhere' }, { cli: '/usr/local/bin/tendril', execArgv }).prefixArgs, []);
+});
+
+test('a standing agent run stops an on-demand agent first, and leaves a standing one alone', async t => {
+  // Regression: after `tendril deploy` auto-started an on-demand agent, `tendril agent run`
+  // failed with OWNER_BUSY ("already has a live supervisor") until the idle grace ran out.
+  const workspace = await fakeWorkspace(t);
+  await mkdir(workspace.paths.agent, { recursive: true });
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  await writeDaemonState(workspace, { pid: child.pid, mode: 'standing', startedAt: new Date().toISOString() });
+  assert.equal(await takeOverOnDemandAgent(workspace, { timeoutMs: 500 }), null, 'a standing agent is not stopped');
+  assert.equal(child.exitCode, null);
+  await writeDaemonState(workspace, { pid: child.pid, mode: 'on-demand', startedAt: new Date().toISOString() });
+  assert.equal(await takeOverOnDemandAgent(workspace, { timeoutMs: 5_000 }), child.pid);
+  assert.equal((await readDaemonState(workspace)).alive, false);
+  assert.equal(await takeOverOnDemandAgent(workspace), null, 'nothing left to stop');
 });

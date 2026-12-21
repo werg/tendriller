@@ -194,6 +194,25 @@ export async function clearDaemonState(workspace, pid = process.pid) {
   return true;
 }
 
+/**
+ * A standing `tendril agent run` takes over from an on-demand agent that a CLI command started
+ * (a deploy, an attach): it asks that agent to stop (SIGTERM ends its run and closes its
+ * supervisor) and waits until it has, so the user never meets "already has a live supervisor".
+ * Returns the pid it stopped, or null when there was none. A standing agent is left alone.
+ */
+export async function takeOverOnDemandAgent(workspace, { timeoutMs = 20_000, kill = (pid, sig) => process.kill(pid, sig), signal } = {}) {
+  const state = await readDaemonState(workspace);
+  if (!state?.alive || state.mode !== 'on-demand' || state.pid === process.pid) return null;
+  try { kill(state.pid, 'SIGTERM'); } catch { return null; }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    if (!defaultIsPidAlive(state.pid)) return state.pid;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw Object.assign(Error(`The on-demand agent (pid ${state.pid}) did not stop within ${Math.round(timeoutMs / 1000)} s; stop it, then run again.`), { code: 'OWNER_BUSY' });
+}
+
 export async function readDaemonState(workspace) {
   const state = await readJsonSafe(daemonStatePath(workspace));
   if (!state) return null;

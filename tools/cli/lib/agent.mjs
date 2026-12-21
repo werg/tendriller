@@ -10,7 +10,7 @@ import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/co
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
-import { clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, sweepLeases, touchLease, writeDaemonState } from './session-leases.mjs';
+import { clearDaemonState, ensureAgentRunning, isAgentSocketReachable, leasesDirectory, sweepLeases, takeOverOnDemandAgent, touchLease, writeDaemonState } from './session-leases.mjs';
 import { collectUpgradeAdvisories } from './upgrade-advisories.mjs';
 import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, readBroadcastState, saveBroadcastState } from './workspace.mjs';
 
@@ -193,6 +193,11 @@ export async function runAgent(workspace, {
     try { health.observe(value); } catch {}
     rawReport(value);
   };
+  // A standing run replaces an on-demand agent a CLI command started (one supervisor per profile)
+  if (!onDemand && !openOwnerSupervisor) {
+    const stopped = await takeOverOnDemandAgent(workspace, { signal });
+    if (stopped) report({ state: 'took_over', from: 'on-demand', pid: stopped });
+  }
   const client = await workspace.client();
   const binding = await workspace.attachBinding({ create: true });
   const { createNativeWorkspaceSupervisor } = await import('@tendriller/core/native-owner');
