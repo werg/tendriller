@@ -8,11 +8,33 @@ import { desktopShortcuts, registerDesktopKeys, showShortcutHelp } from './deskt
 const $ = id => document.getElementById(id);
 const SPLIT_MIN = 25, SPLIT_MAX = 75, SPLIT_STEP = 5;
 
-/** Fade and shrink a closing window, then remove it (at once when motion is reduced). */
-export function removeWindowAnimated(el) {
-  // Focus inside a closing window moves to the window now in front, or the desktop.
-  if (el.contains(document.activeElement)) setTimeout(focusDesktop);
-  if (reducedMotion() || !el.isConnected || el.hidden || !el.animate) { el.remove(); return; }
+// Windows closed from the keyboard (`refocusWhenGone`): id -> until when focus follows their close
+const refocusAsked = new Map();
+
+/**
+ * A window closed from the keyboard: when the window manager removes it (`removeWindowAnimated`;
+ * a shared window goes only once the Shared VM agrees, after focus has fallen to the page), focus
+ * goes to the window now in front, unless something took it meanwhile. Asked once per close; a
+ * close that never happens (the Shared VM refused it) is forgotten after `within` ms.
+ */
+export function refocusWhenGone(id, { within = 30_000, now = Date.now() } = {}) {
+  for (const [asked, until] of refocusAsked) if (until < now) refocusAsked.delete(asked);
+  refocusAsked.set(String(id), now + within);
+}
+
+/**
+ * Fade and shrink a closing window, then remove it (at once when motion is reduced): the window
+ * manager's one way to take a window away. `doc`, `refocus` and `now` are a test's.
+ */
+export function removeWindowAnimated(el, { doc = document, refocus = focusDesktop, now = Date.now() } = {}) {
+  const id = el.dataset?.winId;
+  const followed = id !== undefined && (refocusAsked.get(id) ?? -1) >= now;
+  if (id !== undefined) refocusAsked.delete(id);
+  // Focus inside a closing window moves to the window now in front, or the desktop; so does focus
+  // that fell to the page when the window was closed from the keyboard
+  if (el.contains(doc.activeElement)) setTimeout(refocus);
+  else if (followed) setTimeout(() => { if (!doc.activeElement || doc.activeElement === doc.body) refocus(); });
+  if (reducedMotion(doc) || !el.isConnected || el.hidden || !el.animate) { el.remove(); return; }
   el.classList.add('os-closing');
   const done = () => el.remove();
   el.addEventListener('animationend', done, { once: true });
@@ -236,19 +258,6 @@ function mountSkipLinks() {
 }
 
 let wmRef = null;
-// A shared window closes once the Shared VM agrees, after the key was pressed: when it has gone and
-// focus fell to the page (nothing else took it meanwhile), focus goes to the window now in front
-export function refocusWhenGone(id, { doc = document, within = 30_000, every = 100, refocus = focusDesktop } = {}) {
-  const key = globalThis.CSS?.escape ? CSS.escape(id) : String(id).replace(/["\\]/gu, "\\$&");
-  const gone = () => !doc.querySelector(`.wm-window[data-win-id="${key}"]:not([hidden], .os-closing)`);
-  const lost = () => !doc.activeElement || doc.activeElement === doc.body;
-  const started = Date.now();
-  const check = () => {
-    if (gone()) { if (lost()) refocus(); return; }
-    if (Date.now() - started < within) setTimeout(check, every);
-  };
-  setTimeout(check, 0);
-}
 function focusDesktop() {
   const id = wmRef?.focusedId();
   if (id) wmRef.focus(id);

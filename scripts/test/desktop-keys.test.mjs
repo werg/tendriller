@@ -259,18 +259,29 @@ test('a status-bar popover: its triggers say open or closed, focus moves in on o
   assert.equal(doc.activeElement, chip);
 });
 
-test('a window closed from the keyboard hands focus on once it has gone, unless something took it', async () => {
+test('a window closed from the keyboard hands focus on when the window manager removes it, unless something took it', async () => {
   // Regression: a shared window closes when the Shared VM agrees, after focus has fallen to the page
-  const { refocusWhenGone } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
+  const { refocusWhenGone, removeWindowAnimated } = await import('../../docs/tutorial/templates/desktop/desktop-a11y.mjs');
   const body = { tag: 'body' };
-  const run = async ({ goneAfter, focusAfter = null }) => {
-    let polls = 0, refocused = 0;
-    const doc = { body, activeElement: body, querySelector: () => (++polls > goneAfter ? null : {}) };
-    if (focusAfter) setTimeout(() => { doc.activeElement = focusAfter; }, 5);
-    refocusWhenGone('terminal', { doc, every: 5, within: 1_000, refocus: () => { refocused++; } });
-    await new Promise(resolve => setTimeout(resolve, 120));
+  const run = async ({ asked = true, id = 'terminal', focus = body, askedAt = 0, removedAt = 1_000 }) => {
+    let refocused = 0, removed = false;
+    const doc = { body, activeElement: body, documentElement: { dataset: { motion: 'reduce' } } };
+    const el = { dataset: { winId: 'terminal' }, contains: () => false, remove: () => { removed = true; } };
+    if (asked) refocusWhenGone(id, { now: askedAt });
+    // Something may take focus while the close is on its way
+    doc.activeElement = focus;
+    removeWindowAnimated(el, { doc, now: removedAt, refocus: () => { refocused++; } });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(removed);
     return refocused;
   };
-  assert.equal(await run({ goneAfter: 4 }), 1, 'the window in front gets focus once the closed one has gone');
-  assert.equal(await run({ goneAfter: 4, focusAfter: { tag: 'input' } }), 0, 'focus someone moved meanwhile stays where it is');
+  assert.equal(await run({}), 1, 'the window in front gets focus once the closed one has gone');
+  assert.equal(await run({ focus: { tag: 'input' } }), 0, 'focus someone moved meanwhile stays where it is');
+  assert.equal(await run({ asked: false }), 0, 'a window closed some other way leaves focus alone');
+  assert.equal(await run({ id: 'files' }), 0, 'only the window closed from the keyboard');
+  assert.equal(await run({ removedAt: 40_000 }), 0, 'a close the Shared VM never carried out is forgotten');
+  // Asked once per close: removing the window again (a remount) asks nothing
+  refocusWhenGone('terminal', { now: 0 });
+  assert.equal(await run({ asked: false }), 1);
+  assert.equal(await run({ asked: false }), 0);
 });
