@@ -1802,7 +1802,9 @@ const boot = async () => {
   function renderStatus() {
     if (!workspaceReady) return;
     const statusEl = $('status');
-    const signed = signedIn();
+    // Signed in means an account, once the page's names say: an anonymous collaborator in a
+    // Shared VM can write (member) and still has no account to show
+    const signed = names ? Boolean(names.signedIn) : signedIn();
     const sandboxPill = $('sandbox-pill');
     if (sandboxPill) sandboxPill.hidden = canWrite();
     // The scope first: the status below reads it (a stale 'private' hid Sign in on a Shared VM)
