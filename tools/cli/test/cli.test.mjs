@@ -5,12 +5,12 @@ import { promisify } from 'node:util';
 import { parseArgs, intFlag } from '../lib/args.mjs';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
-import { cp, mkdir, mkdtemp, rm, access, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, rm, access, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { onboardingDescriptor } from '@tendriller/core/onboarding';
 import { onboardingGuide } from '../lib/guide.mjs';
+import { ownedTempDir, tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const run = promisify(execFile), cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
 const runner = fileURLToPath(new URL('./support/run-cli.mjs', import.meta.url));
@@ -49,8 +49,7 @@ test('session waiter help and invalid session IDs point to the working selectors
 });
 
 test('feedback, os and source --repo are registered: the executable accepts the flags its usage documents', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-registered-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-registered-');
   const env = { ...process.env, TENDRILLER_FEEDBACK_DIR: dir, TENDRIL_WORKSPACE: '' };
   // feedback needs no workspace: it stashes the report locally, and `feedback list` reads it back
   const stored = JSON.parse((await run(process.execPath, [cli, 'feedback', '--title', 'Search is slow',
@@ -103,7 +102,7 @@ test('removed ordering commands are not accepted as aliases', async () => {
 });
 
 test('CLI deadline remains explicit when cancellation closes an in-flight session', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-timeout-')), path = join(root, 'session.mjs');
+  const root = ownedTempDir('tendril-timeout-'), path = join(root, 'session.mjs');
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path, `export async function attach(){let reject;return {session:{query(){return new Promise((_,r)=>{reject=r})}},detach(){reject(Error('APPLICATION_SESSION_CLOSED'))}}}`);
   await assert.rejects(run(process.execPath, [runner, '--fixture', path, '--page', 'notes', 'query', 'notes', 'null', '--timeout', '1']), error => {
@@ -113,7 +112,7 @@ test('CLI deadline remains explicit when cancellation closes an in-flight sessio
 });
 
 async function fixture(t, respond = () => undefined) {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-guide-'));
+  const root = ownedTempDir('tendril-guide-');
   const calls = [];
   const server = createServer((request, response) => {
     calls.push({ path: request.url, authorization: request.headers.authorization, method: request.method });
@@ -220,8 +219,7 @@ test('documented upstream flags reach workspace validation through the real exec
 
 
 test('template list discovers only kit built-ins from a nested directory before workspace init', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-template-discover-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-template-discover-');
   const starter = fileURLToPath(new URL('../../../dist/kit/templates', import.meta.url));
   await cp(starter, join(root, 'node_modules', '@tendriller', 'kit', 'templates'), { recursive: true });
   const cwd = join(root, 'nested');

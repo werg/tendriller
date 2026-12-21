@@ -7,10 +7,10 @@
 //   node scripts/pin-sea-node.mjs 24.24.0 --refresh-signers   also replace the signer list from nodejs/release-keys (review the diff)
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEA_NODE_PIN_FILE, SEA_PLATFORMS } from './sea-node-pin.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const get = async url => {
@@ -21,7 +21,7 @@ const get = async url => {
 
 /** The primary-key fingerprint of the good signature on `file`, verified with only `keyFiles` imported. */
 export function verifySignature({ file, signature, keys }) {
-  const home = mkdtempSync(join(tmpdir(), 'sea-gnupg-'));
+  const home = ownedTempDir('sea-gnupg-');
   try {
     const env = { ...process.env, GNUPGHOME: home };
     for (const key of keys) execFileSync('gpg', ['--batch', '--quiet', '--import'], { env, input: key, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -45,7 +45,7 @@ async function main() {
   const base = `https://nodejs.org/dist/v${version}`;
   const sums = await get(`${base}/SHASUMS256.txt`), signature = await get(`${base}/SHASUMS256.txt.sig`);
   const keys = await Promise.all(signers.map(fingerprint => get(`https://raw.githubusercontent.com/nodejs/release-keys/main/keys/${fingerprint}.asc`).catch(() => null)));
-  const directory = mkdtempSync(join(tmpdir(), 'sea-pin-'));
+  const directory = ownedTempDir('sea-pin-');
   let signedBy;
   try {
     writeFileSync(join(directory, 'SHASUMS256.txt'), sums); writeFileSync(join(directory, 'SHASUMS256.txt.sig'), signature);

@@ -3,8 +3,7 @@
 // does), and the CLI attached through `connectPageOwner`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MessageChannel } from 'node:worker_threads';
 import {
@@ -15,6 +14,7 @@ import { bytesToHex, defineApplication, defineCommand } from '@chronolog/peer-se
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner } from '@tendriller/core/native-owner';
 import { runSessionCommand, watchSession } from '../lib/session.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const NOTES = `export default {
   reduce(state, tx) {
@@ -114,8 +114,7 @@ test('reducers inspect and publish bind topics on the log; seals and members rea
   assert.deepEqual(Object.keys(before.topics), ['notes']);
   assert.match(before.topics.notes.programHash, /^[0-9a-f]{64}$/u);
 
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-log-reducer-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-log-reducer-');
   const file = join(dir, 'counter.mjs');
   await writeFile(file, COUNTER);
   const published = await run('reducers', ['publish', '@app/counter', file], { bind: 'counter=@app/counter' });

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ACTIVITY_LIMIT, HOUR, newState, record, beginSegment, endSegment, markStopRequested, report } from '../idle-soak/state.mjs';
 import { requestStop } from '../idle-soak/run.mjs';
 import { classifyTransport, transportCategories } from '../idle-soak/classification.mjs';
 import { startBrowser } from '../idle-soak/browser.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 const config = { hours: 48 };
 
 test('classification uses only path and returns a fixed category without retaining private URL components', () => {
@@ -92,7 +92,7 @@ test('interrupted diagnostic counts are retained exactly and older checkpoints a
 });
 
 test('browser emits fixed path categories for requests and every socket/frame counter, never URLs or payloads', async () => {
-  const dir=mkdtempSync(join(tmpdir(),'idle-activity-browser-')), context=new EventEmitter(), events=[];
+  const dir=ownedTempDir('idle-activity-browser-'), context=new EventEmitter(), events=[];
   context.pages=()=>[]; context.newPage=async()=>{const page=new EventEmitter();page.goto=async()=>{};context.emit('page',page);return page;};
   const adapter=join(dir,'adapter.mjs'); writeFileSync(adapter,'export async function ready(){};export async function reconnect(){};');
   let browser;

@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { openSharedSigner, openAgentWrapKeys, reenrollWorkspace } from '../lib/workspace.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced credential, releases page refs and never deletes local device stores', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'ws-reenroll-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'ws-reenroll-');
 
   const agentDir = join(dir, '.tendriller/agent');
   const pageDir = join(dir, '.tendriller/pages/aaaaaaaaaaaa');
@@ -75,8 +74,7 @@ test('reenrollWorkspace preserves existing signing/wrap keys, keeps the replaced
 
 // A workspace stores one validated ML-KEM-768 public key and its private seed.
 async function workspaceWithWrapRecord(t, wrapRecord) {
-  const dir = await mkdtemp(join(tmpdir(), 'ws-reenroll-wrap-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'ws-reenroll-wrap-');
   const agentDir = join(dir, '.tendriller/agent');
   await mkdir(agentDir, { recursive: true });
   const signer = await openSharedSigner(join(agentDir, 'signing-key.json'), { create: true });

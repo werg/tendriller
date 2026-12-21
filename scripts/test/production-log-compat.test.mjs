@@ -15,11 +15,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LogApplicationSession, LogService, MemoryBytesStore, decodeLogWire, deriveLogPrincipal } from '@chronolog/peer-session/log-service';
 import { requiredStorageSchema } from '../storage-schema.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const record = JSON.parse(readFileSync(join(root, 'scripts/compat/production.json'), 'utf8'));
@@ -57,7 +57,7 @@ if (revision !== deployedRevision) {
   test('the recorded storage revision is the production commit\'s', () => {
     assert.equal(Number(/export const STORAGE_SCHEMA_REVISION = (\d+);/u.exec(productionFile('server/src/db.ts'))?.[1]), deployedRevision);
   });
-  const scratch = mkdtempSync(join(tmpdir(), 'production-log-compat-'));
+  const scratch = ownedTempDir('production-log-compat-');
   process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
   const out = join(scratch, 'page-log.json');
   // Made by production's pin, which reads it back on both devices before writing it

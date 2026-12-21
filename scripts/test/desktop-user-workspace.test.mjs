@@ -7,18 +7,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundledWasmOsModule, collectPageBuild } from '../../tools/cli/lib/page-derivation.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
 /** A user's workspace: the built packages installed, their dependencies beside them, no @chronolog/wasm-os. */
 async function userWorkspace(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'desktop-user-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'desktop-user-');
   const modules = join(directory, 'node_modules');
   await mkdir(join(modules, '@tendriller'), { recursive: true });
   await cp(join(root, 'dist/kit'), join(modules, '@tendriller/kit'), { recursive: true });
@@ -61,8 +60,7 @@ test('the Desktop page, its Worker and its simulation worker build in a user\'s 
 });
 
 test('a @chronolog/wasm-os subpath comes from the kit\'s copy by the package\'s own exports, and nothing else does', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'kit-wasm-os-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'kit-wasm-os-');
   const os = join(directory, 'node_modules/@tendriller/kit/wasm-os');
   await mkdir(join(os, 'src'), { recursive: true });
   await writeFile(join(os, 'src/jobs.mjs'), 'export const jobs = 1;\n');

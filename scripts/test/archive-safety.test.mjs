@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gzipSync,gunzipSync} from 'node:zlib';
-import {mkdtempSync,mkdirSync,symlinkSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { mkdirSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import {join} from 'node:path';
 import {packTarGz,unpackTarGz} from '../../contract/archive.mjs';
 import {extractVerifiedTarGz} from '../../contract/release-verify.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 function changedHeader(change) {
   const tar=gunzipSync(packTarGz([{path:'safe.txt',bytes:'payload'}]));
@@ -36,7 +36,7 @@ test('tar counts directory/header floods and rejects duplicate files and oversiz
 });
 
 test('verified extraction refuses existing directory and target symlinks without changing outside files',t=>{
-  const root=mkdtempSync(join(tmpdir(),'archive-links-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const root = tempDir(t, 'archive-links-');
   const outside=join(root,'outside'),target=join(root,'target');mkdirSync(outside);mkdirSync(target);
   writeFileSync(join(outside,'file'),'original');
   symlinkSync(outside,join(target,'nested'),'dir');
@@ -65,7 +65,7 @@ test('release downloads validate expectations before fetching and keep retained 
 });
 
 test('trusted parent aliases resolve canonically while extraction-root and authored child links stay forbidden',t=>{
-  const root=mkdtempSync(join(tmpdir(),'archive-system-alias-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const root = tempDir(t, 'archive-system-alias-');
   const physical=join(root,'physical');mkdirSync(physical);
   const alias=join(root,'system-alias');symlinkSync(physical,alias,'dir');
   const archive=packTarGz([{path:'nested/file',bytes:'safe'}]);

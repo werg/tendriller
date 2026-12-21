@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -9,6 +8,7 @@ import {
   releaseBroadcastId,
   renderChangelogMarkdown,
 } from '../release-changelog.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -31,7 +31,7 @@ test('repository releases/entries/*.json validate cleanly and match generated do
 });
 
 test('release changelog validator rejects human UI audiences and deprecations without sunset_at', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-changelog-'));
+  const dir = ownedTempDir('tendriller-changelog-');
   try {
     mkdirSync(join(dir, 'releases/entries'), { recursive: true });
 

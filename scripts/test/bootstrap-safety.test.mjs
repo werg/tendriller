@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,copyFileSync} from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, symlinkSync, copyFileSync } from 'node:fs';
 import {join} from 'node:path';
-import {tmpdir} from 'node:os';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {packTarGz} from '../../contract/archive.mjs';
 import {buildBootstrap} from '../build-bootstrap.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 const script=new URL('../tendriller-bootstrap.mjs',import.meta.url);
 
 test('standalone bundle exactly matches shared-source build',()=>{
@@ -14,7 +14,7 @@ test('standalone bundle exactly matches shared-source build',()=>{
 });
 
 test('copied standalone bootstrap rejects unsafe archives and never infers initialized app from retained files',t=>{
-  const root=mkdtempSync(join(tmpdir(),'bootstrap-safety-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const root = tempDir(t, 'bootstrap-safety-');
   const standalone=join(root,'bootstrap.mjs');copyFileSync(script,standalone);
   const project=join(root,'project');mkdirSync(join(project,'.tendriller/agent'),{recursive:true});
   writeFileSync(join(project,'.tendriller/agent/credential.json'),'{}');

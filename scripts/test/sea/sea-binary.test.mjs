@@ -9,12 +9,12 @@ import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, existsSync, chmodSync, copyFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, copyFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { packTarGz, unpackTarGz } from '../../../contract/archive.mjs';
 import { buildSeaAssets, localSeaComponents, seaPlatforms } from '../../sea.mjs';
+import { tempDir } from '../helpers/temp-dir.mjs';
 
 const run = promisify(execFile), root = resolve(import.meta.dirname, '../../..');
 const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'.repeat(26);
@@ -60,8 +60,7 @@ async function fakeHost(t, release = {}) {
 }
 
 test(`the ${platform} single-file executable runs: version, workspace init, a page, the pinned page build`, { timeout: 1_800_000, skip: !seaPlatforms().includes(platform) && `no executable is built for ${platform}` }, async t => {
-  const work = mkdtempSync(join(tmpdir(), 'sea-smoke-'));
-  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const work = tempDir(t, 'sea-smoke-');
   const built = await buildSeaAssets({ root, output: join(work, 'out'), version: JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version,
     components: localSeaComponents(root), only: [platform] });
   const [asset] = built.platforms;

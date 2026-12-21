@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ import {
   chooseSeparateAccess, createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -67,7 +68,7 @@ async function world(directory) {
 
 let directory, w, browser, agent;
 test.before(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'tnotes-'));
+  directory = ownedTempDir('tnotes-');
   w = await world(directory);
   browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
 }, { timeout: 600_000 });

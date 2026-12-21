@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { reviewInstallArguments, verifyInstalledReviewPackages } from '../review/packages.mjs';
 import { CORE_RELEASE } from '../../contract/index.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const composition = { build: { coreRelease: CORE_RELEASE, runtimeId: 'f'.repeat(64) },
   packagePaths: { sdk: '/dist/sdk.tgz', tools: '/dist/tools.tgz', session: '/dist/session.tgz' },
@@ -22,7 +22,7 @@ test('the fixture installs exactly the composition SDK, tools and session archiv
 });
 
 function installed(t, overrides = {}) {
-  const project = mkdtempSync(join(tmpdir(), 'review-installed-')); t.after(() => rmSync(project, { recursive: true, force: true }));
+  const project = tempDir(t, 'review-installed-');
   const directory = join(project, 'node_modules/@chronolog/peer-session'); mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'provenance.json'), JSON.stringify({ repository: 'werg/chronolog', dirty: false,
     source: composition.session.sourceCommit, sourceTree: composition.session.sourceTree, ...(overrides['peer-session'] ?? {}) }));

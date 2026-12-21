@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { packRoot } from '../lib/session.mjs';
-import { tempDirSync } from '../../../scripts/test/helpers/temp-dir.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('reducers publish --pack accepts an absolute reducer path and packs it reproducibly from its package root', async t => {
-  const root = tempDirSync(t, 'tendril-pack-');
+  const root = tempDir(t, 'tendril-pack-');
   writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '0.0.0', type: 'module' }));
   mkdirSync(join(root, 'src'));
   const file = join(root, 'src', 'reducer.ts');

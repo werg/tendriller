@@ -3,8 +3,8 @@
 // starter pages + real Chromium profiles. See scripts/bench/README.md.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { cpus, loadavg, tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cpus, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
@@ -17,6 +17,7 @@ import { launchBrowser, measureLoad, meterHostFront, MILESTONES, newProfile, thr
 import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.mjs';
 import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.mjs';
 import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const execute = promisify(execFile);
@@ -141,7 +142,7 @@ const result = {
 };
 log(`bench: engine ${build.engineSha256.slice(0, 12)} built ${build.engineArchiveBuiltAt}; throttle ${JSON.stringify(throttle)}`);
 
-const directory = await mkdtemp(join(tmpdir(), 'tbn-'));
+const directory = ownedTempDir('tbn-', { keep: values.keep });
 let world, browser, agent, front;
 // Every agent-program stdout line with its arrival time (wall clock), for timing what it reports.
 const agentLines = [];

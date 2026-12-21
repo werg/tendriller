@@ -27,8 +27,8 @@
 // reach the other members only over links). A build without a
 // mesh (production before the peer fabric) runs the same scenarios: links stay 0.
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { cpus, freemem, loadavg, tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { cpus, freemem, loadavg } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -39,6 +39,7 @@ import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { launchBrowser, newProfile } from './browser.mjs';
 import { pageCost } from './cost-model.mjs';
 import { aggregateRoutes, summarize, table } from './stats.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const { values } = parseArgs({ options: {
@@ -148,7 +149,7 @@ const result = {
   environment: { measuredRoot: measured, cpus: cpus().length, loadAverageAtStart: loadavg().map(v => round(v)), freeMemMiBAtStart: Math.round(freemem() / 2 ** 20), node: process.version, build },
   sizes: {},
 };
-const directory = await mkdtemp(join(tmpdir(), 'tbm-'));
+const directory = ownedTempDir('tbm-', { keep: values.keep });
 let world, browser, front;
 const profiles = [];
 const checkpoint = async () => { await mkdir(resolve(outPath, '..'), { recursive: true }); await writeFile(outPath, JSON.stringify(result, null, 2) + '\n'); };

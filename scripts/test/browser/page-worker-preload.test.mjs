@@ -4,19 +4,19 @@
 // Run: node --test scripts/test/browser/page-worker-preload.test.mjs (after `npm run build`).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { basename, join, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 import { BOOT_HINTS_FILE, buildPageDirectory } from '../../../tools/cli/lib/page-derivation.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const types = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' };
 
 test('the page Worker requests the QuickJS loader chunks at start, before its owner asks it to open', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'page-worker-preload-')), out = join(dir, 'dist');
+  const dir = ownedTempDir('page-worker-preload-'), out = join(dir, 'dist');
   t.after(() => rm(dir, { recursive: true, force: true }));
   // A workspace with the built SDK installed, building the notes template with the one pinned page build.
   await mkdir(join(dir, 'node_modules/@tendriller'), { recursive: true });

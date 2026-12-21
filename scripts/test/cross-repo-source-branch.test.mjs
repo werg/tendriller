@@ -6,8 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { build } from '../lib/esbuild.mjs';
 import { encodeGitCommitPayload } from '@chronolog/peer-session/kernel';
@@ -15,6 +14,7 @@ import { seedStandardModules } from '@chronolog/peer-session/log-service';
 import { readPublicSourceTree, SOURCE_TOPIC, SOURCE_TREE_FORMAT, SOURCE_TREE_MEDIA_TYPE } from '../../contract/source.mjs';
 import { branchExtensions, releaseFileRecord } from '../../session/publication.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const contribDir = resolve(root, '../tendriller-contrib');
@@ -218,8 +218,7 @@ test('all official tendriller-contrib global templates bundle cleanly against bu
   const index = JSON.parse(await readFile(join(contribDir, 'templates/index.json'), 'utf8'));
   const templates = Array.isArray(index.templates) ? index.templates : [];
   assert.ok(templates.length >= 5, `expected >= 5 contrib templates, found ${templates.length}`);
-  const outRoot = await mkdtemp(join(tmpdir(), 'contrib-tpl-build-'));
-  t.after(() => rm(outRoot, { recursive: true, force: true }));
+  const outRoot = tempDir(t, 'contrib-tpl-build-');
   const builtPlugin = await createBuiltPackagePlugin();
 
   for (const tpl of templates) {

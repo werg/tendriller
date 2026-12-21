@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { suggestCadence } from '../../docs/tutorial/consumers/listener-cadence.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const listener = fileURLToPath(new URL('../../docs/tutorial/consumers/scheduled-listener.sh', import.meta.url));
 const slot = offset => new Date(Date.now() - offset * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 function fixture(t) {
-  const cwd = mkdtempSync(join(tmpdir(), 'tendril-schedule-'));
+  const cwd = ownedTempDir('tendril-schedule-');
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   const file = join(cwd, 'adapter');
   writeFileSync(file, `#!/bin/bash
@@ -106,7 +106,7 @@ test('owner chat receipts reject outsiders and do not contain private content', 
 const { acknowledge, parseInboxArgs, readOwnerInbox, resolveInbox } = await import('../../docs/tutorial/consumers/owner-chat-inbox.mjs');
 
 function ownerFixture(t) {
-  const checkpoint = mkdtempSync(join(tmpdir(), 'tendril-direct-inbox-'));
+  const checkpoint = ownedTempDir('tendril-direct-inbox-');
   t.after(() => rmSync(checkpoint, { force: true, recursive: true }));
   const members = [{ principalHex: 'key', accountId: 'owner', role: 'writer', capabilities: ['read', 'write'], wrapKey: true }];
   const chat = operationId => ({ channel: 'chat', author: 'key', operationId, text: 'not sent' });

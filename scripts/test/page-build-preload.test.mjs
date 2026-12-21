@@ -2,16 +2,16 @@
 import test from 'node:test';
 import { validatePageManifest } from '../../contract/source.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { buildPageDirectory, pageBootHints, pageStartupReport } from '../../tools/cli/lib/page-derivation.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 /** Build `src` (the page folder) of workspace `dir` into `out` with the one pinned page build. */
 const buildPage = (dir, src, out) => buildPageDirectory({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } });
 
 test('index.html preloads configuration.json, page.mjs and its first-level imports, never the Worker graph or WASM; the boot hints add worker.mjs and its WASM', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'page-build-'));
+  const dir = ownedTempDir('page-build-');
   try {
     const src = join(dir, 'src'), out = join(dir, 'dist');
     await mkdir(src); await mkdir(out);
@@ -82,7 +82,7 @@ test('index.html preloads configuration.json, page.mjs and its first-level impor
 });
 
 test('the Worker loads the session packages\' lazy chunks with its first wave; its own lazy code stays lazy', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'page-build-'));
+  const dir = ownedTempDir('page-build-');
   try {
     const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(dir, 'node_modules/@chronolog/fake');
     await mkdir(pkg, { recursive: true }); await mkdir(src);
@@ -122,7 +122,7 @@ test('the Worker loads the session packages\' lazy chunks with its first wave; i
 });
 
 test('shared runtime builds ship one copy of the deferred runtime and wait for SQL demand', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'shared-build-'));
+  const dir = ownedTempDir('shared-build-');
   try {
     const src = join(dir, 'src'), output = join(dir, 'out');
     await mkdir(src); await mkdir(output);
@@ -165,7 +165,7 @@ test('startup report counts shared imports once, excludes optional code and flag
 });
 
 test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root asset URLs inside chunks/', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'page-build-lazy-'));
+  const dir = ownedTempDir('page-build-lazy-');
   try {
     const src = join(dir, 'src'), out = join(dir, 'dist'), pkg = join(dir, 'node_modules/@chronolog/fake');
     await mkdir(pkg, { recursive: true }); await mkdir(src);

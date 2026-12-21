@@ -2,19 +2,19 @@
 // and signed publication remain covered by the separate exact-kit first-app gate.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { startDevHost } from './dev-host.mjs';
 import { chooseSeparateAccess } from './first-app-fixture.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const { values } = parseArgs({ options: { artifacts: { type: 'string' } } });
 if (!values.artifacts) throw Error('Usage: node scripts/test-dev-host.mjs --artifacts /absolute/release-assets');
 const artifacts = resolve(values.artifacts), execute = promisify(execFile);
 const manifest = JSON.parse(await readFile(join(artifacts, 'manifest.json'), 'utf8'));
-const state = await mkdtemp(join(tmpdir(), 'tendriller-dev-host-smoke-'));
+const state = ownedTempDir('tendriller-dev-host-smoke-');
 const lifetime = new AbortController();
 let running, stage = 'start verified host', forcedExit;
 // Leave five seconds for normal browser/runtime disposal before the hard bound.

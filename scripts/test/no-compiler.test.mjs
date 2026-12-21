@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { build as scriptBuild } from '../lib/esbuild.mjs';
 import { assertNoCompiler, noContinuationCompiler } from '../lib/no-compiler.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const root = new URL('../../', import.meta.url).pathname;
 // Chronolog's compiler path: a string-literal dynamic import of Binaryen, as in compileWasmContinuation
@@ -15,8 +15,7 @@ const bundle = plugins => build({ stdin, bundle: true, write: false, format: 'es
 test('a browser bundle that reaches the compiler bundles no Binaryen, and the compiler refuses there', async t => {
   const { outputFiles: [out] } = await bundle([noContinuationCompiler]);
   assert.equal(out.text.includes('BinaryenModuleCreate'), false, 'no Binaryen in the bundle');
-  const dir = mkdtempSync(join(tmpdir(), 'no-compiler-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'no-compiler-');
   const file = join(dir, 'bundle.mjs');
   writeFileSync(file, out.text);
   assert.doesNotThrow(() => assertNoCompiler([dir], dir));
@@ -27,8 +26,7 @@ test('a browser bundle that reaches the compiler bundles no Binaryen, and the co
 
 test('without the plugin the browser build fails on Binaryen; a bundle carrying Binaryen is refused', async t => {
   await assert.rejects(bundle([]), /Could not resolve "module"/);
-  const dir = mkdtempSync(join(tmpdir(), 'no-compiler-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'no-compiler-');
   writeFileSync(join(dir, 'chunk.mjs'), 'export const m = () => Module._BinaryenModuleCreate();');
   assert.throws(() => assertNoCompiler([dir], dir), /Binaryen\) reached a browser or Worker bundle: chunk\.mjs/);
 });

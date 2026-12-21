@@ -1,7 +1,7 @@
 // Install the exact content-addressed dependencies of a built runtime manifest.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME_RESOURCES } from '../runtime/resources.mjs';
 import { verifyRuntimeManifest } from './runtime-manifest.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const run = promisify(execFile);
@@ -75,7 +76,7 @@ export async function installRuntimeResources({ bucket, manifest, registry = RUN
   if (!/^[a-z0-9-]+$/.test(bucket ?? '')) throw Error('Pass an R2 bucket name');
   const resources = declaredRuntimeResources(manifest, registry).filter(resource => needed(resource.url.slice('_tendril/'.length)));
   if (!resources.length) return 0;
-  const directory = cacheDir ? resolve(cacheDir) : await mkdtemp(join(tmpdir(), 'tendriller-resources-'));
+  const directory = cacheDir ? resolve(cacheDir) : ownedTempDir('tendriller-resources-');
   if (cacheDir) await mkdir(directory, { recursive: true });
   try {
     for (const resource of resources) {

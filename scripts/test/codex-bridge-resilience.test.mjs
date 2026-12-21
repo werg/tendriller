@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   consumeCodexBroadcasts,
@@ -20,6 +19,7 @@ import {
 } from '../../contract/broadcasts.mjs';
 import { feedQuery } from './helpers/feed-view.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const threadId = '01234567-89ab-4cde-8fab-0123456789ab';
 const deviceId = '11'.repeat(1952);
@@ -125,8 +125,7 @@ const waitUntil = async (fn, timeoutMs = 2_000) => {
 // ───────────────────────────────────────────────────────────────────────────
 
 test('#145 recovers stale locks after reboot, dead process, and reused PID while blocking live contenders and preserving uncertain admissions', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'lock-recovery-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'lock-recovery-');
   const path = join(dir, 'page.json');
   const lockDir = path + '.lock';
   const scope = { threadId, cwd: baseOptions.cwd, page: 'p1' };
@@ -197,8 +196,7 @@ test('#145 recovers stale locks after reboot, dead process, and reused PID while
 });
 
 test('#145 stale-lock recovery after crash mid-uncertain admission still stops with CODEX_QUEUE_REVIEW_REQUIRED without resending', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'lock-uncertain-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'lock-uncertain-');
   const path = join(dir, 'cp.json');
   const scope = { threadId, cwd: baseOptions.cwd, page: 'page-one' };
   const page = { id: 'page-one', slug: 'notes', roster: async () => ({ primary_agent_id: null, is_primary: false, agents: [] }) };
@@ -242,8 +240,7 @@ test('#145 stale-lock recovery after crash mid-uncertain admission still stops w
 });
 
 test('#145 runCodexQueueBridge waits for page owner startup (SUPERVISOR_PAGE_UNAVAILABLE) before attaching', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'bridge-wait-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'bridge-wait-');
   let attempts = 0;
   const states = [];
   const cancel = new AbortController();
@@ -292,8 +289,7 @@ test('#145 runCodexQueueBridge waits for page owner startup (SUPERVISOR_PAGE_UNA
 // ───────────────────────────────────────────────────────────────────────────
 
 test('#144 wakes active and idle conversation for verified matching broadcasts (including info), rejects invalid/expired, preserves interruption, and deduplicates across multi-page agents', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'broadcast-wake-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'broadcast-wake-');
   const keyPair = await generateBroadcastKeyPair({ kid: 'bk_test' });
   const issuer = 'https://tendriller.test';
   const makeSigned = async (id, seq, overrides = {}) => signBroadcastPayload({
@@ -543,8 +539,7 @@ test('#149 one conversation liveness probe covers multiple pages, tracks active/
 // ───────────────────────────────────────────────────────────────────────────
 
 test('#150 supports parent --thread-cwd for subdirectory app workspace (active steering, idle queueing, retained prepared/uncertain states) and rejects unrelated or mismatched cwds immediately at startup', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'thread-cwd-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'thread-cwd-');
   const parentDir = '/workspace/agent';
   const subWorkspace = '/workspace/agent/v2';
 
@@ -715,8 +710,7 @@ test('#150 supports parent --thread-cwd for subdirectory app workspace (active s
 
 // Issue #163: idle wake is advertised only after durable evidence of a handled idle wake.
 test('#163 presence claims idle wake only after a notice queued to the idle thread started a follow-up turn that completed, persisted across restarts', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'idle-wake-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'idle-wake-');
   const scope = { kind: 'codex-idle-wake-v1', threadId, threadCwd: baseOptions.cwd, remote: 'unix://' };
   const page = createMockSignalPair(deviceId);
   const watcher = watchAgentsPresence(page.browser);

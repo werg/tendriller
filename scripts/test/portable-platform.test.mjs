@@ -2,8 +2,7 @@
 // not qualify the reducer SQL engine, WebRTC, or deployment.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,stat,realpath} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {rm,stat,realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {once} from 'node:events';
 import {listenLocalIpc,connectLocalIpc} from '../../session/ipc.mjs';
@@ -12,9 +11,10 @@ import {probeCapabilities} from '../../contract/transport-probe.mjs';
 import {packTarGz,unpackTarGz} from '../../contract/archive.mjs';
 import {extractVerifiedTarGz} from '../../contract/release-verify.mjs';
 import {createHash} from 'node:crypto';
+import { ownedTempDir, tempDir } from './helpers/temp-dir.mjs';
 
 for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTransport} IPC connects, authenticates fallback and closes`,async t=>{
-  const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-ipc-'));
+  const directory=await realpath(ownedTempDir('portable-ipc-'));
   let fence;
   t.after(async()=>{try{fence?.close();}finally{await rm(directory,{recursive:true,force:true});}});
   fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));
@@ -33,7 +33,7 @@ for(const preferredTransport of ['auto','loopback-tcp'])test(`real ${preferredTr
 });
 
 test('extraction and physical IPC locks need no shell tools',async t=>{
-  const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-state-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const directory=await realpath(tempDir(t,'portable-state-'));
   const fence=openExclusiveSqliteFence(join(directory,'owner.sqlite'));
   try{assert.throws(()=>openExclusiveSqliteFence(join(directory,'owner.sqlite')),{code:'OWNER_BUSY'});}finally{fence.close();}
   const archive=packTarGz([{path:'nested/file.txt',bytes:'portable'}]);
@@ -43,7 +43,7 @@ test('extraction and physical IPC locks need no shell tools',async t=>{
 });
 
 test('capability probe never infers a working SQL engine from WebAssembly presence',async t=>{
-  const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-probe-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const directory=await realpath(tempDir(t,'portable-probe-'));
   const report=await probeCapabilities({projectPath:directory,checkNetwork:false});
   assert.equal(report.runtime.sqlEngineValidated,false);
   assert.equal(report.runtime.sqlDefaultEngine,typeof WebAssembly==='object'?'unknown':'unavailable');
@@ -51,7 +51,7 @@ test('capability probe never infers a working SQL engine from WebAssembly presen
 });
 
 test('failed IPC descriptor publication closes the listening socket',async t=>{
-  const directory=await mkdtemp(join(await realpath(tmpdir()),'portable-listen-failure-'));
+  const directory=await realpath(ownedTempDir('portable-listen-failure-'));
   let fence;
   t.after(async()=>{try{fence?.close();}finally{await rm(directory,{recursive:true,force:true});}});
   const {mkdir}=await import('node:fs/promises');

@@ -4,8 +4,7 @@
 // and stored writes; bindings are revoked and rotated independently.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, lstat, readFile, rm, chmod, mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readFile, chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createConnection } from 'node:net';
@@ -14,13 +13,13 @@ import { once } from 'node:events';
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { attachNativeSession, connectPageOwner, createNativeAttachmentKey, createNativeSessionSupervisor, createNativeWorkspaceSupervisor } from '../../session/native.mjs';
 import { openLogOwner, preparePage } from './native-fixture.mjs';
+import { tempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 const nativeModule = new URL('../../session/native.mjs', import.meta.url).href;
 const fixtureModule = new URL('./native-fixture.mjs', import.meta.url).href;
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), 'native-owner-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'native-owner-');
   const pageDir = join(root, 'page'), ownerDirectory = join(root, 'owner');
   await mkdir(pageDir);
   const { applicationId, publicKeyHex } = await preparePage(pageDir);
@@ -180,8 +179,7 @@ const fakePageOwner = (id, calls = []) => {
 };
 
 test('concurrent admissions of the same page admit exactly one owner and reserve the page before profile IO', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'native-admission-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'native-admission-');
   const supervisor = await createNativeWorkspaceSupervisor({ directory: join(root, 'owner'), workspaceId: 'workspace' });
   t.after(() => supervisor.close());
   const results = await Promise.allSettled([1, 2, 3].map(() => supervisor.addPage('aaaaaaaaaaaa', fakePageOwner('a'))));
@@ -196,8 +194,7 @@ test('concurrent admissions of the same page admit exactly one owner and reserve
 });
 
 test('shutdown during a page admission never resurrects an entry after close', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'native-admission-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'native-admission-');
   const supervisor = await createNativeWorkspaceSupervisor({ directory: join(root, 'owner'), workspaceId: 'workspace' });
   const admitting = supervisor.addPage('cccccccccccc', fakePageOwner('c'));
   const closed = supervisor.close();
@@ -209,8 +206,7 @@ test('shutdown during a page admission never resurrects an entry after close', a
 });
 
 test('one workspace socket attaches to pages that share one agent signer but keep separate logs and stores', { timeout: 30_000 }, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'native-workspace-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'native-workspace-');
   const identity = createLogIdentity();
   const pages = {};
   for (const [page, dirName] of [['aaaaaaaaaaaa', 'p1'], ['bbbbbbbbbbbb', 'p2']]) {

@@ -14,12 +14,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { upgradeWorkspace, verifyWorkspaceComposition } from '../../tools/cli/lib/workspace.mjs';
 import { pageLogHost } from './page-log-fixture.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -42,7 +42,7 @@ export default {
 `;
 
 async function packMinimalTarball(dir, filename, pkgJson, files = {}) {
-  const stage = await mkdtemp(join(tmpdir(), 'upgrade-tgz-'));
+  const stage = ownedTempDir('upgrade-tgz-');
   try {
     const pkgDir = join(stage, 'package');
     await mkdir(pkgDir, { recursive: true });
@@ -93,9 +93,9 @@ async function createVersionedKit(dir, { version = '0.3.0-rc.17', sourceCommit, 
 }
 
 test('workspace upgrade preserves user modules, respects local kit edits, and reopens retained SQLite-CAS page logs across mixed-client skew', { timeout: 120_000 }, async t => {
-  const work = await mkdtemp(join(tmpdir(), 'ws-skew-'));
-  const oldKit = await mkdtemp(join(tmpdir(), 'kit-v1-'));
-  const newKit = await mkdtemp(join(tmpdir(), 'kit-v2-'));
+  const work = ownedTempDir('ws-skew-');
+  const oldKit = ownedTempDir('kit-v1-');
+  const newKit = ownedTempDir('kit-v2-');
   const host = pageLogHost();
   t.after(async () => {
     await host.close();

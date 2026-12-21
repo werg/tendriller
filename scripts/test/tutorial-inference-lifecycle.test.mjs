@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, copyFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, copyFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 for (const cleanupFailure of [false, true]) {
   test(`inference peer detaches from the agent program${cleanupFailure ? ' even after service cleanup fails' : ''}`, async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'inference-lifecycle-'));
-    t.after(() => rm(directory, { recursive: true, force: true }));
+    const directory = tempDir(t, 'inference-lifecycle-');
     await mkdir(join(directory, 'media'));
     await copyFile(new URL('../../docs/tutorial/shared/cli-lifetime.mjs', import.meta.url), join(directory, 'cli-lifetime.mjs'));
     for (const name of ['inference-peer.mjs', 'inference-protocol.mjs'])

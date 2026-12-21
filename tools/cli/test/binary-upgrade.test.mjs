@@ -5,13 +5,13 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { packTarGz } from '@tendriller/core/archive';
 import { binaryReleaseFor, upgradeBinary } from '../lib/binary-upgrade.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const run = promisify(execFile), cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
 const SERVICE = 'https://service.example', RELEASE = 'https://mirror.example/releases/source-' + 'a'.repeat(40);
@@ -47,8 +47,7 @@ function release({ executable = Buffer.from('#!/bin/sh\necho new tendril\n'), na
 }
 
 async function installed(t, bytes = Buffer.from('#!/bin/sh\necho old tendril\n')) {
-  const directory = await mkdtemp(join(tmpdir(), 'tendril-upgrade-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendril-upgrade-');
   const path = join(directory, 'tendril');
   await writeFile(path, bytes, { mode: 0o755 });
   return { directory, path };

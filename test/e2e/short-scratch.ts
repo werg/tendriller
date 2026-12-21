@@ -1,6 +1,5 @@
-import { mkdtemp, mkdir, open, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdir, open, rm } from 'node:fs/promises';
+import { ownedTempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 /**
  * Full Chrome binds a Unix socket (SingletonSocket) under its profile and temp directories, and the kernel
@@ -10,7 +9,7 @@ import { join } from 'node:path';
  * returned handle only after the browser that uses the alias has closed.
  */
 export async function shortScratch(prefix: string) {
-  const real = await mkdtemp(join(tmpdir(), prefix));
+  const real = ownedTempDir(prefix);
   const directory = process.platform === 'linux' ? await open(real, 'r') : undefined;
   const alias = directory ? `/proc/${process.pid}/fd/${directory.fd}` : real;
   await mkdir(`${alias}/profile`); await mkdir(`${alias}/tmp`);

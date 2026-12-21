@@ -4,10 +4,10 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, cp, symlink, writeFile, readFile, readdir, access, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, cp, symlink, writeFile, readFile, readdir, access, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const run = promisify(execFile);
@@ -19,8 +19,7 @@ const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'
 
 /** A downloaded kit extracted into an empty folder, with the built public packages installed. */
 async function kit(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'kit-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'kit-');
   await cp(join(root, 'docs/tutorial'), directory, { recursive: true, filter: src => !/(?:^|[/\\])shared(?:[/\\]|$)/u.test(src.slice(join(root, 'docs/tutorial').length)) });
   for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });

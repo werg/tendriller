@@ -10,10 +10,10 @@
 // tar keeps modes and links, which CI's artifact upload does not.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 export const BUILD_OUTPUTS = ['dist', 'server/public', 'server/src/runtime-release.json'];
@@ -66,7 +66,7 @@ function main([command, archive]) {
     linkKit();
     console.log(`Restored ${Object.keys(outputDigests(root)).length} build output files from ${archive}`);
   } else if (command === 'compare') {
-    const scratch = mkdtempSync(join(tmpdir(), 'tendriller-build-output-'));
+    const scratch = ownedTempDir('tendriller-build-output-');
     try {
       execFileSync('tar', ['-xf', archive, '-C', scratch]);
       const problems = compareDigests(outputDigests(scratch), outputDigests(root));

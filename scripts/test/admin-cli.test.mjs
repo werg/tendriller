@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { adminOrigin, adminRequest, generateCredentialFiles, parseAdminArgs, runAdmin } from '../admin.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const NOW = Date.parse('2026-11-27T12:00:00Z');
 const ID = '9fedfdd7-780d-4006-87bd-7c793ead44e5';
 const TOKEN = 'td_admin_' + 'ab'.repeat(32);
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'tendriller-admin-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendriller-admin-');
   const tokenFile = join(root, 'operator.token'), configFile = join(root, 'operator.credentials.json');
   return { root, tokenFile, configFile };
 }

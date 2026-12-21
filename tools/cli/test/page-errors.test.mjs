@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { attachPageErrorCollector, clearPageErrors, PAGE_ERROR_SIGNAL_TOPIC, readPageErrors } from '../lib/agent.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('attachPageErrorCollector verifies admitted senders, persists bounded page-errors.jsonl, and supports read/clear', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'tendril-page-errors-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendril-page-errors-');
   const pageDir = join(dir, 'pages', 'p123');
   const admittedKey = 'a'.repeat(3904);
   const strangerKey = 'b'.repeat(3904);

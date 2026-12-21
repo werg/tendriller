@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertNoOwnerLinks, buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-derivation.mjs';
 import { pageLinkKey, refuseLinkKey } from '../../docs/tutorial/shared/helpers/public-links.mjs';
 import { pageApiBase } from '../../docs/tutorial/shared/helpers/page-api.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 // The agent holds the page's owner link; a published release is public to every visitor.
 const KEY = 'sm52ockeh7tliyqt3ohmtdbxx7';
@@ -32,8 +32,7 @@ test('a built release names only the bare page address: no public artifact carri
   const configuration = await pageConfiguration(context(), { template: { name: 'notes', version: '1.0.0' }, params: { title: 'Notes' } });
   assert.equal(configuration.page_url, BARE);
 
-  const directory = await mkdtemp(join(tmpdir(), 'public-links-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'public-links-');
   const page = join(directory, 'page'), output = join(directory, 'dist');
   await mkdir(page);
   await writeFile(join(page, 'index.html'), '<html>Notes</html>');

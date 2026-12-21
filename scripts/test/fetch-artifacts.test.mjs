@@ -1,18 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cacheDir, fetchArtifacts, readManifest } from '../fetch-artifacts.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const bytes = new TextEncoder().encode('an image tarball');
 const sha = createHash('sha256').update(bytes).digest('hex');
 const entry = { name: '@example/image', file: 'example-image-1.0.0.tgz', url: 'https://example.test/image.tgz', sha256: sha };
 
 async function setup(t, entries = [entry]) {
-  const dir = await mkdtemp(join(tmpdir(), 'fetch-artifacts-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'fetch-artifacts-');
   const manifest = join(dir, 'external.json');
   await writeFile(manifest, JSON.stringify(entries));
   return { manifest, target: join(dir, 'external'), cache: join(dir, 'cache'), log: () => {} };

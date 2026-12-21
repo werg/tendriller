@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { REVIEW_SLUG, createReviewPage, registerAgentThroughMcp, publicReviewConfiguration } from '../../plugin/review-setup.mjs';
 import { cleanupFixturePage, readFixtureHandle } from '../review/fixture.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const service = 'https://selected.example', agent = { id: 'ag_' + 'a'.repeat(26) }, other = 'f'.repeat(64);
 const listed = (id, applicationId, extra = {}) => ({ id, name: 'Review checklist', page_url: `https://${id}.pages.example/`, api: `${service}/api/agent/pages/${id}`, application: { id: applicationId }, scopes: [], ...extra });
@@ -30,7 +30,7 @@ test('the linked-account register_agent request is a plain bearer JSON-RPC call 
 });
 
 test('cleanup of an uncertain creation deletes only the page with the exact retained application ID', async t => {
-  const project = mkdtempSync(join(tmpdir(), 'review-uncertain-')); t.after(() => rmSync(project, { recursive: true, force: true }));
+  const project = tempDir(t, 'review-uncertain-');
   mkdirSync(join(project, '.tendriller/agent'), { recursive: true });
   const token = 'ta_' + 'a'.repeat(32), applicationId = '12'.repeat(32);
   writeFileSync(join(project, '.tendriller/agent/credential.json'), JSON.stringify({ service, token, publicKey: 'ab'.repeat(1952), agent }));

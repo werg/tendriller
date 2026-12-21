@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { releaseChannelFixture } from '../../tools/cli/test/fixtures/release-channel.mjs';
 import { releaseEntries, verifyDeployment } from '../release-channel.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const commit = 'a'.repeat(40);
 const manifest = Buffer.from(JSON.stringify({
@@ -94,12 +95,10 @@ test('service.yml deploys directly without circular pre-deploy release gating an
 
 test('the OS catalog pins every archive, rejects a missing package and preserves package versions', async t => {
   const { buildOSCatalog, osNames, osBytes, osEntry, verifyOS } = await import('../os-release.mjs');
-  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { mkdir, writeFile } = await import('node:fs/promises');
   const { execFileSync } = await import('node:child_process');
-  const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const dir = await mkdtemp(join(tmpdir(), 'os-archives-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'os-archives-');
   await mkdir(join(dir, 'package'));
   const pack = async (name, version, note) => {
     await writeFile(join(dir, 'package/package.json'), JSON.stringify({ name, version, note,

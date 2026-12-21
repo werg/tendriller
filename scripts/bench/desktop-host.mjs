@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // A long-lived local Desktop for manual profiling. Start one packed host, then
 // publish as many template revisions as needed against the same page and log.
-import { cp, mkdtemp, readFile, rm, writeFile, rename } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, readFile, rm, writeFile, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
@@ -11,6 +10,7 @@ import { FIXTURE_OWNER, createLocalDispatcher, startAgentProgram, startPackedHos
 import { benchProxyWorker } from './host.mjs';
 import { stopRequested } from '../../tools/cli/lib/desktop-project.mjs';
 import { prepareWorld } from './workspace.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const { values } = parseArgs({ options: {
   help: { type: 'boolean', short: 'h' },
@@ -47,7 +47,7 @@ const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] 
 const dispatcher = createLocalDispatcher();
 setGlobalDispatcher(dispatcher);
 const persistent = values['state-dir'];
-const directory = persistent ? resolve(persistent) : await mkdtemp(join(tmpdir(), 'desktop-host-'));
+const directory = persistent ? resolve(persistent) : ownedTempDir('desktop-host-');
 let world, agent, commands, stopping = false, redeploy = false;
 let wake;
 function ready(url) {

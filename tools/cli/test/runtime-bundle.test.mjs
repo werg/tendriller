@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { buildRuntimeBundle, buildRuntimePage, RUNTIME_PAGE_PROTOCOL, pageRuntimePlugin } from '../lib/runtime-bundle.mjs';
 import { runPageBuild, PAGE_BUILD_PROTOCOL, PAGE_LOCK_FORMAT } from '../lib/page-derivation.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const bytes = s => new TextEncoder().encode(s);
 const text = b => new TextDecoder().decode(b);
@@ -40,8 +40,7 @@ test('one default browser SDK covers the starter page and Worker imports without
     import('esbuild'), import('@chronolog/peer-session/log-service'),
   ]);
   const repo = resolve(import.meta.dirname, '../../..');
-  const root = await mkdtemp(join(tmpdir(), 'tendril-browser-sdk-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-browser-sdk-');
   const sharedDir = join(root, 'shared');
   await mkdir(join(root, 'node_modules/@tendriller'), { recursive: true });
   await Promise.all([

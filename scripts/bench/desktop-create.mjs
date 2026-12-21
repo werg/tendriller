@@ -23,8 +23,7 @@
 // when the host got it. `pulls` groups the page's `pullAfter` requests by the process, phase and
 // code that made them, with how many came back empty. The raw trace is written next to --out
 // (`<out>.<slug>.trace.jsonl`).
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
@@ -33,6 +32,7 @@ import { hostLog as createHostLog } from './host.mjs';
 import { buildIdentity, prepareWorld } from './workspace.mjs';
 import { aggregateRoutes } from './stats.mjs';
 import { desktopRequestFailures, MAX_DESKTOP_REQUESTS, formatPhases, phaseBreakdown, pullBreakdown, readTrace, untracedRoutes } from './phases.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 /** Request bytes a Desktop after the first may send: its log's facts and its own content, well under 1 MB. */
@@ -55,7 +55,7 @@ setGlobalDispatcher(createLocalDispatcher());
 
 const sum = (items, key) => items.reduce((n, item) => n + (item[key] ?? 0), 0);
 const result = { format: 'tendriller-bench-desktop-create-v1', startedAt: new Date().toISOString(), environment: { measuredRoot: measured, node: process.version, build: await buildIdentity(measured) }, pages: [] };
-const directory = await mkdtemp(join(tmpdir(), 'tbc-'));
+const directory = ownedTempDir('tbc-', { keep: values.keep });
 let world;
 try {
   // Desktops of accounts 1..N in turn after the operator's template page (account 0's own without it)

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { shouldAgentRespond, normalizePublicKeyHex } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { consumeNativeEvents, openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { postSignedWebhook, runSignedWebhook, webhookDestination } from '../../docs/tutorial/consumers/signed-webhook.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const url = 'https://receiver.example/hook', secret = 'fixture-secret-for-local-test-only-00000';
 const agent = 'a'.repeat(3904), human = 'b'.repeat(3904), stranger = 'c'.repeat(3904);
@@ -93,8 +93,7 @@ async function until(predicate) {
 }
 
 test('real cursor loop resumes after acceptance and restart without reposting history or completed requests', { timeout: 15000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'tendriller-webhook-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'tendriller-webhook-');
   const checkpoint = join(directory, 'checkpoint.json'), sent = [];
   const session = retainedSession(Array.from({ length: 68 }, (_, i) => event('private-history-' + i)));
   let handle = 'bot';

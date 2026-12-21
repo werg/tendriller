@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyReleaseArtifacts } from './release-composition.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const dist = join(root, 'dist');
@@ -64,7 +64,7 @@ if (remote.tag_name !== tag) throw new Error('The inspected release does not mat
 if (!inspectTag()) throw new Error('The published release tag is missing.');
 
 const existing = new Set(remote.assets.map(asset => asset.name));
-const temporary = mkdtempSync(join(tmpdir(), 'tendriller-release-'));
+const temporary = ownedTempDir('tendriller-release-');
 try {
   // Check every existing name before uploading anything. Published bytes are immutable.
   for (const file of files.filter(file => existing.has(file))) {

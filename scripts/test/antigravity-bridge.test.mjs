@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import http from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,6 +25,7 @@ import {
 import { openConsumerCheckpoint } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { feedQuery } from './helpers/feed-view.mjs';
 import { presenceNetwork } from './presence-fixture.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -181,7 +181,7 @@ test('resolveAgentApiBinary honors explicit agentapi path and ignores agy binary
 });
 
 test('checkAntigravitySupport and readAntigravityConversationMetadata verify workspace binding', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-meta-'));
+  const dir = ownedTempDir('agy-meta-');
   try {
     const calls = [];
     const execute = async (bin, argv) => {
@@ -262,7 +262,7 @@ test('readAntigravityConversationState and liveness probe map live runState and 
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const addr = `127.0.0.1:${server.address().port}`;
-  const dir = await mkdtemp(join(tmpdir(), 'agy-live-'));
+  const dir = ownedTempDir('agy-live-');
   try {
     const state = await readAntigravityConversationState({
       mode: 'agentapi',
@@ -316,7 +316,7 @@ test('readAntigravityConversationState and liveness probe map live runState and 
 });
 
 test('agentapi mode delivers safe references, skips answered/duplicate messages, and stops on uncertain outcome', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-send-'));
+  const dir = ownedTempDir('agy-send-');
   try {
     const sent = [];
     let failNext = false;
@@ -417,7 +417,7 @@ test('agentapi mode delivers safe references, skips answered/duplicate messages,
 });
 
 test('wait mode returns immediately on pending work, persists delivered set, and wakes on new events when re-armed', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-wait-'));
+  const dir = ownedTempDir('agy-wait-');
   try {
     const fake = makeFakeSession();
     const page = {
@@ -464,7 +464,7 @@ test('wait mode returns immediately on pending work, persists delivered set, and
 });
 
 test('new-conversation mode dispatches via agentapi new-conversation with model/profile flags', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-spawn-'));
+  const dir = ownedTempDir('agy-spawn-');
   try {
     const calls = [];
     const execute = async (_bin, argv) => {
@@ -517,7 +517,7 @@ test('new-conversation mode dispatches via agentapi new-conversation with model/
 });
 
 test('consumeAntigravityBroadcasts verifies signatures, deduplicates, and never auto-acknowledges', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-bc-'));
+  const dir = ownedTempDir('agy-bc-');
   try {
     const sent = [];
     const execute = async (_bin, argv) => {
@@ -592,7 +592,7 @@ test('agentapi mode defers while RUN_STATE_CANCELLING and delivers once IDLE', a
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const addr = `127.0.0.1:${server.address().port}`;
-  const dir = await mkdtemp(join(tmpdir(), 'agy-cancel-'));
+  const dir = ownedTempDir('agy-cancel-');
   try {
     const sent = [];
     const execute = async (_bin, argv) => {
@@ -640,7 +640,7 @@ test('agentapi mode defers while RUN_STATE_CANCELLING and delivers once IDLE', a
 });
 
 test('coalesceMs batches multiple rapid unhandled requests into one agentapi send-message', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-coalesce-'));
+  const dir = ownedTempDir('agy-coalesce-');
   try {
     const sent = [];
     const execute = async (_bin, argv) => {
@@ -695,7 +695,7 @@ test('coalesceMs batches multiple rapid unhandled requests into one agentapi sen
 });
 
 test('liveness triggers ANTIGRAVITY_LS_GONE after lsLossThreshold consecutive failures to release lock cleanly', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-ls-gone-'));
+  const dir = ownedTempDir('agy-ls-gone-');
   try {
     let permanentErr = null;
     const events = [];
@@ -726,7 +726,7 @@ test('liveness triggers ANTIGRAVITY_LS_GONE after lsLossThreshold consecutive fa
 });
 
 test('headless-stream driver streams deltas to streamAgentReply, detects soft-denies, and rejects interactive conversation ID', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-headless-'));
+  const dir = ownedTempDir('agy-headless-');
   try {
     assert.equal(resolveAgyBinary({ ANTIGRAVITY_AGENTAPI_EXE: '/home/u/.local/bin/agy' }), '/home/u/.local/bin/agy');
     // Refuse concurrent attachment to currently open interactive conversation.
@@ -805,7 +805,7 @@ test('headless-stream driver streams deltas to streamAgentReply, detects soft-de
 });
 
 test('runAntigravityDoctor detects sandbox network block and outputs exact permissions.allow snippet', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-doctor-'));
+  const dir = ownedTempDir('agy-doctor-');
   try {
     await writeFile(join(dir, 'tendriller.json'), JSON.stringify({ service: 'https://tendriller.dev' }));
     const report = await runAntigravityDoctor({
@@ -840,7 +840,7 @@ test('runAntigravityDoctor detects sandbox network block and outputs exact permi
 });
 
 test('native Antigravity plugin hooks (SessionStart & Stop) inspect bridge status cleanly and never loop', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'agy-hooks-'));
+  const dir = ownedTempDir('agy-hooks-');
   try {
     const logId = 'c'.repeat(64);
     await writeFile(join(dir, 'tendriller.json'), JSON.stringify({

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { assessConversationDelivery, declaresConversation, pageConversationPolicy,
   readConversationReport, recordConversationReport, recordConversationDeclaration,
   readPreparedConversationDeclaration, monitorConversationDelivery } from '../lib/conversation-delivery.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('interactive pages fail loudly until a receiver is observed, but explicit passive pages do not', () => {
   assert.equal(declaresConversation({ commands: { agentMessage: {} } }), true);
@@ -24,7 +24,7 @@ test('interactive pages fail loudly until a receiver is observed, but explicit p
 });
 
 test('workspace diagnostics retain declaration but do not use receiver evidence from another page', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-delivery-'));
+  const root = ownedTempDir('tendril-delivery-');
   t.after(() => rm(root, { force: true, recursive: true }));
   await mkdir(join(root, 'pages', 'review'), { recursive: true });
   const policyFile = join(root, 'pages', 'review', 'conversation-delivery.json');
@@ -41,7 +41,7 @@ test('workspace diagnostics retain declaration but do not use receiver evidence 
 });
 
 async function workspace(t) {
-  const root = await mkdtemp(join(tmpdir(), 'tendril-delivery-'));
+  const root = ownedTempDir('tendril-delivery-');
   t.after(() => rm(root, { force: true, recursive: true }));
   return root;
 }

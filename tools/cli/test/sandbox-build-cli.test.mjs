@@ -5,6 +5,7 @@ import { BOOLEAN, parseArgs } from '../lib/args.mjs';
 import { usePortableBuild } from '../lib/sandbox-build.mjs';
 import { importWasmOsModule, resolveWasmArtifact } from '../lib/wasm-os-runtime.mjs';
 import { creatorOptions } from '../../../contract/log-creator.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -301,10 +302,9 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
 });
 
 test('usePortableBuild skips manifests declaring extra compiled modules (e.g. desktop sim/worker-extensions)', async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
+  const { writeFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const dir = mkdtempSync(join(tmpdir(), 'use-portable-build-'));
+  const dir = ownedTempDir('use-portable-build-');
   try {
     writeFileSync(join(dir, 'domain.mjs'), 'export const definition = {};\n');
     const base = {

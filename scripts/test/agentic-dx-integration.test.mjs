@@ -8,8 +8,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -24,6 +23,7 @@ import { pageClient } from './page-log-fixture.mjs';
 import {
   createLocalDispatcher, FIXTURE_OWNER, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../first-app-fixture.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const execute = promisify(execFile);
@@ -133,7 +133,7 @@ async function runCli({ cwd, preload, cli, args, expectFail = false, timeout = 1
 // that at gate load. The phases build on each other, and most of the cost is the host, workspace and
 // hub setup they share, so splitting would repeat it. test:ci runs this file alone with a 300 s limit.
 test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, selective @handle wakeup & restart durability', { timeout: 280_000 }, async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'tagent-dx-'));
+  const directory = ownedTempDir('tagent-dx-');
   const app = join(directory, 'workspace');
   const engine = join(directory, 'engine');
   const repoDir = join(directory, 'sample-repo');

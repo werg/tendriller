@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { verifyFirstAppComposition } from '../first-app-composition.mjs';
 import { FIRST_APP_PROFILES } from '../release-composition.mjs';
 import { runtimeManifest } from '../runtime-manifest.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const identify = value => {
@@ -16,8 +16,7 @@ const identify = value => {
 };
 
 async function fixture(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'first-app-composition-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'first-app-composition-');
   const version = '1.2.3', contract = 3;
   const runtime = runtimeManifest({ version, contract, assets: [], resources: [] });
   const archiveRoot = join(directory, 'runtime');

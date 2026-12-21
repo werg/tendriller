@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readFile, writeFile, access, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile, access } from 'node:fs/promises';
 import { transferIntent, retryIntent, checkIntentSession } from '../../test/fixtures/templates/inventory/ui-state.mjs';
 import { buildPageDirectory, pageConfiguration } from '../../tools/cli/lib/page-derivation.mjs';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const snapshot = () => ({ revision: { digest: 'reviewed', stateRoot: 'engine', basis: { state: 'settled' } }, value: { stock: [{ id: 'source', units: 10 }, { id: 'destination', units: 0 }] } });
 const reference = { applicationId: 'app', author: 'device', operationId: 'op', opId: 'proposal' };
@@ -32,8 +32,7 @@ test('Chronolog SQL page build is declarative via tendril.json, requires prepara
   const manifest = JSON.parse(await readFile(new URL('../../test/fixtures/templates/inventory/tendril.json', import.meta.url), 'utf8'));
   assert.equal(manifest.format, 'tendriller-page/v1');
   assert.equal(manifest.title, 'SQL page');
-  const directory = await mkdtemp(tmpdir() + '/sql-ui-build-');
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'sql-ui-build-');
   const page = directory + '/page', output = directory + '/dist';
   await mkdir(page);
   await writeFile(page + '/index.html', '<html>SQL</html>');

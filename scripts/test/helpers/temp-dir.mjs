@@ -1,21 +1,17 @@
-// A test's temporary directories, each removed when its test ends, whichever way it ends (passed,
-// failed or timed out). A process killed outright leaves them behind: test runs go through
-// scripts/private-tmp.mjs, which gives the run its own TMPDIR and fails on anything left in it.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+// A test's temporary directories (scripts/lib/owned-temp-dir.mjs): owned by the test process, so
+// they go when it ends however it ends (passed, failed, timed out, interrupted, SIGTERM), and those
+// of a test process killed outright are swept by the next one to ask for the same prefix.
+// `tempDir(t, prefix)` also removes its directory as soon as the test `t` ends; `ownedTempDir`
+// keeps one until the process ends, for a suite's `before`/`after` or a test that hands its
+// directory on.
+import { rmSync } from 'node:fs';
+import { ownedTempDir } from '../../lib/owned-temp-dir.mjs';
 
-/** A fresh directory `<TMPDIR>/<prefix>XXXXXX` that the test context `t` removes when it ends. */
-export async function tempDir(t, prefix) {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+export { ownedTempDir };
 
-/** `tempDir`, synchronously. */
-export function tempDirSync(t, prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+/** A fresh owned directory `<TMPDIR>/<prefix><pid>-XXXXXX` that the test context `t` removes when it ends. */
+export function tempDir(t, prefix) {
+  const dir = ownedTempDir(prefix);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

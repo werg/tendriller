@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TOOLS, findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { handleMcpAdminTool } from '../lib/mcp-admin-handlers.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const call = (name, args) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
 const pagesOf = owned => ({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }], open: async page => { assert.equal(page, 'notes'); return owned; } });
@@ -168,7 +168,7 @@ test('proof and consent tools attach a bundle, declare consent and deliver the p
 });
 
 test('proving starts the prover with RISC Zero\'s r0vm, and refuses before reading witnesses without one', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-prove-test-'));
+  const dir = ownedTempDir('tendril-prove-test-');
   const saved = { PATH: process.env.PATH, RISC0_SERVER_PATH: process.env.RISC0_SERVER_PATH, CARGO_HOME: process.env.CARGO_HOME };
   t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; rmSync(dir, { recursive: true, force: true }); });
   // A stand-in prover: writes a bundle naming the r0vm it was given
@@ -199,7 +199,7 @@ test('proving starts the prover with RISC Zero\'s r0vm, and refuses before readi
 });
 
 test('proving stops its prover when the call is cancelled or the client goes away', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-prove-cancel-'));
+  const dir = ownedTempDir('tendril-prove-cancel-');
   const saved = process.env.RISC0_SERVER_PATH;
   t.after(() => { if (saved === undefined) delete process.env.RISC0_SERVER_PATH; else process.env.RISC0_SERVER_PATH = saved; rmSync(dir, { recursive: true, force: true }); });
   const prover = join(dir, 'prove.mjs'), pidFile = join(dir, 'pid'), r0vm = join(dir, 'r0vm');
@@ -221,7 +221,7 @@ test('proving stops its prover when the call is cancelled or the client goes awa
 });
 
 test('a feedback report is forwarded, with its token, only to the workspace\'s own HTTPS service', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-feedback-forward-'));
+  const dir = ownedTempDir('tendril-feedback-forward-');
   const saved = { fetch: globalThis.fetch, url: process.env.TENDRIL_FEEDBACK_URL, token: process.env.TENDRIL_FEEDBACK_TOKEN, dir: process.env.TENDRILLER_FEEDBACK_DIR };
   const restore = (name, value) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; };
   t.after(() => {

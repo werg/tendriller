@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 test('local Worker port is explicit, consistent and rejects invalid values', () => {
   const moduleUrl = new URL('../e2e-network.mjs', import.meta.url).href;
@@ -27,7 +27,7 @@ test('local Worker port is explicit, consistent and rejects invalid values', () 
 test('local Worker DNS retains host routing for Playwright readiness and API clients', { timeout: 45_000 }, async t => {
   // Process/compiler startup can compete with the full Node suite. The actual
   // HTTP readiness deadline remains five seconds below.
-  const directory = await mkdtemp(join(tmpdir(), 'tendriller-e2e-network-'));
+  const directory = ownedTempDir('tendriller-e2e-network-');
   const requests = [];
   const server = createServer((request, response) => {
     requests.push({ host: request.headers.host, path: request.url });

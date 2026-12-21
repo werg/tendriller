@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rmSync } from 'node:fs';
 import {
   editVfsFile,
   execOsSandbox,
@@ -18,6 +16,7 @@ import {
   searchSandboxCode,
 } from '../../contract/sandbox-tools.mjs';
 import { readLocalFeedback, stashLocalFeedback } from '../../tools/cli/lib/feedback.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 function makeMockSession() {
   const files = new Map([
@@ -182,7 +181,7 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
 });
 
 test('agent and CLI feedback stashes locally as NDJSON and supports optional remote forwarding', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-fb-'));
+  const dir = ownedTempDir('tendril-fb-');
   try {
     const forwardedBodies = [];
     const saved = await stashLocalFeedback({

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { defineApplication } from '@chronolog/peer-session';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.mjs';
@@ -18,6 +16,7 @@ import {
 } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
 import { readFeedEvents } from '../../docs/tutorial/shared/helpers/agent-consumer.mjs';
 import { pageClient, pageLogHost } from './page-log-fixture.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 const pipe = agentPipe();
 
 const definition = defineApplication({
@@ -209,8 +208,7 @@ const eventually = async (check, timeoutMs = 15000) => {
   }
 };
 async function workerFiles(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'request-worker-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'request-worker-');
   return join(directory, 'checkpoint.json');
 }
 const checkpoint = async path => {

@@ -8,14 +8,14 @@
 // Run: node --test scripts/test/browser/page-boot-prestart.test.mjs (after `npm run build`).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 import { build } from '../../lib/esbuild.mjs';
 import { BOOT_HINTS_FILE, buildPageDirectory } from '../../../tools/cli/lib/page-derivation.mjs';
+import { tempDir } from '../helpers/temp-dir.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const types = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.html': 'text/html' };
@@ -27,8 +27,7 @@ async function bundled(entry, globalName) {
 }
 
 test('the runtime starts the page Worker and its WASM compiles before page.mjs has loaded; every preload is used', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'page-boot-prestart-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'page-boot-prestart-');
   const src = join(dir, 'src'), out = join(dir, 'dist');
   await mkdir(src);
   // The workspace installs the built SDK, as `npm ci` in a kit does.

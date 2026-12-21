@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +13,7 @@ import {
   createLocalDispatcher, FIXTURE_OWNER, fixtureBrowserOptions, localCertificatePin, startAgentProgram, startPackedHost, writeLocalNetworkPreload,
 } from '../../first-app-fixture.mjs';
 import { chronologArchives as resolveChronologArchives } from '../../lib/chronolog-archives.mjs';
+import { ownedTempDir } from '../helpers/temp-dir.mjs';
 
 // End-to-end Chromium verification of the unified declarative Worker & SDK surface:
 // 1. Public declarative page with `worker-extensions.mjs` (zero custom worker.mjs) loads and invokes
@@ -71,7 +71,7 @@ async function setupWorld(directory) {
 
 let directory, w, browser, agent;
 test.before(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'tuniwrk-'));
+  directory = ownedTempDir('tuniwrk-');
   w = await setupWorld(directory);
   browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
 }, { timeout: 600_000 });

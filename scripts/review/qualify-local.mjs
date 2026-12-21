@@ -12,14 +12,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { sourceIdentity } from '../release-composition.mjs';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const { values } = parseArgs({ options: { 'artifact-root': { type: 'string' }, output: { type: 'string' }, port: { type: 'string' },
   'token-ttl': { type: 'string', default: '300' }, video: { type: 'boolean', default: false }, keep: { type: 'boolean', default: false } } });
@@ -52,7 +52,7 @@ if (!prepared()) {
 const composition = JSON.parse(readFileSync(join(artifactRoot, 'dist/composition.json'), 'utf8'));
 assert.equal(composition.core?.source, source.source, 'Rebuild the release from this source checkpoint');
 
-const dir = mkdtempSync(join(tmpdir(), 'tendriller-qualify-local-'));
+const dir = ownedTempDir('tendriller-qualify-local-', { keep: values.keep });
 const state = join(dir, 'state'), cert = join(dir, 'cert.pem'), key = join(dir, 'key.pem'), accessPath = join(dir, 'access.json'), configPath = join(dir, 'wrangler.jsonc');
 mkdirSync(join(dir, 'codex-home'));
 // One certificate for the service and every page origin: the Codex client verifies names, so wrangler's default (localhost only) will not do

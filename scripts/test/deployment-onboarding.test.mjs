@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { CONTRACT_VERSION, CORE_RELEASE } from '../../contract/index.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const script = fileURLToPath(new URL('../check-deployment.mjs', import.meta.url));
 const runtime = JSON.parse(readFileSync(new URL('../../server/src/runtime-release.json', import.meta.url), 'utf8'));
@@ -47,7 +47,7 @@ function fixture() {
 }
 
 function runSmoke(value, { assistant = false, attested = false } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'tendriller-smoke-onboarding-'));
+  const directory = ownedTempDir('tendriller-smoke-onboarding-');
   const preload = join(directory, 'fetch.mjs'), calls = join(directory, 'calls.json');
   try {
     // Exercise the actual deployment entrypoint with an entirely local HTTP

@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { AppServer, observable, observableTracker } from '../agent-acceptance/protocol.mjs';
 import { Evidence, checks, innocentPrompt, privateDirectory } from '../agent-acceptance/evidence.mjs';
 import { adapterCall } from '../agent-acceptance/adapter.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 const fixture = `import {createInterface} from 'node:readline';
 const send = x => process.stdout.write(JSON.stringify(x)+'\\n');
@@ -28,8 +28,7 @@ createInterface({input:process.stdin}).on('line',line=>{
 });`;
 
 test('real stdio child handles turns, server requests, reasoning exclusion, RPC errors, deadlines and exit', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-protocol-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-protocol-');
   const path = join(directory, 'host.mjs'); writeFileSync(path, fixture);
   const events = [], host = new AppServer({ cwd: directory, env: process.env, deadlineMs: 5000,
     spawnHost: (_cmd, _args, options) => spawn(process.execPath, [path], options), onEvent: e => events.push(e) });
@@ -78,7 +77,7 @@ test('initial prompts contain only domain and ordinary outcome, with separate so
 });
 
 test('evidence is private, public summaries exclude raw content, advice marks assisted and omissions never pass', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-evidence-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-evidence-');
   const evidence = new Evidence(directory, { mode: 'domain' });
   evidence.intervention('identity', 'PRIVATE_IDENTITY');
   evidence.finish(); assert.equal(evidence.data.outcome, 'blocked');
@@ -90,7 +89,7 @@ test('evidence is private, public summaries exclude raw content, advice marks as
 });
 
 test('observation contracts reject fabricated retry, reopen, shared-read, preclaim and cleanup shortcuts', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-contract-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-contract-');
   const evidence = new Evidence(directory, {});
   const observation = (check, detail = {}) => ({ protocol: 'tendriller-agent-observation-v2', check, observedAt: new Date().toISOString(), status: 'passed', evidence: detail });
   for (const name of ['preclaim-publication', 'native-reopen', 'lost-command-response', 'lost-publication-response', 'connected', 'browser-to-agent', 'agent-to-browser', 'cleanup'])
@@ -113,7 +112,7 @@ test('observation contracts reject fabricated retry, reopen, shared-read, precla
 });
 
 test('private directory refuses existing dirs and any source-checkout descendant', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-private-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-private-');
   assert.throws(() => privateDirectory(directory), /new private/);
   assert.throws(() => privateDirectory(join(import.meta.dirname, 'should-never-exist')), /outside source/);
   assert(!existsSync(join(import.meta.dirname, 'should-never-exist')));
@@ -121,7 +120,7 @@ test('private directory refuses existing dirs and any source-checkout descendant
 });
 
 test('external adapter protocol is bounded, JSON-only, and suppresses diagnostics', async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'acceptance-adapter-')); t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const directory = tempDir(t, 'acceptance-adapter-');
   const path = join(directory, 'observer.mjs');
   writeFileSync(path, `#!/usr/bin/env node\nlet x='';for await(const c of process.stdin)x+=c;console.log(JSON.stringify({received:JSON.parse(x).check}));`, { mode: 0o700 });
   assert.deepEqual(await adapterCall(path, { check: 'native-reopen' }), { received: 'native-reopen' });

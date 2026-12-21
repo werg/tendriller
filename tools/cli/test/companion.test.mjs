@@ -15,7 +15,7 @@ import { copyStarterTemplates } from './support/starter-templates.mjs';
 
 /** A workspace with the starter's templates, removed when the test `t` ends. */
 async function workspace(t) {
-  const root = await tempDir(t, 'companion-');
+  const root = tempDir(t, 'companion-');
   await copyStarterTemplates(join(root, 'templates'));
   return { root, paths: { secret: join(root, '.tendriller'), agent: join(root, '.tendriller', 'agent'), owner: join(root, '.tendriller', 'agent', 'owner') }, config: { agent: { handle: 'helper' } } };
 }
@@ -144,7 +144,7 @@ test('hooks-config generates local and portable configs for Claude, Codex, Antig
 
 test('session install merges into existing repo hook files without clobbering unrelated user hooks', async t => {
   const ws = await workspace(t);
-  const repo = await tempDir(t, 'repo-hooks-');
+  const repo = tempDir(t, 'repo-hooks-');
   await mkdir(join(repo, '.claude'), { recursive: true });
   await mkdir(join(repo, '.agents'), { recursive: true });
   await writeFile(join(repo, '.claude', 'settings.json'), JSON.stringify({
@@ -177,10 +177,10 @@ test('session install merges into existing repo hook files without clobbering un
 });
 
 test('findSessionWorkspace resolves TENDRIL_WORKSPACE, .tendriller-workspace pointer, and user default', async t => {
-  const xdg = await tempDir(t, 'tendril-xdg-');
-  const wsA = await tempDir(t, 'tendril-wsA-');
-  const wsB = await tempDir(t, 'tendril-wsB-');
-  const repo = await tempDir(t, 'tendril-repo-');
+  const xdg = tempDir(t, 'tendril-xdg-');
+  const wsA = tempDir(t, 'tendril-wsA-');
+  const wsB = tempDir(t, 'tendril-wsB-');
+  const repo = tempDir(t, 'tendril-repo-');
   await writeFile(join(wsA, 'tendriller.json'), '{"schemaVersion":1}\n');
   await writeFile(join(wsB, 'tendriller.json'), '{"schemaVersion":1}\n');
   const env = { XDG_CONFIG_HOME: xdg };

@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { exportSigningPrivateKey } from '@chronolog/peer-session';
 import { createLogIdentity } from '@chronolog/peer-session/log-service';
 import { openAgentWrapKeys, openSharedSigner } from '../lib/workspace.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('the agent signing key is made once, kept private, and is the page-log identity every page opens', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'workspace-signer-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'workspace-signer-');
   const path = join(root, 'agent', 'signing-key.json');
   await assert.rejects(openSharedSigner(path), { code: 'agent_signer_missing' }, 'a missing key is never made silently');
   const signer = await openSharedSigner(path, { create: true });
@@ -31,8 +30,7 @@ test('the agent signing key is made once, kept private, and is the page-log iden
 });
 
 test('one ML-KEM-768 key pair is shared by every page', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'workspace-keys-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'workspace-keys-');
   const path = join(root, 'agent', 'wrap-key.json');
   const saved = await openAgentWrapKeys(path, { create: true });
   assert.match(saved.publicKey, /^[0-9a-f]{2368}$/u);

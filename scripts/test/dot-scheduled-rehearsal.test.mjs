@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 const exec = promisify(execFile);
 const adapter = fileURLToPath(new URL('./helpers/dot-rehearsal-adapter.mjs', import.meta.url));
@@ -17,7 +17,7 @@ const message = operationId => ({ operationId, channel: 'chat', author: 'key', t
 
 test('scheduled reader recovers the same unhandled receipt after a process crash and an unavailable owner',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
-    const cwd = await mkdtemp(join(tmpdir(), 'tendril-dot-rehearsal-'));
+    const cwd = ownedTempDir('tendril-dot-rehearsal-');
     t.after(() => rm(cwd, { force: true, recursive: true }));
     const options = { cwd, timeout: 4000 };
     const setPage = (ownerAvailable, operations = []) => writeFile(join(cwd, 'projection.json'),

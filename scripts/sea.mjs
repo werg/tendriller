@@ -12,14 +12,14 @@
 // pinned signing tool and verified page by page); the release asset is a gzip tarball of it.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { packTarGz, unpackTarGz } from '../contract/archive.mjs';
 import { extractVerifiedTarGz } from '../contract/release-verify.mjs';
 import { SEA_PLATFORMS, fetchPinnedNode, readSeaNodePin, sha256Hex } from './sea-node-pin.mjs';
 import { adhocSignMacho } from './sea-codesign.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 export const SEA_SENTINEL = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
 /** The release components the executable is built from, and the package each one installs as. */
@@ -133,7 +133,7 @@ export async function buildSeaAsset({ root, dist, output = dist, version, platfo
   const spec = SEA_PLATFORMS[platform];
   if (!spec) throw fail('sea_platform_unknown', `Unknown SEA platform ${platform}.`);
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
-  const stage = mkdtempSync(join(tmpdir(), 'tendril-sea-'));
+  const stage = ownedTempDir('tendril-sea-');
   try {
     const runtimeDirectory = join(stage, 'runtime'), work = join(stage, 'work');
     mkdirSync(work, { recursive: true });

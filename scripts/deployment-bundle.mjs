@@ -2,12 +2,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ARCHIVE_METADATA } from './archive-metadata.mjs';
 import { verifyReleaseArtifacts } from './release-composition.mjs';
+import { ownedTempDir } from './lib/owned-temp-dir.mjs';
 
 // The only paths a sealed deployment contains. runtime-release.json is a gitignored
 // build output that source-bundled Workers import.
@@ -111,7 +111,7 @@ export function verifyRestoredDeployment(root, expectedHash) {
   const home = homeRelease(root, manifest);
   if (home.treeRoot !== manifest.home?.treeRoot || home.manifestHash !== manifest.home?.manifestHash)
     throw Error('Restored Home bundle differs from its release entry.');
-  const scratch = mkdtempSync(join(tmpdir(), 'tendriller-deployment-'));
+  const scratch = ownedTempDir('tendriller-deployment-');
   try {
     const file = join(scratch, 'deployment.tgz');
     pack(root, file);

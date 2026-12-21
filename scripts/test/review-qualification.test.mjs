@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
+import { writeFileSync, rmSync, mkdirSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { nativeHost } from '../review/codex-host.mjs';
 import { readReviewAccess, renewReviewToken } from '../review/access.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 function hostFixture({ exitEarly = false, toolError = false } = {}) {
   const calls = [], child = new EventEmitter();
@@ -51,7 +52,7 @@ test('native host failures reject promptly and suppress private child diagnostic
 });
 
 test('reviewer automation uses a static login URL and separately supplied reusable code, with origin and hash checks', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'review-access-'));
+  const directory = ownedTempDir('review-access-');
   const code = 'a'.repeat(43), path = join(directory, 'access.json');
   const record = { origin: 'https://example.com', accountId: 'test_' + 'b'.repeat(32),
     url: 'https://example.com/auth/test#token=' + code, tokenSha256: createHash('sha256').update(code).digest('hex') };
@@ -85,7 +86,7 @@ test('observational backpressure retries are bounded and never hide other failur
 
 test('review fixture imports import-only consumer exports through ESM resolution', async () => {
   const { importReviewPackages } = await import('../review/packages.mjs');
-  const project = mkdtempSync(join(tmpdir(), 'review-esm-'));
+  const project = ownedTempDir('review-esm-');
   try {
     for (const [name, value] of [['@tendriller/core', 'core'], ['@chronolog/peer-session', 'session']]) {
       const directory = join(project, 'node_modules', name); mkdirSync(directory, { recursive: true });

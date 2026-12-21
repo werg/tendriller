@@ -4,14 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { staleDist } from './browser/dist-provenance.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 function repository(t) {
-  const root = mkdtempSync(join(tmpdir(), 'dist-provenance-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'dist-provenance-');
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
   const write = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
   const commit = message => { git('add', '-A'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--no-gpg-sign', '-m', message); return git('rev-parse', 'HEAD'); };
@@ -46,8 +45,7 @@ test('a dist built clean from this checkout, or from a commit that differs only 
   r.write('scripts/lib/test-inventory.mjs', 'export const tests = ["more"];\n');
   // A mutation catalogue, and dist as a link to another checkout's build (a link the ignored dist/ does not match)
   r.write('scripts/desktop-mutations.mjs', 'export const sites = [];\n');
-  const elsewhere = mkdtempSync(join(tmpdir(), 'dist-provenance-build-'));
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const elsewhere = tempDir(t, 'dist-provenance-build-');
   renameSync(join(r.root, 'dist'), join(elsewhere, 'dist'));
   symlinkSync(join(elsewhere, 'dist'), join(r.root, 'dist'));
   assert.equal(staleDist(r.root), null);
@@ -93,8 +91,7 @@ test('the packed host must serve the runtime dist names from server/public, as b
   r.write('server/public/_tendril/runtime/' + 'cd'.repeat(32) + '/tendril.js', '// an older build\n');
   assert.match(staleDist(r.root) ?? '', /server\/public does not serve the runtime dist names \(abababab\)/u, 'a server/public without dist\'s runtime is refused');
   // Another checkout's server/public, built with dist, linked here
-  const elsewhere = mkdtempSync(join(tmpdir(), 'dist-provenance-public-'));
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const elsewhere = tempDir(t, 'dist-provenance-public-');
   mkdirSync(join(elsewhere, 'public/_tendril/runtime', runtime), { recursive: true });
   writeFileSync(join(elsewhere, 'public/_tendril/runtime', runtime, 'tendril.js'), '// built with dist\n');
   rmSync(join(r.root, 'server/public'), { recursive: true });

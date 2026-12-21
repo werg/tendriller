@@ -19,11 +19,11 @@
 // `--production-dir` is a checkout of the production commit (CI's sparse checkout); without it the
 // tarball is read from git history at the commit.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const arg = name => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
@@ -50,7 +50,7 @@ function linkDependency(modules, name, seen = new Set()) {
   for (const dependency of Object.keys(dependencies)) linkDependency(modules, dependency, seen);
 }
 
-const scratch = mkdtempSync(join(tmpdir(), `chronolog-${PIN}-`));
+const scratch = ownedTempDir(`chronolog-${PIN}-`);
 try {
   // The production pin's package, beside the packages it imports (the same versions are installed here)
   const pkg = join(scratch, 'peer-session');

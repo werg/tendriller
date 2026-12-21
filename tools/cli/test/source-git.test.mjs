@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -15,6 +15,7 @@ import { createSourceRepo } from '@tendriller/core/source';
 import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper, stageGitRelease } from '../lib/source-git.mjs';
 import { listTools, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { runSessionCommand } from '../lib/session.mjs';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const env = { GIT_AUTHOR_NAME: 'Alice Dev', GIT_AUTHOR_EMAIL: 'alice@example.com', GIT_COMMITTER_NAME: 'Alice Dev', GIT_COMMITTER_EMAIL: 'alice@example.com', GIT_CONFIG_NOSYSTEM: '1', HOME: tmpdir() };
 const git = (cwd, args, extra = {}, input) => execFileSync('git', args, { cwd, encoding: 'utf8', input, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, ...env, ...extra } }).trim();
@@ -95,7 +96,7 @@ function sampleRepo(root) {
 
 test('unsupported release options leave the ref untouched and propose records the pushed commit', async () => {
   const { session } = await openSourceLog();
-  const root = mkdtempSync(join(tmpdir(), 'tendril-git-release-'));
+  const root = ownedTempDir('tendril-git-release-');
   cleanups.push(async () => rmSync(root, { force: true, recursive: true }));
   const { dir, signed } = sampleRepo(root);
   const repo = createSourceRepo(session);
@@ -125,7 +126,7 @@ test('staging a pushed manifest updates the release stream and both staging refs
   await app.sync();
   const releases = await ReleaseChannelClient.bind(app);
   const session = await ownerPort(app);
-  const root = mkdtempSync(join(tmpdir(), 'tendril-git-stage-'));
+  const root = ownedTempDir('tendril-git-stage-');
   cleanups.push(async () => rmSync(root, { force: true, recursive: true }));
   const moduleHash = await app.cas.put(new TextEncoder().encode('export default { reduce(state) { return { state }; } };'), [], 'public');
   await app.session.publishContent([moduleHash]);
@@ -161,7 +162,7 @@ test('staging a pushed manifest updates the release stream and both staging refs
 });
 
 test('git push and fetch through git-remote-tendril keep every commit id, signature, mergetag, mode and symlink', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-source-git-'));
+  const root = ownedTempDir('tendril-source-git-');
   const { session } = await openSourceLog();
   try {
     const { dir, signed } = sampleRepo(root);
@@ -325,7 +326,7 @@ test('a retried push replays its first outcome and never moves a ref someone adv
 });
 
 test('paths outside the source path policy and secrets on public pages are refused', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendril-source-secret-'));
+  const dir = ownedTempDir('tendril-source-secret-');
   const { session } = await openSourceLog();
   try {
     const repo = createSourceRepo(session);
@@ -393,7 +394,7 @@ test('a 10 MB private repository round-trips through encrypted content', async (
 });
 
 test('1,000 commits of 100 files push in chunks, page through log and tree, and stay readable', { timeout: 600_000 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tendril-source-scale-'));
+  const root = ownedTempDir('tendril-source-scale-');
   const { session } = await openSourceLog();
   try {
     const dir = join(root, 'big');
@@ -472,7 +473,7 @@ test('the stdio MCP server lists the contract source tools and commits idempoten
 
 test('exportSourceToDirectory materializes files without requiring git', async () => {
   const { session } = await openSourceLog();
-  const outDir = mkdtempSync(join(tmpdir(), 'tendril-source-export-'));
+  const outDir = ownedTempDir('tendril-source-export-');
   try {
     const repo = createSourceRepo(session);
     const committed = await repo.commit({

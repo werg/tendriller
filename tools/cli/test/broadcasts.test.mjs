@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,10 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { generateBroadcastKeyPair, signBroadcastPayload } from '@tendriller/core/broadcasts';
 import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.mjs';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 test('workspace detects installed versions, verifies signed broadcasts, matches constraints, and persists acknowledgements', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-ws-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-bc-ws-');
 
   mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
   mkdirSync(join(dir, 'node_modules/@tendriller/core'), { recursive: true });
@@ -127,8 +126,7 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
 });
 
 test('default broadcasts view keeps verified unacknowledged notices with full text after another reader advanced the cursor (#162)', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-cursor-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-bc-cursor-');
   mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
   writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test',
     agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
@@ -176,8 +174,7 @@ test('default broadcasts view keeps verified unacknowledged notices with full te
 });
 
 test('acknowledgeAllWorkspaceBroadcasts clears all currently active matched notices at once', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-ackall-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-bc-ackall-');
   mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
   writeFileSync(join(dir, 'tendriller.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, pages: {} }));
   writeFileSync(join(dir, '.tendriller/agent/credential.json'), JSON.stringify({ schemaVersion: 1, service: 'https://service.test', agent: { id: 'ag_' + 'a'.repeat(26), handle: 'atlas', bio: '' }, token: 'ta_' + 'b'.repeat(32), publicKey: 'c'.repeat(3904) }));
@@ -207,8 +204,7 @@ test('acknowledgeAllWorkspaceBroadcasts clears all currently active matched noti
 });
 
 test('fresh workspace baselineSeq mutes unconditional historical notices while still surfacing version-matched and new notices', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-baseline-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-bc-baseline-');
   mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
   mkdirSync(join(dir, 'node_modules/@chronolog/peer-session'), { recursive: true });
   writeFileSync(join(dir, 'node_modules/@chronolog/peer-session/package.json'), JSON.stringify({ name: '@chronolog/peer-session', version: '0.4.1' }));
@@ -246,8 +242,7 @@ test('fresh workspace baselineSeq mutes unconditional historical notices while s
 test('workspace MCP notices keep the release cut and host signature in separate feeds and acknowledgement stores', async t => {
   const { releaseChannelFixture } = await import('./fixtures/release-channel.mjs');
   const log = await releaseChannelFixture();
-  const dir = mkdtempSync(join(tmpdir(), 'tendriller-bc-channels-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'tendriller-bc-channels-');
   mkdirSync(join(dir, '.tendriller/agent'), { recursive: true });
   const server = createServer(async (request, response) => {
     try {

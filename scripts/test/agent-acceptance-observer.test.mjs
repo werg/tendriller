@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { sessionMeasurement, verifyOperationHistory, verifiedAuthority, nativeMeasurement, probe } from '../agent-acceptance/observer-native.mjs';
 import { StarterObserver, verifyBrowserPublication, verifyPublicationLineage, browserLocalMeasurement } from '../agent-acceptance/observer.mjs';
 import { loadObserverConfig, publicationAddress } from '../agent-acceptance/observer-data.mjs';
 import { Evidence } from '../agent-acceptance/evidence.mjs';
 import { creatorOptions } from '../../contract/log-creator.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 // The observer's native proof verifies a page log's exported history (`exportHistory`, `verifyLogHistory`):
 // the agent's signed write and the sequencer's statement that settled it, against the pinned genesis.
@@ -35,7 +35,7 @@ async function pageLog() {
 }
 
 async function fixture(t, { native = true, settle = true } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'authored-observer-')), runDirectory = join(directory, 'run'), project = join(runDirectory, 'project');
+  const directory = ownedTempDir('authored-observer-'), runDirectory = join(directory, 'run'), project = join(runDirectory, 'project');
   mkdirSync(project, { recursive: true }); t.after(() => rmSync(directory, { recursive: true, force: true }));
   const log = await pageLog(), operationId = 'original-local-operation';
   const written = await log.write('Observer marker', operationId);

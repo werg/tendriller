@@ -10,7 +10,7 @@ import { copyStarterTemplates } from './support/starter-templates.mjs';
 
 /** A workspace folder with the starter's real templates/ and a scripted page module set for `tiny`, removed with `t`. */
 async function workspaceFolder(t) {
-  const root = await tempDir(t, 'templates-');
+  const root = tempDir(t, 'templates-');
   await copyStarterTemplates(join(root, 'templates'));
   const tiny = join(root, 'templates', 'tiny');
   await mkdir(tiny);
@@ -462,7 +462,7 @@ test('a declarative page\'s declared groups reach page creation with their topic
 
 test('repo-scoped .tendriller/templates/ take precedence, extend workspace templates, and persist templateRepo on instances', async t => {
   const root = await workspaceFolder(t);
-  const repo = await tempDir(t, 'tendriller-repo-tpl-');
+  const repo = tempDir(t, 'tendriller-repo-tpl-');
   await mkdir(join(repo, '.git'), { recursive: true });
   const { workspace } = stubWorkspace(root);
 
@@ -503,8 +503,8 @@ test('repo-scoped .tendriller/templates/ take precedence, extend workspace templ
 });
 
 test('standalone workspaces without a local templates/ folder fall back to built-in @tendriller/kit templates (including SEA runtime)', async t => {
-  const emptyWs = await tempDir(t, 'tendriller-builtin-ws-');
-  const fakeSea = await tempDir(t, 'tendriller-fake-sea-');
+  const emptyWs = tempDir(t, 'tendriller-builtin-ws-');
+  const fakeSea = tempDir(t, 'tendriller-fake-sea-');
   const prevSea = process.env.TENDRIL_SEA_RUNTIME_DIR;
   try {
     // 1. Direct fallback to installed @tendriller/kit/templates in an empty workspace (no copied templates/ folder)
@@ -520,7 +520,7 @@ test('standalone workspaces without a local templates/ folder fall back to built
     assert.equal(sessionReview.codeName, 'session');
 
     // 2. Workspace templates/ overrides builtin with scope: workspace; repo extends builtin seamlessly
-    const repo = await tempDir(t, 'tendriller-builtin-repo-');
+    const repo = tempDir(t, 'tendriller-builtin-repo-');
     await mkdir(join(repo, '.git'), { recursive: true });
     const repoVariant = await scaffoldTemplate(emptyWs, 'custom-review', {
       extendsName: 'session-review',

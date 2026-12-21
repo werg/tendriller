@@ -4,10 +4,10 @@ import { watchSession } from '../lib/session.mjs';
 import { decodeHistoryEventsCursor } from '@tendriller/core/history-events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('./support/run-cli.mjs', import.meta.url));
@@ -118,7 +118,7 @@ test('watch CLI rejects event options without event mode before importing a boot
 });
 
 test('watch CLI timeout succeeds with progress after cleanup; unexpected end and cleanup errors fail', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'tendril-watch-')), module = join(directory, 'session.mjs');
+  const directory = ownedTempDir('tendril-watch-'), module = join(directory, 'session.mjs');
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(module, `
 export async function attach({signal}) {

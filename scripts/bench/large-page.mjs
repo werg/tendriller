@@ -26,11 +26,11 @@
 //   node scripts/bench/large-page.mjs [--root DIR] [--port N] [--keep] [--dry-run] [--json FILE]
 //     [--ops N] [--notes N] [--deletes N] [--large-records N] [--state-bytes N] [--seed N]
 // `--dry-run` prints the plan only. `--keep` keeps the world directory (host state included).
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { ownedTempDir } from '../lib/owned-temp-dir.mjs';
 
 export const LARGE_PAGE_DEFAULTS = Object.freeze({
   ops: 5000, notes: null, deletes: null, largeRecords: 0, largeRecordBytes: Object.freeze([2000, 2000]),
@@ -288,7 +288,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const dispatcher = createLocalDispatcher(); setGlobalDispatcher(dispatcher);
   const port = Number(values.port);
   const log = message => console.log(`[${new Date().toISOString().slice(11, 23)}] ${message}`);
-  const directory = await mkdtemp(join(tmpdir(), 'tbn-large-'));
+  const directory = ownedTempDir('tbn-large-', { keep: values.keep });
   let world, browser;
   try {
     world = await prepareWorld({ root: resolve(values.root ?? join(import.meta.dirname, '../..')), directory, port, pages: ['bulk'], log });

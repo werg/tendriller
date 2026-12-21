@@ -3,9 +3,8 @@
 // provisionDeclarativeSandbox, with a host that holds the root): every program it binds fits its
 // descriptor, a shell command runs, and a job runs to its exit.
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +13,7 @@ import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@c
 import { importWasmOsModule, resolveWasmArtifact, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.mjs';
 import { OS_IMAGE_PROFILES, osImage, releaseOsImageDigest } from '../lib/os-images.mjs';
 import { creatorOptions } from '../../contract/log-creator.mjs';
+import { ownedTempDir } from './helpers/temp-dir.mjs';
 
 // The setup helpers import `@tendriller/core/*` as a page's application does: this checkout's
 // session module of that name (what the SDK ships), else the built SDK's export
@@ -180,7 +180,7 @@ test('the Desktop agent\'s OS upgrade in a workspace without the image names the
   const genesis = await createLog(service, { ...creatorOptions(owner, 'owner'), domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }) });
-  const directory = mkdtempSync(join(tmpdir(), 'desktop-no-image-'));
+  const directory = ownedTempDir('desktop-no-image-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
   try {
     await app.sync();

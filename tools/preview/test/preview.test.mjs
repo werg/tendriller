@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
+import { writeFile, symlink } from 'node:fs/promises';
 import { connect } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../lib/preview.mjs';
+import { tempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 
 async function fixture(t, options) {
-  const root = await mkdtemp(join(tmpdir(), 'owned-preview-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'owned-preview-');
   await writeFile(join(root, 'index.html'), '<!doctype html><head><title>Authored</title></head><body><script src="./page.mjs" type="module"></script></body>');
   await writeFile(join(root, 'page.mjs'), 'export const value = 1;');
   if (options?.bootstrap) await writeFile(join(root, options.bootstrap), 'export async function openPreview() { throw Error("Supply the owned application session"); }');

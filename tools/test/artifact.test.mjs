@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { tempDir } from '../../scripts/test/helpers/temp-dir.mjs';
 
 test('the core tools archive serves public libraries and commands without a checkout or installed runtime package', async t => {
   const dist = resolve(import.meta.dirname, '../../dist');
@@ -14,8 +14,7 @@ test('the core tools archive serves public libraries and commands without a chec
   const bytes = readFileSync(join(dist, artifact.file));
   assert.equal(bytes.length, artifact.size);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256);
-  const root = mkdtempSync(join(tmpdir(), 'tendril-tools-artifact-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-tools-artifact-');
   const installed = join(root, 'installed'); mkdirSync(installed);
   execFileSync('tar', ['-xzf', join(dist, artifact.file), '-C', installed]);
   const pkg = JSON.parse(readFileSync(join(installed, 'package.json')));
@@ -65,8 +64,7 @@ test('the core tools archive serves public libraries and commands without a chec
 test('a workspace with only the shipped packages installed builds a page with the pinned page build', async t => {
   const repo = resolve(import.meta.dirname, '../..'), dist = join(repo, 'dist');
   const artifact = JSON.parse(readFileSync(join(dist, 'tools-manifest.json'))).artifacts[0];
-  const root = mkdtempSync(join(tmpdir(), 'tendril-tools-build-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'tendril-tools-build-');
   // As `npm install` of the release packages lays them out: the tools archive, its declared
   // dependencies, the core SDK and the session package. No native esbuild and no
   // @chronolog/pack: the page build must not need anything else.

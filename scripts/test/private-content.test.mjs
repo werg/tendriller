@@ -1,8 +1,6 @@
 // Writes on a private page that bring content in: each is accepted (the sealed fact declares the
 // content it brings, Chronolog's `content`), readers read it back, and the host holds ciphertext
 // only, no plaintext, path or identity node of it.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recoveryKey } from '../recovery-key.mjs';
 import assert from 'node:assert/strict';
@@ -16,6 +14,7 @@ import { connectPageOwner } from '../../session/native.mjs';
 import { sourceExtensions } from '../../session/log-source.mjs';
 import { PAGE_SOURCE_TOPIC } from '../../session/log-page.mjs';
 import { createSourceRepo } from '../../contract/source.mjs';
+import { tempDir } from './helpers/temp-dir.mjs';
 
 /** The log service's store, keeping its keys so a test can read everything the host holds. */
 class RecordingStore extends MemoryBytesStore {
@@ -107,8 +106,7 @@ test('private repositories bind separately and an approval cannot move another r
   assert.equal(await primary.isInitialized(), false);
   await assert.rejects(createSourceRepo(session, { topic: 'notes' }).init(), { code: 'source_topic_invalid' });
   const signer = createLogIdentity();
-  const dir = mkdtempSync(join(tmpdir(), 'offline-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = tempDir(t, 'offline-');
   const offline = recoveryKey(join(dir, 'key'), true);
   await admin.protectMain({ mode: 'dual', server: signer.publicKeyHex, recovery: offline.publicKey });
   await assert.rejects(admin.sealProgram('bad'), { code: 'source_seal_refused' });
