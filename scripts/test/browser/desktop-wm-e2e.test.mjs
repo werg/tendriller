@@ -1142,6 +1142,21 @@ async function exercisePeers(owner,visitor) {
 const simWindows = {};
 const simSelector = app => (simWindows[app] ? '.wm-window[data-win-id="' + simWindows[app] + '"]'
   : '.wm-window[data-app-name="' + app + '"]') + ' .sim-view';
+// Bring window `id` on stage in tab `t` from its taskbar. At most two windows are on stage, and a
+// new one (a take-over, another app a peer opens) takes a place there, so the window a test works
+// in may be off stage and hidden: no button in it has a role then. `title` names its taskbar
+// stack when several windows share it ("2 Doom Clone")
+async function showWindow(t, id, title) {
+  const win = t.locator(`.wm-window[data-win-id="${id}"]`);
+  if (await win.isVisible()) return;
+  const tab = t.locator(`.wtab[data-tab-win-id="${id}"]`);
+  if (await tab.isVisible().catch(() => false)) await tab.click();
+  else {
+    await t.locator('#window-tabs .wtab[data-stack]', { hasText: title }).first().click();
+    await t.locator(`#window-stack button[data-tab-win-id="${id}"]`).click();
+  }
+  await expect(win).toBeVisible({ timeout: 30000 });
+}
 // Life's Clear board sits behind the board's ⋯ (More options), with Speed
 async function clearLife(view) {
   const clear = view.locator('[data-sim="clear"]');
@@ -1309,6 +1324,9 @@ async function checkCoop(a, b) {
   await control(a, 'live').click();
   console.log('Take over OK');
   await checkLifeTogether(a, b);
+  // Back to the original match, where both play (`simWindows.freedoom`): the take-over copy and Life
+  // took the stage, and B's copy is a card B has not joined
+  for (const t of [a, b]) await showWindow(t, simWindows[app], 'Doom Clone');
   // B stops playing mid-match: A is told and B watches: no input, sound off until B turns it on, A
   // alone in the roster, B counted among the watchers
   await openMore(view(b));
