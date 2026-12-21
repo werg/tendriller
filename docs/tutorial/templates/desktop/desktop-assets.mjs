@@ -57,208 +57,208 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
     "etag": "5c48f505787da30bab39c5e64c1e56da"
   },
   "nethack.json": {
-    "sha256": "0377ae10e2d73c83aca06050d51949cf14227ff0662f157d55e4c7d658a816a7",
-    "size": 4567540,
-    "etag": "5344be5a9e360c3bcccb478c86821955"
+    "sha256": "b9797e6a87a05944249f0edfbb7ce7f34b77b1be4efe36333a9a3858ca311baa",
+    "size": 4570540,
+    "etag": "051cc3ae429d11fe3559ed459afb493a"
   },
   "puzzle-blackbox.json": {
-    "sha256": "e141709b8fd1dcab7269f8851baed082e275e7fd66af3e6ef7acd92d2af16683",
-    "size": 195196,
-    "etag": "b5e32159ee29e2e8ad3447cbaed46a50"
+    "sha256": "7832bcb93b47b5a2e702c63f6c83e9d3ca271788ecd69411b0fc32568c2b40da",
+    "size": 199656,
+    "etag": "05e868c5cda4b1c9bd21c202990c9d2d"
   },
   "puzzle-bridges.json": {
-    "sha256": "4d83dc83557e18c701afa322e44cb12eca70ef4f460cc6c15c918d549a244d5a",
-    "size": 215864,
-    "etag": "c4b1d76dab57279abfc07e08b00cbf0a"
+    "sha256": "b5d489c8647b4043b09289cc6b789f5cf48aa9db3efea0465353a8769a41a481",
+    "size": 220092,
+    "etag": "7c2fce44b411f58470e8847ef35aebc2"
   },
   "puzzle-cube.json": {
-    "sha256": "63e5250dfa69171dd879064336f306b1b544fa661771791ce6f048051a22fcea",
-    "size": 203660,
-    "etag": "24615d7ba80c86d4207f30eb8821b9ab"
+    "sha256": "e6bb0d1333fd981e4e12d0b55e2dc5cd507c836cf719835b8d9460ca83b9c18f",
+    "size": 207968,
+    "etag": "2a0ed86a5852445d885276e1170b5686"
   },
   "puzzle-dominosa.json": {
-    "sha256": "15dc9e52317d9a636eed5cf31edda3f2a10f9e07b0a9b0f81ebc58887d9d6d6b",
-    "size": 214280,
-    "etag": "18c5192c1850971d8d63dea6ce6b6c5c"
+    "sha256": "6a55d7332140784fb9cb4e18e1d30dbdf42c942c3b7739caf5cb449c470358ab",
+    "size": 218516,
+    "etag": "233b135b0010c5ba7fc3bc7d4a75eb50"
   },
   "puzzle-fifteen.json": {
-    "sha256": "b3bba1ca1551f8220529f9b1fa2543f635d0cf07acf56768f8ecbd1192caf962",
-    "size": 185404,
-    "etag": "7514d51ead580075de11b81405b883cf"
+    "sha256": "170611691d5b956e8d58234b93ae5e9bc42732ac36428fb0e3008905b42f70bb",
+    "size": 189836,
+    "etag": "2842cf2270418afd64e34e3547e2d534"
   },
   "puzzle-filling.json": {
-    "sha256": "58016a3c8753339a1358d59402b2a11c7c89ee4240baa2a8f5667d389c082a9d",
-    "size": 201416,
-    "etag": "067d3a15a14e499061bae041998a9c57"
+    "sha256": "3d049f3e033800fc2aa9ff13bfe3963021caad93bbc105775bf243ec7f66baf5",
+    "size": 205748,
+    "etag": "3f32b8023555f6fe2c63190cf28e9c26"
   },
   "puzzle-flip.json": {
-    "sha256": "1c79f80fd1f433cc3366213e82abb91e95dad24dd43550a7ee9feaad811434f9",
-    "size": 194768,
-    "etag": "3e43299a5784c17b0cf67404f230b090"
+    "sha256": "14e8aaf0ab256142c399cafe90d49a9a1d394a3c0d443e83b3b1997d70aa3fba",
+    "size": 199144,
+    "etag": "66917e41cf5198753efcbdfd48c9a125"
   },
   "puzzle-flood.json": {
-    "sha256": "81d5ec73ff0a54cd6b51deb5c7dce2c2258e37a604f3ab6c65615d37a42c8c8a",
-    "size": 186840,
-    "etag": "66d3f8959b988dc4a33e5e0358b2e7dd"
+    "sha256": "4a4f607abfa7626f872b2455fbc017b3ac65795ea03ed864620babee60b7cf76",
+    "size": 191336,
+    "etag": "d45b25ac76f1366259cc57dffffcbcd9"
   },
   "puzzle-galaxies.json": {
-    "sha256": "ce2b0bd7fd4fbab14b01044b7905ca014db5c8ba2399c23ffe391096f0242b0a",
-    "size": 217584,
-    "etag": "27a0fd229b400b78c349f93052ca3d3c"
+    "sha256": "d90a5f5e6971330cd246f56b1d1fc73a05cb39d00de846de375f3180b0bff52c",
+    "size": 221504,
+    "etag": "37b310d4bb1e503b793d430e4dc8eef6"
   },
   "puzzle-guess.json": {
-    "sha256": "33da7ed023c5364b61c7fbc2435050048a1d2dc5ebfdf64a7f082106b1976864",
-    "size": 191120,
-    "etag": "8eafd237076d1666668dc7cc5fdbc1ed"
+    "sha256": "234e9be32925b6497347c7dd88d5f26a4eb7fa6737721daceb727e026cb918a1",
+    "size": 195740,
+    "etag": "52213a2a31788a2b62433cf3e8cbc120"
   },
   "puzzle-inertia.json": {
-    "sha256": "f237e986086f3ca34c032d104e0479115b9a1d5321f4637a53af68631d7c2c7e",
-    "size": 198732,
-    "etag": "e1e21faa3f87fdca4828f958f6e3f685"
+    "sha256": "b8a56328344dfd9d0ab70b3fa47abf4c9b2d24f28101291ffbcf3f47e19cc07f",
+    "size": 203020,
+    "etag": "0fa2aa1f76f514e7d77b10efa2b979ae"
   },
   "puzzle-keen.json": {
-    "sha256": "045c7ab430df86fa685705fb4d2a5f6e292f4d1f66feb49a185834e8eec63d57",
-    "size": 213172,
-    "etag": "57280151907a6605948c62a2101556f7"
+    "sha256": "5a9212db2f98f3b6ae50cd04fea9e82829f2e58fbf7ab2dc5d0593e75b31f3c5",
+    "size": 217468,
+    "etag": "d8bc7c9df312c7455700c0525bc37bca"
   },
   "puzzle-lightup.json": {
-    "sha256": "bd7f2e4f2cb4bf30e60195d1c7046a8e527c353a4f7e9bd8decde476985188df",
-    "size": 208988,
-    "etag": "2040f3145d1078911c32c3cf025a1fd0"
+    "sha256": "7e4dc49f69ad5825fa06df441c4ed459e28b1a3eae8be8afd77cdbbaa95f3d90",
+    "size": 213280,
+    "etag": "4f5c8ab6f2935e0e830dc77e1eda7c19"
   },
   "puzzle-loopy.json": {
-    "sha256": "d7c59c7107c1a59e05b39462ac967f7219aa5f3cb20bdf0b5bf2a4d63a4b1cc1",
-    "size": 319476,
-    "etag": "df9f0ec102f83c330f0c33cc38a683ac"
+    "sha256": "48246f0a62da2b1b99a44353a5b2a445dc505eee9ff67b2b6a240fbc29888791",
+    "size": 323836,
+    "etag": "4caf11b1897ca98c7f76dab0a3559460"
   },
   "puzzle-magnets.json": {
-    "sha256": "752a97c1b70b396262c9f4573bd20f7f71c1bc97fe6329ea5569122a8b632d01",
-    "size": 206952,
-    "etag": "d180a93ec3588c87548136b29fb880bc"
+    "sha256": "7a5b45a26f017f55f7315a46f2a5fc45b31804d29bcffaf89a1d333bbd1e3d16",
+    "size": 211260,
+    "etag": "9d07cf5d8d38eb3416128b5c8d15eb71"
   },
   "puzzle-map.json": {
-    "sha256": "dc6b7b485e42aad06f9375ffd94f7b2a3eaad8175703ec53a2217dcc5603a813",
-    "size": 207380,
-    "etag": "f99bc2b2249eeedf6c04aa713b337fbb"
+    "sha256": "ca0f0c35be44e38a8bf16cccbbafac9d77deb5ce72f761a7e203cff60eed892c",
+    "size": 211660,
+    "etag": "aaafd38f795277b53ed07fd835b8e60a"
   },
   "puzzle-mines.json": {
-    "sha256": "23a15829eb7bb929d3bfeca00661c9391e4ac5f52b545ced1e9931f1a066b22d",
-    "size": 337152,
-    "etag": "572246b691371d74d0e7b712e50f556d"
+    "sha256": "c17f157e6b52f4c0df2f75e5b5c110b61a135ef5ab492b1c63eccad25d6f8fe6",
+    "size": 341644,
+    "etag": "92e3f6f75466ba663f9a2a752d680b50"
   },
   "puzzle-mosaic.json": {
-    "sha256": "504097a79f3fd49ad7b6957bbc8f8f5e9961c67d0baccaa768df5abf54309a12",
-    "size": 188540,
-    "etag": "14a1833319d42a4370de48f88878abc9"
+    "sha256": "0ad0010d4fb63ecdb881f475ed0dbf7c65370b837bf2a5f38803e550525972ba",
+    "size": 193260,
+    "etag": "3098337396fbbcd8ebb764e5a138d20e"
   },
   "puzzle-net.json": {
-    "sha256": "8224a8f7df73eb80f34ca66c4ad93031ac931968bc3f4e5b3ebee6d9e1759db4",
-    "size": 222692,
-    "etag": "fc01248a8a031b622341188f5b0b0d60"
+    "sha256": "f65d3684a3d250ff746ce9f4f45c0d370b78050477a4ad870bef28e9857c12fc",
+    "size": 226996,
+    "etag": "8ed7c3ab240948e9019c587615e320dd"
   },
   "puzzle-netslide.json": {
-    "sha256": "4e846561be03a666420d916c78bdec76ee7aea2cb30684d3e5b6e6fb38e19c05",
-    "size": 200024,
-    "etag": "b1778b4142022659bb7436a9d73da04a"
+    "sha256": "b26c6c6330c318110e1671ef15b8b2062fdaa76f710c8f86841a57c95bb782a4",
+    "size": 204288,
+    "etag": "c91ceed09a4584841a1077058addefa2"
   },
   "puzzle-palisade.json": {
-    "sha256": "d0ded4e2eba66795831907ea5d01f241eb465fb201385d56059188beb8726898",
-    "size": 200040,
-    "etag": "4be5df66901da1dded8404932673d7ea"
+    "sha256": "170f734f817021f10f6b3617fea5cdbf56bbfcd1e84ab6e028c74b47abc52269",
+    "size": 204404,
+    "etag": "969672ee0b433735b91ac886e74c0813"
   },
   "puzzle-pattern.json": {
-    "sha256": "0038055f16d53f1484edce757f5db4067ca9f401a1b0d5202415ea8560d8e4b8",
-    "size": 200196,
-    "etag": "c829ba6e000ed8e9901152428d4092bd"
+    "sha256": "a3c84a6e751927ea59fc3d9c06390d0f6a424dc2ed42ec852f9f2b24b1b81417",
+    "size": 204560,
+    "etag": "877388b83eaa34fe4d5fa38a84ce728c"
   },
   "puzzle-pearl.json": {
-    "sha256": "93984c48c6fdd9660c69a5d07d97f4486f98651968dcb6d680860abd48ca25a8",
-    "size": 301868,
-    "etag": "7aa96ca95b9bd79355ba45be68189419"
+    "sha256": "40aa368056e4647c77aa94085fda58230ef5a0234b1db9ee52686a90daf65d2e",
+    "size": 305888,
+    "etag": "b5a68d64fc280b5bd0fad1dee4db14dd"
   },
   "puzzle-pegs.json": {
-    "sha256": "9237ea884a3d82645127783f6c1edc403c0ed988575dd2b65956f7e0d1e0ca4c",
-    "size": 192228,
-    "etag": "e3ed16764c2b71884bf1c38e3d3c947b"
+    "sha256": "f01d3c3cc4d0acf30ea702b00ea390ce6fb303dc62214794fe36232aaf7b41ef",
+    "size": 196676,
+    "etag": "2a066922dabaf988bcf7478ac7f24ab3"
   },
   "puzzle-range.json": {
-    "sha256": "42125845b5b5f0ddbbae2c93132ac30a05a910984af6f9dd3e231a2fdc196a59",
-    "size": 197572,
-    "etag": "c20e0e07a5e6d3b56649694487e1fdfe"
+    "sha256": "dce705d9ef7b98ac577c3b39f76c9d6cfa2d4736d1891ee3d8e19e5f9abea850",
+    "size": 201972,
+    "etag": "a1434b63a9879051331a8af27bfd81cd"
   },
   "puzzle-rect.json": {
-    "sha256": "713f645e849959f422d7770b33851cb67b9bcdf6a5017c47b3fa60c964267ea9",
-    "size": 205476,
-    "etag": "95f64e7f64db994888126e9fab4f5b08"
+    "sha256": "f23881494e274a60d4c99e01bc3fed9f2cf73effd21661cc14d8ec467543eeae",
+    "size": 209804,
+    "etag": "d030b51598b66581e7aa6fbffb246d6f"
   },
   "puzzle-samegame.json": {
-    "sha256": "f999ebfc0994e0f1e17dfba4838fdc245a58455bcbe3c50c2b16038cf1d1e03b",
-    "size": 187480,
-    "etag": "92dc2070066bad3708f1d57819118351"
+    "sha256": "2bf80fd1507e4cc33b3998cf61d7c14bd493a3f2785bc97f6727ee7af4851351",
+    "size": 191920,
+    "etag": "767533dc4842ba94944ed4197def32f0"
   },
   "puzzle-signpost.json": {
-    "sha256": "89c97a635971e608d6f601e87f138633add0192b516aa9a79741f2eb23263643",
-    "size": 216252,
-    "etag": "f1ad11e2f300030dba3bf5857b69b9cb"
+    "sha256": "d7e4fe7e3cffabe9e1eeec6017492c5c3fec257b43ea57bfa1061c19ec2aaf5a",
+    "size": 220640,
+    "etag": "c9016bddfd01bb5cc8aa1e9be1888100"
   },
   "puzzle-singles.json": {
-    "sha256": "861e6ae3e5de5a9b2ff267261a45f9ae8c8d1116b371462045b61a5e3395adad",
-    "size": 200584,
-    "etag": "8e68a37b854e517bd3a8fa65abbb9166"
+    "sha256": "f794bc22a59336de6407897c94a6aa5c0739d7220a6cdfd2bedd2e297386de92",
+    "size": 204944,
+    "etag": "d7e358ea829e84dbd4d4ec7c0e02bea3"
   },
   "puzzle-sixteen.json": {
-    "sha256": "16277ced67b6585e938a9d81628a5e12d68b8e2ab3689c392dfb8f91bbdaca24",
-    "size": 187916,
-    "etag": "8b151b98358c51438428d215dc5f92d4"
+    "sha256": "3b095724b62ab1fd85c0a46d19bfb60debf55c16b4bdf0aac7f655cf533adab5",
+    "size": 192600,
+    "etag": "320fc6751c1a3a1b63b2f1785cfbdb94"
   },
   "puzzle-slant.json": {
-    "sha256": "6eace3420b4bcb7cc4642974fd83a75ce77f7c53da3cefa1e3be1854bd622332",
-    "size": 199756,
-    "etag": "13d62651668d19087adefbdb0069ff7d"
+    "sha256": "f8858254fe9d7248b869215bdeb41be7c88dff4038f90635e7c5571de6d89f1b",
+    "size": 204148,
+    "etag": "1a507aae42f647f8cbe87412c2bb8cdd"
   },
   "puzzle-solo.json": {
-    "sha256": "2e79ba78141e282fba170943505c58b667dfca8f4dcba12313ea00185b911e94",
-    "size": 235824,
-    "etag": "d78e436c60736285d0715299d23f9fc8"
+    "sha256": "d9e94d43b84dff0f00ba7f29b356dcbd64c1053410212bef702a566946bb47ae",
+    "size": 240252,
+    "etag": "cb4a1ff561de83cdc30e95462c69028f"
   },
   "puzzle-tents.json": {
-    "sha256": "7610ff61b5aa3022db54068ee123d6a6ae6fc5c93451a237afb85e75f90fae43",
-    "size": 206344,
-    "etag": "20f4ae074c3688da76516b0528704b61"
+    "sha256": "cd3423e9c01f174e6f22d581417272b46963aa23a73db1ad437bb83b28bde90e",
+    "size": 210724,
+    "etag": "e35e2cb005ef46ab274dcdef092ce7b4"
   },
   "puzzle-towers.json": {
-    "sha256": "ad92bb26a5f1d6c72eb99387fca3f215e8aa2ef07764f0631c29d701258d8762",
-    "size": 208744,
-    "etag": "238fe650ba38643d1461fc0fa01c51fb"
+    "sha256": "857d5f504fe2e5999a13151b501fddb2557b65b6cf706f966f40846f2ccf21e1",
+    "size": 213004,
+    "etag": "0707b739e67bba5f6b6dd5b1f798fcd0"
   },
   "puzzle-tracks.json": {
-    "sha256": "d5f4f3a8e90e4b4ecd4d5eaf5aeeba71078ba927350799bd26bcf748d4afaa48",
-    "size": 224844,
-    "etag": "6e51fa8ea0afa46c8be94b445a30ce05"
+    "sha256": "349d2d1c638575d1d2d7a0cb408258e497effe7082c0121997d6d9505762332c",
+    "size": 229360,
+    "etag": "08e6774943b31c39c9812ee042bc8a39"
   },
   "puzzle-twiddle.json": {
-    "sha256": "6f7d8eb369709dd1961fc5625c90553aa35403edc548e97acf95757d688e7018",
-    "size": 199896,
-    "etag": "caf2166312fb2949636b9206de079da5"
+    "sha256": "49f68d37e09f54c15ba27bad477f4b237d4bfb38ed2cf16518cb51a5aaa65812",
+    "size": 204304,
+    "etag": "ffb91eb27427e66e99e98cdae6d4366d"
   },
   "puzzle-undead.json": {
-    "sha256": "21aee7dd1464821b159105a0032be4a3323f61002941802a365e85ef8f58c0d0",
-    "size": 208180,
-    "etag": "e4f66a71713a1cbd9aef90769eb14b25"
+    "sha256": "91d1aa3456e71a36941555d564914bb3e08d85576dd96e5943c558d2002af329",
+    "size": 212476,
+    "etag": "ca92abef64cf1c1fdf0a853090241858"
   },
   "puzzle-unequal.json": {
-    "sha256": "18ffcb7f7ab6d58540d711820490ae506cdf29fb7b09ff8ef661371e0831d33a",
-    "size": 215708,
-    "etag": "371adc7409d6de7d56333ff3f0026bc5"
+    "sha256": "bd69220d12d4051b3e3ca0f6cb84d2106c7f9fa75e20ca4f13bbbac3142ca565",
+    "size": 219912,
+    "etag": "2b76737d5a4bf2622009bd894beee359"
   },
   "puzzle-unruly.json": {
-    "sha256": "70e2993dbb797e2ecf5159f242d2e5f9ea55e5836f736205b4f43ad3de707a32",
-    "size": 199956,
-    "etag": "4cc604811504cc82fb82bb1c7bf8028c"
+    "sha256": "ee910c6dd1ba8bb6a763d5613ee9a144a24302ca720d4a0c74ed5c81668575d0",
+    "size": 204304,
+    "etag": "03e4bd0544cf70706f067294ce9871af"
   },
   "puzzle-untangle.json": {
-    "sha256": "06cb1b91693df4a65094777c98d9b1aa576615796c6abae62bf9b10990db28a9",
-    "size": 204604,
-    "etag": "91e9b888fb98a07cc61fef8cbf215e77"
+    "sha256": "f8a061eac8eddee5dfe8af6dca06d7200198cfa1f2eaee34ad864a6e9cd85844",
+    "size": 209048,
+    "etag": "37360eaff0f3fa124d54f39aafc281c9"
   }
 });
