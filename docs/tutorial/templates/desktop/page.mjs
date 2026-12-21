@@ -6,7 +6,7 @@ import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './star
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.mjs';
-import { createVmHubController } from './vm-hub-controller.mjs';
+import { createVmHubController, widgetScopeText } from './vm-hub-controller.mjs';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.mjs';
 import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
@@ -1649,6 +1649,8 @@ const boot = async () => {
     renderPackages?.();
     const isShared = vmScope === 'shared';
     document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
+    const widgetDesc = $('widget-desc');
+    if (widgetDesc && widgetDesc.dataset.custom !== 'true') widgetDesc.textContent = widgetScopeText(vmScope);
     const scopeNote = $('welcome-scope');
     const note = isShared ? 'New windows open for everyone in this Shared VM. Right-click an app to open it privately.' :
       'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
@@ -1814,16 +1816,12 @@ const boot = async () => {
           : 'shared';
     syncScopeButtons();
     if (vmScope !== prevScope) syncRoomChat();
-    if (!canWrite() && !signed && signInUrl) {
+    // A visitor who has not signed in always has a Sign in link: it is the one way in once the
+    // status bar keeps no scope switch (a private-first demo used to offer it there)
+    if (!signed && signInUrl) {
       const a = document.createElement('a');
       a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren(a, ' to collaborate');
-    } else if (!signed && isPrivateMode() && isPrivateFirstDemo()) {
-      statusEl.replaceChildren();
-    } else if (!signed && anonymousWrite && signInUrl) {
-      const a = document.createElement('a');
-      a.href = signInUrl; a.textContent = 'Sign in'; a.style.color = 'var(--accent)';
-      statusEl.replaceChildren(a);
+      if (canWrite()) statusEl.replaceChildren(a); else statusEl.replaceChildren(a, ' to collaborate');
     } else {
       // Who you are shows in the session popover; the status bar keeps no standing text.
       statusEl.replaceChildren();

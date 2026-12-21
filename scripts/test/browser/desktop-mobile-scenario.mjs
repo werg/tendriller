@@ -37,7 +37,8 @@ export async function checkMobile(owner, phone, { launch }) {
   await tapLaunch(phone, '#open-local-shell');
   const shell = phone.locator('.wm-window.shared[data-win-kind="terminal"]').first();
   await shell.locator('.xterm').waitFor({ timeout: 60_000 });
-  await expect(phone.locator('#window-tabs .wtab')).toHaveCount(2, { timeout: 30_000 });
+  // Two window buttons (Welcome keeps its own pin)
+  await expect(phone.locator('#window-tabs .wtab[data-tab-win-id]:not([data-tab-win-id="welcome"])')).toHaveCount(2, { timeout: 30_000 });
   assert.equal((await visibleWindows(phone)).length, 1, 'one window at a time on a phone');
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'nothing overflows sideways');
 

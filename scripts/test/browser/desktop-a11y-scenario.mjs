@@ -55,8 +55,9 @@ export async function checkA11y(a) {
   const duration = await term.evaluate(el => parseFloat(getComputedStyle(el).animationDuration));
   assert.ok(duration < 0.01, `window animation under reduced motion: ${duration}s`);
 
-  // Alt+1…9 focuses the window by its taskbar position, inside the terminal
-  const tabs = a.locator('#window-tabs button.wtab');
+  // Alt+1…9 focuses the window by its taskbar position, inside the terminal: the Nth window
+  // button (idle pins and Welcome take no number)
+  const tabs = a.locator('#window-tabs button.wtab[data-tab-win-id]:not([data-tab-win-id="welcome"])');
   const tabIndex = async win => {
     const id = await win.getAttribute('data-win-id');
     const index = await tabs.evaluateAll((list, wanted) => list.findIndex(t => t.dataset.tabWinId === wanted), id);
