@@ -59,17 +59,33 @@ function formatBundleSize(bytes) {
   return `~${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+/**
+ * Who plays a game window (a shared simulation, Chess), by name, and whether there is room:
+ * "Ada is playing · room for 3 more", "Ada and Bob are playing · full: you can watch". People
+ * never see the places underneath. Null for a window that is not a game.
+ */
+export function playersLine(seats, { who = shortId } = {}) {
+  if (!Array.isArray(seats)) return null;
+  const names = [...new Set(seats.filter(Boolean).map(s => s.author))].map(author => who(author));
+  const free = seats.filter(s => !s).length;
+  const playing = !names.length ? 'Nobody is playing yet'
+    : names.length === 1 ? `${names[0]} is playing`
+      : names.length === 2 ? `${names[0]} and ${names[1]} are playing` : `${names.length} playing`;
+  return playing + (!free ? ' · full: you can watch' : names.length ? ` · room for ${free} more` : ` · room for ${free}`);
+}
+
 /** What the window shows before its app loads: plain text from the window record alone. */
 export function observedSummary(win, { who = shortId, sizeBytes = null } = {}) {
   const point = win?.points?.at?.(-1) ?? null;
   const seats = Array.isArray(win?.seats) ? win.seats : null;
   const lines = [];
-  if (seats) lines.push(`${seats.filter(Boolean).length} of ${seats.length} seats taken`);
+  // A game says who plays; who opened it says less, so it shows only for other apps
+  if (seats) lines.push(playersLine(seats, { who }));
   if (point) {
     lines.push(`Latest: ${point.action?.summary || point.label || 'a saved step'}`);
     lines.push(`Signed by ${who(point.author)}${Number.isFinite(point.time) ? ' · ' + new Date(point.time).toLocaleTimeString() : ''} · not replayed here`);
   } else if (!seats) lines.push('No saved steps yet');
-  lines.push(`Opened by ${who(win?.owner)}`);
+  if (!seats) lines.push(`Opened by ${who(win?.owner)}`);
   const sizeLabel = formatBundleSize(sizeBytes);
   if (sizeLabel) lines.push(`${sizeLabel} app bundle · downloads only when you open it`);
   return lines;
@@ -97,7 +113,6 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   button.type = 'button';
   button.className = 'os-btn primary';
   button.dataset.action = 'open-observed';
-  button.textContent = win?.sim ? '▶ Join Game' : 'Open App';
   button.title = 'Load this app in your browser.';
   button.onclick = e => { e?.stopPropagation?.(); open?.(); };
   card.onclick = () => open?.();
@@ -135,6 +150,8 @@ export function mountObservedWindow(body, win, { open, live, isPart, who = short
   globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
   const render = () => {
     title.textContent = current.title || current.appName || 'Shared app';
+    // A game with room is joined by loading it (the view seats whoever may play); a full one is watched
+    button.textContent = !current?.sim ? 'Open App' : current.seats?.some?.(s => !s) ? '▶ Join Game' : '▶ Watch Live';
     facts.replaceChildren(...observedSummary(current, { who, sizeBytes }).map(text => Object.assign(document.createElement('div'), { textContent: text })));
     findPicture();
   };
