@@ -389,6 +389,22 @@ export function announce(text, { assertive = false, doc = document } = {}) {
   setTimeout(() => { node.textContent = String(text); }, 30);
 }
 
+const copyTimers = new WeakMap();
+/**
+ * Copy `text` and let `button` say "Copied ✓" for a moment. A second click while it says so still
+ * goes back to the button's own words, never to "Copied ✓". Resolves true once copied.
+ */
+export function copyWithFeedback(button, text, { clipboard = globalThis.navigator?.clipboard, ms = 1800 } = {}) {
+  if (!clipboard?.writeText) return Promise.resolve(false);
+  const label = button.dataset.copyLabel ??= button.textContent;
+  return clipboard.writeText(text).then(() => {
+    button.textContent = 'Copied ✓';
+    clearTimeout(copyTimers.get(button));
+    copyTimers.set(button, setTimeout(() => { button.textContent = label; }, ms));
+    return true;
+  }, () => false);
+}
+
 // Only one ambient notice can be visible, even during a wave of reconnects.
 // Keep it out of the action stack and never add controls to the tab order.
 export function joinNotice(labels, doc = document) {

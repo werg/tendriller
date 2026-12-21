@@ -4,7 +4,7 @@
 import { loadCachedPrivateMeta, saveCachedPrivateMeta } from './appearance.mjs';
 import { closeDesktopDock } from './dock.mjs';
 import { minimizeWelcome } from './desktop-shell.mjs';
-import { toast } from './desktop-design.mjs';
+import { copyWithFeedback, toast } from './desktop-design.mjs';
 import { clearSavedPrivateWindows } from './private-windows.mjs';
 
 /**
@@ -16,7 +16,6 @@ export function createVmHubController(ctx) {
     $,
     activity,
     appearance,
-    canWrite,
     configuration,
     ensureLocalSandboxBranch,
     getAdministrator,
@@ -63,15 +62,17 @@ export function createVmHubController(ctx) {
         const heading = titleEl.closest('.sb-workspace');
         if (heading) heading.hidden = name.toLowerCase() === 'chronolog os';
       }
-      if ($('widget-title')) $('widget-title').textContent = name;
+      const widgetTitle = $('widget-title');
+      if (widgetTitle) widgetTitle.textContent = name;
       const pageTitle = name.toLowerCase() === 'chronolog os' ? 'Chronolog OS' : `${name} · Chronolog OS`;
       onCustomPageTitle(pageTitle);
       document.title = pageTitle;
     }
-    if ($('widget-desc')) {
+    const widgetDesc = $('widget-desc');
+    if (widgetDesc) {
       // Without a description of its own, the widget follows the scope (page.mjs syncScopeButtons)
-      $('widget-desc').dataset.custom = desc ? 'true' : '';
-      $('widget-desc').textContent = desc || widgetScopeText(isPrivateMode() ? 'private' : 'shared');
+      widgetDesc.dataset.custom = desc ? 'true' : '';
+      widgetDesc.textContent = desc || widgetScopeText(isPrivateMode() ? 'private' : 'shared');
     }
     const nameEl = $('instance-name');
     if (nameEl && !metaFormDirty && document.activeElement !== nameEl && name) nameEl.value = name;
@@ -90,14 +91,7 @@ export function createVmHubController(ctx) {
       : (roomMeta?.bareUrl || roomMeta?.inviteUrl || location.href);
     for (const btnId of ['session-copy-invite', 'instance-copy-invite']) {
       const btn = $(btnId);
-      if (!btn) continue;
-      btn.onclick = () => {
-        const prev = btn.textContent;
-        void navigator.clipboard?.writeText(copyUrl()).then(() => {
-          btn.textContent = 'Copied ✓';
-          setTimeout(() => { btn.textContent = prev; }, 1800);
-        }).catch(() => {});
-      };
+      if (btn) btn.onclick = () => void copyWithFeedback(btn, copyUrl());
     }
     syncScopeButtons();
     updateRoomPills();
@@ -114,8 +108,17 @@ export function createVmHubController(ctx) {
     } catch { return null; }
   };
 
-  const persistDesktopMeta = async partial => {
+  // The customization form's status line says a save worked, and clears itself a moment later
+  let statusTimer = null;
+  const saved = text => {
     const statusEl = $('instance-meta-status');
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => { if (statusEl.textContent === text) statusEl.textContent = ''; }, 2000);
+  };
+
+  const persistDesktopMeta = async partial => {
     const cur = appearance.currentMeta();
     const draftName = metaFormDirty ? $('instance-name')?.value : undefined;
     const draftDesc = metaFormDirty ? $('instance-description')?.value : undefined;
@@ -133,11 +136,12 @@ export function createVmHubController(ctx) {
           updates: [{ topic: 'wm', command: 'setDesktopMeta', input: { command: 'setDesktopMeta', arguments: { ...next, scope: 'private' } } }],
         }).catch(warnOn('Saving private desktop customization'));
       }
-      if (statusEl) { statusEl.textContent = 'Saved locally ✓'; setTimeout(() => { if (statusEl.textContent === 'Saved locally ✓') statusEl.textContent = ''; }, 2000); }
+      saved('Saved locally ✓');
       return;
     }
+    // Not private: this visitor writes to the Shared VM (page.mjs sharedScope)
     try {
-      if (canWrite()) await wmCommand('setDesktopMeta', next);
+      await wmCommand('setDesktopMeta', next);
       const res = await fetch(`${tendrilBase}room-meta`, {
         method: 'PATCH',
         credentials: 'same-origin',
@@ -148,8 +152,10 @@ export function createVmHubController(ctx) {
         setRoomMeta(await res.json());
         updateRoomMetaControls();
       }
-      if (statusEl) { statusEl.textContent = 'Synced to VM ✓'; setTimeout(() => { if (statusEl.textContent === 'Synced to VM ✓') statusEl.textContent = ''; }, 2000); }
+      saved('Synced to VM ✓');
     } catch (err) {
+      clearTimeout(statusTimer);
+      const statusEl = $('instance-meta-status');
       if (statusEl) statusEl.textContent = err?.message ?? 'Could not save VM details';
     }
   };
@@ -204,10 +210,11 @@ export function createVmHubController(ctx) {
         clearSavedPrivateWindows();
         metaFormDirty = false;
         localTrees.clear();
-        for (const id of [...localWindows.keys()]) localWindows.delete(id);
-        appearance.applyMeta({ name: configuration?.params?.title ?? 'Chronolog OS Demo', description: '', style: { wallpaper: 'default', accent: 'emerald', theme: 'system', chrome: 'glass' } });
-        if ($('title')) $('title').textContent = configuration?.params?.title ?? 'Chronolog OS Demo';
-        if ($('instance-name')) $('instance-name').value = configuration?.params?.title ?? 'Chronolog OS Demo';
+        localWindows.clear();
+        const title = configuration?.params?.title ?? 'Chronolog OS Demo';
+        appearance.applyMeta({ name: title, description: '', style: { wallpaper: 'default', accent: 'emerald', theme: 'system', chrome: 'glass' } });
+        if ($('title')) $('title').textContent = title;
+        if ($('instance-name')) $('instance-name').value = title;
         if ($('instance-description')) $('instance-description').value = '';
         syncWindows();
         toast('Private VM reset to a fresh state', { tone: 'ok' });
@@ -383,7 +390,7 @@ export function createVmHubController(ctx) {
         style: configuration.params.roomStyle,
       });
     }
-  } else if (loadCachedPrivateMeta()) {
+  } else {
     applyDesktopMeta(loadCachedPrivateMeta());
   }
 
@@ -391,10 +398,8 @@ export function createVmHubController(ctx) {
     applyDesktopMeta,
     fetchRoomMeta,
     promoteToSharedVm,
-    claimPermanentVm,
     createAgentInvite,
     openSharedRoomsHub,
-    refreshSharedVmStats,
   };
 }
 
