@@ -14,7 +14,7 @@ import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolve
 import { logBranchState, roomParticipantInfo, syncForkStatusToParent } from "./log-service";
 import { handleManagement } from "./management";
 import { handlePageForks, parseRoomStyle } from './page-forks';
-import type { RoomStyle, RoomVisibility } from "./owner-pages";
+import { purgeTransitoryChildren, type RoomStyle, type RoomVisibility } from "./owner-pages";
 import { currentIconRaster, iconRasterResponse, iconRasterTag, resolvedIconSize, storeIconRaster } from "./icon-raster";
 import { buildManifestIcons, pageIconUrl, resolvePageIcon, resolvedSvgResponse } from "./page-icon";
 import { addActivity } from "./activity";
@@ -250,6 +250,12 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   }
   if (PEER_ROUTE.test(sub)) return handlePeers(t, req, url, sub, principal);
   if (sub === 'forks') return handlePageForks(t, req, principal);
+  if (sub === 'transitory-rooms' && m === 'DELETE') {
+    if (!allows(principal, 'page.owner') || !principal.accountId) {
+      throw new HttpError(403, 'owner_required', 'Only the page owner can purge anonymous shared rooms.');
+    }
+    return json(await purgeTransitoryChildren(t.env, principal.accountId, t.tid), 200, { 'Cache-Control': 'no-store' });
+  }
   if (sub === 'room-meta') return handleRoomMeta(t, req, principal);
   // The page-origin form of the owner's lifecycle actions (page-lifecycle.ts): its lifetime, and `keep`.
   if ((sub === 'lifecycle' && m === 'GET') || (sub === 'lifecycle/keep' && m === 'POST')) {

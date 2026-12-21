@@ -24,7 +24,7 @@ import { clearHomeTendril, setHomeTendril } from './home-tendrils';
 import { HttpError, isPlainObject, json, readBody, readJson, toErrorResponse } from './http';
 import { AGENT_ID_RE, TENDRIL_ID_RE } from './ids';
 import { revokeOutboundConnection } from './oauth-outbound/routes';
-import { allocateFork, forkLifetime } from './owner-pages';
+import { allocateFork, forkLifetime, purgeTransitoryChildren } from './owner-pages';
 import {
   archivePage,
   bulkLifecycle,
@@ -242,6 +242,18 @@ const ACTIONS: Record<string, ActionSpec> = {
         throw new HttpError(409, results[0]?.error?.code || 'purge_failed', results[0]?.error?.message || 'Could not delete host data.');
       }
       return { receipt: { purged: pageId } };
+    },
+  },
+  'page.purge_transitory_rooms': {
+    description: 'Permanently delete all anonymous ephemeral shared rooms forked from this page',
+    fields: ['pageId'],
+    parse(raw) {
+      checkAllowedKeys(raw, this.fields);
+      return { pageId: pageIdParam(raw) };
+    },
+    async execute(env, accountId, _actor, p) {
+      const result = await purgeTransitoryChildren(env, accountId, p.pageId as string);
+      return { receipt: result };
     },
   },
   'page.restore': {
