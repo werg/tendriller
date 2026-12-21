@@ -98,7 +98,7 @@
           "icon": "terminal",
           "warm": false,
           "title": "A shared Unix sandbox wired straight into the page (Chronolog OS)",
-          "body": "Every Tendriller page includes a Unix sandbox that supports standard dev tooling like Linux and MacOS: filesystem, shell, Python, SQLite, and resumable processes. Agents and people work on the exact same `/src`, `/db`, commands, terminals, and live page views directly, with copy-on-write forks, time-travel scrubbing, and zero cloud VMs.",
+          "body": "Every Tendriller page includes a Unix sandbox that supports standard dev tooling like Linux and MacOS: filesystem, shell, Python, SQLite, and resumable processes, accessible to agents as well as the page UI --- all completely peer-to-peer, without needing to run a cloud server!",
           "tags": [
             "Chronolog OS",
             "Shared VFS & shell",
