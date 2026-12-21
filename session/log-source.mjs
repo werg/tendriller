@@ -10,6 +10,7 @@
 import { domainLabel } from './log-primitives.mjs';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
+import { putContentBatch } from '../contract/content-batch.mjs';
 
 const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
 const refused = (code, message) => Object.assign(Error(message), { code });
@@ -52,12 +53,26 @@ export async function initSource(app, topic = PAGE_SOURCE_TOPIC) {
   return { topic, bound: true, created: true };
 }
 
+/**
+ * Store a repository's trees and files (`[{ bytes, mediaType }]`) as the page's content, public on a
+ * public log and under the topic's group (convergent) on a private one, and put them on the host
+ * together (contract/content-batch.mjs). Returns the content references, in order.
+ */
+export async function putSourceObjects(app, topic, items) {
+  const state = sourceState(app, topic);
+  if (!state.available) throw refused('source_unavailable', 'This page log was created without a source topic.');
+  return putContentBatch(app, items, state.privateLog
+    ? { visibility: 'private', ...(state.group ? { group: state.group } : {}), deduplicate: true }
+    : { visibility: 'public' });
+}
+
 /** The `source.*` owner extensions. */
 export function sourceExtensions(app) {
   return {
     methods: {
       'source.meta': topic => sourceState(app, topic),
       'source.init': topic => initSource(app, topic),
+      'source.put': (topic, items) => putSourceObjects(app, topic, items),
       async 'source.seal'(topic, server) {
         const state = sourceState(app, topic);
         if (!state.bound) throw refused('source_uninitialized', 'Bind the repository first.');
@@ -74,6 +89,6 @@ export function sourceExtensions(app) {
         return sourceState(app, topic).sealed;
       },
     },
-    access: { 'source.meta': 'read', 'source.init': 'write', 'source.seal': 'write' },
+    access: { 'source.meta': 'read', 'source.init': 'write', 'source.put': 'write', 'source.seal': 'write' },
   };
 }

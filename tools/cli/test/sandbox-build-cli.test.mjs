@@ -220,9 +220,11 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 
     // 1. Seed initial private source commit via createSourceRepo (sealed private content).
+    const { putSourceObjects } = await import('../../../session/log-source.mjs');
     app.extensions = {
-      async call(name) {
+      async call(name, args = []) {
         if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+        if (name === 'source.put') return putSourceObjects(app, ...args);
         throw new Error(`Unexpected extension call: ${name}`);
       },
     };
