@@ -100,6 +100,18 @@ export function seatsItself({ canWrite, could = false, mounting = false, playing
 }
 
 /**
+ * Whether a turn-based window (Chess's White and Black) claims a side for this device now: the
+ * rule of `seatsItself`, where `could` is whether it could write at the window's last look (null
+ * before its first look, which is the window opening), and only while this device holds no side
+ * and one is free. A writer who watched a full board is not seated later when a side frees.
+ */
+export function turnSeatClaim({ seats, me, canWrite, could = null, stopped = false }) {
+  if (!Array.isArray(seats) || !me) return false;
+  const playing = seats.some(s => s && s.author === me);
+  return seatsItself({ canWrite, could: Boolean(could), mounting: could === null, playing, stopped }) && seats.some(s => !s);
+}
+
+/**
  * Whether this tab holds the match clock at its start: only a player, only before the match has
  * any input fact, only while someone playing is not ready, and never after this player chose to
  * start anyway or once a live peer runs ahead of the start (the match has begun there).
