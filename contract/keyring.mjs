@@ -33,10 +33,10 @@ const failure = (code, message = code) => Object.assign(new Error(message), { co
  * another log yields unrelated keys. The caller zeroes `secret` and wipes the identity's
  * `signingSeed` and `wrapSecretKey` after use.
  */
-export function keyringIdentity(secret, logId, { accountId } = {}) {
+export function keyringIdentity(secret, logId) {
   if (!(secret instanceof Uint8Array) || secret.byteLength < 32) throw failure('KEYRING_SECRET_INVALID', 'The passkey returned no usable secret.');
   if (!HEX32.test(logId ?? '')) throw failure('KEYRING_LOG_ID_INVALID');
-  return deriveLogPrincipal(secret, KEYRING_INFO, { salt: hexToBytes(logId), ...(accountId ? { accountId } : {}) });
+  return deriveLogPrincipal(secret, KEYRING_INFO, { salt: hexToBytes(logId) });
 }
 
 export function keyringScope(value) {

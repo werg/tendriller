@@ -88,9 +88,8 @@ function resolveIdentityContext(session, ctx = {}, explicit = {}) {
   const runtimeIdentity = typeof window !== 'undefined' ? window.tendril?.identity : null;
   const selfPublicKey = explicit.selfPublicKey ?? ctx.selfPublicKey
     ?? (typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : undefined);
-  const selfAccountId = explicit.selfAccountId ?? ctx.selfAccountId
-    ?? (typeof session?.identity?.accountId === 'string' ? session.identity.accountId : undefined)
-    ?? (typeof runtimeIdentity?.accountId === 'string' ? runtimeIdentity.accountId : undefined);
+  // The account the page Worker reads off the log (`privatePub.list`), unless the caller names one
+  const selfAccountId = explicit.selfAccountId ?? ctx.selfAccountId;
   const inviteIds = [...new Set([
     ...(Array.isArray(explicit.selfInviteIds) ? explicit.selfInviteIds : []),
     ...(explicit.selfInviteId ? [explicit.selfInviteId] : []),

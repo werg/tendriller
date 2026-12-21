@@ -121,6 +121,8 @@ test('a warm open the host answers for another account opens one session, signed
   const store = new MemoryBytesStore();
   const owner = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   assert.deepEqual(await owner.background, { failures: [] });
+  assert.equal(owner.accountId, 'acct:owner');
+  assert.equal(owner.app.genesis.creatorAccountId, 'acct:owner', 'the page\'s creator owns it as its account');
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
   await owner.app.close();
   const sandbox = new QuickJsSandbox({ builtins });
@@ -128,8 +130,9 @@ test('a warm open the host answers for another account opens one session, signed
     openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, sandbox, syncIntervalMs: 0 }));
   try {
     assert.equal(opened(), 1, 'one session per page open');
-    assert.equal(guest.identity.accountId, 'acct:guest');
-    assert.equal(guest.app.identity.accountId, 'acct:guest', 'the session is signed in as the account the host names');
+    assert.equal(guest.accountId, 'acct:guest', 'the page is open as the account the host names');
+    assert.equal(guest.app.identity, guest.identity, 'the session holds the device keys the open returns');
+    assert.deepEqual(Object.keys(guest.identity).sort(), ['publicKey', 'publicKeyHex', 'signingSeed', 'wrapPublicKey', 'wrapSecretKey'], 'a device identity is its keys alone');
     const done = await writeOutcome(guest, 'after sign-in');
     assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
     assert.deepEqual(guest.app.topic('notes').map(n => n.text), ['kept', 'after sign-in']);

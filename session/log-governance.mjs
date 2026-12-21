@@ -8,6 +8,7 @@
 // runs a change and turns a quorum's refusal into that proposal, so every caller (a page's devices
 // view, Home acting on a page) works the same either way.
 import { isQuorumRequired } from './log-primitives.mjs';
+import { registersOf } from './log-grants.mjs';
 
 const refused = (code, message) => Object.assign(Error(message), { code });
 
@@ -117,11 +118,17 @@ export async function setPageQuorum(app, input) {
 
 /** `governance.*`: the log's quorum, its proposals, and endorsing or withdrawing them. */
 export function governanceExtensions(app) {
+  // This device approves under the quorum as the account the log binds its key to, or as its key
+  const approves = () => {
+    const account = registersOf(app)?.accounts.get(app.publicKeyHex);
+    const approvers = app.quorumApprovers();
+    return (account !== undefined && approvers.includes(`account:${account}`)) || approvers.includes(`pk:${app.publicKeyHex}`);
+  };
   const state = () => ({
     quorum: app.quorum ?? null,
     approvers: app.quorum ? [...app.quorumApprovers()] : [],
-    /** This device's account approves under the quorum. */
-    approver: Boolean(app.quorum) && app.quorumApprovers().some(id => id === `account:${app.identity.accountId}` || id === `pk:${app.publicKeyHex}`),
+    /** This device's account (or this device) approves under the quorum. */
+    approver: Boolean(app.quorum) && approves(),
     canManage: app.can('admin'),
     proposals: app.proposals().map(p => ({
       proposalId: p.proposalId, endorsements: p.endorsements, threshold: app.quorum?.threshold ?? 1,
