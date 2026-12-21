@@ -128,9 +128,12 @@ test('join bursts stay click-through, follow the theme and respect reduced motio
 test('reconnecting and live taskbars use identical buttons and resolve the selected terminal', async t => {
   const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
   const html = await readFile(new URL('index.html',dir),'utf8');
-  const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-  const icons = moduleUrl(await readFile(new URL('desktop-icons.mjs',dir),'utf8'));
-  const tasks = await readFile(new URL('task-stacks.mjs',dir),'utf8');
+  // The taskbar module with its imports (icons, a11y and what they import), as one ES module
+  const { build } = await import('../../lib/esbuild.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const { outputFiles } = await build({ bundle: true, write: false, format: 'esm',
+    entryPoints: [fileURLToPath(new URL('task-stacks.mjs', dir))] });
+  const tasks = 'data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64');
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -145,7 +148,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
       sharedScope:()=>true, createTerminal:shared=>{window.created=shared;},
     });
     window.draw(true);
-  },moduleUrl(tasks.replace('./desktop-icons.mjs',icons)));
+  },tasks);
   const tabs = page.locator('#window-tabs .wtab');
   const shape = () => tabs.evaluateAll(items => items.map(el =>
     [el.textContent,el.querySelector('.app-icon')?.dataset.icon,el.offsetWidth]));
