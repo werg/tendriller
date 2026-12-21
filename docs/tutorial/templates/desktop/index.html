@@ -490,18 +490,12 @@
     .connect-pane { padding: .85rem; overflow: auto; height: 100%; }
     .connect-intro strong { display: block; font-size: .92rem; color: var(--deck-ink); margin-bottom: .18rem; }
     .connect-intro p { margin: 0; font-size: 12.2px; color: var(--deck-muted); line-height: 1.45; }
-    .connect-grid { display: flex; flex-direction: column; gap: .7rem; }
-    .connect-mode-tabs { display: inline-grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: 10px; background: var(--os-surface-2, var(--deck-surface-2)); border: 1px solid var(--os-line, var(--deck-line)); }
-    .connect-tab { border: 0; border-radius: 7px; padding: 6px 10px; background: transparent; color: var(--os-muted, var(--deck-muted)); font: 660 12px/1.25 var(--sans); cursor: pointer; text-align: center; }
-    .connect-tab.active { background: var(--os-surface, var(--deck-surface)); color: var(--os-ink, var(--deck-ink)); box-shadow: 0 1px 4px rgba(0,0,0,.16); }
-    .connect-platform-tabs { display: flex; flex-wrap: wrap; gap: 5px; }
-    .connect-platform-btn { border: 1px solid var(--os-line-strong, var(--deck-line)); border-radius: 99px; padding: 5px 11px; background: var(--os-surface-2, var(--deck-surface-2)); color: var(--os-muted, var(--deck-muted)); font: 650 12px/1.2 var(--sans); cursor: pointer; }
-    .connect-platform-btn.active { border-color: var(--os-accent, var(--mint)); background: var(--os-accent-soft, var(--mint-soft)); color: var(--os-accent, var(--mint)); }
-    .connect-caps { display: grid; gap: 4px; font-size: 11.5px; color: var(--os-muted, var(--deck-muted)); padding-top: 4px; border-top: 1px solid var(--os-line, var(--deck-line)); }
-    .connect-caps a { color: var(--os-accent, var(--mint)); text-decoration: underline; }
+    .connect-grid { display: flex; flex-direction: column; gap: .65rem; }
+    .connect-status { margin: 0; font-size: 12px; color: var(--deck-muted); }
+    .connect-status:empty { display: none; }
     .connect-invite-ready { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 10px; background: var(--os-accent-soft, var(--mint-soft)); border: 1px solid color-mix(in srgb, var(--os-accent, var(--mint)) 35%, transparent); }
     .connect-card {
-      display: flex; flex-direction: column; gap: .45rem;
+      display: flex; flex-direction: column; gap: .55rem;
       padding: .75rem .85rem; border-radius: 12px;
       background: var(--deck-surface); border: 1px solid var(--deck-line);
     }
@@ -514,14 +508,30 @@
     .connect-card p { margin: 0; font-size: 12px; color: var(--deck-muted); line-height: 1.45; }
     .connect-cmd {
       display: flex; align-items: flex-start; gap: .45rem;
-      padding: .5rem .6rem; border-radius: 8px;
+      padding: .55rem .65rem; border-radius: 8px;
       background: var(--deck-bg); border: 1px solid var(--deck-line);
     }
     .connect-cmd pre {
       margin: 0; flex: 1; min-width: 0; overflow-x: auto;
-      font: 11px/1.42 var(--mono); color: var(--deck-ink); white-space: pre;
+      font: 11px/1.45 var(--mono); color: var(--deck-ink); white-space: pre-wrap; word-break: break-word;
     }
     .connect-cmd button { flex: none; padding: .24rem .55rem; font-size: 11px; }
+    .connect-footer {
+      display: flex; flex-wrap: wrap; align-items: center; gap: .4rem;
+      font-size: 11.5px; color: var(--os-muted, var(--deck-muted));
+    }
+    .connect-footer a, .connect-link-btn {
+      color: var(--os-accent, var(--mint)); background: transparent !important; border: 0 !important;
+      padding: 0 !important; font: inherit; cursor: pointer; text-decoration: underline;
+    }
+    .connect-more {
+      border: 1px solid var(--deck-line); border-radius: 10px; padding: .5rem .7rem;
+      background: var(--deck-surface);
+    }
+    .connect-more > summary {
+      cursor: pointer; font: 600 12px/1.3 var(--sans); color: var(--deck-muted); list-style-position: inside;
+    }
+    .connect-more[open] > summary { margin-bottom: .6rem; color: var(--deck-ink); }
 
     /* Dedicated File Explorer */
     .fe-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--deck-bg); }

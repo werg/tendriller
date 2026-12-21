@@ -361,13 +361,14 @@ export function sharedGui({
     };
     let waitingForStart, loading = false;
     let kernelStatusUnsub = null, kernelStatusPid = null;
-    function followKernel(pid) {
-      if (closed) return;
-      if (pid === kernelStatusPid && Boolean(kernelStatusUnsub) === Boolean(shown && pid)) return;
+    function followKernel(pid = kernelStatusPid) {
+      if (closed || !app?.kernel || typeof subscribeKernelStatus !== 'function') return;
+      const nextPid = typeof pid === 'string' && pid ? pid : null;
+      if (nextPid === kernelStatusPid && Boolean(kernelStatusUnsub) === Boolean(shown)) return;
       kernelStatusUnsub?.();
-      kernelStatusPid = pid;
-      kernelStatusUnsub = shown && pid
-        ? subscribeKernelStatus('shared', pid, status => controller?.kernelStatus?.(status))
+      kernelStatusPid = nextPid;
+      kernelStatusUnsub = shown
+        ? subscribeKernelStatus('shared', { pid: nextPid, winId: win.id }, status => controller?.kernelStatus?.(status))
         : null;
     }
     function findSupersededSave(head) {
@@ -564,6 +565,7 @@ export function sharedGui({
         () => focus(latest)
       );
       if (wantCell) { const want = wantCell; wantCell = null; void controller.reveal(want.cell).then(want.resolve); }
+      followKernel(kernelStatusPid);
       if (error) {
         status({ phase:recovery.phase, text:'Edit kept in Apps → Resume' });
         error = null;
@@ -651,7 +653,7 @@ export function sharedGui({
       visibility(visible) {
         if (shown === visible) return;
         shown = visible;
-        if (kernelStatusPid) followKernel(kernelStatusPid);
+        followKernel(kernelStatusPid);
         if (simulation) simulation.visibility?.(visible);
         else if (visible) sync();
       },

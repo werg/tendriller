@@ -74,11 +74,20 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
   const typingLine = document.createElement('div');
   typingLine.className = 'live-typing';
   typingLine.hidden = true;
-  if (getComputedStyle(body).position === 'static') body.style.position = 'relative';
-  body.append(layer, typingLine);
+  const keepAttached = () => {
+    if (stop.signal.aborted) return;
+    if (getComputedStyle(body).position === 'static') body.style.position = 'relative';
+    if (layer.parentNode !== body) body.append(layer);
+    if (typingLine.parentNode !== body) body.append(typingLine);
+  };
+  keepAttached();
+  const bodyObserver = typeof MutationObserver === 'function' ? new MutationObserver(keepAttached) : null;
+  bodyObserver?.observe(body, { childList: true });
+  stop.signal.addEventListener('abort', () => bodyObserver?.disconnect(), { once: true });
   const cursors = new Map();
 
   function draw(list) {
+    keepAttached();
     const seen = new Set();
     const canvas = body.querySelector('canvas');
     const target = body.querySelector('[data-presence-target]');
@@ -131,17 +140,27 @@ export function mountWindowPresence(body, { group, tabId, label, kind }) {
     last = { at: [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000], on: canvas ? 'canvas' : 'body' };
     frame ||= requestAnimationFrame(() => { frame = 0; live.set(last); });
   };
-  const onLeave = () => {
+  const onLeave = event => {
+    if (event && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+      const childFrame = body.querySelector('iframe');
+      if (childFrame) {
+        const rect = childFrame.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 &&
+            event.clientX >= rect.left && event.clientX <= rect.right &&
+            event.clientY >= rect.top && event.clientY <= rect.bottom) return;
+      }
+    }
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     last = null;
     live.set({ at: null });
   };
   // An app's own presence (app-frame.mjs relays a frame's; an app in the page dispatches it):
-  // `{ cell, at }`, `at` in 0..1 of the app's surface. A bad value is dropped here, as every
-  // other device would drop it.
+  // `{ cell, at, surface }`, `at` in 0..1 of the app's surface (or of `body` when relayed from an iframe).
+  // A bad value is dropped here, as every other device would drop it.
   body.addEventListener('app-presence', event => {
-    const { cell, at } = event.detail ?? {};
-    const fields = { ...(cell !== undefined ? { cell: cell ?? null } : {}), ...(at !== undefined ? { at: at ?? null, on: at ? 'app' : null } : {}) };
+    const { cell, at, surface } = event.detail ?? {};
+    const on = at ? (surface === 'body' ? 'body' : 'app') : null;
+    const fields = { ...(cell !== undefined ? { cell: cell ?? null } : {}), ...(at !== undefined ? { at: at ?? null, on } : {}) };
     if (Object.keys(fields).length && readPresencePayload({ v: 1, tab: 'app', n: 0, ...fields })) live.set(fields);
   }, { signal: stop.signal });
   body.addEventListener('pointerenter', onMove, { signal: stop.signal, passive: true });

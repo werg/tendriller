@@ -62,6 +62,28 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
       if (port && manual) callbacks.idle?.();
       return;
     }
+    if (event.data.type === 'pointer') {
+      const raw = event.data.at;
+      if (raw === null) {
+        frame.dispatchEvent?.(new CustomEvent('app-presence', { bubbles: true, detail: { at: null, surface: 'body' } }));
+        return;
+      }
+      if (Array.isArray(raw) && raw.length === 2 && raw.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1)) {
+        let bx = raw[0], by = raw[1];
+        const body = frame.closest?.('.wm-body');
+        if (body && typeof frame.getBoundingClientRect === 'function' && typeof body.getBoundingClientRect === 'function') {
+          const fRect = frame.getBoundingClientRect();
+          const bRect = body.getBoundingClientRect();
+          if (fRect.width > 0 && fRect.height > 0 && bRect.width > 0 && bRect.height > 0) {
+            bx = Math.max(0, Math.min(1, (fRect.left - bRect.left + raw[0] * fRect.width) / bRect.width));
+            by = Math.max(0, Math.min(1, (fRect.top - bRect.top + raw[1] * fRect.height) / bRect.height));
+          }
+        }
+        const at = [Math.round(bx * 1000) / 1000, Math.round(by * 1000) / 1000];
+        frame.dispatchEvent?.(new CustomEvent('app-presence', { bubbles: true, detail: { at, surface: 'body' } }));
+      }
+      return;
+    }
     if (event.ports.length !== 1) return;
     currentPath = '/';
     detach();
@@ -130,25 +152,49 @@ export function createAppFrame(stage, app, branch, path, callbacks) {
         ...(error?.head && { head: error.head }) });
     } finally { kernelRuns.delete(id); }
   }
-  // Manual adapters expose only save/restore. Ask for a save after a
-  // quiet input burst. No keys or pointer data cross the frame boundary.
-  // The adapter's own observation and save still decide if it is safe.
-  frame.srcdoc = app.document + (callbacks.idle ? `<script>
+  // Relay normalized pointer presence across the iframe boundary (pointer events inside a
+  // sandboxed iframe never bubble to the parent .wm-body). When manual adapters also request
+  // idle saves, attach the quiet-burst detector in the same snippet.
+  frame.srcdoc = app.document + `<script>
     (() => {
-      const {protocol, token, origin} = JSON.parse(window.name);
+      let cfg;
+      try { cfg = JSON.parse(window.name); } catch { return; }
+      if (!cfg || !cfg.protocol || !cfg.token || !cfg.origin) return;
+      const {protocol, token, origin} = cfg;
+      let raf = 0, pt = null;
+      function sendPt(at) {
+        try { parent.postMessage({protocol, token, type: 'pointer', at}, origin); } catch {}
+      }
+      function onPtr(event) {
+        if (event.pointerType === 'touch' && event.type === 'pointermove' && !event.isPrimary) return;
+        const w = innerWidth, h = innerHeight;
+        if (!w || !h) return;
+        const x = event.clientX / w, y = event.clientY / h;
+        if (x < 0 || x > 1 || y < 0 || y > 1) return;
+        pt = [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000];
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (pt) sendPt(pt); });
+      }
+      function onPtrLeave() {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        pt = null;
+        sendPt(null);
+      }
+      addEventListener('pointerenter', onPtr, {capture: true, passive: true});
+      addEventListener('pointermove', onPtr, {capture: true, passive: true});
+      addEventListener('pointerdown', onPtr, {capture: true, passive: true});
+      document.documentElement?.addEventListener('pointerleave', onPtrLeave);
+      addEventListener('blur', onPtrLeave);${callbacks.idle ? `
       let timer;
       function settle(event) {
         if (!event.isTrusted) return;
         clearTimeout(timer);
-        // Pointer gestures (drawing, dragging, clicking) are already finished on pointerup;
-        // save after a brief frame settle instead of a long typing quiet window.
         const delay = event.type === 'pointerup' ? 80 : 450;
         timer = setTimeout(() => parent.postMessage({protocol,token,type:'idle'},origin), delay);
       }
       for (const type of ['keyup','pointerup','compositionend']) addEventListener(type,settle,true);
-      for (const type of ['keydown','pointerdown','compositionstart']) addEventListener(type,()=>clearTimeout(timer),true);
+      for (const type of ['keydown','pointerdown','compositionstart']) addEventListener(type,()=>clearTimeout(timer),true);` : ''}
     })();
-  </script>` : '');
+  </script>`;
   window.addEventListener('message', hello);
   observer.observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
   appearance();
