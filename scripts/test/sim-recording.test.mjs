@@ -280,20 +280,40 @@ test('a recording whose window is closed is taken over: its inputs are staged as
   assert.equal(ledger.adopt('doom', ok).code, 'wm:sim_missing');
 });
 
-test('merged tapes read back exactly as sealed, for the match and for a take-over of it; a changed file is caught', async () => {
-  const { simTape } = await import('../../docs/tutorial/templates/desktop/sim-tape.mjs');
+test('merged tapes read back exactly as sealed, for the match and for a take-over of it, after a sweep that roots only what the window names; a changed file is caught', async () => {
+  const { linkTapes, simTape } = await import('../../docs/tutorial/templates/desktop/sim-tape.mjs');
+  const { putContentBlob, writeChunked } = await import('../../docs/tutorial/templates/desktop/shared-points.mjs');
   const { seatFacts, tapeMerge } = await import('../../docs/tutorial/shared/helpers/simulation-runtime.mjs');
+  const { ContentAddressedStore, MemoryBytesStore, putBlobDag, readBlobDag } = await import('@chronolog/peer-session/kernel');
+  const { contentExtensions } = await import('../../session/log-admission.mjs');
   const sha = text => createHash('sha256').update(text).digest('hex');
   const ledger = simulationLedger({ life: ledgerProfile(spec) }, sha);
-  const cas = new Map();
-  const session = { content: { get: async ref => cas.get(ref?.hash) ?? null } };
-  const store = (text, file) => {
-    const bytes = new TextEncoder().encode(text), hash = sha(text);
-    cas.set(hash, bytes);
-    return { file, size: bytes.length, digest: hash, content: { hash } };
-  };
-  const apply = r => { assert.ok(r.ok, r.code); return r.w; };
+  // Chronolog's content-addressed store, its mark-and-sweep included; public content is a blob DAG in it
+  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+  const changed = new Map();
   let w = { id: 'gui-life-2', appName: 'life', seats: [{ author: 'ada' }, null, null, null], sim: ledger.open('life') };
+  const apply = r => { assert.ok(r.ok, r.code); return r.w; };
+  const declared = [];
+  const content = {
+    put: async bytes => ({ profile: 'chronolog-blob-v2', visibility: 'public', mediaType: 'application/octet-stream', ...await putBlobDag(cas, bytes, 'public') }),
+    get: async ref => changed.get(ref?.hash) ?? readBlobDag(cas, ref?.hash, 'public'),
+    unpublished: 0,
+  };
+  // The page's owner (its worker) puts the merge's node: the owner extension the page serves
+  const { methods } = contentExtensions({ cas, content });
+  await assert.rejects(methods['content.link']('x', ['nothex']), { code: 'CONTENT_LINK_INVALID' });
+  const session = {
+    content,
+    extensions: { call: (name, args) => methods[name](...args) },
+    // The window manager's write, as the log folds it
+    async submit({ updates: [{ input }], content }) {
+      declared.push(content);
+      w = apply(input.command === 'simMerge' ? ledger.merge(w, input.arguments, 'ada') : ledger.tape(w, input.arguments, 'ada'));
+      return { materialized: async () => {} };
+    },
+  };
+  const write = (text, file, command, args, link = null) => writeChunked({ session, operationId: file, blob: new Blob([text]), visibility: 'public', link,
+    wm: { command, arguments: { id: w.id, ...args, point: { file, size: text.length, digest: sha(text) } } } });
   // Ada draws in 60 of 150 segments; idle stretches go with her next fact. Compact often, merge eagerly
   const expected = [];
   let committed = 0;
@@ -303,24 +323,36 @@ test('merged tapes read back exactly as sealed, for the match and for a take-ove
     for (const fact of seatFacts(committed, k, kk => kk === k)) w = apply(ledger.input(w, { seat: 0, k: fact.k, from: fact.from, runs }, 'ada'));
     committed = k + 1;
     expected.push([k, [runs, null, null, null]]);
-    if (w.sim.tail.length >= 3) {
-      const to = w.sim.sealed;
-      w = apply(ledger.tape(w, { from: w.sim.base, to, point: store(ledger.tapeText(w.sim.base, to, w.sim.tail), 'tape-' + k) }, 'ada'));
-    }
+    if (w.sim.tail.length >= 3) await write(ledger.tapeText(w.sim.base, w.sim.sealed, w.sim.tail), 'tape-' + k, 'simTape', { from: w.sim.base, to: w.sim.sealed });
     const plan = tapeMerge(w.sim.tape, { at: 4, run: 2, most: 3 });
-    if (plan) w = apply(ledger.merge(w, { from: plan.from, to: plan.to, point: store(ledger.indexText(plan.from, plan.to, plan.records), 'tapes-' + k) }, 'ada'));
+    if (plan) await write(ledger.indexText(plan.from, plan.to, plan.records), 'tapes-' + k, 'simMerge', { from: plan.from, to: plan.to }, ref => linkTapes(session, ref, plan.records));
   }
   assert.ok(w.sim.tape.some(r => r.level >= 2), 'records merged more than once');
+  // A merge declares its node (so the log holds it with the write); a compaction declares nothing beyond its file
+  const nodes = w.sim.tape.filter(r => r.level).map(r => r.node);
+  assert.ok(nodes.every(node => declared.some(d => d?.length === 1 && d[0] === node)), 'each merge declares its node');
+  assert.ok(declared.some(d => d === undefined));
+  // Sweep, rooting only what the window names: its records' retention roots (a merged one's node,
+  // else its file). Every tape merged away below them survives; content nobody links does not
+  const orphan = await putContentBlob(session, new TextEncoder().encode('nobody links this'), 'public');
+  const roots = w.sim.tape.map(r => r.node ?? r.content.hash);
+  const swept = await cas.collectGarbage(roots);
+  assert.ok(swept.deleted >= 1, 'the sweep ran');
+  assert.equal(await readBlobDag(cas, orphan.hash, 'public'), null, 'unlinked content is swept');
   const tape = simTape(null, S, session);
-  assert.deepEqual(await tape.segmentsFrom(w.sim, 0), expected, 'the whole match, through every level');
+  assert.deepEqual(await tape.segmentsFrom(w.sim, 0), expected, 'the whole match, through every level, after the sweep');
   assert.deepEqual(await tape.segmentsFrom(w.sim, 40, 90 * S), expected.filter(([k]) => k >= 40 && k < 90), 'any stretch of it');
   // A take-over at the end starts from the same records; its replay reads the same inputs
   const tick = w.sim.sealed * S;
   const child = { ...w, id: 'gui-life-3', sim: ledger.open('life', ledger.fork(w, tick).origin) };
   assert.deepEqual(await simTape(null, S, session).segmentsFrom(child.sim, 0), expected);
+  // Only the newest, highest index rooted: everything it merged, at every level, is still there
+  const top = w.sim.tape.reduce((a, r) => (r.level ?? 0) > (a.level ?? 0) ? r : a);
+  await cas.collectGarbage([top.node]);
+  assert.deepEqual(await simTape(null, S, session).readTape(top), expected.filter(([k]) => k >= top.from && k < top.to),
+    'an index node retains every tape below it');
   // A changed index file (or a file under it) is caught by its digest
-  const merged = w.sim.tape.find(r => r.level >= 2);
-  const changed = new TextDecoder().decode(cas.get(merged.content.hash)).replace(/"digest":"(.)/u, (_, c) => '"digest":"' + (c === '0' ? '1' : '0'));
-  cas.set(merged.content.hash, new TextEncoder().encode(changed));
+  const index = new TextDecoder().decode(await readBlobDag(cas, top.content.hash, 'public'));
+  changed.set(top.content.hash, new TextEncoder().encode(index.replace(/"digest":"(.)/u, (_, c) => '"digest":"' + (c === '0' ? '1' : '0'))));
   await assert.rejects(simTape(null, S, session).segmentsFrom(w.sim, 0), /does not match its digest/);
 });

@@ -9,6 +9,7 @@ import {
   simulationProfile, tapeMerge,
 } from '../../docs/tutorial/shared/helpers/simulation-runtime.mjs';
 import { simulations } from '../../docs/tutorial/templates/desktop/simulation-catalog.mjs';
+import { computeCasHash } from '@chronolog/peer-session/kernel';
 
 const spec = {
   hz: 30, seats: 3, maxSeconds: 600, delay: 2, segment: 30, lag: 2, every: 2, window: 20, predict: 'repeat',
@@ -419,13 +420,19 @@ const IDLE_MUTATIONS = [
 ];
 
 // A match that never ends piles up no state: the client's compaction and merges (tapeMerge) keep
-// the inline tail and the tape records bounded, and the reducer checks every file's text itself
+// the inline tail and the tape records bounded, and the reducer checks every file's text itself,
+// and that a merge's CAS node (Chronolog's own hash) links its index file and every tape it merged
 function checkMerging(makeLedger) {
   const life = simulations.find(s => s.id === 'life'), LS = life.segment;
   const ledger = makeLedger({ life: ledgerProfile(life) }, sha);
   const holder = { author: 'ada', client: 't', since: 0, last: null };
   const step = [[1, [7, 0, 0, 0, 0]], [LS - 1, [0, 0, 0, 0, 0]]];
-  const point = (text, file) => ({ file, size: text.length, digest: sha(text) });
+  const point = (text, file) => ({ file, size: text.length, digest: sha(text), content: sha(text) });
+  // What retains each file, as this test made it: a merged record's node, else its own file
+  const nodes = new Map();
+  const tag = new TextEncoder().encode('chronolog-sim-tape-links/v1');
+  const nodeOf = (text, records) => computeCasHash(tag, [...new Set([sha(text), ...records.map(r => nodes.get(r.file) ?? r.content)])].sort());
+  const linked = "a merged tape's node links its index file and every tape it merged";
   let w = { appName: 'life', epoch: 0, seats: [holder, null, null, null], sim: ledger.open('life') };
   // A seat that never compacts is held at TAIL_MAX inline segments
   for (let k = 0; k < 32; k++) w = ledger.input(w, { seat: 0, k, runs: step }, 'ada').w;
@@ -436,20 +443,30 @@ function checkMerging(makeLedger) {
   for (let k = 32; k < 4400; k++) {
     if (w.sim.tail.length >= 24) {
       const inside = w.sim.tail.slice(0, 24), to = w.sim.tail.length > 24 ? w.sim.tail[24][0] : w.sim.sealed;
-      const r = ledger.tape(w, { from: w.sim.base, to, point: point(ledger.tapeText(w.sim.base, to, inside), 'tape-' + k) }, 'ada');
+      const r = ledger.tape(w, { from: w.sim.base, to, point: { ...point(ledger.tapeText(w.sim.base, to, inside), 'tape-' + k), node: 'f'.repeat(64) } }, 'ada');
       assert.ok(r.ok, r.code);
+      assert.equal(r.w.sim.tape.at(-1).node, undefined, 'a compacted tape names no node, whatever its writer says');
       w = r.w;
     }
     const plan = tapeMerge(w.sim.tape);
     if (plan) {
-      const text = ledger.indexText(plan.from, plan.to, plan.records);
+      const text = ledger.indexText(plan.from, plan.to, plan.records), node = nodeOf(text, plan.records);
       if (!merges) {
-        assert.equal(ledger.merge(w, { from: plan.from, to: plan.to, point: { ...point(text, 'x'), digest: sha(text + ' ') } }, 'ada').code,
+        assert.equal(ledger.merge(w, { from: plan.from, to: plan.to, point: { ...point(text, 'x'), digest: sha(text + ' '), node } }, 'ada').code,
           'wm:sim_tape_mismatch', 'a merge whose index differs from the records is refused');
-        assert.equal(ledger.merge(w, { from: plan.from + 1, to: plan.to, point: point(text, 'x') }, 'ada').code, 'wm:sim_stale');
+        assert.equal(ledger.merge(w, { from: plan.from + 1, to: plan.to, point: { ...point(text, 'x'), node } }, 'ada').code, 'wm:sim_stale');
       }
-      const r = ledger.merge(w, { from: plan.from, to: plan.to, point: point(text, 'tapes-' + k) }, 'ada');
-      assert.ok(r.ok, r.code);
+      if (merges < 3) {
+        // A node that leaves out what it merged (an index file alone, say) would let a sweep take them
+        for (const bad of [computeCasHash(tag, [sha(text)]), nodeOf(text, plan.records.slice(1)), undefined]) {
+          assert.equal(ledger.merge(w, { from: plan.from, to: plan.to, point: { ...point(text, 'x'), ...(bad && { node: bad }) } }, 'ada').code,
+            'wm:sim_tape_mismatch', linked);
+        }
+      }
+      const r = ledger.merge(w, { from: plan.from, to: plan.to, point: { ...point(text, 'tapes-' + k), node } }, 'ada');
+      assert.ok(r.ok, `${linked} (${r.code})`);
+      assert.equal(r.w.sim.tape.find(t => t.file === 'tapes-' + k)?.node, node, linked);
+      nodes.set('tapes-' + k, node);
       w = r.w;
       merges++;
     }
@@ -484,12 +501,17 @@ test('a match that runs for a day keeps bounded state and never refuses input: t
 });
 
 const MERGE_MUTATIONS = [
-  ["    const text = indexText(from, to, records);\n    if (point.digest !== sha256(text) || point.size !== text.length) return fail('wm:sim_tape_mismatch');",
-    '    const text = indexText(from, to, records);', 'a merge whose index differs from the records is refused'],
+  ["node = indexNode(point.content, records);\n    if (point.digest !== sha256(text) || point.size !== text.length) return fail('wm:sim_tape_mismatch');",
+    'node = indexNode(point.content, records);', 'a merge whose index differs from the records is refused'],
   ['if (i < 0 || j <= i || j - i + 1 > MERGE_MAX || !validPoint(point))', 'if (i < 0 || j <= i || !validPoint(point))', 'a merge holds MERGE_MAX records at most'],
   ['const level = 1 + Math.max(...records.map(r => r.level ?? 0));', 'const level = 1;', 'a merge of merged records sits a level above them'],
   ["if (level > LEVEL_MAX) return fail('wm:sim_invalid');", '', 'merges nest LEVEL_MAX deep at most'],
   ["if (sim.tail.length >= TAIL_MAX) return fail('wm:sim_full');", '', 'inline segments stay bounded until a seat compacts'],
+  ["    if (!node || point.node !== casHash(node.bytes, node.links)) return fail('wm:sim_tape_mismatch');\n", '', "a merged tape's node links its index file"],
+  ['const links = [contentRoot(content), ...records.map(r => r.node ?? contentRoot(r.content))];', 'const links = [contentRoot(content)];',
+    "a merged tape's node links its index file"],
+  ['records.map(r => r.node ?? contentRoot(r.content))', 'records.map(r => contentRoot(r.content))', "a merged tape's node links its index file"],
+  ['level, node: point.node });', 'level });', "a merged tape's node links its index file"],
 ];
 
 test('idle catch-up and merge rules: every mutation fails its designated assertion', () => {

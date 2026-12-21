@@ -793,7 +793,12 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
  * last sync was refused for that reason), or `unconfirmed` (this device does not hold it).
  * `content.retry()` syncs now; `content.release(target)` unpins it here. The log service keeps
  * the log's content for as long as the log keeps it; there is no per-item lease to give back.
+ * `content.link(text, links)` puts a public CAS node of `text` (UTF-8, LINK_TEXT_MAX bytes at most)
+ * linking `links` (the 64-hex roots of content on this log) and resolves to its hash: whatever
+ * retains it retains them, Chronolog's mark-and-sweep following explicit links. A write that
+ * declares it (`content`) puts it on the log with the write. Its text is public: name, never say.
  */
+const LINK_TEXT_MAX = 1024, LINKS_MAX = 4096, ROOT_RE = /^[0-9a-f]{64}$/u;
 export function contentExtensions(app) {
   const status = async target => {
     if (!(await app.content.has(target).catch(() => false))) return 'unconfirmed';
@@ -808,8 +813,16 @@ export function contentExtensions(app) {
       'content.status': status,
       'content.retry': async target => { await app.sync().catch(() => {}); return target === undefined ? null : status(target); },
       'content.release': async target => { await app.content.unpin(target); return true; },
+      'content.link': async (text, links) => {
+        const bytes = new TextEncoder().encode(typeof text === 'string' ? text : '');
+        if (typeof text !== 'string' || bytes.length > LINK_TEXT_MAX || !Array.isArray(links) || !links.length || links.length > LINKS_MAX ||
+            !links.every(link => typeof link === 'string' && ROOT_RE.test(link))) {
+          throw Object.assign(new Error('content.link takes text and the 64-hex roots it links'), { code: 'CONTENT_LINK_INVALID' });
+        }
+        return app.cas.put(bytes, links, 'public');
+      },
     },
-    access: { 'content.status': 'read', 'content.retry': 'write', 'content.release': 'write' },
+    access: { 'content.status': 'read', 'content.retry': 'write', 'content.release': 'write', 'content.link': 'write' },
   };
 }
 

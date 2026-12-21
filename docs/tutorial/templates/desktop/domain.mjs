@@ -839,11 +839,12 @@ export const definition = defineApplication({
           to: { type: 'integer', minimum: 1, description: 'Exclusive end segment of the last record merged.' },
           point: {
             type: 'object',
-            description: 'Index file metadata ({ file, digest, size, content }).',
+            description: 'Index file metadata ({ file, digest, size, content, node }): node is the hash of the CAS node linking the index file and the merged tapes.',
             properties: {
               file: { type: 'string' },
               digest: { type: 'string' },
               size: { type: 'integer', minimum: 1 },
+              node: { type: 'string' },
             },
             additionalProperties: true,
           },
