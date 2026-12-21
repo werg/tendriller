@@ -2592,9 +2592,16 @@ const boot = async () => {
       relays: roomAgent.relays(),
       saveFile: reviewedSharedFile({session, submit: submitShared, canWrite}),
       connectAgent() { chat.close(); openConnectAgent(); },
+      resolveAuthor(publicKeyHex, { self }) {
+        if (self) return shortWho();
+        const peer = people.find(p => p.device === publicKeyHex);
+        if (peer?.label) return peer.label;
+        return guestName(String(publicKeyHex ?? '').slice(0, 4)) || null;
+      },
     });
     let roomNotice;
     const hasAnsweringAgent = () => people.some(p => p.kind === 'agent')
+      || (window.tendril?.agents?.snapshot?.()?.agents?.length ?? 0) > 0
       || Boolean(roomAgent?.relays?.()?.cloud || roomAgent?.relays?.()?.local);
     syncRoomChat = () => {
       if (!sharedScope()) {

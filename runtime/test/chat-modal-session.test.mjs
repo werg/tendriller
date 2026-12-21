@@ -670,3 +670,42 @@ test('on a page without an application backend, chat settings open and the handl
   controller.body.findAll(el => el.tagName === 'BUTTON' && el.textContent === 'Save')[0].dispatch('click');
   assert.match(controller.body.textContent, /Handle must be at least 2 characters/u);
 });
+
+test('anonymous room visitors show their resolved name or per-device anon alias instead of @guest', async t => {
+  const definition = defineApplication({
+    id: 'anon-room-names',
+    version: '1',
+    commands: { ...agentRequestCommands },
+    queries: { ...agentRequestQueries },
+  });
+  const { session } = await openChatPage(t, definition);
+  const selfHex = typeof session.publicKeyHex === 'string'
+    ? session.publicKeyHex
+    : Buffer.from(session.identity.publicKey).toString('hex');
+  const mounted = mountModal({
+    backend: mountedBackend(session),
+    roster: { viewer: { role: 'guest', handle: 'guest' }, people: [], agents: [] },
+  });
+  t.after(() => mounted.controller.dispose());
+  mounted.controller.onOpen();
+  await flush();
+
+  // Without resolveAuthor: falls back to the deterministic per-device anon-<4hex>, never @guest.
+  mounted.textarea.value = 'hi from anon';
+  mounted.textarea.dispatch('input');
+  mounted.sendBtn.dispatch('click');
+  await flush(40);
+  const anonText = mounted.controller.body.textContent;
+  assert.doesNotMatch(anonText, /@guest\b/u);
+  assert.ok(anonText.includes(`@anon-${selfHex.slice(0, 4)}`), `expected @anon-${selfHex.slice(0, 4)} in: ${anonText}`);
+
+  // With resolveAuthor (as Desktop configures with guestName / shortWho): renders the friendly name directly.
+  mounted.chat.configure({
+    title: 'Room Chat',
+    resolveAuthor: (_key, { self }) => (self ? 'Merry Robin 8b' : 'Brave Fox 46'),
+  });
+  await flush(20);
+  const namedText = mounted.controller.body.textContent;
+  assert.doesNotMatch(namedText, /@guest\b/u);
+  assert.ok(namedText.includes('Merry Robin 8b'), `expected Merry Robin 8b in: ${namedText}`);
+});

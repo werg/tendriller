@@ -331,18 +331,64 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const chatRoom = () => chatSnap()?.room ?? "main";
   const acceptsImages = () => roomGroup().attachments;
 
-  const currentUserHandle = () => {
-    const fromStore = chatSnap()?.userHandle;
-    if (fromStore && fromStore !== "you") return fromStore;
-    const fromRoster = rosterSnap().viewer?.handle;
-    if (fromRoster) return fromRoster;
-    return localUserHandle;
+  const currentSelfKey = (): string | null => {
+    if (!api.application?.available) return null;
+    try { return normalizeKeyHex(api.application.backend.identity?.publicKey); } catch { return null; }
+  };
+
+  const cleanAuthorLabel = (value: unknown): string | null => {
+    if (typeof value !== "string") return null;
+    const trimmed = value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, "").trim().slice(0, 48);
+    return trimmed || null;
+  };
+
+  const presenceLabelFor = (keyHex: string): string | null => {
+    if (!api.application?.available) return null;
+    try {
+      const pres = (api.application.backend as { presence?: { entries?: () => readonly { device?: string; state?: { who?: { label?: string } } }[] } }).presence;
+      if (typeof pres?.entries !== "function") return null;
+      for (const entry of pres.entries()) {
+        if ((normalizeKeyHex(entry?.device) ?? entry?.device) === keyHex) {
+          const label = cleanAuthorLabel(entry?.state?.who?.label);
+          if (label) return label;
+        }
+      }
+    } catch { /* ignore */ }
+    return null;
+  };
+
+  const resolveAuthorLabel = (keyHex: string | null, self: boolean): string | null => {
+    if (!keyHex) return null;
+    try {
+      const custom = cleanAuthorLabel(view?.options?.resolveAuthor?.(keyHex, { self }));
+      if (custom) return custom;
+    } catch { /* ignore */ }
+    return presenceLabelFor(keyHex);
   };
 
   const currentPeople = (): readonly PagePersonEntry[] => {
     const fromStore = chatSnap()?.people;
     if (fromStore && fromStore.length > 0) return fromStore;
     return rosterSnap().people ?? [];
+  };
+
+  const currentUserHandle = () => {
+    const fromStore = chatSnap()?.userHandle;
+    if (fromStore && fromStore !== "you") return fromStore;
+    const fromRoster = rosterSnap().viewer?.handle;
+    const selfInPeople = currentPeople().find(p => p.is_self);
+    const rosterIsGenericGuest = fromRoster === "guest" && !selfInPeople;
+    if (fromRoster && !rosterIsGenericGuest) return fromRoster;
+    const selfKey = currentSelfKey();
+    if (selfKey) {
+      const resolved = resolveAuthorLabel(selfKey, true);
+      if (resolved) return resolved;
+      const member = admissionMember(api.transport, selfKey) as { displayName?: unknown } | null;
+      const memberDisplay = cleanAuthorLabel(member?.displayName);
+      if (memberDisplay) return memberDisplay;
+      return `anon-${selfKey.slice(0, 4)}`;
+    }
+    return localUserHandle;
   };
 
   const currentTarget = () => chatSnap()?.targetId ?? localTarget;
@@ -1321,10 +1367,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         // A person is named by the page's signed admission (its account's handle), never by what a message claims
         const people = currentPeople();
         const personOf = (author: string) => {
+          const authorHex = normalizeKeyHex(author) ?? author;
           const member = admissionMember(api.transport, author);
           const person = member?.accountId ? people.find(p => p.id === member.accountId) : undefined;
-          const self = (selfPublicKey !== null && (normalizeKeyHex(author) ?? author) === selfPublicKey) || member?.self === true || person?.is_self === true;
-          return { handle: self ? currentUserHandle() : person?.handle ?? `anon-${(normalizeKeyHex(author) ?? author).slice(0, 4)}`, role: person?.role ?? "guest", self };
+          const self = (selfPublicKey !== null && authorHex === selfPublicKey) || member?.self === true || person?.is_self === true;
+          const memberDisplay = cleanAuthorLabel((member as { displayName?: unknown } | null)?.displayName);
+          const fallback = resolveAuthorLabel(authorHex, self) ?? memberDisplay ?? `anon-${authorHex.slice(0, 4)}`;
+          return { handle: self ? currentUserHandle() : person?.handle ?? fallback, role: person?.role ?? "guest", self };
         };
         const room = chatRoom();
         hushed = Boolean(declaredFeed.controls?.[room]?.hushed ?? declaredFeed.controls?.["*"]?.hushed);
@@ -2028,7 +2077,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       const left = el("div", undefined, "row");
       const dot = el("span", undefined, "pdot");
       dot.style.background = handleColor(person.handle, true);
-      left.append(dot, el("strong", `@${person.handle}`), el("span", person.is_self ? "You" : person.role === "owner" ? "Owner" : "Guest", "pill"));
+      left.append(dot, el("strong", formatAuthor(person.handle)), el("span", person.is_self ? "You" : person.role === "owner" ? "Owner" : "Guest", "pill"));
       const mentionBtn = btn("Mention", "btn sm");
       mentionBtn.addEventListener("click", () => {
         textarea.value = `${textarea.value ? textarea.value + " " : ""}@${person.handle} `;
@@ -2043,11 +2092,19 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     }
   };
 
-  const messageHandle = (msg: RuntimeChatMessage) => msg.senderHandle || (msg.role === "agent" ? "agent" : msg.isSelf ? currentUserHandle() : "member");
-  const roomAuthor = (msg: RuntimeChatMessage) => {
-    const handle = messageHandle(msg);
-    return /^[a-z][a-z0-9_-]{1,31}$/i.test(handle) ? `@${handle}` : handle;
+  const formatAuthor = (handle: string) => (/^[a-z][a-z0-9_-]{1,31}$/i.test(handle) ? `@${handle}` : handle);
+  const messageHandle = (msg: RuntimeChatMessage) => {
+    if (msg.role === "user") {
+      if (msg.isSelf) return currentUserHandle();
+      if (msg.senderId && (!msg.senderHandle || msg.senderHandle.startsWith("anon-"))) {
+        const hex = normalizeKeyHex(msg.senderId) ?? msg.senderId;
+        const live = resolveAuthorLabel(hex, false);
+        if (live) return live;
+      }
+    }
+    return msg.senderHandle || (msg.role === "agent" ? "agent" : msg.isSelf ? currentUserHandle() : "member");
   };
+  const roomAuthor = (msg: RuntimeChatMessage) => formatAuthor(messageHandle(msg));
   const nearLatest = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 72;
   const updateRoomNav = () => {
     const atLatest = nearLatest();
@@ -2353,7 +2410,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         const displayHandle = group ? messageHandle(msg) : msg.senderHandle || (isUser ? currentUserHandle() : "agent");
         const tag = el("span", undefined, "handle-tag");
         tag.style.setProperty?.("--h-color", handleColor(displayHandle, isUser));
-        tag.append(el("span", group ? roomAuthor(msg) : `@${displayHandle}`));
+        tag.append(el("span", group ? roomAuthor(msg) : formatAuthor(displayHandle)));
         // Who said it, and on whose signature: an agent's own, or relayed by the person who asked
         const roleChip = isSelf ? "You" : msg.relay ? `${msg.relay.label} · relayed by @${msg.relay.by}` : msg.role === "agent" ? (msg.isPrimary ? "Agent · Primary" : "Agent") : "";
         if (roleChip) tag.append(el("span", roleChip, "handle-role"));

@@ -445,6 +445,8 @@ export interface RuntimeChatOptions {
   readonly notice?: RuntimeChatComposerNotice | null;
   /** Hide the floating chat trigger button while chat is unavailable (e.g. local/private mode). */
   readonly hidden?: boolean;
+  /** Optional display-name resolver for message authors not in the signed account roster (e.g. anonymous room visitors). */
+  resolveAuthor?(publicKeyHex: string, info: { readonly self: boolean }): string | null | undefined;
   /**
    * What the next message is about (a dashboard card, a selection): shown as an "About: …" chip,
    * sent once in the message's `data` as `{ context: { label, data } }` (16 KiB at most), then cleared.
