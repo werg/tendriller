@@ -1569,11 +1569,6 @@ const boot = async () => {
     const note = isShared ? 'Shared windows open for everyone in this Shared VM. Choose Private to work on your own.' :
       'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
     if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
-    const enterCta = $('hero-enter-desktop')?.querySelector('[data-copy="welcome.hero.cta.enter"]');
-    if (enterCta && (enterCta.textContent === 'Enter Private Desktop' || enterCta.textContent === 'Enter Shared Desktop')) {
-      const nextEnter = isShared ? 'Enter Shared Desktop' : 'Enter Private Desktop';
-      if (enterCta.textContent !== nextEnter) enterCta.textContent = nextEnter;
-    }
     const drawerNote = $('local-app-status');
     if (drawerNote) {
       const nextDrawerNote = isShared

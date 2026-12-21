@@ -293,7 +293,7 @@ test('UX upgrades: tight 2-CTA hero, Private/Shared splits, Customize vs Setting
   assert.match(shellSrc, /else if \(saved !== 'closed'\)/u, 'Reloading or deep-linking keeps Welcome pinned in the taskbar unless explicitly closed');
   const vmHubSrc = readFileSync(new URL('../../docs/tutorial/templates/desktop/vm-hub-controller.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(vmHubSrc, /closeWelcome\s*\(/u, 'Entering a Shared VM must not yank Welcome away or remove it from the taskbar');
-  assert.match(pageSrc, /Enter Shared Desktop/u, 'Welcome primary CTA adapts to Shared VM scope');
+  assert.match(html, /data-copy="welcome\.hero\.cta\.enter_shared"[^>]*data-shared-only>Enter Shared Desktop/u, 'Welcome primary CTA adapts to Shared VM scope without racing inline-copy');
   assert.match(tasksSrc, /resolvedWelcome === 'open' \|\| resolvedWelcome === 'minimized'/u, 'Taskbar keeps minimized Welcome tab visible');
   assert.doesNotMatch(html, /Shared Rooms?\b/u, 'No confusing "Shared Room" copy remains in index.html');
   assert.doesNotMatch(roomsSrc, /Shared Rooms?\b|Open public rooms|Start Instant Room/u, 'No confusing "Shared Room" copy remains in shared-rooms.mjs');
